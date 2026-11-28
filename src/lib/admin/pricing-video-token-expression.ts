@@ -86,7 +86,7 @@ export function isSeedance25Model(model: string | undefined): boolean {
 export function videoTokenCombosForModel(model?: string): readonly VideoTokenCombo[] {
     if (SIX_CELL_FAST_MINI_MODELS.has(String(model ?? '').trim().toLowerCase())) return VIDEO_TOKEN_25_COMBOS;
     if (isSeedanceMiniModel(model)) return VIDEO_TOKEN_MINI_COMBOS;
-    if (isSeedanceFastModel(model) || model?.trim().toLowerCase() === 'artsdance-2-5-flash-261101')
+    if (isSeedanceFastModel(model) || model?.trim().toLowerCase() === 'doubao-seedance-flash-261101')
         return VIDEO_TOKEN_FAST_COMBOS;
     if (isSeedance25Model(model)) return VIDEO_TOKEN_25_COMBOS;
     return VIDEO_TOKEN_COMBOS;

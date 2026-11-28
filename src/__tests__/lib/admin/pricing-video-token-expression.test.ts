@@ -58,7 +58,7 @@ describe('videoTokenCombosForModel', () => {
     });
 
     it('uses only the four Artsdance Flash price tiers', () => {
-        expect(videoTokenCombosForModel('artsdance-2-5-flash-261101').map(videoTokenKey)).toEqual([
+        expect(videoTokenCombosForModel('doubao-seedance-flash-261101').map(videoTokenKey)).toEqual([
             '480p·none',
             '480p·video',
             '720p·none',
@@ -214,7 +214,7 @@ describe('rewriteVideoTokenExpression', () => {
         ['doubao-seedance-2-0-fast-260128', 6],
         ['doubao-seedance-2-0-mini-260615', 6],
         ['seedance-2-0-mini', 4],
-        ['artsdance-2-5-flash-261101', 4],
+        ['doubao-seedance-flash-261101', 4],
         ['doubao-seedance-2-5-260628', 6],
     ])('reduces legacy eight-tier formulas for %s', (model, count) => {
         const expected = videoTokenCombosForModel(model).map((combo, index) => ({ ...combo, price: index + 1.25 }));
@@ -258,7 +258,7 @@ describe('rewriteVideoTokenExpression', () => {
     });
 
     it('keeps the four-cell Fast shape for other Fast names', () => {
-        expect(parseVideoTokenExpression(FAST_FOUR, 'artsdance-2-5-flash-261101').cells).toHaveLength(4);
+        expect(parseVideoTokenExpression(FAST_FOUR, 'doubao-seedance-flash-261101').cells).toHaveLength(4);
         expect(() => parseVideoTokenExpression(FAST_FOUR, 'doubao-seedance-2-5-260628')).toThrow();
     });
 });

@@ -42,6 +42,13 @@ const MODELS = {
     'doubao-seedance-2-0-260128': 'seedance20',
     'doubao-seedance-2-0-fast-260128': 'seedance20Lite',
     'doubao-seedance-2-0-mini-260615': 'seedance20Lite',
+    'doubao-seedance-flash-261101': 'flash',
+};
+
+
+// Upstream→profile alias: used by profileOf when ctx.upstreamModel is the
+// raw supplier name that does not appear as a client-facing key in MODELS.
+const UPSTREAM_ALIASES = {
     'artsdance-2-5-flash-261101': 'flash',
 };
 
@@ -95,7 +102,7 @@ export const meta = {
     key: 'llmroute_seedance',
     name: 'LLmRoute Seedance',
     description: { en: 'Seedance video generation through an Ark-compatible supplier', zh: 'Seedance 视频生成（方舟兼容上游）' },
-    version: '1.0.0',
+    version: '1.1.0',
     author: { name: 'LLmRoute' },
     models: Object.keys(MODELS),
     fetchMode: 'per_task',
@@ -124,8 +131,10 @@ function profileOf(ctx) {
     for (const name of [ctx && ctx.upstreamModel, ctx && ctx.model].map(text)) {
         if (Object.hasOwn(MODELS, name)) return PROFILES[MODELS[name]];
     }
-    // A mapped supplier name: the client-facing model is checked first above,
-    // so reaching here means neither name is ours.
+    // Check upstream alias (supplier name that is not a client-facing key).
+    for (const name of [ctx && ctx.upstreamModel, ctx && ctx.model].map(text)) {
+        if (Object.hasOwn(UPSTREAM_ALIASES, name)) return PROFILES[UPSTREAM_ALIASES[name]];
+    }
     throw new Error('unsupported model');
 }
 

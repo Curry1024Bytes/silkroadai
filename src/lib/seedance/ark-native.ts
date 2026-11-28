@@ -55,8 +55,8 @@ export const UPSTREAM_TO_CLIENT_MODEL: Readonly<Record<string, string>> = {
     'artsdance-2-0-pro-260801': 'doubao-seedance-2-0-260128',
     'artsdance-2-0-fast-260801': 'doubao-seedance-2-0-fast-260128',
     'artsdance-2-0-mini-260801': 'doubao-seedance-2-0-mini-260615',
-    // Flash 对客名就是上游名(渠道不做重定向),列在这里只为不触发漏映射告警。
-    'artsdance-2-5-flash-261101': 'artsdance-2-5-flash-261101',
+    // Flash: 渠道 model_mapping 把对客名映射到上游名,这里做逆映射。
+    'artsdance-2-5-flash-261101': 'doubao-seedance-flash-261101',
 };
 
 /** new-api 公开任务号是 `task_` 加随机字符;只放行安全字符,防止拼进上游路径时被改写。 */

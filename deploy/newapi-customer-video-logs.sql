@@ -28,7 +28,9 @@ FROM public.tasks t
 WHERE t.platform = 'doubao'
    OR (t.platform = 'aigas-seedance' AND t."group" = 'SD特惠')
    OR (t.platform = 'llmroute_artsdance_flash'
-       AND t.properties::jsonb ->> 'origin_model_name' = 'artsdance-2-5-flash-261101');
+       AND t.properties::jsonb ->> 'origin_model_name' = 'artsdance-2-5-flash-261101')
+   OR (t.platform = 'llmroute_seedance'
+       AND t.properties::jsonb ->> 'origin_model_name' = 'doubao-seedance-flash-261101');
 
 REVOKE ALL ON portal_sd_video.customer_tasks FROM PUBLIC;
 GRANT SELECT ON portal_sd_video.customer_tasks TO portal_sd_video_reader;
