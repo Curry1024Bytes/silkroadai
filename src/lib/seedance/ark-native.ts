@@ -3,7 +3,7 @@
  *
  * 为什么走原生路由:doubao 插件的 openai_video 协议(POST /v1/videos)只从顶层取 model / prompt /
  * seconds / images,其余参数必须放在 metadata 里;顶层的 videos、resolution、ratio、duration 等会被
- * 静默丢掉,参考视频根本到不了上游。插件的原生路由 `/doubao/api/v3/contents/generations/tasks` 把
+ * 静默丢掉,参考视频根本到不了上游。插件的原生路由 `/api/v3/contents/generations/tasks` 把
  * 整个火山方舟请求体原样交给上游,客户按火山官方格式(甚至官方 SDK)调用即可。
  *
  * 本模块基本只做转发:请求体和 Authorization 原样带过去,鉴权、限流、选渠道、按真实 usage 计费全在
@@ -37,7 +37,11 @@ import {
 } from '@/lib/reqlog/capture';
 
 const NEWAPI_BASE_URL = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
-const PLUGIN_TASKS_PATH = '/doubao/api/v3/contents/generations/tasks';
+/**
+ * 不带插件前缀的原生路径:new-api 按所选渠道绑定的插件执行(doubao 或 llmroute_seedance),
+ * 查询由任务自己的插件应答,所以渠道改绑插件时 Portal 不用跟着改。
+ */
+const PLUGIN_TASKS_PATH = '/api/v3/contents/generations/tasks';
 /** new-api 通用任务查询:按 Key 所属用户读任务记录,返回 new-api 自己维护的任务状态。 */
 const TASK_RECORD_PATH = '/v1/video/generations';
 const TASKS_PATH = '/contents/generations/tasks';
@@ -51,6 +55,8 @@ export const UPSTREAM_TO_CLIENT_MODEL: Readonly<Record<string, string>> = {
     'artsdance-2-0-pro-260801': 'doubao-seedance-2-0-260128',
     'artsdance-2-0-fast-260801': 'doubao-seedance-2-0-fast-260128',
     'artsdance-2-0-mini-260801': 'doubao-seedance-2-0-mini-260615',
+    // Flash 对客名就是上游名(渠道不做重定向),列在这里只为不触发漏映射告警。
+    'artsdance-2-5-flash-261101': 'artsdance-2-5-flash-261101',
 };
 
 /** new-api 公开任务号是 `task_` 加随机字符;只放行安全字符,防止拼进上游路径时被改写。 */

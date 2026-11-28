@@ -152,7 +152,7 @@ describe('handleArkNativeVideo', () => {
             kind: 'submit',
         });
         const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-        expect(url).toBe(`${NEWAPI_BASE}/doubao/api/v3/contents/generations/tasks`);
+        expect(url).toBe(`${NEWAPI_BASE}/api/v3/contents/generations/tasks`);
         expect(init.method).toBe('POST');
         const headers = init.headers as Headers;
         expect(headers.get('authorization')).toBe('Bearer sk-cust');
@@ -180,7 +180,7 @@ describe('handleArkNativeVideo', () => {
             taskId: 'task_abc',
         });
         const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-        expect(url).toBe(`${NEWAPI_BASE}/doubao/api/v3/contents/generations/tasks/task_abc`);
+        expect(url).toBe(`${NEWAPI_BASE}/api/v3/contents/generations/tasks/task_abc`);
         expect(init.method).toBe('GET');
         expect(init.body).toBeUndefined();
         expect(mockFetch).toHaveBeenCalledTimes(1); // 已有 status,不补查
