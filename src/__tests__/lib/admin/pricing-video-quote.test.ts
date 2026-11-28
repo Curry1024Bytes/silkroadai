@@ -25,7 +25,7 @@ const byKey = (input: VideoQuoteInput, fx: number, ratio: number) =>
     new Map(computeVideoQuote(input, fx, ratio).map((cell) => [videoTokenKey(cell), cell]));
 
 describe('model-aware Mini quote', () => {
-    const model = 'doubao-seedance-2-0-mini-260615';
+    const model = 'seedance-2-0-mini';
     const official = videoTokenCombosForModel(model).map((combo, index) => ({
         ...combo,
         price: [23, 14, 23, 14][index],

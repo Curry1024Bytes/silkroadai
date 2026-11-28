@@ -462,7 +462,7 @@ describe('video-token quotes', () => {
         buy_discount: buy,
         sell_discount: sell,
     });
-    const SEEDANCE = 'doubao-seedance-2-0-mini-260615';
+    const SEEDANCE = 'seedance-2-0-mini';
 
     beforeEach(() => {
         // Coefficients at the old ÷7.5 convention, billed at the pool ratio 1.2.

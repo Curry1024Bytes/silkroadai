@@ -552,7 +552,7 @@ describe('loadBrowserCatalog Seedance price provenance', () => {
 
     it('shows only supported Mini resolutions while preserving stored metadata and other model rules', async () => {
         const fixture = videoRuleFixture();
-        const miniSlug = 'doubao-seedance-2-0-mini-260615';
+        const miniSlug = 'seedance-2-0-mini';
         const seedance25Slug = 'doubao-seedance-2-5-260628';
         const miniPrice = {
             ...fixture.videoCatalogPrice,

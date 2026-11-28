@@ -41,6 +41,14 @@ export const VIDEO_TOKEN_MINI_COMBOS: VideoTokenCombo[] = VIDEO_TOKEN_FAST_COMBO
 export const VIDEO_TOKEN_25_COMBOS: VideoTokenCombo[] = VIDEO_TOKEN_COMBOS.filter((combo) => combo.resolution !== '4k');
 
 /**
+ * The SD官转 Fast and Mini customer models (ch13) reach upstream models that list
+ * a 1080p price, so their formulas carry 480p/720p/1080p. Earlier formulas only
+ * had 480p/720p and billed 1080p at the 720p·video fallback; that four-cell
+ * shape is still read, and the next save rewrites it to six cells.
+ */
+const SIX_CELL_FAST_MINI_MODELS = new Set(['doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615']);
+
+/**
  * Return the supported matrix cells for a model. Unknown models keep the
  * historical eight-cell contract so existing non-Mini pricing remains strict.
  * Global and promax Mini names use a different upstream price table and must
@@ -76,6 +84,7 @@ export function isSeedance25Model(model: string | undefined): boolean {
 }
 
 export function videoTokenCombosForModel(model?: string): readonly VideoTokenCombo[] {
+    if (SIX_CELL_FAST_MINI_MODELS.has(String(model ?? '').trim().toLowerCase())) return VIDEO_TOKEN_25_COMBOS;
     if (isSeedanceMiniModel(model)) return VIDEO_TOKEN_MINI_COMBOS;
     if (isSeedanceFastModel(model) || model?.trim().toLowerCase() === 'artsdance-2-5-flash-261101')
         return VIDEO_TOKEN_FAST_COMBOS;
@@ -253,8 +262,14 @@ function parseWithSpans(
     // cells so a subsequent save can canonicalize the formula.
     const expected = videoTokenCombosForModel(model);
     const reducedModel = expected.length < VIDEO_TOKEN_COMBOS.length;
-    const formulaCombos =
-        reducedModel && branches.length + 1 === VIDEO_TOKEN_COMBOS.length ? VIDEO_TOKEN_COMBOS : expected;
+    const legacyFourCell =
+        SIX_CELL_FAST_MINI_MODELS.has(String(model ?? '').trim().toLowerCase()) &&
+        branches.length + 1 === VIDEO_TOKEN_FAST_COMBOS.length;
+    const formulaCombos = legacyFourCell
+        ? VIDEO_TOKEN_FAST_COMBOS
+        : reducedModel && branches.length + 1 === VIDEO_TOKEN_COMBOS.length
+          ? VIDEO_TOKEN_COMBOS
+          : expected;
     const seen = new Set(branches.map((row) => videoTokenKey(row)));
     const missing = formulaCombos.filter((combo) => !seen.has(videoTokenKey(combo)));
     if (
@@ -270,9 +285,11 @@ function parseWithSpans(
     if (last.label !== videoTokenKey(fallback))
         fail(`最后一档「${last.label}」与剩余的「${videoTokenKey(fallback)}」不一致。`);
     const all = [...branches, { ...fallback, price: last.price, start: last.start, end: last.end }];
-    const cells = expected.map((combo) => {
-        const row = all.find((item) => videoTokenKey(item) === videoTokenKey(combo))!;
-        return { resolution: row.resolution, video_input: row.video_input, price: row.price };
+    // A legacy four-cell Fast/Mini formula has no 1080p price yet: return only
+    // the cells it really bills, never a guessed one.
+    const cells = expected.flatMap((combo) => {
+        const row = all.find((item) => videoTokenKey(item) === videoTokenKey(combo));
+        return row ? [{ resolution: row.resolution, video_input: row.video_input, price: row.price }] : [];
     });
     return {
         parsed: { cells, fallback },
@@ -317,7 +334,8 @@ function buildReducedVideoTokenExpression(
  * Replace only the supported price literals; conditions, labels, order and
  * keep the current expression structure. A legacy eight-cell Mini expression
  * is canonicalized to four supported cells so new-api cannot keep billing its
- * retired 1080p/4K branches after an operator saves the Mini quote.
+ * retired 1080p/4K branches after an operator saves the Mini quote. A legacy
+ * four-cell SD官转 Fast/Mini expression is rebuilt with its 1080p cells.
  */
 export function rewriteVideoTokenExpression(expression: string, cells: VideoTokenCell[], model?: string): string {
     const { spans } = parseWithSpans(expression, model);
@@ -326,10 +344,7 @@ export function rewriteVideoTokenExpression(expression: string, cells: VideoToke
     if (cells.length !== expected.length || next.size !== expected.length)
         fail(`须给出全部 ${expected.length} 档的单价。`);
     for (const combo of expected) if (!next.has(videoTokenKey(combo))) fail(`须给出全部 ${expected.length} 档的单价。`);
-    if (
-        videoTokenCombosForModel(model).length < VIDEO_TOKEN_COMBOS.length &&
-        spans.length === VIDEO_TOKEN_COMBOS.length
-    ) {
+    if (videoTokenCombosForModel(model).length < VIDEO_TOKEN_COMBOS.length && spans.length !== expected.length) {
         const canonicalCells = expected.map((combo) => ({ ...combo, price: next.get(videoTokenKey(combo))! }));
         const result = buildReducedVideoTokenExpression(canonicalCells, model, expression.startsWith('v1:'));
         const reread = parseVideoTokenExpression(result, model);

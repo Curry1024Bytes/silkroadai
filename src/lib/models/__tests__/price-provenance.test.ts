@@ -199,9 +199,10 @@ describe('resolvePriceProvenance', () => {
         const slug = 'doubao-seedance-2-0-mini-260615';
         const current = videoPrice(slug);
         if (current.billing_details?.mode !== 'video_token') throw new Error('Expected video pricing details');
-        const unsupported = VIDEO_TOKEN_COMBOS.filter(
-            (combo) => combo.resolution === '1080p' || combo.resolution === '4k',
-        ).map((combo, index) => ({ ...combo, price: 900 + index }));
+        const unsupported = VIDEO_TOKEN_COMBOS.filter((combo) => combo.resolution === '4k').map((combo, index) => ({
+            ...combo,
+            price: 900 + index,
+        }));
         const legacy = {
             ...current,
             billing_details: { ...current.billing_details, cells: [...current.billing_details.cells, ...unsupported] },

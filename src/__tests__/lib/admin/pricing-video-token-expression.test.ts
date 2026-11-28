@@ -21,7 +21,7 @@ const cells = (prices: number[]): VideoTokenCell[] =>
 
 describe('videoTokenCombosForModel', () => {
     it('uses only 480p and 720p for Seedance 2.0 Mini', () => {
-        expect(videoTokenCombosForModel('doubao-seedance-2-0-mini-260615').map(videoTokenKey)).toEqual([
+        expect(videoTokenCombosForModel('seedance-2-0-mini').map(videoTokenKey)).toEqual([
             '480p·none',
             '480p·video',
             '720p·none',
@@ -41,7 +41,10 @@ describe('videoTokenCombosForModel', () => {
             '480p·video',
             '720p·none',
             '720p·video',
+            '1080p·none',
+            '1080p·video',
         ]);
+        expect(videoTokenCombosForModel('doubao-seedance-2-0-mini-260615')).toHaveLength(6);
         expect(videoTokenCombosForModel('doubao-seedance-2-5-260628').map(videoTokenKey)).toEqual([
             '480p·none',
             '480p·video',
@@ -185,8 +188,8 @@ describe('rewriteVideoTokenExpression', () => {
             { resolution: '720p', video_input: 'video', price: 1.65 },
         ];
 
-        const rewritten = rewriteVideoTokenExpression(LIVE, miniCells, 'doubao-seedance-2-0-mini-260615');
-        const parsed = parseVideoTokenExpression(rewritten, 'doubao-seedance-2-0-mini-260615');
+        const rewritten = rewriteVideoTokenExpression(LIVE, miniCells, 'seedance-2-0-mini');
+        const parsed = parseVideoTokenExpression(rewritten, 'seedance-2-0-mini');
 
         expect(rewritten).not.toContain('1080p');
         expect(rewritten).not.toContain('4k');
@@ -201,15 +204,16 @@ describe('rewriteVideoTokenExpression', () => {
             { resolution: '720p', video_input: 'none', price: 3 },
             { resolution: '720p', video_input: 'video', price: 4 },
         ];
-        const rewritten = rewriteVideoTokenExpression(`v1:${LIVE}`, miniCells, 'doubao-seedance-2-0-mini-260615');
+        const rewritten = rewriteVideoTokenExpression(`v1:${LIVE}`, miniCells, 'seedance-2-0-mini');
 
         expect(rewritten.startsWith('v1:')).toBe(true);
-        expect(parseVideoTokenExpression(rewritten, 'doubao-seedance-2-0-mini-260615').cells).toEqual(miniCells);
+        expect(parseVideoTokenExpression(rewritten, 'seedance-2-0-mini').cells).toEqual(miniCells);
     });
 
     it.each([
-        ['doubao-seedance-2-0-fast-260128', 4],
-        ['doubao-seedance-2-0-mini-260615', 4],
+        ['doubao-seedance-2-0-fast-260128', 6],
+        ['doubao-seedance-2-0-mini-260615', 6],
+        ['seedance-2-0-mini', 4],
         ['artsdance-2-5-flash-261101', 4],
         ['doubao-seedance-2-5-260628', 6],
     ])('reduces legacy eight-tier formulas for %s', (model, count) => {
@@ -219,6 +223,43 @@ describe('rewriteVideoTokenExpression', () => {
         expect(rewritten.match(/tier\(/g)).toHaveLength(count);
         expect(rewritten).not.toContain('4k');
         if (count === 4) expect(rewritten).not.toContain('1080p');
+    });
+
+    /** Verbatim from prod new-api 2026-11-28: doubao-seedance-2-0-fast-260128 before 1080p was added. */
+    const FAST_FOUR =
+        'u("resolution") == "480p" && u("video_input") == "none" ? tier("480p·none", u("tokens") * 20.35 / 1000000) : u("resolution") == "480p" && u("video_input") == "video" ? tier("480p·video", u("tokens") * 12.1 / 1000000) : u("resolution") == "720p" && u("video_input") == "none" ? tier("720p·none", u("tokens") * 20.35 / 1000000) : tier("720p·video", u("tokens") * 12.1 / 1000000)';
+
+    it.each(['doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615'])(
+        'reads the legacy four-cell %s formula without inventing 1080p prices',
+        (model) => {
+            const parsed = parseVideoTokenExpression(FAST_FOUR, model);
+            expect(parsed.cells.map(videoTokenKey)).toEqual(['480p·none', '480p·video', '720p·none', '720p·video']);
+            expect(parsed.fallback).toEqual({ resolution: '720p', video_input: 'video' });
+        },
+    );
+
+    it('rewrites the legacy four-cell Fast formula into six cells with 1080p', () => {
+        const model = 'doubao-seedance-2-0-fast-260128';
+        const six: VideoTokenCell[] = [
+            { resolution: '480p', video_input: 'none', price: 20.35 },
+            { resolution: '480p', video_input: 'video', price: 12.1 },
+            { resolution: '720p', video_input: 'none', price: 20.35 },
+            { resolution: '720p', video_input: 'video', price: 12.1 },
+            { resolution: '1080p', video_input: 'none', price: 22.28 },
+            { resolution: '1080p', video_input: 'video', price: 13.48 },
+        ];
+        const rewritten = rewriteVideoTokenExpression(FAST_FOUR, six, model);
+        const parsed = parseVideoTokenExpression(rewritten, model);
+        expect(parsed.cells).toEqual(six);
+        expect(parsed.fallback).toEqual({ resolution: '1080p', video_input: 'video' });
+        expect(rewritten).toContain('u("resolution") == "720p" && u("video_input") == "video" ? tier("720p·video"');
+        expect(rewritten).not.toContain('4k');
+        expect(() => rewriteVideoTokenExpression(FAST_FOUR, six.slice(0, 4), model)).toThrow(/全部 6 档/);
+    });
+
+    it('keeps the four-cell Fast shape for other Fast names', () => {
+        expect(parseVideoTokenExpression(FAST_FOUR, 'artsdance-2-5-flash-261101').cells).toHaveLength(4);
+        expect(() => parseVideoTokenExpression(FAST_FOUR, 'doubao-seedance-2-5-260628')).toThrow();
     });
 });
 

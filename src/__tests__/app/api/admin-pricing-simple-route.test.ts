@@ -60,7 +60,7 @@ const official = ['480p', '720p'].flatMap((resolution) =>
 const legacyOfficial = ['480p', '720p', '1080p', '4k'].flatMap((resolution) =>
     ['none', 'video'].map((video_input) => ({ resolution, video_input, price: 23 })),
 );
-const videoQuote = { model: 'doubao-seedance-2-0-mini-260615', official, buy_discount: 0.36, sell_discount: 0.45 };
+const videoQuote = { model: 'seedance-2-0-mini', official, buy_discount: 0.36, sell_discount: 0.45 };
 
 beforeEach(() => {
     vi.clearAllMocks();

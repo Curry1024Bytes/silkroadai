@@ -422,8 +422,8 @@ describe('video-token matrices', () => {
     }).join(' : ');
     const video = (overrides: Record<string, unknown> = {}) =>
         options({
-            [MODE]: JSON.stringify({ seedance: 'tiered_expr', 'doubao-seedance-2-0-mini-260615': 'tiered_expr' }),
-            [EXPR]: JSON.stringify({ seedance: expression, 'doubao-seedance-2-0-mini-260615': expression }),
+            [MODE]: JSON.stringify({ seedance: 'tiered_expr', 'seedance-2-0-mini': 'tiered_expr' }),
+            [EXPR]: JSON.stringify({ seedance: expression, 'seedance-2-0-mini': expression }),
             ...overrides,
         });
 
@@ -435,7 +435,7 @@ describe('video-token matrices', () => {
     });
 
     it('reads only the supported four cells for domestic Seedance 2.0 Mini', () => {
-        const base = readBasePrice(video(), 'doubao-seedance-2-0-mini-260615');
+        const base = readBasePrice(video(), 'seedance-2-0-mini');
         if (base?.mode !== 'video_token') throw Error('wrong mode');
         expect(base.cells.map((cell) => `${cell.resolution}·${cell.video_input}`)).toEqual([
             '480p·none',
@@ -507,11 +507,11 @@ describe('video-token matrices', () => {
             video_input: video_input as 'none' | 'video',
             price,
         }));
-        const writes = planVideoTokenWrites(source, 'doubao-seedance-2-0-mini-260615', [
+        const writes = planVideoTokenWrites(source, 'seedance-2-0-mini', [
             { ...miniCells[0], price: 7.01 },
             ...miniCells.slice(1),
         ]);
-        const next = (writes[0].value as Record<string, string>)['doubao-seedance-2-0-mini-260615'];
+        const next = (writes[0].value as Record<string, string>)['seedance-2-0-mini'];
         const expected = [
             ['480p', 'none', 7.01],
             ['480p', 'video', 5.6],

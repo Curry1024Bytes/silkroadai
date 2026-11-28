@@ -185,7 +185,7 @@ describe('catalog synchronization of new-api billing rules', () => {
         expect(catalogDetailLines(details).join(' ')).toContain('480p');
     });
     it('imports the four supported domestic Seedance Mini cells and recognizes the model as video', () => {
-        const model = 'doubao-seedance-2-0-mini-260615';
+        const model = 'seedance-2-0-mini';
         const combos = [
             ['480p', 'none', 23],
             ['480p', 'video', 14],
