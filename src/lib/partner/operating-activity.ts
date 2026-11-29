@@ -79,9 +79,15 @@ export async function listPartnerFunding(tenantId: string, page: number, pageSiz
 export async function listUnconfirmedPartnerRequests(tenantId: string, page: number, pageSize: number) {
     const where: Prisma.PartnerRequestWhereInput = {
         tenant_id: tenantId,
-        status: 'pending',
-        newapi_request_id: null,
         created_at: { lt: new Date(Date.now() - UNCONFIRMED_WAIT_MS) },
+        OR: [
+            { status: 'pending', newapi_request_id: null },
+            {
+                status: { in: ['accepted', 'rejected', 'task'] },
+                newapi_request_id: { not: null },
+                events: { none: { kind: 'consume' } },
+            },
+        ],
     };
     const [rows, total] = await prisma.$transaction(
         [
@@ -90,7 +96,14 @@ export async function listUnconfirmedPartnerRequests(tenantId: string, page: num
                 orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
                 skip: (page - 1) * pageSize,
                 take: pageSize,
-                select: { id: true, created_at: true, user_label: true, model: true, reserved_cny: true },
+                select: {
+                    id: true,
+                    newapi_request_id: true,
+                    created_at: true,
+                    user_label: true,
+                    model: true,
+                    reserved_cny: true,
+                },
             }),
             prisma.partnerRequest.count({ where }),
         ],

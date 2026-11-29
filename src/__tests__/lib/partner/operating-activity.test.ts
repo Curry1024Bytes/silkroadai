@@ -99,11 +99,12 @@ describe('partner operating activity', () => {
         expect(mocks.findTenant).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'partner-a' } }));
     });
 
-    it('counts and pages only the tenant’s pending requests older than two minutes with no upstream ID', async () => {
+    it('pages overdue requests missing an upstream ID or an initial charge for the selected tenant', async () => {
         vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-29T11:00:00Z'));
         try {
             const row = {
                 id: 'portal-request',
+                newapi_request_id: 'native-request',
                 created_at: new Date('2026-11-29T10:00:00Z'),
                 user_label: 'alice@example.test',
                 model: 'video',
@@ -111,9 +112,15 @@ describe('partner operating activity', () => {
             };
             const where = {
                 tenant_id: 'partner-a',
-                status: 'pending',
-                newapi_request_id: null,
                 created_at: { lt: new Date('2026-11-29T10:58:00Z') },
+                OR: [
+                    { status: 'pending', newapi_request_id: null },
+                    {
+                        status: { in: ['accepted', 'rejected', 'task'] },
+                        newapi_request_id: { not: null },
+                        events: { none: { kind: 'consume' } },
+                    },
+                ],
             };
             mocks.findRequests.mockResolvedValue([row]);
             mocks.countRequests.mockResolvedValue(26);
@@ -124,7 +131,14 @@ describe('partner operating activity', () => {
                 page: 2,
                 pageSize: 25,
             });
-            expect(mocks.findRequests).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 25, take: 25 }));
+            expect(mocks.findRequests).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where,
+                    skip: 25,
+                    take: 25,
+                    select: expect.objectContaining({ newapi_request_id: true }),
+                }),
+            );
             expect(mocks.countRequests).toHaveBeenCalledWith({ where });
         } finally {
             vi.mocked(Date.now).mockRestore();

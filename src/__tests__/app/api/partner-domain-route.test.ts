@@ -10,6 +10,7 @@ const mockClaimFindFirst = vi.fn();
 const mockClaimUpsert = vi.fn();
 const mockClaimDelete = vi.fn();
 const mockTx = vi.fn();
+const mockLock = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a) }));
 vi.mock('@/lib/admin-auth', () => ({
@@ -70,8 +71,14 @@ beforeEach(() => {
     mockClaimDelete.mockResolvedValue({});
     mockTx.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) =>
         work({
-            tenant: { findUnique: mockTenantFindUnique, update: mockTenantUpdate },
-            partnerDomainClaim: { delete: mockClaimDelete },
+            $queryRaw: mockLock,
+            tenant: { findUnique: mockTenantFindUnique, findFirst: mockTenantFindFirst, update: mockTenantUpdate },
+            partnerDomainClaim: {
+                findUnique: mockClaimFindUnique,
+                findFirst: mockClaimFindFirst,
+                upsert: mockClaimUpsert,
+                delete: mockClaimDelete,
+            },
         }),
     );
     mockTenantUpdate.mockImplementation(
@@ -87,6 +94,7 @@ describe('POST /api/partner/domain', () => {
         const data = await res.json();
         expect(res.status).toBe(200);
         expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockLock).toHaveBeenCalledBefore(mockTenantFindFirst);
         expect(mockClaimUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
                 where: { tenant_id: TENANT },
@@ -149,6 +157,18 @@ describe('POST /api/partner/domain — verify', () => {
         mockTenantFindFirst.mockResolvedValue({ id: 'other' });
         expect((await POST(req('POST', { action: 'verify' }))).status).toBe(409);
         expect(mockTenantUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps a replacement claim made during DNS verification', async () => {
+        mockClaimFindUnique.mockResolvedValueOnce({ domain: 'new.example.com', token: 'abc' });
+        mockClaimFindUnique.mockResolvedValueOnce({ domain: 'new.example.com', token: 'rotated' });
+
+        const res = await POST(req('POST', { action: 'verify' }));
+
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: 'claim_changed' });
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
     });
 
     it('returns 400 without a pending claim', async () => {

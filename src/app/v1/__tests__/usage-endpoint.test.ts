@@ -1,7 +1,7 @@
 /**
  * GET /v1/usage — 逐请求用量 + 实际扣费端点(sk- 鉴权机读版)测试。
  *
- * Mock:prisma.newApiToken.findUnique + queryLogs。quota-units / log-display 是纯函数,
+ * Mock: Prisma and queryLogs. quota-units / log-display 是纯函数,
  * 跑真逻辑(金额断言用真 quotaToCny/quotaToRealUsd 算期望值,不写死汇率)。
  * 断言:鉴权 401、未开通 503、参数 400、行映射(¥/$、duration_ms、billing 口径、脱敏)、
  * IDOR 过滤、key_only、type 映射、request_id 单查命中/未命中 404、上游故障 503、has_more。
@@ -10,8 +10,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const mockTokenFindUnique = vi.fn();
+const mockPartnerRequests = vi.fn();
 vi.mock('@/lib/db', () => ({
-    prisma: { newApiToken: { findUnique: (...a: unknown[]) => mockTokenFindUnique(...a) } },
+    prisma: {
+        newApiToken: { findUnique: (...a: unknown[]) => mockTokenFindUnique(...a) },
+        partnerRequest: { findMany: (...a: unknown[]) => mockPartnerRequests(...a) },
+    },
 }));
 
 const mockQueryLogs = vi.fn();
@@ -30,8 +34,10 @@ const req = (qs = '', auth: string | null = 'Bearer sk-abc') =>
 const activeToken = {
     status: 'active',
     newapi_token_id: 55,
-    user: { newapi_user_id: 100, newapi_username: 'c-x' },
+    key_alias: 'customer-key',
+    user: { id: 'customer-a', tenant_id: null, newapi_user_id: 100, newapi_username: 'c-x' },
 };
+const partnerToken = { ...activeToken, user: { ...activeToken.user, tenant_id: 'partner-a' } };
 
 interface LogOpt {
     id?: number;
@@ -77,6 +83,7 @@ interface Row {
     created_at: number;
     type: string;
     model: string;
+    token_name: string;
     is_stream: boolean;
     duration_ms: number;
     usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
@@ -97,6 +104,7 @@ interface Envelope {
 beforeEach(() => {
     vi.clearAllMocks();
     mockTokenFindUnique.mockResolvedValue(activeToken);
+    mockPartnerRequests.mockResolvedValue([]);
     mockQueryLogs.mockResolvedValue({ items: [], total: 0 });
 });
 
@@ -293,6 +301,65 @@ describe('GET /v1/usage — 过滤防线', () => {
         const body = (await (await handleUsageQuery(req('?key_only=true'))).json()) as Envelope;
         expect(body.data).toHaveLength(1);
         expect(body.data[0].request_id).toBe('REQ1');
+        expect(mockPartnerRequests).not.toHaveBeenCalled();
+    });
+
+    it('links a partner key to its exact request and later billing events while excluding other keys', async () => {
+        mockTokenFindUnique.mockResolvedValue(partnerToken);
+        mockQueryLogs.mockResolvedValue({
+            items: [
+                makeLog({ id: 1, token_id: 55 }),
+                makeLog({ id: 2, token_id: 77, request_id: 'OWNRELAY' }),
+                makeLog({ id: 3, token_id: 77, request_id: 'OTHERKEY' }),
+                makeLog({ id: 4, token_id: 77, request_id: 'REFUND', type: 6 }),
+                makeLog({ id: 5, token_id: 77, user_id: 999, request_id: 'OTHERUSER' }),
+                makeLog({ id: 6, token_id: 88, request_id: 'OWNRELAY' }),
+                makeLog({ id: 7, token_id: 77, request_id: 'OWNRELAY', model_name: 'wrong-model' }),
+            ],
+            total: 7,
+        });
+        mockPartnerRequests.mockResolvedValue([
+            {
+                newapi_request_id: 'OWNRELAY',
+                newapi_user_id: 100,
+                newapi_token_id: 77,
+                billing_group: 'default',
+                model: 'claude-opus-5',
+                events: [{ newapi_log_id: 4 }],
+            },
+        ]);
+
+        const response = await handleUsageQuery(req('?key_only=true&type=all'));
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as Envelope;
+        expect(body.data.map((row) => [row.request_id, row.token_name])).toEqual([
+            ['REQ1', 'prod-key'],
+            ['OWNRELAY', 'customer-key'],
+            ['REFUND', 'customer-key'],
+        ]);
+        expect(mockPartnerRequests).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    tenant_id: 'partner-a',
+                    user_id: 'customer-a',
+                    original_newapi_token_id: 55,
+                    OR: [
+                        { newapi_request_id: { in: ['OWNRELAY', 'OTHERKEY', 'REFUND', 'OWNRELAY', 'OWNRELAY'] } },
+                        { events: { some: { newapi_log_id: { in: [2, 3, 4, 6, 7] } } } },
+                    ],
+                },
+            }),
+        );
+    });
+
+    it('preserves account-wide results and excludes unlinked relay calls from a key-specific lookup', async () => {
+        mockTokenFindUnique.mockResolvedValue(partnerToken);
+        mockQueryLogs.mockResolvedValue({ items: [makeLog({ token_id: 77, request_id: 'UNLINKED' })], total: 1 });
+
+        const full = (await (await handleUsageQuery(req('?request_id=UNLINKED'))).json()) as Envelope;
+        expect(full.data.map((row) => row.request_id)).toEqual(['UNLINKED']);
+        expect(mockPartnerRequests).not.toHaveBeenCalled();
+        expect((await handleUsageQuery(req('?key_only=true&request_id=UNLINKED'))).status).toBe(404);
     });
 });
 

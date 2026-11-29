@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
 const mockUserUpdate = vi.fn();
-const mockTenantFindFirst = vi.fn();
+const mockTenantFindMany = vi.fn();
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -13,7 +13,7 @@ vi.mock('@/lib/db', () => ({
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
             update: (...args: unknown[]) => mockUserUpdate(...args),
         },
-        tenant: { findFirst: (...args: unknown[]) => mockTenantFindFirst(...args) },
+        tenant: { findMany: (...args: unknown[]) => mockTenantFindMany(...args) },
     },
 }));
 
@@ -42,14 +42,14 @@ beforeEach(() => {
     // last_login_at update is fire-and-forget; default to resolving so the
     // promise doesn't dangle as unhandled rejection across tests.
     mockUserUpdate.mockResolvedValue({});
-    mockTenantFindFirst.mockResolvedValue(null);
+    mockTenantFindMany.mockResolvedValue([]);
 });
 
 describe('POST /api/auth/login', () => {
     it('issues a host-only session on the matching active partner domain', async () => {
         vi.stubEnv('BRAND_COOKIE_DOMAIN', '.llmroute.club');
         try {
-            mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+            mockTenantFindMany.mockResolvedValue([{ id: 'partner-a', status: 'active' }]);
             mockUserFindUnique.mockResolvedValue({
                 id: PORTAL_USER_ID,
                 tenant_id: 'partner-a',
@@ -76,7 +76,7 @@ describe('POST /api/auth/login', () => {
     });
 
     it('rejects valid credentials belonging to another tenant on a partner domain', async () => {
-        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+        mockTenantFindMany.mockResolvedValue([{ id: 'partner-a', status: 'active' }]);
         mockUserFindUnique.mockResolvedValue({
             id: PORTAL_USER_ID,
             tenant_id: 'partner-b',

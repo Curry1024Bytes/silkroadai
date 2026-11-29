@@ -2070,6 +2070,7 @@ model PartnerRequest {
   newapi_username    String
   newapi_token_id    Int
   newapi_token_name  String?   @db.VarChar(191)
+  original_newapi_token_id Int?
   newapi_request_id  String?   @unique @db.VarChar(64)
   task_id            String?   @db.VarChar(191)
   group_key          String    @db.VarChar(80)
@@ -2096,6 +2097,7 @@ model PartnerRequest {
   @@unique([newapi_user_id, task_id])
   @@index([tenant_id, created_at(sort: Desc)])
   @@index([tenant_id, user_id, created_at(sort: Desc)])
+  @@index([tenant_id, user_id, original_newapi_token_id], map: "partner_requests_original_token_idx")
   @@index([next_check_at])
   @@index([newapi_user_id, newapi_token_id, status])
   @@map("partner_requests")

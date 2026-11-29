@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
+import { findOtherTenantUsingDomains, withTenantDomainWrite } from '@/lib/tenant/domain-write';
 import { normalizeHost } from '@/lib/tenant/resolve';
 
 export const runtime = 'nodejs';
@@ -71,24 +72,31 @@ export async function POST(request: NextRequest) {
     }
     const d = parsed.data;
 
-    const dup = await prisma.tenant.findUnique({ where: { slug: d.slug }, select: { id: true } });
-    if (dup) return NextResponse.json({ error: `slug "${d.slug}" 已存在` }, { status: 409 });
-
     const primaryDomain = d.primary_domain ? normalizeHost(d.primary_domain) || null : null;
-    const tenant = await prisma.tenant.create({
-        data: {
-            slug: d.slug,
-            brand_name: d.brand_name,
-            primary_domain: primaryDomain,
-            domains: normalizeDomains(d.domains),
-            logo_url: d.logo_url ?? null,
-            primary_color: d.primary_color ?? undefined, // undefined → schema default #17201E
-            support_email: d.support_email ?? null,
-            support_wechat: d.support_wechat ?? null,
-            signup_enabled: d.signup_enabled,
-            status: d.status,
-            // prepaid_balance_cny defaults to 0; pool top-up is P6c, not here.
-        },
+    const domains = normalizeDomains(d.domains);
+    const result = await withTenantDomainWrite(async (tx) => {
+        const dup = await tx.tenant.findUnique({ where: { slug: d.slug }, select: { id: true } });
+        if (dup) return { error: `slug "${d.slug}" 已存在` };
+        if (await findOtherTenantUsingDomains(tx, [primaryDomain, ...domains])) {
+            return { error: '该域名已被其他站点使用' };
+        }
+        const tenant = await tx.tenant.create({
+            data: {
+                slug: d.slug,
+                brand_name: d.brand_name,
+                primary_domain: primaryDomain,
+                domains,
+                logo_url: d.logo_url ?? null,
+                primary_color: d.primary_color ?? undefined, // undefined → schema default #17201E
+                support_email: d.support_email ?? null,
+                support_wechat: d.support_wechat ?? null,
+                signup_enabled: d.signup_enabled,
+                status: d.status,
+                // prepaid_balance_cny defaults to 0; pool top-up is P6c, not here.
+            },
+        });
+        return { tenant };
     });
-    return NextResponse.json({ tenant }, { status: 201 });
+    if (!result.tenant) return NextResponse.json({ error: result.error }, { status: 409 });
+    return NextResponse.json({ tenant: result.tenant }, { status: 201 });
 }

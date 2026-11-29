@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
+import { findOtherTenantUsingDomains, withTenantDomainWrite } from '@/lib/tenant/domain-write';
 import { normalizeHost } from '@/lib/tenant/resolve';
 
 export const runtime = 'nodejs';
@@ -59,15 +60,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             { status: 400 },
         );
     }
-    const existing = await prisma.tenant.findUnique({ where: { id }, select: { id: true } });
-    if (!existing) return NextResponse.json({ error: '租户不存在' }, { status: 404 });
-
     const d = parsed.data;
+    const primaryDomain = d.primary_domain ? normalizeHost(d.primary_domain) || null : null;
+    const domains = d.domains === undefined ? undefined : normalizeDomains(d.domains);
     const data: Record<string, unknown> = {};
     if (d.brand_name !== undefined) data.brand_name = d.brand_name;
-    if (d.primary_domain !== undefined)
-        data.primary_domain = d.primary_domain ? normalizeHost(d.primary_domain) || null : null;
-    if (d.domains !== undefined) data.domains = normalizeDomains(d.domains);
+    if (d.primary_domain !== undefined) data.primary_domain = primaryDomain;
+    if (domains !== undefined) data.domains = domains;
     if (d.logo_url !== undefined) data.logo_url = d.logo_url;
     if (d.primary_color !== undefined) data.primary_color = d.primary_color;
     if (d.support_email !== undefined) data.support_email = d.support_email;
@@ -75,6 +74,15 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (d.signup_enabled !== undefined) data.signup_enabled = d.signup_enabled;
     if (d.status !== undefined) data.status = d.status;
 
-    const tenant = await prisma.tenant.update({ where: { id }, data });
-    return NextResponse.json({ tenant });
+    const result = await withTenantDomainWrite(async (tx) => {
+        const existing = await tx.tenant.findUnique({ where: { id }, select: { id: true } });
+        if (!existing) return { status: 404, error: '租户不存在' };
+        if (await findOtherTenantUsingDomains(tx, [primaryDomain, ...(domains ?? [])], id)) {
+            return { status: 409, error: '该域名已被其他站点使用' };
+        }
+        const tenant = await tx.tenant.update({ where: { id }, data });
+        return { tenant };
+    });
+    if (!result.tenant) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json({ tenant: result.tenant });
 }

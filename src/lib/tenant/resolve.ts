@@ -8,11 +8,11 @@ import { PLATFORM_TENANT_ID, PLATFORM_TENANT_SLUG } from '@/lib/admin/tenant-sco
 /**
  * P6a — 按请求 Host 头解析租户(白标地基)。
  *
- * ⚠️ 永不抛、永不 500:任何解析失败 / 无匹配域名 / DB 抖动 → 兜底平台主体。
+ * 无匹配域名或 DB 读取失败时兜底平台主体。同一 Host 匹配多个租户时拒绝解析。
  * 客户侧 header/logo/品牌色/客服联系都从解析出的 Tenant 渲染;平台主体字段已在
  * add_tenant_branding migration 回填为现状值,故平台域渲染不变。
  *
- * 不做鉴权 / 不挡请求 —— 只是"这个域名属于哪个租户"。
+ * 鉴权由调用方处理。
  */
 
 /** DB 完全不可用时的最后兜底(平台主体 in-memory 形态,镜像 migration 回填值)。 */
@@ -76,24 +76,28 @@ export function normalizeHost(host: string | null | undefined): string {
 export const resolveTenantByHost = cache(async (host: string | null): Promise<Tenant> => {
     const h = normalizeHost(host);
     if (!h) return getPlatformTenant();
+    let matches: Tenant[];
     try {
-        const match = await prisma.tenant.findFirst({
+        matches = await prisma.tenant.findMany({
             where: { OR: [{ domains: { has: h } }, { primary_domain: h }] },
+            take: 2,
         });
-        return match ?? (await getPlatformTenant());
     } catch {
         return getPlatformTenant();
     }
+    if (matches.length > 1) throw new Error(`Ambiguous tenant domain: ${h}`);
+    return matches[0] ?? (await getPlatformTenant());
 });
 
 /** 读当前请求的 Host → 解析租户(server 组件/handler 用)。每请求缓存一次。 */
 export const getCurrentTenant = cache(async (): Promise<Tenant> => {
+    let host: string | null;
     try {
-        const h = await headers();
-        return resolveTenantByHost(h.get('host'));
+        host = (await headers()).get('host');
     } catch {
         return getPlatformTenant();
     }
+    return resolveTenantByHost(host);
 });
 
 /** 客户侧渲染只需要这些品牌字段。 */

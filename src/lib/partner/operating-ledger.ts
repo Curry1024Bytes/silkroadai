@@ -20,6 +20,7 @@ export async function reservePartnerRequest(args: {
     newapiUsername: string;
     newapiTokenId: number;
     newapiTokenName: string;
+    originalNewapiTokenId: number;
     billingGroup: string;
     ownerCall: boolean;
     priceRevision: number;
@@ -59,6 +60,7 @@ export async function reservePartnerRequest(args: {
                 newapi_username: args.newapiUsername,
                 newapi_token_id: args.newapiTokenId,
                 newapi_token_name: args.newapiTokenName,
+                original_newapi_token_id: args.originalNewapiTokenId,
                 billing_group: args.billingGroup,
                 owner_call: args.ownerCall,
                 group_key: quote.groupKey,

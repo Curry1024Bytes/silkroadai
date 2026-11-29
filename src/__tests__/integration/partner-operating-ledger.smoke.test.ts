@@ -1,14 +1,20 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { NextRequest } from 'next/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleUsageQuery } from '@/app/v1/[...path]/usage';
 import { prisma } from '@/lib/db';
 import type { NewApiUsageLog } from '@/lib/newapi/client';
 import { cnyToQuota } from '@/lib/newapi/quota-units';
 import type { PartnerModelPriceQuote } from '@/lib/partner/model-pricing';
+import { listUnconfirmedPartnerRequests } from '@/lib/partner/operating-activity';
 import {
     applyPartnerRequestLogs,
     recordPartnerUpstreamResponse,
     reservePartnerRequest,
 } from '@/lib/partner/operating-ledger';
+
+const queryLogs = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/newapi/client', () => ({ queryLogs }));
 
 const tenantIds: string[] = [];
 const group = 'pp-ledger-fixture';
@@ -52,6 +58,7 @@ async function fixture(balance: number) {
         newapiUsername: `ledger-user-${index}`,
         newapiTokenId: index + 100,
         newapiTokenName: `ledger-token-${index}`,
+        originalNewapiTokenId: index + 200,
         billingGroup: group,
         ownerCall: user.id === owner.id,
         priceRevision: tenant.price_revision,
@@ -127,12 +134,83 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
             const id = await reservePartnerRequest({ ...first, estimateCny: 6 });
             const row = await settle(id, consumption(first, 10));
             expect(row.user_id).toBe(first.userId);
+            expect(row.original_newapi_token_id).toBe(first.originalNewapiTokenId);
             expect(row.retail_cny.toNumber()).toBe(10);
             expect(row.wholesale_cny.toNumber()).toBe(6);
             expect(row.retail_cny.minus(row.wholesale_cny).toNumber()).toBe(4);
             const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
             expect(balance.prepaid_balance_cny.toNumber()).toBe(1_994);
             expect(balance.partner_reserved_cny.toNumber()).toBe(0);
+        });
+
+        it('keeps two original keys isolated when their customer shares an internal relay token', async () => {
+            const { first } = await fixture(2_000);
+            await prisma.user.update({
+                where: { id: first.userId },
+                data: { newapi_user_id: first.newapiUserId, newapi_username: first.newapiUsername },
+            });
+            const keys = [first.originalNewapiTokenId, first.originalNewapiTokenId + 1];
+            const requests = [];
+            for (const tokenId of keys) {
+                const key = await prisma.newApiToken.create({
+                    data: {
+                        user_id: first.userId,
+                        tier: first.quote.groupKey,
+                        newapi_token_id: tokenId,
+                        newapi_token_value: randomUUID(),
+                        key_alias: `API Key ${tokenId}`,
+                    },
+                });
+                const id = await reservePartnerRequest({ ...first, originalNewapiTokenId: tokenId, estimateCny: 6 });
+                const log = { ...consumption(first, 10), request_id: randomUUID().replaceAll('-', '') };
+                await settle(id, log);
+                requests.push({ key, log });
+            }
+            queryLogs.mockResolvedValue({ items: requests.map(({ log }) => log), total: requests.length });
+            for (const { key, log } of requests) {
+                const headers = { authorization: `Bearer sk-${key.newapi_token_value}` };
+                const filter = (query: string) =>
+                    handleUsageQuery(new NextRequest(`https://api.test/v1/usage${query}`, { headers }));
+                const scoped = await filter('?key_only=true');
+                expect(scoped.status).toBe(200);
+                expect((await scoped.json()).data).toEqual([
+                    expect.objectContaining({ request_id: log.request_id, token_name: key.key_alias }),
+                ]);
+                const account = await filter('');
+                expect((await account.json()).data).toHaveLength(2);
+            }
+        });
+
+        it('lists only overdue requests missing initial charge confirmation', async () => {
+            const { tenant, first, second, owner } = await fixture(2_000);
+            const pending = await reservePartnerRequest({ ...first, estimateCny: 6 });
+            const accepted = await reservePartnerRequest({ ...second, estimateCny: 6 });
+            const running = await reservePartnerRequest({ ...owner, estimateCny: 6 });
+            const aged = new Date(Date.now() - 180_000);
+            const record = (id: string, log: NewApiUsageLog) =>
+                recordPartnerUpstreamResponse(
+                    id,
+                    new Response(null, { headers: { 'x-oneapi-request-id': log.request_id } }),
+                    true,
+                );
+            const acceptedLog = consumption(second, 10);
+            await record(accepted, acceptedLog);
+            const runningLog = consumption(owner, 2);
+            await record(running, runningLog);
+            await applyPartnerRequestLogs({ id: running, logs: [runningLog], taskId: 'task_running', done: false });
+            await prisma.partnerRequest.updateMany({
+                where: { id: { in: [pending, accepted, running] } },
+                data: { created_at: aged },
+            });
+
+            const result = await listUnconfirmedPartnerRequests(tenant.id, 1, 25);
+            expect(result.total).toBe(2);
+            expect(result.rows).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({ id: pending, newapi_request_id: null }),
+                    expect.objectContaining({ id: accepted, newapi_request_id: acceptedLog.request_id }),
+                ]),
+            );
         });
 
         it('collects the actual cost of an accepted request when it exceeds the reservation', async () => {

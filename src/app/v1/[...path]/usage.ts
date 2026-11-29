@@ -28,6 +28,7 @@ import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny, quotaToRealUsd } from '@/lib/newapi/quota-units';
 import { sanitizeLogContent, isModelPriceBilled } from '@/lib/newapi/log-display';
+import { isPartnerTenant } from '@/lib/partner/group';
 
 /** new-api /api/log/ 单页硬上限(gotcha:page_size 钳 100)。 */
 const MAX_PAGE_SIZE = 100;
@@ -109,6 +110,52 @@ function toUsageRow(log: NewApiUsageLog) {
     };
 }
 
+async function filterPartnerKeyLogs(
+    logs: NewApiUsageLog[],
+    key: { tenantId: string; userId: string; tokenId: number; alias: string },
+) {
+    const relayed = logs.filter((log) => log.token_id !== key.tokenId);
+    if (!relayed.length) return logs;
+
+    const logIds = relayed.map((log) => log.id);
+    const requests = await prisma.partnerRequest.findMany({
+        where: {
+            tenant_id: key.tenantId,
+            user_id: key.userId,
+            original_newapi_token_id: key.tokenId,
+            OR: [
+                { newapi_request_id: { in: relayed.map((log) => log.request_id).filter(Boolean) } },
+                { events: { some: { newapi_log_id: { in: logIds } } } },
+            ],
+        },
+        select: {
+            newapi_request_id: true,
+            newapi_user_id: true,
+            newapi_token_id: true,
+            billing_group: true,
+            model: true,
+            events: { where: { newapi_log_id: { in: logIds } }, select: { newapi_log_id: true } },
+        },
+    });
+    const byRequestId = new Map(requests.map((request) => [request.newapi_request_id, request]));
+    const byLogId = new Map(
+        requests.flatMap((request) => request.events.map((event) => [event.newapi_log_id, request])),
+    );
+
+    return logs.flatMap((log) => {
+        if (log.token_id === key.tokenId) return [log];
+        const request = byLogId.get(log.id) ?? byRequestId.get(log.request_id);
+        if (
+            request?.newapi_user_id === log.user_id &&
+            request.newapi_token_id === log.token_id &&
+            request.billing_group === log.group &&
+            request.model === log.model_name
+        )
+            return [{ ...log, token_name: key.alias }];
+        return [];
+    });
+}
+
 export async function handleUsageQuery(req: NextRequest): Promise<NextResponse> {
     const auth = req.headers.get('authorization') || '';
     const m = auth.match(/^Bearer\s+(.+)$/i);
@@ -121,7 +168,8 @@ export async function handleUsageQuery(req: NextRequest): Promise<NextResponse> 
         select: {
             status: true,
             newapi_token_id: true,
-            user: { select: { newapi_user_id: true, newapi_username: true } },
+            key_alias: true,
+            user: { select: { id: true, tenant_id: true, newapi_user_id: true, newapi_username: true } },
         },
     });
     if (!token || token.status !== 'active') return usageError('Invalid token', 401);
@@ -138,6 +186,7 @@ export async function handleUsageQuery(req: NextRequest): Promise<NextResponse> 
     const newapiUserId = token.user.newapi_user_id;
 
     let items: NewApiUsageLog[];
+    let mine: NewApiUsageLog[];
     try {
         const res = await queryLogs({
             username: token.user.newapi_username,
@@ -151,16 +200,24 @@ export async function handleUsageQuery(req: NextRequest): Promise<NextResponse> 
             page_size: q.page_size,
         });
         items = res.items;
+        // Upstream may ignore user_id; keep the account boundary before applying the key filter.
+        mine = items.filter((log) => log.user_id === newapiUserId && VISIBLE_TYPES.has(log.type));
+        if (q.key_only === 'true') {
+            mine = isPartnerTenant(token.user.tenant_id)
+                ? await filterPartnerKeyLogs(mine, {
+                      tenantId: token.user.tenant_id,
+                      userId: token.user.id,
+                      tokenId: token.newapi_token_id,
+                      alias: token.key_alias,
+                  })
+                : mine.filter((log) => log.token_id === token.newapi_token_id);
+        }
     } catch (err) {
-        console.warn('[v1-usage] queryLogs failed', {
+        console.warn('[v1-usage] usage lookup failed', {
             err: err instanceof Error ? err.message : String(err),
         });
         return usageError('usage temporarily unavailable', 503);
     }
-
-    // IDOR 二次过滤(username 是真正生效的过滤维度,user_id 兜底防越权)+ 收敛到调用行
-    let mine = items.filter((l) => l.user_id === newapiUserId && VISIBLE_TYPES.has(l.type));
-    if (q.key_only === 'true') mine = mine.filter((l) => l.token_id === token.newapi_token_id);
 
     // request_id 单查且没命中:大概率是账还没落(post-flight 记账,通常 1-2 秒内)——
     // 用 404 + 明确文案让脚本知道可以稍后重试,而不是拿到空 list 误以为免费。

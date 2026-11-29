@@ -24,13 +24,13 @@ import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
-const mockTenantFindFirst = vi.fn();
+const mockTenantFindMany = vi.fn();
 vi.mock('@/lib/db', () => ({
     prisma: {
         user: {
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
         },
-        tenant: { findFirst: (...args: unknown[]) => mockTenantFindFirst(...args) },
+        tenant: { findMany: (...args: unknown[]) => mockTenantFindMany(...args) },
     },
 }));
 
@@ -75,13 +75,13 @@ describe('getCurrentUser — behavioral (cache() impact transparent)', () => {
         mockUserFindUnique.mockResolvedValue({ id: PORTAL_USER_ID, session_token_version: 1, tenant_id: 'partner-a' });
         const request = makeReq('jwt-a', 'partner.example.com');
 
-        mockTenantFindFirst.mockResolvedValue({ id: 'partner-b', status: 'active' });
+        mockTenantFindMany.mockResolvedValue([{ id: 'partner-b', status: 'active' }]);
         await expect(getCurrentUser(request)).resolves.toBeNull();
 
-        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'suspended' });
+        mockTenantFindMany.mockResolvedValue([{ id: 'partner-a', status: 'suspended' }]);
         await expect(getCurrentUser(request)).resolves.toBeNull();
 
-        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+        mockTenantFindMany.mockResolvedValue([{ id: 'partner-a', status: 'active' }]);
         await expect(getCurrentUser(request)).resolves.toMatchObject({ id: PORTAL_USER_ID });
     });
 

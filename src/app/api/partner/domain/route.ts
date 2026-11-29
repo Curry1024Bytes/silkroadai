@@ -6,6 +6,7 @@ import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { findOtherTenantUsingDomains, withTenantDomainWrite } from '@/lib/tenant/domain-write';
 import { normalizeHost } from '@/lib/tenant/resolve';
 
 export const runtime = 'nodejs';
@@ -126,31 +127,20 @@ export async function POST(request: NextRequest) {
             });
         }
 
-        // TXT 证明域名归属；再确认没有被别人占用后才写进租户域名列表。
-        const conflict = await prisma.tenant.findFirst({
-            where: {
-                id: { not: tenantId },
-                OR: [{ primary_domain: claim.domain }, { domains: { has: claim.domain } }],
-            },
-            select: { id: true },
-        });
-        if (conflict) {
-            return NextResponse.json({ error: 'domain_taken', message: '该域名已被其他站点使用' }, { status: 409 });
-        }
-        const platform = await prisma.tenant.findUnique({
-            where: { id: PLATFORM_TENANT_ID },
-            select: { primary_domain: true, domains: true },
-        });
-        if (isPlatformDomain(claim.domain, platform)) {
-            return NextResponse.json({ error: 'domain_taken', message: '该域名属于平台' }, { status: 409 });
-        }
-
-        const updated = await prisma.$transaction(async (tx) => {
+        const result = await withTenantDomainWrite(async (tx) => {
+            const pending = await tx.partnerDomainClaim.findUnique({ where: { tenant_id: tenantId } });
+            if (pending?.domain !== claim.domain || pending.token !== claim.token) return { error: 'claim_changed' };
+            if (await findOtherTenantUsingDomains(tx, [claim.domain], tenantId)) return { error: 'domain_taken' };
+            const platform = await tx.tenant.findUnique({
+                where: { id: PLATFORM_TENANT_ID },
+                select: { primary_domain: true, domains: true },
+            });
+            if (isPlatformDomain(claim.domain, platform)) return { error: 'domain_taken' };
             const current = await tx.tenant.findUnique({
                 where: { id: tenantId },
                 select: { primary_domain: true, domains: true },
             });
-            if (!current) throw new Error('tenant missing');
+            if (!current) return { error: 'tenant_missing' };
             const oldPrimary = current.primary_domain;
             const domains = current.domains.filter((domain) => domain !== claim.domain && domain !== oldPrimary);
             domains.push(claim.domain);
@@ -160,9 +150,18 @@ export async function POST(request: NextRequest) {
                 select: { primary_domain: true, domains: true },
             });
             await tx.partnerDomainClaim.delete({ where: { tenant_id: tenantId } });
-            return tenant;
+            return { tenant };
         });
 
+        if (!result.tenant) {
+            if (result.error === 'tenant_missing') {
+                return NextResponse.json({ error: result.error, message: '租户不存在' }, { status: 404 });
+            }
+            const message =
+                result.error === 'claim_changed' ? '待验证的域名或记录已变更，请刷新后重试' : '该域名已被其他站点使用';
+            return NextResponse.json({ error: result.error, message }, { status: 409 });
+        }
+        const updated = result.tenant;
         return NextResponse.json({
             verified: true,
             txt_ok: true,
@@ -188,34 +187,30 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'invalid_domain', message: '域名格式无效' }, { status: 400 });
     }
 
-    const [conflict, platform, claimedByOther] = await Promise.all([
-        prisma.tenant.findFirst({
-            where: {
-                id: { not: tenantId },
-                OR: [{ primary_domain: normalized }, { domains: { has: normalized } }],
-            },
-            select: { id: true },
-        }),
-        prisma.tenant.findUnique({
+    const claim = await withTenantDomainWrite(async (tx) => {
+        if (await findOtherTenantUsingDomains(tx, [normalized], tenantId)) return null;
+        const platform = await tx.tenant.findUnique({
             where: { id: PLATFORM_TENANT_ID },
             select: { primary_domain: true, domains: true },
-        }),
-        prisma.partnerDomainClaim.findFirst({
+        });
+        if (isPlatformDomain(normalized, platform)) return null;
+        const claimedByOther = await tx.partnerDomainClaim.findFirst({
             where: { domain: normalized, tenant_id: { not: tenantId } },
             select: { tenant_id: true },
-        }),
-    ]);
-    if (conflict || claimedByOther || isPlatformDomain(normalized, platform)) {
+        });
+        if (claimedByOther) return null;
+
+        const token = randomBytes(16).toString('hex');
+        return tx.partnerDomainClaim.upsert({
+            where: { tenant_id: tenantId },
+            create: { tenant_id: tenantId, domain: normalized, token },
+            update: { domain: normalized, token, created_at: new Date() },
+            select: { domain: true, token: true },
+        });
+    });
+    if (!claim) {
         return NextResponse.json({ error: 'domain_taken', message: '该域名已被其他站点使用' }, { status: 409 });
     }
-
-    const token = randomBytes(16).toString('hex');
-    const claim = await prisma.partnerDomainClaim.upsert({
-        where: { tenant_id: tenantId },
-        create: { tenant_id: tenantId, domain: normalized, token },
-        update: { domain: normalized, token, created_at: new Date() },
-        select: { domain: true, token: true },
-    });
 
     return NextResponse.json({ pending: instructions(claim, CNAME_TARGET), cname_target: CNAME_TARGET });
 }

@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockFindUnique = vi.fn();
-const mockFindFirst = vi.fn();
+const mockFindMany = vi.fn();
 vi.mock('@/lib/db', () => ({
     prisma: {
         tenant: {
             findUnique: (...a: unknown[]) => mockFindUnique(...a),
-            findFirst: (...a: unknown[]) => mockFindFirst(...a),
+            findMany: (...a: unknown[]) => mockFindMany(...a),
         },
     },
 }));
@@ -64,23 +64,23 @@ describe('normalizeHost', () => {
 
 describe('resolveTenantByHost', () => {
     it('matches a partner domain (domains[] has)', async () => {
-        mockFindFirst.mockResolvedValue(partner);
+        mockFindMany.mockResolvedValue([partner]);
         const t = await resolveTenantByHost('acme.com');
         expect(t.id).toBe('tenant-7');
         expect(t.brand_name).toBe('Acme');
     });
 
     it('strips port + lowercases before matching', async () => {
-        mockFindFirst.mockResolvedValue(partner);
+        mockFindMany.mockResolvedValue([partner]);
         await resolveTenantByHost('WWW.Acme.com:443');
-        expect(mockFindFirst.mock.calls[0][0].where.OR).toEqual([
+        expect(mockFindMany.mock.calls[0][0].where.OR).toEqual([
             { domains: { has: 'www.acme.com' } },
             { primary_domain: 'www.acme.com' },
         ]);
     });
 
     it('no domain match → platform fallback', async () => {
-        mockFindFirst.mockResolvedValue(null);
+        mockFindMany.mockResolvedValue([]);
         const t = await resolveTenantByHost('unknown-host.example');
         expect(t.id).toBe(PLATFORM_TENANT_ID);
     });
@@ -88,21 +88,28 @@ describe('resolveTenantByHost', () => {
     it('null host → platform, no DB domain query', async () => {
         const t = await resolveTenantByHost(null);
         expect(t.id).toBe(PLATFORM_TENANT_ID);
-        expect(mockFindFirst).not.toHaveBeenCalled();
+        expect(mockFindMany).not.toHaveBeenCalled();
     });
 
     it('DB domain query throws → platform fallback (never throws)', async () => {
-        mockFindFirst.mockRejectedValue(new Error('db down'));
+        mockFindMany.mockRejectedValue(new Error('db down'));
         const t = await resolveTenantByHost('flaky-host.example');
         expect(t.id).toBe(PLATFORM_TENANT_ID);
     });
 
     it('even platform read down → in-memory platform fallback (never throws)', async () => {
-        mockFindFirst.mockRejectedValue(new Error('db down'));
+        mockFindMany.mockRejectedValue(new Error('db down'));
         mockFindUnique.mockRejectedValue(new Error('db down'));
         const t = await resolveTenantByHost('totally-dead.example');
         expect(t.id).toBe(PLATFORM_TENANT_ID);
         expect(t.brand_name).toBe('LLmRoute');
         expect(t.support_email).toBe('support@llmroute.club');
+    });
+
+    it('rejects a hostname matching multiple tenants without falling back to the platform', async () => {
+        mockFindMany.mockResolvedValue([partner, tenant({ id: 'another', domains: ['acme.com'] })]);
+
+        await expect(resolveTenantByHost('acme.com')).rejects.toThrow('Ambiguous tenant domain');
+        expect(mockFindUnique).not.toHaveBeenCalled();
     });
 });

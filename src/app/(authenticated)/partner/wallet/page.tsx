@@ -112,6 +112,7 @@ export default async function PartnerWalletPage({
                                         m.earnings.model,
                                         m.wallet.reserved,
                                         m.wallet.requestId,
+                                        m.wallet.upstreamRequestId,
                                     ].map((heading) => (
                                         <th key={heading} scope="col" className={`${columnClass} whitespace-nowrap`}>
                                             {heading}
@@ -131,6 +132,9 @@ export default async function PartnerWalletPage({
                                             ¥{row.reserved_cny.toString()}
                                         </td>
                                         <td className="min-w-40 break-all px-3 py-2 font-mono text-xs">{row.id}</td>
+                                        <td className="min-w-40 break-all px-3 py-2 font-mono text-xs">
+                                            {row.newapi_request_id ?? '—'}
+                                        </td>
                                     </tr>
                                 ))}
                             </tbody>

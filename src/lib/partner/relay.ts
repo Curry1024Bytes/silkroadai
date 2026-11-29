@@ -1,23 +1,12 @@
 import 'server-only';
 
-import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { encode } from 'gpt-tokenizer';
-import { withCustomerProvisioningMutex } from '@/lib/auth/customer-provisioning-queue';
 import { hasCustomerPricingOriginTask } from '@/lib/customer-pricing/request-guard';
 import { resolveCustomerPricingTokenIdentity } from '@/lib/customer-pricing/identity';
 import { prisma } from '@/lib/db';
 import { loadPartnerMachineCatalog } from '@/lib/models/machine-catalog';
-import {
-    createTokenForCustomer,
-    getOption,
-    getTokenForCustomer,
-    getTokenKey,
-    getUser,
-    listTokensForCustomer,
-    NewApiTokenSchema,
-} from '@/lib/newapi/client';
-import { formatTokenForDisplay } from '@/lib/newapi/token-format';
+import { getOption, getTokenForCustomer, getUser, NewApiTokenSchema } from '@/lib/newapi/client';
 import { forwardHeaders, passthroughResponse } from '@/lib/proxy/forward';
 import { estimateTokens } from '@/lib/seedance/cn-billing';
 import { PartnerPricingError } from './errors';
@@ -27,6 +16,7 @@ import { ensurePartnerNativeRoute, PARTNER_SEEDANCE_TASK_PATH } from './native-r
 import { resolvePartnerOwnerRelayIdentity } from './owner-identity';
 import { recordPartnerUpstreamResponse, reservePartnerRequest } from './operating-ledger';
 import { reconcilePartnerRequest } from './reconcile';
+import { getPartnerRelayToken } from './relay-token';
 import { partnerSeedancePlan } from './seedance-plan';
 import { listCustomerTierGroups } from './tiers';
 
@@ -169,66 +159,6 @@ async function verifyOriginal(req: NextRequest, partner: Partner, forCatalog = f
     return { ...original, tier };
 }
 
-const tokenCache = new Map<string, { tokenId: number; name: string; key: string; validUntil: number }>();
-
-async function getRelayToken(auth: { userId: number; accessToken: string }, group: string, model: string) {
-    const fingerprint = createHash('sha256')
-        .update(JSON.stringify([group, model]))
-        .digest('hex')
-        .slice(0, 20);
-    const name = `portal-internal-partner-${fingerprint}`;
-    const key = `${auth.userId}:${fingerprint}`;
-    const hit = tokenCache.get(key);
-    if (hit && hit.validUntil > Date.now()) return hit;
-    return withCustomerProvisioningMutex(`partner-relay:${key}`, async () => {
-        const hit = tokenCache.get(key);
-        if (hit && hit.validUntil > Date.now()) return hit;
-        const find = async () => {
-            for (let page = 1; page <= 25; page++) {
-                const { items, total } = await listTokensForCustomer(auth, page, 100);
-                const token = items.find((item) => item.name === name);
-                if (token) return NewApiTokenSchema.parse(token);
-                if (page * 100 >= total) return undefined;
-            }
-            throw new PartnerPricingError('代理内部 Key 列表超出核对上限。', 503);
-        };
-        let token = await find();
-        if (!token) {
-            await createTokenForCustomer(auth, {
-                name,
-                group,
-                expired_time: -1,
-                unlimited_quota: true,
-                model_limits_enabled: true,
-                model_limits: model,
-            });
-            token = await find();
-        }
-        if (
-            !token ||
-            token.group !== group ||
-            !token.model_limits_enabled ||
-            token.model_limits !== model ||
-            token.user_id !== auth.userId ||
-            token.status !== 1 ||
-            !token.unlimited_quota ||
-            token.expired_time !== -1 ||
-            token.cross_group_retry ||
-            token.auto_groups?.length
-        )
-            throw new PartnerPricingError('代理内部 Key 未通过核对。', 503);
-        const result = {
-            tokenId: token.id,
-            name,
-            key: formatTokenForDisplay(await getTokenKey(auth, token.id)),
-            validUntil: Date.now() + 30_000,
-        };
-        if (tokenCache.size >= 1000) tokenCache.clear();
-        tokenCache.set(key, result);
-        return result;
-    });
-}
-
 const VIDEO_SUBMIT = /^\/(v1\/(videos(?:\/generations)?|video\/generations)|api\/v3\/contents\/generations\/tasks)\/?$/;
 const VIDEO_QUERY =
     /^\/(v1\/(videos(?:\/generations)?|video\/generations|tasks)|api\/v3\/contents\/generations\/tasks)\/(task_[A-Za-z0-9_-]+)(?:\/content|\/artifacts(?:\/[^/]+)?)?\/?$/;
@@ -325,7 +255,7 @@ export async function partnerRelayFetch(
             (original.allowed && !original.allowed.has(task.model))
         )
             throw new PartnerPricingError('任务不可用。', 404);
-        const token = await getRelayToken(auth, task.billing_group, task.model);
+        const token = await getPartnerRelayToken(auth, task.billing_group, task.model);
         if (path.startsWith(`${ARK_TASK_PATH}/`) && task.condition)
             target.pathname = `${PARTNER_SEEDANCE_TASK_PATH}/${taskMatch[3]}`;
         target.searchParams.delete('key');
@@ -381,7 +311,7 @@ export async function partnerRelayFetch(
         newapiUserGroup: remote.group,
         forOwner: owner,
     });
-    const token = await getRelayToken(auth, billingGroup, model);
+    const token = await getPartnerRelayToken(auth, billingGroup, model);
     const estimateCny = estimatedCny(quote, body, plan);
     if (!Number.isFinite(estimateCny) || estimateCny < 0)
         throw new PartnerPricingError('请求的计费预估超出允许范围。', 400);
@@ -394,6 +324,7 @@ export async function partnerRelayFetch(
         newapiUsername: remote.username,
         newapiTokenId: token.tokenId,
         newapiTokenName: token.name,
+        originalNewapiTokenId: original.token.id,
         billingGroup,
         quote,
         estimateCny,

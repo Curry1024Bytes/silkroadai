@@ -4,8 +4,10 @@ import { NextRequest, NextResponse } from 'next/server';
 const mockResolveAdmin = vi.fn();
 const mockFindMany = vi.fn();
 const mockFindUnique = vi.fn();
+const mockFindFirst = vi.fn();
 const mockCreate = vi.fn();
 const mockUpdate = vi.fn();
+const mockLock = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a) }));
 vi.mock('@/lib/admin-auth', () => ({
@@ -19,6 +21,16 @@ vi.mock('@/lib/db', () => ({
             create: (...a: unknown[]) => mockCreate(...a),
             update: (...a: unknown[]) => mockUpdate(...a),
         },
+        $transaction: async (work: (tx: unknown) => Promise<unknown>) =>
+            work({
+                $queryRaw: mockLock,
+                tenant: {
+                    findUnique: mockFindUnique,
+                    findFirst: mockFindFirst,
+                    create: mockCreate,
+                    update: mockUpdate,
+                },
+            }),
     },
 }));
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => ({ get: () => null })) }));
@@ -44,6 +56,7 @@ beforeEach(() => {
     mockResolveAdmin.mockResolvedValue(SUPERADMIN);
     mockFindMany.mockResolvedValue([]);
     mockFindUnique.mockResolvedValue(null);
+    mockFindFirst.mockResolvedValue(null);
     mockCreate.mockImplementation(({ data }: { data: object }) => Promise.resolve({ id: 't-new', ...data }));
     mockUpdate.mockImplementation(({ data }: { data: object }) => Promise.resolve({ id: 't1', ...data }));
 });
@@ -82,6 +95,21 @@ describe('POST /api/admin/tenants — create partner', () => {
     it('409 on duplicate slug', async () => {
         mockFindUnique.mockResolvedValue({ id: 'existing' });
         expect((await POST(req('POST', VALID))).status).toBe(409);
+        expect(mockCreate).not.toHaveBeenCalled();
+    });
+
+    it('checks all listed domains for existing tenant ownership under the domain lock', async () => {
+        mockFindFirst.mockResolvedValue({ id: 'other' });
+
+        const res = await POST(req('POST', { ...VALID, primary_domain: 'brand.example.com' }));
+
+        expect(res.status).toBe(409);
+        expect(mockLock).toHaveBeenCalledBefore(mockFindFirst);
+        const hosts = ['brand.example.com', 'acme.com', 'www.acme.com'];
+        expect(mockFindFirst).toHaveBeenCalledWith({
+            where: { OR: [{ primary_domain: { in: hosts } }, { domains: { hasSome: hosts } }] },
+            select: { id: true },
+        });
         expect(mockCreate).not.toHaveBeenCalled();
     });
 
@@ -126,5 +154,26 @@ describe('GET/PUT /api/admin/tenants/[id]', () => {
         mockFindUnique.mockResolvedValue(null);
         const res = await GET_ID(req('GET', undefined, 'https://x/api/admin/tenants/t1'), { params: params() });
         expect(res.status).toBe(404);
+    });
+
+    it('rejects domain changes that conflict with another tenant', async () => {
+        mockFindUnique.mockResolvedValue({ id: 't1' });
+        mockFindFirst.mockResolvedValue({ id: 'other' });
+
+        const res = await PUT(req('PUT', { domains: ['taken.example.com'] }), { params: params() });
+
+        expect(res.status).toBe(409);
+        expect(mockLock).toHaveBeenCalledBefore(mockFindFirst);
+        expect(mockFindFirst).toHaveBeenCalledWith({
+            where: {
+                id: { not: 't1' },
+                OR: [
+                    { primary_domain: { in: ['taken.example.com'] } },
+                    { domains: { hasSome: ['taken.example.com'] } },
+                ],
+            },
+            select: { id: true },
+        });
+        expect(mockUpdate).not.toHaveBeenCalled();
     });
 });
