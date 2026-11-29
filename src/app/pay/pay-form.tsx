@@ -6,7 +6,7 @@ import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
 import { useMessages } from '@/lib/i18n/client';
 import { payMessages } from '@/lib/i18n/messages/pay';
-import { PARTNER_OFFLINE_PAYMENT, type PartnerOrderType } from '@/lib/order/partner-types';
+import type { PartnerOrderType } from '@/lib/order/partner-types';
 
 /** Default tiers (CNY). Approved values from W4-1 D2 brief — adjust by
  *  editing this constant; no DB-config knob exists yet. */
@@ -35,7 +35,7 @@ export function PayForm({
 }) {
     // Friendly labels for known payment-type codes ("alipay" / "wxpay" / …)
     // live in the messages module; unknown codes render verbatim.
-    const { form: m, partner } = useMessages(payMessages);
+    const { form: m } = useMessages(payMessages);
     const [selectedTier, setSelectedTier] = useState<number | 'custom'>(DEFAULT_TIERS_CNY[2]);
     const [customAmount, setCustomAmount] = useState<string>('');
     const [paymentType, setPaymentType] = useState<string>(enabledPaymentTypes[0] ?? '');
@@ -71,10 +71,6 @@ export function PayForm({
                 return;
             }
             const data = (await r.json()) as OrderResponse;
-            if (paymentType === PARTNER_OFFLINE_PAYMENT) {
-                window.location.assign('/become-partner');
-                return;
-            }
             // W5 D6: easypay returns a QR image URL — zpayz `qrcode`/`img`
             // shortlinks (qr.alipay.com / weixin://wxpay) fail when redirected
             // on PC (browser opens an app-download landing). Show inline
@@ -181,9 +177,7 @@ export function PayForm({
                                 onChange={() => setPaymentType(t)}
                                 className="accent-navy"
                             />
-                            <span className="text-sm text-ink">
-                                {t === PARTNER_OFFLINE_PAYMENT ? partner.offline : (m.providers[t] ?? t)}
-                            </span>
+                            <span className="text-sm text-ink">{m.providers[t] ?? t}</span>
                         </label>
                     ))}
                 </div>
@@ -192,7 +186,7 @@ export function PayForm({
             <FormError>{error}</FormError>
 
             <Button type="submit" block size="lg" loading={submitting} disabled={!canSubmit}>
-                {submitting ? m.submitting : paymentType === PARTNER_OFFLINE_PAYMENT ? partner.submitOffline : m.submit}
+                {submitting ? m.submitting : m.submit}
             </Button>
         </form>
     );

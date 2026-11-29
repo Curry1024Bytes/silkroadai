@@ -2,7 +2,7 @@
 
 import { getPaymentDisplayInfo, formatStatus, formatCreatedAt, getStatusBadgeClass } from '@/lib/pay-utils';
 import type { Locale } from '@/lib/locale';
-import { isPartnerFundingOrder, PARTNER_OFFLINE_PAYMENT } from '@/lib/order/partner-types';
+import { isPartnerFundingOrder } from '@/lib/order/partner-types';
 
 interface Order {
     id: string;
@@ -30,7 +30,6 @@ interface OrderTableProps {
     orders: Order[];
     onRetry: (orderId: string) => void;
     onCancel: (orderId: string) => void;
-    onConfirmPartnerPayment?: (orderId: string) => void;
     onRefund: (orderId: string) => void;
     onViewDetail: (orderId: string) => void;
     dark?: boolean;
@@ -41,7 +40,6 @@ export default function OrderTable({
     orders,
     onRetry,
     onCancel,
-    onConfirmPartnerPayment,
     onRefund,
     onViewDetail,
     dark,
@@ -68,7 +66,6 @@ export default function OrderTable({
                   retryRefund: 'Retry Refund',
                   approveRefund: 'Approve Refund',
                   empty: 'No orders',
-                  confirmOffline: 'Confirm receipt',
                   partnerActivation: 'Partner activation',
                   partnerBalance: 'Partner balance',
               }
@@ -90,7 +87,6 @@ export default function OrderTable({
                   retryRefund: '重试退款',
                   approveRefund: '批准退款',
                   empty: '暂无订单',
-                  confirmOffline: '确认收款',
                   partnerActivation: '代理开通',
                   partnerBalance: '代理运营余额',
               };
@@ -191,18 +187,6 @@ export default function OrderTable({
                             <td className={tdMuted}>{formatCreatedAt(order.createdAt, locale)}</td>
                             <td className="whitespace-nowrap px-4 py-3 text-sm">
                                 <div className="flex gap-1">
-                                    {onConfirmPartnerPayment &&
-                                        order.status === 'PENDING' &&
-                                        order.orderType === 'partner_activation' &&
-                                        order.paymentType === PARTNER_OFFLINE_PAYMENT && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onConfirmPartnerPayment(order.id)}
-                                                className={`rounded px-2 py-1 text-xs ${dark ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30' : 'bg-blue-100 text-blue-700 hover:bg-blue-200'}`}
-                                            >
-                                                {text.confirmOffline}
-                                            </button>
-                                        )}
                                     {order.rechargeRetryable && (
                                         <button
                                             onClick={() => onRetry(order.id)}

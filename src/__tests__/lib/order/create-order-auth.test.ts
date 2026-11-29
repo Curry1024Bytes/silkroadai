@@ -77,7 +77,7 @@ describe('createOrder — auth/user lookup early-return branches (W4-1 D2)', () 
                 createOrder({
                     user_id: VALID_USER_ID,
                     amount: 2000,
-                    paymentType: 'partner_offline',
+                    paymentType: 'alipay',
                     clientIp: '127.0.0.1',
                     orderType: 'partner_activation',
                 }),

@@ -93,6 +93,15 @@ describe('POST /api/orders (W4-1 D2 cookie-auth)', () => {
         expect(mockCreateOrder).not.toHaveBeenCalled();
     });
 
+    it('does not let customers create an offline partner activation order', async () => {
+        mockGetCurrentUser.mockResolvedValue({ id: PORTAL_USER_ID });
+        const res = await POST(
+            makeReq({ amount: 2000, payment_type: 'partner_offline', order_type: 'partner_activation' }),
+        );
+        expect(res.status).toBe(400);
+        expect(mockCreateOrder).not.toHaveBeenCalled();
+    });
+
     it('400 when amount below RECHARGE_MIN (env default 1)', async () => {
         mockGetCurrentUser.mockResolvedValue({ id: PORTAL_USER_ID });
 

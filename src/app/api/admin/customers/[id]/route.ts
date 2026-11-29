@@ -7,6 +7,7 @@ import { tenantScope } from '@/lib/admin/tenant-scope';
 import { quotaToCny } from '@/lib/newapi/client';
 import { getQuotaWithCache } from '@/lib/newapi/quota-cache';
 import { billingSourceIsPortal } from '@/lib/billing/billing-source';
+import { isPartnerApplicant } from '@/lib/order/partner-funding';
 
 export const runtime = 'nodejs';
 
@@ -36,6 +37,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             nickname: true,
             admin_alias: true,
             status: true,
+            role: true,
+            tenant_id: true,
             created_at: true,
             last_login_at: true,
             newapi_quota_cache: true,
@@ -129,6 +132,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         },
         // flip-guardrail:全局闸是否为 portal。前端据此灰掉「迁移到 portal」钮(闸关时翻 portal 路由 409)。
         billing_source_portal: billingSourceIsPortal(),
+        can_set_partner: admin.role === 'superadmin' && isPartnerApplicant(user),
         keys: keys.map((k) => ({
             id: k.id,
             key_alias: k.key_alias,

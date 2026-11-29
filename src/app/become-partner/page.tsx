@@ -54,7 +54,6 @@ export default async function BecomePartnerPage() {
         if (canApply) {
             const limits = await Promise.all(enabledTypes.map((type) => getMethodSingleLimit(type).catch(() => -1)));
             enabledTypes = enabledTypes.filter((_, i) => limits[i] === 0 || limits[i] >= PARTNER_ACTIVATION_AMOUNT);
-            enabledTypes.push(PARTNER_OFFLINE_PAYMENT);
         }
     }
 
@@ -69,13 +68,14 @@ export default async function BecomePartnerPage() {
     const linkClass = 'font-medium text-navy underline underline-offset-4';
     const offline = applicantOrder?.paymentType === PARTNER_OFFLINE_PAYMENT;
     const pending = applicantOrder?.status === 'PENDING';
-    const orderUrl = applicantOrder
-        ? pending && applicantOrder.qrCode
-            ? `/pay/qr?${new URLSearchParams({ orderId: applicantOrder.id, t: createOrderStatusAccessToken(applicantOrder.id, user.id) })}`
-            : pending && applicantOrder.payUrl
-              ? applicantOrder.payUrl
-              : `/pay/result${new URL(buildOrderResultUrl('http://internal', applicantOrder.id, user.id)).search}`
-        : null;
+    const orderUrl =
+        applicantOrder && !(offline && pending)
+            ? pending && applicantOrder.qrCode
+                ? `/pay/qr?${new URLSearchParams({ orderId: applicantOrder.id, t: createOrderStatusAccessToken(applicantOrder.id, user.id) })}`
+                : pending && applicantOrder.payUrl
+                  ? applicantOrder.payUrl
+                  : `/pay/result${new URL(buildOrderResultUrl('http://internal', applicantOrder.id, user.id)).search}`
+            : null;
 
     return (
         <main className="mx-auto w-full max-w-lg px-5 py-12 text-ink">
@@ -102,29 +102,32 @@ export default async function BecomePartnerPage() {
                             ? 'The full amount becomes your spendable partner balance once payment is confirmed.'
                             : '确认收款后，开通资格，¥2,000 全额计入代理运营余额。'}
                     </p>
+                    {(!applicantOrder || offline) && (
+                        <p className="text-sm text-muted-ink">
+                            {en
+                                ? `For offline payment, contact support on WeChat (${SUPPORT_WECHAT}) with your account email.`
+                                : `线下付款请联系微信客服 ${SUPPORT_WECHAT}，并告知你的账号邮箱。`}
+                        </p>
+                    )}
                     {applicantOrder ? (
                         <section
                             className="space-y-3 border-t border-brand-border pt-4 text-sm"
                             aria-label={en ? 'Current application' : '当前申请'}
                         >
-                            <p>
-                                {en ? 'Order' : '申请单号'}{' '}
-                                <span className="select-all break-all font-mono">{applicantOrder.id}</span>
-                            </p>
-                            {offline && pending ? (
+                            {!offline && (
                                 <p>
-                                    {en
-                                        ? `Contact support on WeChat (${SUPPORT_WECHAT}) with this order number to arrange payment.`
-                                        : `请联系微信客服 ${SUPPORT_WECHAT} 办理线下付款，并提供上方申请单号。`}
+                                    {en ? 'Order' : '申请单号'}{' '}
+                                    <span className="select-all break-all font-mono">{applicantOrder.id}</span>
                                 </p>
-                            ) : applicantOrder.paidAt ? (
+                            )}
+                            {applicantOrder.paidAt && (
                                 <p>
                                     {en
                                         ? 'Payment received. Contact support if activation is delayed.'
                                         : '已收到付款。如长时间未开通，请联系客服。'}
                                 </p>
-                            ) : null}
-                            {orderUrl && !(offline && pending) && (
+                            )}
+                            {orderUrl && (
                                 <Link href={orderUrl} className={linkClass}>
                                     {pending
                                         ? en
@@ -137,13 +140,13 @@ export default async function BecomePartnerPage() {
                             )}
                             {pending && <CancelApplication orderId={applicantOrder.id} locale={locale} />}
                         </section>
-                    ) : (
+                    ) : canApply && enabledTypes.length > 0 ? (
                         <PayForm
                             enabledPaymentTypes={enabledTypes}
                             orderType="partner_activation"
                             fixedAmount={PARTNER_ACTIVATION_AMOUNT}
                         />
-                    )}
+                    ) : null}
                 </div>
             ) : (
                 <p className="mt-6 text-sm text-muted-ink">

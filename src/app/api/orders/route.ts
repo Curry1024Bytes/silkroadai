@@ -63,6 +63,9 @@ export async function POST(request: NextRequest) {
         if (!sessionUser) {
             return NextResponse.json({ error: '请先登录', code: 'AUTH_REQUIRED' }, { status: 401 });
         }
+        if (payment_type === PARTNER_OFFLINE_PAYMENT) {
+            return NextResponse.json({ error: '线下开通请联系微信客服' }, { status: 400 });
+        }
         const userId: string = sessionUser.id;
         const host = request.headers.get('host') ?? request.nextUrl.host;
         if (isPartnerFundingOrder(order_type) && (await resolveTenantByHost(host)).id !== PLATFORM_TENANT_ID) {
@@ -88,11 +91,9 @@ export async function POST(request: NextRequest) {
         }
 
         // Validate payment type is enabled (registry + ENABLED_PAYMENT_TYPES config)
-        const offlineActivation = order_type === 'partner_activation' && payment_type === PARTNER_OFFLINE_PAYMENT;
         if (
-            !offlineActivation &&
-            ((isPartnerFundingOrder(order_type) && !supportsPartnerFundingPayment(payment_type)) ||
-                !(await getEnabledPaymentTypes()).includes(payment_type))
+            (isPartnerFundingOrder(order_type) && !supportsPartnerFundingPayment(payment_type)) ||
+            !(await getEnabledPaymentTypes()).includes(payment_type)
         ) {
             return NextResponse.json({ error: `不支持的支付方式: ${payment_type}` }, { status: 400 });
         }

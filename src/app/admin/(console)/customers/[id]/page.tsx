@@ -57,6 +57,7 @@ interface LedgerEntryRow {
 }
 interface DetailData {
     customer: CustomerDetail;
+    can_set_partner: boolean;
     keys: KeyRow[];
     usage_by_model: ModelRow[];
     recharges: RechargeRow[];
@@ -109,6 +110,13 @@ function getTexts(locale: Locale) {
               notFound: 'Customer not found (or outside your tenant).',
               loadFailed: 'Failed to load customer',
               profile: 'Profile',
+              setPartner: 'Activate partner',
+              settingPartner: 'Activating…',
+              setPartnerConfirm: (email: string) =>
+                  `Confirm you received ¥2,000 from ${email} via WeChat. This activates the partner account and credits ¥2,000 to its operating balance.`,
+              setPartnerDone: 'Partner activated. ¥2,000 was credited to the operating balance.',
+              setPartnerAlready: 'This account is already a partner.',
+              setPartnerFailed: 'Failed to activate the partner account.',
               email: 'Email',
               newapiUserId: 'new-api user ID',
               newapiUsername: 'new-api username',
@@ -229,6 +237,13 @@ function getTexts(locale: Locale) {
               notFound: '客户不存在(或不在你的租户内)。',
               loadFailed: '加载客户详情失败',
               profile: '基本信息',
+              setPartner: '设为代理',
+              settingPartner: '正在开通…',
+              setPartnerConfirm: (email: string) =>
+                  `确认已收到 ${email} 的微信转账 ¥2,000？确认后将开通该账号的代理资格，¥2,000 全额计入代理运营余额。`,
+              setPartnerDone: '代理已开通，¥2,000 已计入代理运营余额。',
+              setPartnerAlready: '该账号已开通代理资格。',
+              setPartnerFailed: '开通代理失败。',
               email: '邮箱',
               newapiUserId: 'new-api 用户 ID',
               newapiUsername: 'new-api 用户名',
@@ -374,6 +389,42 @@ function DetailContent() {
     const [error, setError] = useState('');
     const [notFound, setNotFound] = useState(false);
     const [pricingVersion, setPricingVersion] = useState(0);
+    const [settingPartnerFor, setSettingPartnerFor] = useState<string | null>(null);
+    const [partnerResult, setPartnerResult] = useState<{ customerId: string; message: string; ok: boolean } | null>(
+        null,
+    );
+
+    const handleSetPartner = async () => {
+        if (!data?.can_set_partner || data.customer.id !== id || settingPartnerFor) return;
+        const { id: customerId, email } = data.customer;
+        if (!window.confirm(t.setPartnerConfirm(email))) return;
+        setSettingPartnerFor(customerId);
+        setPartnerResult(null);
+        try {
+            const res = await fetch(`/api/admin/customers/${customerId}/set-partner`, { method: 'POST' });
+            const result = await res.json().catch(() => null);
+            if (!res.ok || typeof result?.alreadyActivated !== 'boolean') {
+                const message = res.status === 401 ? t.invalidToken : result?.error;
+                throw new Error(typeof message === 'string' ? message : t.setPartnerFailed);
+            }
+            setData((current) =>
+                current?.customer.id === customerId ? { ...current, can_set_partner: false } : current,
+            );
+            setPartnerResult({
+                customerId,
+                message: result.alreadyActivated ? t.setPartnerAlready : t.setPartnerDone,
+                ok: true,
+            });
+        } catch (err) {
+            setPartnerResult({
+                customerId,
+                message: err instanceof Error ? err.message : t.setPartnerFailed,
+                ok: false,
+            });
+        } finally {
+            setSettingPartnerFor(null);
+        }
+    };
 
     const fetchData = useCallback(async (cid: string) => {
         setLoading(true);
@@ -601,7 +652,27 @@ function DetailContent() {
                 <div className="space-y-6">
                     {/* Profile */}
                     <div>
-                        <div className={sectionTitle}>{t.profile}</div>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <div className={sectionTitle}>{t.profile}</div>
+                            {data.can_set_partner && (
+                                <button
+                                    type="button"
+                                    onClick={handleSetPartner}
+                                    disabled={settingPartnerFor !== null}
+                                    className={`mb-2 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${isDark ? 'bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30' : 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'}`}
+                                >
+                                    {settingPartnerFor === data.customer.id ? t.settingPartner : t.setPartner}
+                                </button>
+                            )}
+                        </div>
+                        {partnerResult?.customerId === data.customer.id && (
+                            <p
+                                role={partnerResult.ok ? 'status' : 'alert'}
+                                className={`mb-2 text-sm ${partnerResult.ok ? (isDark ? 'text-emerald-400' : 'text-emerald-700') : isDark ? 'text-red-400' : 'text-red-600'}`}
+                            >
+                                {partnerResult.message}
+                            </p>
+                        )}
                         <div className={`grid grid-cols-2 gap-4 rounded-xl border p-4 sm:grid-cols-3 ${card}`}>
                             <CustomerAliasEditor
                                 key={data.customer.id}

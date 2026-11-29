@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { afterAll, describe, expect, it } from 'vitest';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { confirmPartnerFunding } from '@/lib/order/partner-funding';
+import { activatePartnerOffline, confirmPartnerFunding } from '@/lib/order/partner-funding';
 
 const ids: string[] = [];
 
@@ -107,5 +107,67 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
             status: 'PENDING',
             paidAt: null,
         });
+    });
+
+    it('activates and credits an account once across concurrent admin clicks', async () => {
+        const user = await applicant();
+        const operator = 'admin:fixture';
+        const activations = await Promise.all(
+            Array.from({ length: 5 }, () => activatePartnerOffline(user.id, operator)),
+        );
+        const tenant = await prisma.tenant.findUniqueOrThrow({ where: { partner_owner_id: user.id } });
+        expect(activations.every((result) => result.tenantId === tenant.id)).toBe(true);
+        expect(activations.filter((result) => !result.alreadyActivated)).toHaveLength(1);
+        expect(tenant.prepaid_balance_cny.toNumber()).toBe(2000);
+        expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({
+            role: 'staff',
+            tenant_id: tenant.id,
+        });
+        const orders = await prisma.order.findMany({ where: { user_id: user.id }, include: { auditLogs: true } });
+        expect(orders).toHaveLength(1);
+        expect(orders[0]).toMatchObject({
+            userEmail: user.email,
+            orderType: 'partner_activation',
+            paymentType: 'partner_offline',
+            status: 'COMPLETED',
+            paidAt: expect.any(Date),
+            paymentTradeNo: null,
+        });
+        expect(orders[0].amount.toNumber()).toBe(2000);
+        expect(orders[0].auditLogs).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ action: 'ORDER_PAID', operator }),
+                expect.objectContaining({ action: 'PARTNER_ACTIVATED', operator }),
+            ]),
+        );
+    });
+
+    it('reuses a pending offline application and leaves a pending online order untouched', async () => {
+        const user = await applicant();
+        const offline = await order(user.id, { offline: true });
+        const results = await Promise.all([
+            activatePartnerOffline(user.id, 'admin:fixture'),
+            activatePartnerOffline(user.id, 'admin:fixture'),
+        ]);
+        expect(results.filter((result) => !result.alreadyActivated)).toHaveLength(1);
+        expect(await prisma.order.count({ where: { user_id: user.id } })).toBe(1);
+        expect(await prisma.order.findUnique({ where: { id: offline.id } })).toMatchObject({ status: 'COMPLETED' });
+
+        const other = await applicant();
+        const online = await order(other.id);
+        await expect(activatePartnerOffline(other.id, 'admin:fixture')).rejects.toMatchObject({
+            code: 'ACTIVATION_IN_PROGRESS',
+        });
+        expect(await prisma.order.findUnique({ where: { id: online.id } })).toMatchObject({ status: 'PENDING' });
+        expect(await prisma.tenant.findUnique({ where: { partner_owner_id: other.id } })).toBeNull();
+    });
+
+    it('rejects a disabled platform customer', async () => {
+        const user = await applicant();
+        await prisma.user.update({ where: { id: user.id }, data: { status: 'disabled' } });
+        await expect(activatePartnerOffline(user.id, 'admin:fixture')).rejects.toMatchObject({
+            code: 'PARTNER_ACTIVATION_UNAVAILABLE',
+        });
+        expect(await prisma.order.count({ where: { user_id: user.id } })).toBe(0);
     });
 });

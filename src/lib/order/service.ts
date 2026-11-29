@@ -129,8 +129,10 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const todayStart = getBizDayStartUTC();
     const orderType = input.orderType ?? 'balance';
     const activation = orderType === 'partner_activation';
-    const offline = input.paymentType === PARTNER_OFFLINE_PAYMENT;
-    if ((activation && input.amount !== PARTNER_ACTIVATION_AMOUNT) || (offline && !activation)) {
+    if (input.paymentType === PARTNER_OFFLINE_PAYMENT) {
+        throw new OrderError('OFFLINE_ACTIVATION_MANUAL', '线下开通请联系微信客服', 400);
+    }
+    if (activation && input.amount !== PARTNER_ACTIVATION_AMOUNT) {
         throw new OrderError('INVALID_ACTIVATION_ORDER', '代理开通款必须为 ¥2,000', 400);
     }
 
@@ -341,10 +343,10 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const feeRate = activation ? 0 : getMethodFeeRate(input.paymentType);
     const payAmountStr = calculatePayAmount(input.amount, feeRate);
     const payAmountNum = Number(payAmountStr);
-    if (activation && !offline) {
+    if (activation) {
         const methodLimit = await getMethodSingleLimit(input.paymentType);
         if (methodLimit > 0 && payAmountNum > methodLimit) {
-            throw new OrderError('PAYMENT_LIMIT', '此方式的单笔限额低于 ¥2,000，请更换方式或申请线下付款', 400);
+            throw new OrderError('PAYMENT_LIMIT', '此方式的单笔限额低于 ¥2,000，请更换方式或联系微信客服', 400);
         }
     }
 
@@ -352,7 +354,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const orderTimeoutMinutes = orderTimeoutConfig
         ? parseInt(orderTimeoutConfig, 10) || env.ORDER_TIMEOUT_MINUTES
         : env.ORDER_TIMEOUT_MINUTES;
-    const expiresAt = new Date(Date.now() + (offline ? 7 * 24 * 60 : orderTimeoutMinutes) * 60 * 1000);
+    const expiresAt = new Date(Date.now() + orderTimeoutMinutes * 60 * 1000);
 
     // 读取最大支付中订单数配置
     const maxPendingConfig = await getSystemConfig('MAX_PENDING_ORDERS');
@@ -434,7 +436,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         }
 
         // 渠道每日全平台限额校验（0 = 不限）
-        const methodDailyLimit = offline ? 0 : await getMethodDailyLimit(input.paymentType);
+        const methodDailyLimit = await getMethodDailyLimit(input.paymentType);
         if (methodDailyLimit > 0) {
             const methodAgg = await tx.order.aggregate({
                 where: {
@@ -497,34 +499,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             data: { rechargeCode },
         });
 
-        if (offline) {
-            await tx.auditLog.create({
-                data: {
-                    orderId: created.id,
-                    action: 'ORDER_CREATED',
-                    detail: JSON.stringify({ amount: input.amount, paymentType: input.paymentType, orderType }),
-                    operator: `user:${portalUser.id}`,
-                },
-            });
-        }
-
         return { ...created, rechargeCode };
     });
-
-    if (offline) {
-        return {
-            orderId: order.id,
-            amount: input.amount,
-            payAmount: payAmountNum,
-            feeRate,
-            status: ORDER_STATUS.PENDING,
-            paymentType: input.paymentType,
-            userName: user.username,
-            userBalance: 0,
-            expiresAt,
-            statusAccessToken: createOrderStatusAccessToken(order.id, input.user_id),
-        };
-    }
 
     try {
         await ensureDBProviders();

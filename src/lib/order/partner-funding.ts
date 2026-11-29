@@ -1,9 +1,15 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type Order } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { ORDER_STATUS } from '@/lib/constants';
+import { generateRechargeCode } from './code-gen';
 import { OrderError } from './errors';
-import { isPartnerFundingOrder, PARTNER_ACTIVATION_AMOUNT, PARTNER_OFFLINE_PAYMENT } from './partner-types';
+import {
+    isPartnerFundingOrder,
+    PARTNER_ACTIVATION_AMOUNT,
+    PARTNER_ACTIVATION_OPEN_STATUSES,
+    PARTNER_OFFLINE_PAYMENT,
+} from './partner-types';
 
 export function isPartnerApplicant(user: { tenant_id: string | null; role: string; status: string }) {
     return (
@@ -15,7 +21,79 @@ export function isPartnerApplicant(user: { tenant_id: string | null; role: strin
 
 export async function lockFundingUser(tx: Prisma.TransactionClient, userId: string) {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
-    return tx.user.findUnique({ where: { id: userId }, select: { tenant_id: true, role: true, status: true } });
+    return tx.user.findUnique({
+        where: { id: userId },
+        select: { tenant_id: true, role: true, status: true, email: true, nickname: true },
+    });
+}
+
+type FundingUser = NonNullable<Awaited<ReturnType<typeof lockFundingUser>>>;
+
+async function creditPartnerFunding(
+    tx: Prisma.TransactionClient,
+    order: Order,
+    userId: string,
+    user: FundingUser,
+    operator: string,
+) {
+    if (user.status !== 'active') throw new OrderError('USER_INACTIVE', '申请人账户不可用', 409);
+
+    let tenantId: string;
+    if (order.orderType === 'partner_activation') {
+        if (!order.amount.equals(PARTNER_ACTIVATION_AMOUNT)) {
+            throw new OrderError('INVALID_ACTIVATION_AMOUNT', '代理开通金额必须为 ¥2,000', 400);
+        }
+        if (!isPartnerApplicant(user)) {
+            throw new OrderError('PARTNER_ALREADY_ACTIVATED', '申请人已开通代理或账号已变更，请核对已收款订单', 409);
+        }
+        const tenant = await tx.tenant.create({
+            data: {
+                slug: `partner-${userId}`,
+                brand_name: `${order.userName || 'LLmRoute'} 代理站`,
+                partner_owner_id: userId,
+            },
+            select: { id: true },
+        });
+        tenantId = tenant.id;
+        await tx.user.update({ where: { id: userId }, data: { tenant_id: tenantId, role: 'staff' } });
+    } else {
+        const tenant = await tx.tenant.findUnique({ where: { partner_owner_id: userId } });
+        if (!tenant || tenant.id !== order.tenant_id || tenant.id !== user.tenant_id) {
+            throw new OrderError('INVALID_PARTNER', '代理运营余额订单的所属代理已变更', 409);
+        }
+        tenantId = tenant.id;
+    }
+
+    const updated = await tx.tenant.update({
+        where: { id: tenantId },
+        data: { prepaid_balance_cny: { increment: order.amount } },
+        select: { prepaid_balance_cny: true },
+    });
+    await tx.auditLog.create({
+        data: {
+            orderId: order.id,
+            action: order.orderType === 'partner_activation' ? 'PARTNER_ACTIVATED' : 'PARTNER_BALANCE_FUNDED',
+            detail: JSON.stringify({
+                tenant_id: tenantId,
+                user_id: userId,
+                amount: order.amount.toString(),
+                before: updated.prepaid_balance_cny.minus(order.amount).toString(),
+                after: updated.prepaid_balance_cny.toString(),
+            }),
+            operator,
+        },
+    });
+    await tx.order.update({
+        where: { id: order.id },
+        data: {
+            tenant_id: tenantId,
+            status: ORDER_STATUS.COMPLETED,
+            completedAt: new Date(),
+            failedAt: null,
+            failedReason: null,
+        },
+    });
+    return tenantId;
 }
 
 export async function executePartnerFunding(orderId: string): Promise<void> {
@@ -41,67 +119,71 @@ export async function executePartnerFunding(orderId: string): Promise<void> {
         }
 
         const user = await lockFundingUser(tx, order.user_id);
-        if (!user || user.status !== 'active') throw new OrderError('USER_INACTIVE', '申请人账户不可用', 409);
+        if (!user) throw new OrderError('USER_INACTIVE', '申请人账户不可用', 409);
+        await creditPartnerFunding(tx, order, order.user_id, user, 'system');
+    });
+}
 
-        let tenantId: string;
-        if (order.orderType === 'partner_activation') {
-            if (!order.amount.equals(PARTNER_ACTIVATION_AMOUNT)) {
-                throw new OrderError('INVALID_ACTIVATION_AMOUNT', '代理开通金额必须为 ¥2,000', 400);
-            }
-            if (!isPartnerApplicant(user)) {
-                throw new OrderError(
-                    'PARTNER_ALREADY_ACTIVATED',
-                    '申请人已开通代理或账号已变更，请核对已收款订单',
-                    409,
-                );
-            }
-            const tenant = await tx.tenant.create({
-                data: {
-                    slug: `partner-${order.user_id}`,
-                    brand_name: `${order.userName || 'LLmRoute'} 代理站`,
-                    partner_owner_id: order.user_id,
-                },
-                select: { id: true },
-            });
-            tenantId = tenant.id;
-            await tx.user.update({ where: { id: order.user_id }, data: { tenant_id: tenantId, role: 'staff' } });
-        } else {
-            const tenant = await tx.tenant.findUnique({ where: { partner_owner_id: order.user_id } });
-            if (!tenant || tenant.id !== order.tenant_id || tenant.id !== user.tenant_id) {
-                throw new OrderError('INVALID_PARTNER', '代理运营余额订单的所属代理已变更', 409);
-            }
-            tenantId = tenant.id;
+export async function activatePartnerOffline(userId: string, operator: string) {
+    return prisma.$transaction(async (tx) => {
+        // Legacy offline applications are locked in the same order as payment fulfillment.
+        const [legacy] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM orders
+            WHERE user_id = ${userId}::uuid AND order_type = 'partner_activation'
+                AND payment_type = ${PARTNER_OFFLINE_PAYMENT} AND status = 'PENDING' AND paid_at IS NULL
+            FOR UPDATE
+        `;
+        const user = await lockFundingUser(tx, userId);
+        if (!user) throw new OrderError('USER_NOT_FOUND', '客户不存在', 404);
+        const owned = await tx.tenant.findUnique({ where: { partner_owner_id: userId }, select: { id: true } });
+        if (owned && owned.id === user.tenant_id) return { tenantId: owned.id, alreadyActivated: true };
+        if (owned || !isPartnerApplicant(user)) {
+            throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '当前账号无法设为代理', 409);
         }
-
-        const updated = await tx.tenant.update({
-            where: { id: tenantId },
-            data: { prepaid_balance_cny: { increment: order.amount } },
-            select: { prepaid_balance_cny: true },
+        const other = await tx.order.findFirst({
+            where: {
+                user_id: userId,
+                orderType: 'partner_activation',
+                status: { in: [...PARTNER_ACTIVATION_OPEN_STATUSES] },
+                ...(legacy && { id: { not: legacy.id } }),
+            },
+            select: { id: true },
         });
+        if (other) throw new OrderError('ACTIVATION_IN_PROGRESS', '该客户已有待处理开通订单，请先核对原订单', 409);
+
+        const paidAt = new Date();
+        const amount = new Prisma.Decimal(PARTNER_ACTIVATION_AMOUNT);
+        const order = legacy
+            ? await tx.order.update({
+                  where: { id: legacy.id },
+                  data: { status: ORDER_STATUS.PAID, paidAt },
+              })
+            : await tx.order.create({
+                  data: {
+                      user_id: userId,
+                      userEmail: user.email,
+                      userName: user.nickname || user.email.split('@')[0],
+                      tenant_id: PLATFORM_TENANT_ID,
+                      amount,
+                      payAmount: amount,
+                      orderType: 'partner_activation',
+                      paymentType: PARTNER_OFFLINE_PAYMENT,
+                      rechargeCode: generateRechargeCode(userId),
+                      status: ORDER_STATUS.PAID,
+                      paidAt,
+                      expiresAt: paidAt,
+                  },
+              });
         await tx.auditLog.create({
             data: {
-                orderId,
-                action: order.orderType === 'partner_activation' ? 'PARTNER_ACTIVATED' : 'PARTNER_BALANCE_FUNDED',
-                detail: JSON.stringify({
-                    tenant_id: tenantId,
-                    user_id: order.user_id,
-                    amount: order.amount.toString(),
-                    before: updated.prepaid_balance_cny.minus(order.amount).toString(),
-                    after: updated.prepaid_balance_cny.toString(),
-                }),
-                operator: 'system',
+                orderId: order.id,
+                action: 'ORDER_PAID',
+                detail: JSON.stringify({ source: 'admin_offline_activation', paid_amount: amount.toString() }),
+                operator,
             },
         });
-        await tx.order.update({
-            where: { id: orderId },
-            data: {
-                tenant_id: tenantId,
-                status: ORDER_STATUS.COMPLETED,
-                completedAt: new Date(),
-                failedAt: null,
-                failedReason: null,
-            },
-        });
+        const tenantId = await creditPartnerFunding(tx, order, userId, user, operator);
+        return { tenantId, alreadyActivated: false };
     });
 }
 

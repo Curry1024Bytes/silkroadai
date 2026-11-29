@@ -8,7 +8,6 @@ import RefundDialog from '@/components/admin/RefundDialog';
 import PaginationBar from '@/components/PaginationBar';
 import PayPageLayout from '@/components/PayPageLayout';
 import { resolveLocale } from '@/lib/locale';
-import { PARTNER_ACTIVATION_AMOUNT } from '@/lib/order/partner-types';
 
 interface AdminOrder {
     id: string;
@@ -149,7 +148,6 @@ function AdminContent() {
               };
 
     const [orders, setOrders] = useState<AdminOrder[]>([]);
-    const [canConfirmPartnerPayment, setCanConfirmPartnerPayment] = useState(false);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
@@ -184,7 +182,6 @@ function AdminContent() {
 
             const data = await res.json();
             setOrders(data.orders);
-            setCanConfirmPartnerPayment(data.canConfirmPartnerPayment === true);
             setTotal(data.total);
             setTotalPages(data.total_pages);
         } catch {
@@ -235,28 +232,6 @@ function AdminContent() {
             }
         } catch {
             setError(text.cancelRequestFailed);
-        }
-    };
-
-    const handleConfirmPartnerPayment = async (orderId: string) => {
-        const reference = window
-            .prompt(
-                locale === 'en'
-                    ? 'Confirm you received ¥2,000 offline for this order. Enter the receipt reference.'
-                    : '请核对本申请已线下收到 ¥2,000，并填写收款凭证编号。',
-            )
-            ?.trim();
-        if (!reference) return;
-        try {
-            const response = await fetch(`/api/admin/orders/${orderId}/confirm-partner-payment`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ received_amount: PARTNER_ACTIVATION_AMOUNT, reference }),
-            });
-            if (!response.ok) throw new Error((await response.json()).error);
-            await fetchOrders();
-        } catch (error) {
-            setError(error instanceof Error && error.message ? error.message : text.requestFailed);
         }
     };
 
@@ -475,7 +450,6 @@ function AdminContent() {
                         orders={orders}
                         onRetry={handleRetry}
                         onCancel={handleCancel}
-                        onConfirmPartnerPayment={canConfirmPartnerPayment ? handleConfirmPartnerPayment : undefined}
                         onRefund={handleRefund}
                         onViewDetail={handleViewDetail}
                         dark={isDark}
