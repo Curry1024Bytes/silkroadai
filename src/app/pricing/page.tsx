@@ -34,11 +34,7 @@ import { categorizeByVendor, HIDDEN_MODELS, VENDOR_META, VENDOR_ORDER, type Vend
 import { getCurrentUser } from '@/lib/auth/session';
 import { getOption } from '@/lib/newapi/client';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
-import {
-    loadPartnerPriceDisplay,
-    resolveDisplayTenant,
-    type PartnerPriceDisplay,
-} from '@/lib/partner/display-pricing';
+import { loadPartnerPriceDisplay, resolveDisplayTenant, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import {
     formatTieredPrice,
     isUniformPricingDetails,

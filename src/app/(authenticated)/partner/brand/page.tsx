@@ -17,7 +17,13 @@ export default function PartnerBrandPage() {
     const [brand, setBrand] = useState<BrandData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
-    const [form, setForm] = useState<BrandData>({ brand_name: '', logo_url: '', primary_color: '', support_email: '', support_wechat: '' });
+    const [form, setForm] = useState<BrandData>({
+        brand_name: '',
+        logo_url: '',
+        primary_color: '',
+        support_email: '',
+        support_wechat: '',
+    });
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
 
@@ -54,7 +60,8 @@ export default function PartnerBrandPage() {
             if ((form.logo_url || null) !== brand?.logo_url) body.logo_url = form.logo_url || null;
             if ((form.primary_color || null) !== brand?.primary_color) body.primary_color = form.primary_color || null;
             if ((form.support_email || null) !== brand?.support_email) body.support_email = form.support_email || null;
-            if ((form.support_wechat || null) !== brand?.support_wechat) body.support_wechat = form.support_wechat || null;
+            if ((form.support_wechat || null) !== brand?.support_wechat)
+                body.support_wechat = form.support_wechat || null;
 
             if (Object.keys(body).length === 0) {
                 setSaved(true);
@@ -82,7 +89,8 @@ export default function PartnerBrandPage() {
 
     if (loading) return <div className="p-6 text-sm text-portal-muted">{m.common.loading}</div>;
 
-    const inputCls = 'w-full rounded-lg border border-portal-line bg-portal-canvas px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-accent/30';
+    const inputCls =
+        'w-full rounded-lg border border-portal-line bg-portal-canvas px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-accent/30';
     const labelCls = 'mb-1 block text-sm font-medium text-portal-muted';
 
     return (
@@ -101,26 +109,59 @@ export default function PartnerBrandPage() {
                 </div>
             )}
             {saved && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{m.brand.saved}</div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+                    {m.brand.saved}
+                </div>
             )}
 
             <div className="space-y-4">
                 <div>
                     <label className={labelCls}>{m.brand.brandName}</label>
-                    <input type="text" value={form.brand_name} onChange={(e) => { setForm({ ...form, brand_name: e.target.value }); setSaved(false); }} className={inputCls} />
+                    <input
+                        type="text"
+                        value={form.brand_name}
+                        onChange={(e) => {
+                            setForm({ ...form, brand_name: e.target.value });
+                            setSaved(false);
+                        }}
+                        className={inputCls}
+                    />
                 </div>
                 <div>
                     <label className={labelCls}>{m.brand.logoUrl}</label>
-                    <input type="text" value={form.logo_url ?? ''} onChange={(e) => { setForm({ ...form, logo_url: e.target.value }); setSaved(false); }} className={inputCls} placeholder="https://..." />
+                    <input
+                        type="text"
+                        value={form.logo_url ?? ''}
+                        onChange={(e) => {
+                            setForm({ ...form, logo_url: e.target.value });
+                            setSaved(false);
+                        }}
+                        className={inputCls}
+                        placeholder="https://..."
+                    />
                     {/* eslint-disable-next-line @next/next/no-img-element -- 代理填的是任意外链,不走 Next 图片优化 */}
-                    {form.logo_url && <img src={form.logo_url} alt="logo preview" className="mt-2 h-10 object-contain" />}
+                    {form.logo_url && (
+                        <img src={form.logo_url} alt="logo preview" className="mt-2 h-10 object-contain" />
+                    )}
                 </div>
                 <div>
                     <label className={labelCls}>{m.brand.primaryColor}</label>
-                    <input type="text" value={form.primary_color ?? ''} onChange={(e) => { setForm({ ...form, primary_color: e.target.value }); setSaved(false); }} className={[inputCls, 'font-mono'].join(' ')} placeholder="#1E3A8A" />
+                    <input
+                        type="text"
+                        value={form.primary_color ?? ''}
+                        onChange={(e) => {
+                            setForm({ ...form, primary_color: e.target.value });
+                            setSaved(false);
+                        }}
+                        className={[inputCls, 'font-mono'].join(' ')}
+                        placeholder="#1E3A8A"
+                    />
                     {form.primary_color && (
                         <div className="mt-2 flex items-center gap-2 text-xs text-portal-muted">
-                            <span className="inline-block h-5 w-5 rounded border" style={{ background: form.primary_color }} />
+                            <span
+                                className="inline-block h-5 w-5 rounded border"
+                                style={{ background: form.primary_color }}
+                            />
                             {m.brand.preview}
                         </div>
                     )}
@@ -128,11 +169,27 @@ export default function PartnerBrandPage() {
                 <div className="flex gap-3">
                     <div className="flex-1">
                         <label className={labelCls}>{m.brand.supportEmail}</label>
-                        <input type="email" value={form.support_email ?? ''} onChange={(e) => { setForm({ ...form, support_email: e.target.value }); setSaved(false); }} className={inputCls} />
+                        <input
+                            type="email"
+                            value={form.support_email ?? ''}
+                            onChange={(e) => {
+                                setForm({ ...form, support_email: e.target.value });
+                                setSaved(false);
+                            }}
+                            className={inputCls}
+                        />
                     </div>
                     <div className="flex-1">
                         <label className={labelCls}>{m.brand.supportWechat}</label>
-                        <input type="text" value={form.support_wechat ?? ''} onChange={(e) => { setForm({ ...form, support_wechat: e.target.value }); setSaved(false); }} className={inputCls} />
+                        <input
+                            type="text"
+                            value={form.support_wechat ?? ''}
+                            onChange={(e) => {
+                                setForm({ ...form, support_wechat: e.target.value });
+                                setSaved(false);
+                            }}
+                            className={inputCls}
+                        />
                     </div>
                 </div>
             </div>

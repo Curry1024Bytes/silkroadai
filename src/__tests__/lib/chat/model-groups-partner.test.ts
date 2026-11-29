@@ -23,9 +23,7 @@ const PARTNER = '11111111-2222-3333-4444-555555555555';
 beforeEach(() => {
     vi.clearAllMocks();
     _resetModelGroupCacheForTest();
-    mockListChannels.mockResolvedValue([
-        { status: 1, group: 'SD官转,SD特惠', models: 'model-a,model-b' },
-    ]);
+    mockListChannels.mockResolvedValue([{ status: 1, group: 'SD官转,SD特惠', models: 'model-a,model-b' }]);
     mockGetOption.mockResolvedValue(JSON.stringify({ SD官转: 0.1, SD特惠: 0.08 }));
     mockListEnabledChannelGroups.mockResolvedValue([
         { key: 'sd-official', newapi_group: 'SD官转', is_default: true },

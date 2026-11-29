@@ -68,7 +68,10 @@ export async function PUT(request: NextRequest) {
     }
     const parsed = saveSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
     const updates = new Map(parsed.data.prices.map((price) => [price.group_key, price.retail_ratio]));
     if (updates.size !== parsed.data.prices.length) {

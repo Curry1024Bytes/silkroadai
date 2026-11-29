@@ -39,7 +39,9 @@ export default function PartnerPricingPage() {
 
     const apply = (prices: PriceRow[]) => {
         setRows(prices);
-        setDrafts(Object.fromEntries(prices.map((p) => [p.group_key, p.retail_ratio == null ? '' : String(p.retail_ratio)])));
+        setDrafts(
+            Object.fromEntries(prices.map((p) => [p.group_key, p.retail_ratio == null ? '' : String(p.retail_ratio)])),
+        );
     };
 
     const load = useCallback(async () => {
@@ -128,7 +130,9 @@ export default function PartnerPricingPage() {
                 </div>
             )}
             {notice && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+                    {notice}
+                </div>
             )}
 
             {loading ? (
@@ -156,9 +160,13 @@ export default function PartnerPricingPage() {
                                     <tr key={row.group_key} className="border-b border-portal-line/50 last:border-0">
                                         <td className="px-4 py-3 text-portal-ink">
                                             {row.display_name}
-                                            <span className="ml-2 font-mono text-xs text-portal-subtle">{row.group_key}</span>
+                                            <span className="ml-2 font-mono text-xs text-portal-subtle">
+                                                {row.group_key}
+                                            </span>
                                         </td>
-                                        <td className="px-4 py-3 text-right font-mono text-portal-ink">{row.wholesale_ratio}</td>
+                                        <td className="px-4 py-3 text-right font-mono text-portal-ink">
+                                            {row.wholesale_ratio}
+                                        </td>
                                         <td className="px-4 py-3 text-right">
                                             <input
                                                 type="number"
@@ -166,7 +174,9 @@ export default function PartnerPricingPage() {
                                                 step="any"
                                                 disabled={!row.available}
                                                 value={drafts[row.group_key] ?? ''}
-                                                onChange={(e) => setDrafts({ ...drafts, [row.group_key]: e.target.value })}
+                                                onChange={(e) =>
+                                                    setDrafts({ ...drafts, [row.group_key]: e.target.value })
+                                                }
                                                 placeholder={m.pricing.placeholder}
                                                 className="w-32 rounded-lg border border-portal-line bg-portal-canvas px-3 py-1.5 text-right font-mono text-sm focus:outline-none focus:ring-2 focus:ring-brand-accent/30 disabled:opacity-50"
                                             />
@@ -199,7 +209,11 @@ export default function PartnerPricingPage() {
                         disabled={saving || !changes.length || Boolean(validationError)}
                         className="rounded-lg bg-brand-accent px-4 py-2 text-sm font-medium text-white hover:bg-brand-accent-strong disabled:opacity-50"
                     >
-                        {saving ? m.common.saving : changes.length ? m.pricing.saveCount(changes.length) : m.common.save}
+                        {saving
+                            ? m.common.saving
+                            : changes.length
+                              ? m.pricing.saveCount(changes.length)
+                              : m.common.save}
                     </button>
                 </div>
             )}

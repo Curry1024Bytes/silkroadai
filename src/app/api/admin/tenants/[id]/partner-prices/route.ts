@@ -86,7 +86,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const parsed = upsertSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
     const { group_key, wholesale_ratio } = parsed.data;
     const actorId = admin.user?.id ?? null;
@@ -152,7 +155,8 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     if (invalid) return invalid;
 
     const group_key = new URL(request.url).searchParams.get('group_key');
-    if (!group_key) return NextResponse.json({ error: 'invalid_input', message: 'group_key 参数必填' }, { status: 400 });
+    if (!group_key)
+        return NextResponse.json({ error: 'invalid_input', message: 'group_key 参数必填' }, { status: 400 });
 
     try {
         await changePartnerPricing({

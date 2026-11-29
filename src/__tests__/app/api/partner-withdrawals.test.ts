@@ -60,7 +60,11 @@ beforeEach(() => {
     mockResolveAdmin.mockResolvedValue(STAFF);
     mockWalletUpdateMany.mockResolvedValue({ count: 1 });
     mockWalletFindUnique.mockResolvedValue({ balance_cny: '0', pending_cny: '100' });
-    mockWithdrawalCreate.mockImplementation(async ({ data }: { data: object }) => ({ id: 'w1', status: 'pending', ...data }));
+    mockWithdrawalCreate.mockImplementation(async ({ data }: { data: object }) => ({
+        id: 'w1',
+        status: 'pending',
+        ...data,
+    }));
     mockWithdrawalFindUnique.mockResolvedValue({ id: 'w1', tenant_id: TENANT, amount_cny: '100', status: 'pending' });
     mockWithdrawalUpdateMany.mockResolvedValue({ count: 1 });
     mockWalletUpdate.mockResolvedValue({ balance_cny: '0', pending_cny: '0' });
@@ -69,7 +73,9 @@ beforeEach(() => {
 
 describe('POST /api/partner/wallet/withdraw', () => {
     it('holds the amount with one conditional update and records the request', async () => {
-        const res = await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100, note: 'alipay' }));
+        const res = await WITHDRAW(
+            req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100, note: 'alipay' }),
+        );
         expect(res.status).toBe(200);
         expect(mockWalletUpdateMany).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -90,13 +96,13 @@ describe('POST /api/partner/wallet/withdraw', () => {
     });
 
     it('rejects invalid amounts and platform tenants', async () => {
-        expect(
-            (await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 0 }))).status,
-        ).toBe(400);
+        expect((await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 0 }))).status).toBe(
+            400,
+        );
         mockResolveAdmin.mockResolvedValue({ ...STAFF, tenant_id: PLATFORM });
-        expect(
-            (await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100 }))).status,
-        ).toBe(403);
+        expect((await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100 }))).status).toBe(
+            403,
+        );
     });
 });
 
@@ -109,10 +115,15 @@ describe('POST /api/admin/partner-withdrawals/[id]', () => {
         });
         expect(res.status).toBe(200);
         expect(mockWithdrawalUpdateMany).toHaveBeenCalledWith(
-            expect.objectContaining({ where: { id: 'w1', status: 'pending' }, data: expect.objectContaining({ status: 'paid' }) }),
+            expect.objectContaining({
+                where: { id: 'w1', status: 'pending' },
+                data: expect.objectContaining({ status: 'paid' }),
+            }),
         );
         expect(mockWalletUpdate).toHaveBeenCalledWith(
-            expect.objectContaining({ data: expect.objectContaining({ pending_cny: { decrement: expect.anything() } }) }),
+            expect.objectContaining({
+                data: expect.objectContaining({ pending_cny: { decrement: expect.anything() } }),
+            }),
         );
         expect(mockWalletUpdate.mock.calls[0][0].data).not.toHaveProperty('balance_cny');
         expect(mockAuditCreate).toHaveBeenCalledWith(

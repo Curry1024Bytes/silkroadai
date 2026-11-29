@@ -74,7 +74,9 @@ beforeEach(() => {
             partnerDomainClaim: { delete: mockClaimDelete },
         }),
     );
-    mockTenantUpdate.mockImplementation(async ({ data }: { data: { primary_domain: string; domains: string[] } }) => data);
+    mockTenantUpdate.mockImplementation(
+        async ({ data }: { data: { primary_domain: string; domains: string[] } }) => data,
+    );
     mockResolveTxt.mockResolvedValue([['abc']]);
     mockResolveCname.mockResolvedValue(['custom.llmroute.club.']);
 });
@@ -88,7 +90,10 @@ describe('POST /api/partner/domain', () => {
         expect(mockClaimUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
                 where: { tenant_id: TENANT },
-                create: expect.objectContaining({ domain: 'new.example.com', token: expect.stringMatching(/^[0-9a-f]{32}$/) }),
+                create: expect.objectContaining({
+                    domain: 'new.example.com',
+                    token: expect.stringMatching(/^[0-9a-f]{32}$/),
+                }),
             }),
         );
         expect(data.pending.txt).toMatchObject({ host: '_llmroute-verify.new.example.com', type: 'TXT' });

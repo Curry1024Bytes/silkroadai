@@ -668,7 +668,10 @@ type TokenSnapshot = {
     upstream: NewApiToken;
 };
 
-export async function listAllCustomerTokens(customerAuth: { accessToken: string; userId: number }): Promise<NewApiToken[]> {
+export async function listAllCustomerTokens(customerAuth: {
+    accessToken: string;
+    userId: number;
+}): Promise<NewApiToken[]> {
     const pageSize = 100;
     const result: NewApiToken[] = [];
     const seen = new Set<number>();

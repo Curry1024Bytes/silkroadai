@@ -29,7 +29,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const parsed = processSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
     const { action, admin_note } = parsed.data;
 

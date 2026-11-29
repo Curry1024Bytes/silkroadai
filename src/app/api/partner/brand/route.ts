@@ -56,7 +56,10 @@ export async function PATCH(request: NextRequest) {
     }
     const parsed = patchSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
 
     if (Object.keys(parsed.data).length === 0) {

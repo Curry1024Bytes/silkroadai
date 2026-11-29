@@ -68,7 +68,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const parsed = assignSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
 
     const results: Array<PartnerAssignResult | { user_id: string; status: 'error'; problems: string[] }> = [];

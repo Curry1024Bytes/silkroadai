@@ -76,11 +76,26 @@ function log(overrides: Partial<NewApiUsageLog> = {}): NewApiUsageLog {
 }
 
 const wholesaleHistory = [
-    { tenant_id: TENANT, group_key: 'sd-official', wholesale_ratio: new Prisma.Decimal(0.06), effective_from: new Date(JAN_1) },
-    { tenant_id: TENANT, group_key: 'sd-official', wholesale_ratio: new Prisma.Decimal(0.07), effective_from: new Date(FEB_1 * 1000) },
+    {
+        tenant_id: TENANT,
+        group_key: 'sd-official',
+        wholesale_ratio: new Prisma.Decimal(0.06),
+        effective_from: new Date(JAN_1),
+    },
+    {
+        tenant_id: TENANT,
+        group_key: 'sd-official',
+        wholesale_ratio: new Prisma.Decimal(0.07),
+        effective_from: new Date(FEB_1 * 1000),
+    },
 ];
 const retailHistory = [
-    { tenant_id: TENANT, group_key: 'sd-official', retail_ratio: new Prisma.Decimal(0.09), effective_from: new Date(JAN_1) },
+    {
+        tenant_id: TENANT,
+        group_key: 'sd-official',
+        retail_ratio: new Prisma.Decimal(0.09),
+        effective_from: new Date(JAN_1),
+    },
 ];
 const groupKeys = new Map([['SD官转', 'sd-official']]);
 
@@ -119,7 +134,12 @@ describe('settleLog', () => {
     it('settles a log charged just before the group was closed', () => {
         const closed = [
             ...retailHistory,
-            { tenant_id: TENANT, group_key: 'sd-official', retail_ratio: null, effective_from: new Date((FEB_1 + 3600 + 600) * 1000) },
+            {
+                tenant_id: TENANT,
+                group_key: 'sd-official',
+                retail_ratio: null,
+                effective_from: new Date((FEB_1 + 3600 + 600) * 1000),
+            },
         ];
         const outcome = settleLog({
             log: log(),
@@ -136,7 +156,12 @@ describe('settleLog', () => {
         // 扣费发生在改价那一刻，历史行 60 秒后才落库
         const changed = [
             ...retailHistory,
-            { tenant_id: TENANT, group_key: 'sd-official', retail_ratio: new Prisma.Decimal(0.12), effective_from: new Date((FEB_1 + 3600 + 60) * 1000) },
+            {
+                tenant_id: TENANT,
+                group_key: 'sd-official',
+                retail_ratio: new Prisma.Decimal(0.12),
+                effective_from: new Date((FEB_1 + 3600 + 60) * 1000),
+            },
         ];
         const outcome = settleLog({
             log: log({ other: JSON.stringify({ user_group_ratio: 0.12 }) }),
@@ -160,7 +185,12 @@ describe('settleLog', () => {
 
     it('skips when no wholesale ratio covered the charge', () => {
         const retailFromDecember = [
-            { tenant_id: TENANT, group_key: 'sd-official', retail_ratio: new Prisma.Decimal(0.09), effective_from: new Date(Date.UTC(2025, 11, 1)) },
+            {
+                tenant_id: TENANT,
+                group_key: 'sd-official',
+                retail_ratio: new Prisma.Decimal(0.09),
+                effective_from: new Date(Date.UTC(2025, 11, 1)),
+            },
         ];
         expect(
             settleLog({
@@ -261,7 +291,10 @@ describe('runPartnerEarning', () => {
         mockQueryLogs.mockImplementation(async (args: { username?: string; type?: number }) => {
             if (!args.username) return { items: [{ id: 310 }], total: 1 };
             if (args.type === 6) {
-                return { items: [log({ id: 300, type: 6, quota: 100_000, other: JSON.stringify({ task_id: 'task_1' }) })], total: 1 };
+                return {
+                    items: [log({ id: 300, type: 6, quota: 100_000, other: JSON.stringify({ task_id: 'task_1' }) })],
+                    total: 1,
+                };
             }
             return {
                 items: [
@@ -289,7 +322,11 @@ describe('runPartnerEarning', () => {
             earningsCreated: 2,
             skipped: { no_partner_ratio: 1 },
         });
-        const rows = mockEarningCreateMany.mock.calls[0][0].data as Array<{ kind: string; newapi_log_id: number; profit_cny: Prisma.Decimal }>;
+        const rows = mockEarningCreateMany.mock.calls[0][0].data as Array<{
+            kind: string;
+            newapi_log_id: number;
+            profit_cny: Prisma.Decimal;
+        }>;
         expect(rows.map((row) => [row.kind, row.newapi_log_id])).toEqual([
             ['consume', 205],
             ['refund', 300],

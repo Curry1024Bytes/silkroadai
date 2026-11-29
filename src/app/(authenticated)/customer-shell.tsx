@@ -18,7 +18,15 @@ interface CustomerShellProps {
     children: ReactNode;
 }
 
-export function CustomerShell({ logo, userEmail, resellerStatus, partnerMode = false, notices, brandStyle, children }: CustomerShellProps) {
+export function CustomerShell({
+    logo,
+    userEmail,
+    resellerStatus,
+    partnerMode = false,
+    notices,
+    brandStyle,
+    children,
+}: CustomerShellProps) {
     const m = useMessages(commonMessages).shell;
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const initial = userEmail.trim().charAt(0).toUpperCase() || 'U';

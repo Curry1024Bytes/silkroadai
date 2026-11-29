@@ -181,10 +181,14 @@ export default function PartnerDomainPage() {
                         >
                             <div>{verifyResult.verified ? m.domain.verified : m.domain.txtFailed}</div>
                             {verifyResult.txt_records && verifyResult.txt_records.length > 0 && (
-                                <div className="mt-1 break-all font-mono">TXT: {verifyResult.txt_records.join(', ')}</div>
+                                <div className="mt-1 break-all font-mono">
+                                    TXT: {verifyResult.txt_records.join(', ')}
+                                </div>
                             )}
                             {verifyResult.cname_records && verifyResult.cname_records.length > 0 && (
-                                <div className="mt-1 break-all font-mono">CNAME: {verifyResult.cname_records.join(', ')}</div>
+                                <div className="mt-1 break-all font-mono">
+                                    CNAME: {verifyResult.cname_records.join(', ')}
+                                </div>
                             )}
                         </div>
                     )}

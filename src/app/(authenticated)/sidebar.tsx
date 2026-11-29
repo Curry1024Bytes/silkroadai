@@ -204,7 +204,12 @@ function NavigationPanel({
     );
 }
 
-export function Sidebar({ resellerStatus = null, partnerMode = false, mobileOpen = false, onMobileClose }: SidebarProps) {
+export function Sidebar({
+    resellerStatus = null,
+    partnerMode = false,
+    mobileOpen = false,
+    onMobileClose,
+}: SidebarProps) {
     const pathname = usePathname();
     const m = useMessages(commonMessages);
     const p = useMessages(partnerMessages);

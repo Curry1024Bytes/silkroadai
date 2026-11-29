@@ -61,8 +61,12 @@ export default async function PartnerCustomersPage() {
                             users.map((u) => (
                                 <tr key={u.id} className="border-b border-portal-line/50 last:border-0">
                                     <td className="px-4 py-3 text-portal-ink">{u.email}</td>
-                                    <td className="px-4 py-3 font-mono text-xs text-portal-muted">{u.newapi_username ?? '—'}</td>
-                                    <td className={`px-4 py-3 text-center ${u.status === 'active' ? 'text-emerald-500' : 'text-amber-500'}`}>
+                                    <td className="px-4 py-3 font-mono text-xs text-portal-muted">
+                                        {u.newapi_username ?? '—'}
+                                    </td>
+                                    <td
+                                        className={`px-4 py-3 text-center ${u.status === 'active' ? 'text-emerald-500' : 'text-amber-500'}`}
+                                    >
                                         {u.status}
                                     </td>
                                     <td className="px-4 py-3 text-right text-xs text-portal-muted">

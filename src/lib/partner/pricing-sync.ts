@@ -164,9 +164,17 @@ function plannedWrites(live: LiveOptions, plan: PartnerOptionsPlan): PlannedWrit
     const [classic, dotted] = GROUP_GROUP_RATIO_KEYS;
     if (!sameRatioMaps(live.ratios, plan.ratios)) {
         const value = JSON.stringify(plan.ratios);
-        writes.push({ key: classic, value, matches: (raw) => sameParsed(() => parseNestedRatioMap(raw, classic), plan.ratios) });
+        writes.push({
+            key: classic,
+            value,
+            matches: (raw) => sameParsed(() => parseNestedRatioMap(raw, classic), plan.ratios),
+        });
         if (live.mirrored)
-            writes.push({ key: dotted, value, matches: (raw) => sameParsed(() => parseNestedRatioMap(raw, dotted), plan.ratios) });
+            writes.push({
+                key: dotted,
+                value,
+                matches: (raw) => sameParsed(() => parseNestedRatioMap(raw, dotted), plan.ratios),
+            });
     }
     if (!sameRatioMaps(live.special, plan.special)) {
         writes.push({
@@ -283,7 +291,11 @@ export async function changePartnerPricing<T>(args: {
         ]);
         assertSafePartnerGroup(partnerUserGroup(args.tenantId), live);
         const { next, persist } = await args.change({ current, billingGroups, groupRatio: live.groupRatio });
-        const restore = await writePartnerOptions(live, planFor(args.tenantId, next, billingGroups, live), args.operation);
+        const restore = await writePartnerOptions(
+            live,
+            planFor(args.tenantId, next, billingGroups, live),
+            args.operation,
+        );
         try {
             return await persist();
         } catch (err) {

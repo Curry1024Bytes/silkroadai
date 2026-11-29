@@ -24,7 +24,8 @@ function getTexts(locale: Locale) {
         ? {
               sessionExpired: 'Your session has expired (superadmin only).',
               title: 'Partner Withdrawals',
-              subtitle: 'Approve payouts for white-label partners. Marking paid clears the held amount; rejecting returns it to the balance.',
+              subtitle:
+                  'Approve payouts for white-label partners. Marking paid clears the held amount; rejecting returns it to the balance.',
               loading: 'Loading...',
               none: 'No withdrawal requests',
               colTenant: 'Partner',
@@ -166,12 +167,16 @@ function WithdrawalsContent() {
             </div>
 
             {error && (
-                <div className={`rounded-lg border p-3 text-sm ${isDark ? 'border-red-800 bg-red-950/50 text-red-400' : 'border-red-200 bg-red-50 text-red-600'}`}>
+                <div
+                    className={`rounded-lg border p-3 text-sm ${isDark ? 'border-red-800 bg-red-950/50 text-red-400' : 'border-red-200 bg-red-50 text-red-600'}`}
+                >
                     {error}
                 </div>
             )}
             {notice && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+                    {notice}
+                </div>
             )}
 
             <div className={`overflow-x-auto rounded-xl border ${card}`}>
@@ -182,7 +187,9 @@ function WithdrawalsContent() {
                 ) : (
                     <table className="w-full text-sm">
                         <thead>
-                            <tr className={`border-b ${isDark ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
+                            <tr
+                                className={`border-b ${isDark ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'}`}
+                            >
                                 <th className="px-3 py-2 text-left font-medium">{t.colTenant}</th>
                                 <th className="px-3 py-2 text-right font-medium">{t.colAmount}</th>
                                 <th className="px-3 py-2 text-left font-medium">{t.colNote}</th>
@@ -193,18 +200,30 @@ function WithdrawalsContent() {
                         </thead>
                         <tbody>
                             {rows.map((row) => (
-                                <tr key={row.id} className={`border-b last:border-0 ${isDark ? 'border-slate-700/50' : 'border-slate-100'}`}>
+                                <tr
+                                    key={row.id}
+                                    className={`border-b last:border-0 ${isDark ? 'border-slate-700/50' : 'border-slate-100'}`}
+                                >
                                     <td className={`px-3 py-2 ${text}`}>
                                         {row.tenant.brand_name}
                                         <span className={`ml-1 font-mono text-xs ${muted}`}>{row.tenant.slug}</span>
                                     </td>
-                                    <td className={`px-3 py-2 text-right font-mono ${text}`}>¥{Number(row.amount_cny).toFixed(2)}</td>
-                                    <td className={`max-w-[220px] truncate px-3 py-2 text-xs ${muted}`} title={row.note ?? ''}>
+                                    <td className={`px-3 py-2 text-right font-mono ${text}`}>
+                                        ¥{Number(row.amount_cny).toFixed(2)}
+                                    </td>
+                                    <td
+                                        className={`max-w-[220px] truncate px-3 py-2 text-xs ${muted}`}
+                                        title={row.note ?? ''}
+                                    >
                                         {row.note ?? '—'}
                                     </td>
-                                    <td className={`px-3 py-2 text-right text-xs ${STATUS_CLS[row.status]}`}>{t.status[row.status]}</td>
+                                    <td className={`px-3 py-2 text-right text-xs ${STATUS_CLS[row.status]}`}>
+                                        {t.status[row.status]}
+                                    </td>
                                     <td className={`px-3 py-2 text-right text-xs ${muted}`}>
-                                        {new Date(row.created_at).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN', { timeZone: 'Asia/Shanghai' })}
+                                        {new Date(row.created_at).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN', {
+                                            timeZone: 'Asia/Shanghai',
+                                        })}
                                     </td>
                                     <td className="px-3 py-2 text-right">
                                         {row.status === 'pending' && (

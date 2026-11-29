@@ -39,7 +39,9 @@ vi.mock('@/lib/db', () => {
     };
 });
 vi.mock('@/lib/newapi/client', () => ({ NewApiError: class NewApiError extends Error {} }));
-vi.mock('@/lib/newapi/user-tier-multiplier', () => ({ UserTierMultiplierError: class UserTierMultiplierError extends Error {} }));
+vi.mock('@/lib/newapi/user-tier-multiplier', () => ({
+    UserTierMultiplierError: class UserTierMultiplierError extends Error {},
+}));
 vi.mock('@/lib/partner/pricing-sync', () => ({
     // 真实实现在定价锁内先写 new-api 再落库；这里只验证路由的校验和落库内容。
     changePartnerPricing: async (args: {
@@ -73,7 +75,11 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null, user: { id: 'admin-1' } });
     mockTenantFindUnique.mockResolvedValue({ id: TENANT });
-    mockUpsert.mockImplementation(async ({ create }: { create: Row }) => ({ ...create, retail_ratio: null, updated_at: new Date() }));
+    mockUpsert.mockImplementation(async ({ create }: { create: Row }) => ({
+        ...create,
+        retail_ratio: null,
+        updated_at: new Date(),
+    }));
     mockPriceUpdate.mockResolvedValue({});
     context = {
         current: [
@@ -101,7 +107,9 @@ describe('POST /api/admin/tenants/[id]/partner-prices', () => {
         const res = await adminPost({ group_key: 'claude', wholesale_ratio: 0.08 });
         expect(res.status).toBe(200);
         expect(mockUpsert).toHaveBeenCalledWith(
-            expect.objectContaining({ create: expect.objectContaining({ group_key: 'claude', wholesale_ratio: 0.08 }) }),
+            expect.objectContaining({
+                create: expect.objectContaining({ group_key: 'claude', wholesale_ratio: 0.08 }),
+            }),
         );
         expect(mockHistoryCreate).toHaveBeenCalledWith({
             data: { tenant_id: TENANT, group_key: 'claude', wholesale_ratio: 0.08, created_by: 'admin-1' },

@@ -558,7 +558,9 @@ function TenantsContent() {
                                                     onClick={() => openPrices(tn)}
                                                     className={[
                                                         'ml-3',
-                                                        isDark ? 'text-amber-400 hover:underline' : 'text-amber-600 hover:underline',
+                                                        isDark
+                                                            ? 'text-amber-400 hover:underline'
+                                                            : 'text-amber-600 hover:underline',
                                                     ].join(' ')}
                                                 >
                                                     批发率
@@ -750,25 +752,39 @@ function TenantsContent() {
                             批发率设置
                         </h2>
                         <p className={`mb-4 text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {priceTenant.brand_name} — 平台卖给该代理的倍率。代理在批发率之上自定零售率，零售率就是代理客户的扣费倍率。
+                            {priceTenant.brand_name} —
+                            平台卖给该代理的倍率。代理在批发率之上自定零售率，零售率就是代理客户的扣费倍率。
                             {partnerGroup && (
                                 <span className="ml-1 font-mono text-xs">new-api 用户分组：{partnerGroup}</span>
                             )}
                         </p>
 
                         {priceError && (
-                            <div className={`mb-3 rounded-lg border p-2 text-sm ${isDark ? 'border-red-800 bg-red-950/50 text-red-400' : 'border-red-200 bg-red-50 text-red-600'}`}>
+                            <div
+                                className={`mb-3 rounded-lg border p-2 text-sm ${isDark ? 'border-red-800 bg-red-950/50 text-red-400' : 'border-red-200 bg-red-50 text-red-600'}`}
+                            >
                                 {priceError}
                             </div>
                         )}
 
                         {priceLoading ? (
-                            <div className={`py-6 text-center text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>加载中…</div>
+                            <div className={`py-6 text-center text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                加载中…
+                            </div>
                         ) : prices.length > 0 ? (
-                            <div className="mb-5 overflow-x-auto rounded-xl border" style={{ borderColor: isDark ? '#334155' : '#e2e8f0' }}>
+                            <div
+                                className="mb-5 overflow-x-auto rounded-xl border"
+                                style={{ borderColor: isDark ? '#334155' : '#e2e8f0' }}
+                            >
                                 <table className="w-full text-xs">
                                     <thead>
-                                        <tr className={isDark ? 'border-b border-slate-700 text-slate-400' : 'border-b border-slate-200 text-slate-500'}>
+                                        <tr
+                                            className={
+                                                isDark
+                                                    ? 'border-b border-slate-700 text-slate-400'
+                                                    : 'border-b border-slate-200 text-slate-500'
+                                            }
+                                        >
                                             <th className="px-3 py-2 text-left font-medium">分组</th>
                                             <th className="px-3 py-2 text-right font-medium">平台进货率</th>
                                             <th className="px-3 py-2 text-right font-medium">批发率</th>
@@ -780,18 +796,57 @@ function TenantsContent() {
                                         {prices.map((p) => {
                                             const group = channelGroups.find((g) => g.key === p.group_key);
                                             return (
-                                                <tr key={p.group_key} className={isDark ? 'border-b border-slate-700/50' : 'border-b border-slate-100'}>
-                                                    <td className={`px-3 py-2 ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                                                <tr
+                                                    key={p.group_key}
+                                                    className={
+                                                        isDark
+                                                            ? 'border-b border-slate-700/50'
+                                                            : 'border-b border-slate-100'
+                                                    }
+                                                >
+                                                    <td
+                                                        className={`px-3 py-2 ${isDark ? 'text-slate-200' : 'text-slate-800'}`}
+                                                    >
                                                         {group?.display_name ?? p.group_key}
                                                         <span className="ml-1 font-mono opacity-60">{p.group_key}</span>
-                                                        {!group && <span className="ml-1 text-amber-500">（平台已停用）</span>}
+                                                        {!group && (
+                                                            <span className="ml-1 text-amber-500">（平台已停用）</span>
+                                                        )}
                                                     </td>
-                                                    <td className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{group?.purchase_rate ?? '—'}</td>
-                                                    <td className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{p.wholesale_ratio}</td>
-                                                    <td className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{p.retail_ratio ?? '未开放'}</td>
+                                                    <td
+                                                        className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                                    >
+                                                        {group?.purchase_rate ?? '—'}
+                                                    </td>
+                                                    <td
+                                                        className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                                    >
+                                                        {p.wholesale_ratio}
+                                                    </td>
+                                                    <td
+                                                        className={`px-3 py-2 text-right font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                                    >
+                                                        {p.retail_ratio ?? '未开放'}
+                                                    </td>
                                                     <td className="px-3 py-2 text-right">
-                                                        <button type="button" onClick={() => startEditPrice(p)} className={isDark ? 'text-indigo-400 hover:underline' : 'text-indigo-600 hover:underline'}>编辑</button>
-                                                        <button type="button" onClick={() => handlePriceDelete(p)} className="ml-2 text-red-500 hover:underline">收回</button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => startEditPrice(p)}
+                                                            className={
+                                                                isDark
+                                                                    ? 'text-indigo-400 hover:underline'
+                                                                    : 'text-indigo-600 hover:underline'
+                                                            }
+                                                        >
+                                                            编辑
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handlePriceDelete(p)}
+                                                            className="ml-2 text-red-500 hover:underline"
+                                                        >
+                                                            收回
+                                                        </button>
                                                     </td>
                                                 </tr>
                                             );
@@ -800,16 +855,28 @@ function TenantsContent() {
                                 </table>
                             </div>
                         ) : (
-                            <p className={`mb-4 text-sm ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>还没有给该代理开放分组，从下方新增。</p>
+                            <p className={`mb-4 text-sm ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                                还没有给该代理开放分组，从下方新增。
+                            </p>
                         )}
 
-                        <div className={`rounded-xl border p-4 ${isDark ? 'border-slate-700 bg-slate-700/40' : 'border-slate-200 bg-slate-50'}`}>
-                            <h3 className={`mb-3 text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                                {prices.some((p) => p.group_key === priceForm.group_key) ? `编辑：${priceForm.group_key}` : '开放分组'}
+                        <div
+                            className={`rounded-xl border p-4 ${isDark ? 'border-slate-700 bg-slate-700/40' : 'border-slate-200 bg-slate-50'}`}
+                        >
+                            <h3
+                                className={`mb-3 text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}
+                            >
+                                {prices.some((p) => p.group_key === priceForm.group_key)
+                                    ? `编辑：${priceForm.group_key}`
+                                    : '开放分组'}
                             </h3>
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className={`mb-1 block text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>分组</label>
+                                    <label
+                                        className={`mb-1 block text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                    >
+                                        分组
+                                    </label>
                                     <select
                                         value={priceForm.group_key}
                                         onChange={(e) => setPriceForm({ ...priceForm, group_key: e.target.value })}
@@ -817,25 +884,37 @@ function TenantsContent() {
                                     >
                                         <option value="">— 选择分组 —</option>
                                         {channelGroups.map((g) => (
-                                            <option key={g.key} value={g.key}>{g.display_name || g.key} ({g.key})</option>
+                                            <option key={g.key} value={g.key}>
+                                                {g.display_name || g.key} ({g.key})
+                                            </option>
                                         ))}
                                     </select>
                                 </div>
                                 <div>
-                                    <label className={`mb-1 block text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>批发率</label>
+                                    <label
+                                        className={`mb-1 block text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                    >
+                                        批发率
+                                    </label>
                                     <input
                                         type="number"
                                         min="0"
                                         step="any"
                                         value={priceForm.wholesale_ratio}
-                                        onChange={(e) => setPriceForm({ ...priceForm, wholesale_ratio: e.target.value })}
+                                        onChange={(e) =>
+                                            setPriceForm({ ...priceForm, wholesale_ratio: e.target.value })
+                                        }
                                         className={[inputCls, 'text-xs font-mono'].join(' ')}
                                         placeholder="如 0.07"
                                     />
                                     <p className={`mt-0.5 text-[10px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
                                         {(() => {
-                                            const rate = channelGroups.find((g) => g.key === priceForm.group_key)?.purchase_rate;
-                                            return rate != null ? `平台进货率 ${rate}，低于它会亏本。` : '不能高于代理当前的零售率。';
+                                            const rate = channelGroups.find(
+                                                (g) => g.key === priceForm.group_key,
+                                            )?.purchase_rate;
+                                            return rate != null
+                                                ? `平台进货率 ${rate}，低于它会亏本。`
+                                                : '不能高于代理当前的零售率。';
                                         })()}
                                     </p>
                                 </div>
@@ -852,22 +931,33 @@ function TenantsContent() {
                             </div>
                         </div>
 
-                        <div className={`mt-4 rounded-xl border p-4 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+                        <div
+                            className={`mt-4 rounded-xl border p-4 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}
+                        >
                             <div className="flex items-center justify-between">
-                                <h3 className={`text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>存量客户归组</h3>
+                                <h3 className={`text-sm font-semibold ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                                    存量客户归组
+                                </h3>
                                 <div className="flex gap-2">
                                     <button
                                         type="button"
                                         onClick={loadPartnerCustomers}
                                         disabled={customersLoading || assigning}
-                                        className={['rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50', isDark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100'].join(' ')}
+                                        className={[
+                                            'rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50',
+                                            isDark
+                                                ? 'text-slate-300 hover:bg-slate-700'
+                                                : 'text-slate-600 hover:bg-slate-100',
+                                        ].join(' ')}
                                     >
                                         {customersLoading ? '检查中…' : '检查客户'}
                                     </button>
                                     <button
                                         type="button"
                                         onClick={assignPartnerCustomers}
-                                        disabled={assigning || !partnerCustomers?.some((c) => !c.assigned && c.group !== null)}
+                                        disabled={
+                                            assigning || !partnerCustomers?.some((c) => !c.assigned && c.group !== null)
+                                        }
                                         className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                                     >
                                         {assigning ? '归组中…' : '全部归入代理分组'}
@@ -875,10 +965,13 @@ function TenantsContent() {
                                 </div>
                             </div>
                             <p className={`mt-1 text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-                                新客户注册时自动归组；这里只处理开通代理定价之前就存在的客户。Key 未固定分组、原分组有专属倍率等情况会被跳过并列出原因。
+                                新客户注册时自动归组；这里只处理开通代理定价之前就存在的客户。Key
+                                未固定分组、原分组有专属倍率等情况会被跳过并列出原因。
                             </p>
                             {partnerCustomers && (
-                                <ul className={`mt-2 max-h-48 space-y-1 overflow-y-auto text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                                <ul
+                                    className={`mt-2 max-h-48 space-y-1 overflow-y-auto text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                >
                                     {partnerCustomers.length === 0 && <li>该代理还没有已开户的客户。</li>}
                                     {partnerCustomers.map((c) => {
                                         const result = assignResults.find((r) => r.user_id === c.id);
@@ -886,10 +979,16 @@ function TenantsContent() {
                                             <li key={c.id}>
                                                 <span className="font-mono">{c.email}</span>
                                                 <span className="ml-2">
-                                                    {c.assigned ? '✓ 已归组' : c.group === null ? '查询 new-api 失败' : `当前分组 ${c.group || '（空）'}`}
+                                                    {c.assigned
+                                                        ? '✓ 已归组'
+                                                        : c.group === null
+                                                          ? '查询 new-api 失败'
+                                                          : `当前分组 ${c.group || '（空）'}`}
                                                 </span>
                                                 {result && result.problems.length > 0 && (
-                                                    <span className="ml-2 text-red-500">{result.problems.join('；')}</span>
+                                                    <span className="ml-2 text-red-500">
+                                                        {result.problems.join('；')}
+                                                    </span>
                                                 )}
                                             </li>
                                         );
@@ -902,7 +1001,10 @@ function TenantsContent() {
                             <button
                                 type="button"
                                 onClick={() => setPriceModalOpen(false)}
-                                className={['rounded-lg px-4 py-2 text-sm font-medium', isDark ? 'text-slate-400 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100'].join(' ')}
+                                className={[
+                                    'rounded-lg px-4 py-2 text-sm font-medium',
+                                    isDark ? 'text-slate-400 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100',
+                                ].join(' ')}
                             >
                                 关闭
                             </button>

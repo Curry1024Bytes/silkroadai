@@ -84,7 +84,14 @@ export function isSeedance25Model(model: string | undefined): boolean {
 }
 
 export function videoTokenCombosForModel(model?: string): readonly VideoTokenCombo[] {
-    if (SIX_CELL_FAST_MINI_MODELS.has(String(model ?? '').trim().toLowerCase())) return VIDEO_TOKEN_25_COMBOS;
+    if (
+        SIX_CELL_FAST_MINI_MODELS.has(
+            String(model ?? '')
+                .trim()
+                .toLowerCase(),
+        )
+    )
+        return VIDEO_TOKEN_25_COMBOS;
     if (isSeedanceMiniModel(model)) return VIDEO_TOKEN_MINI_COMBOS;
     if (isSeedanceFastModel(model) || model?.trim().toLowerCase() === 'doubao-seedance-flash-261101')
         return VIDEO_TOKEN_FAST_COMBOS;
@@ -263,8 +270,11 @@ function parseWithSpans(
     const expected = videoTokenCombosForModel(model);
     const reducedModel = expected.length < VIDEO_TOKEN_COMBOS.length;
     const legacyFourCell =
-        SIX_CELL_FAST_MINI_MODELS.has(String(model ?? '').trim().toLowerCase()) &&
-        branches.length + 1 === VIDEO_TOKEN_FAST_COMBOS.length;
+        SIX_CELL_FAST_MINI_MODELS.has(
+            String(model ?? '')
+                .trim()
+                .toLowerCase(),
+        ) && branches.length + 1 === VIDEO_TOKEN_FAST_COMBOS.length;
     const formulaCombos = legacyFourCell
         ? VIDEO_TOKEN_FAST_COMBOS
         : reducedModel && branches.length + 1 === VIDEO_TOKEN_COMBOS.length

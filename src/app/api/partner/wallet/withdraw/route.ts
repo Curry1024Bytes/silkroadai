@@ -35,7 +35,10 @@ export async function POST(request: NextRequest) {
     }
     const parsed = withdrawSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
     const { amount_cny, note } = parsed.data;
     const amount = new Prisma.Decimal(amount_cny).toDecimalPlaces(4);

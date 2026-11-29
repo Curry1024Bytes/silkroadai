@@ -153,7 +153,8 @@ export async function loadBrowserCatalog(
     }: { includePriceBreakdown?: boolean; useNewApiGroupNames?: boolean; partner?: PartnerPriceDisplay | null } = {},
 ): Promise<BrowserCatalog> {
     // 代理站点按代理零售率显示，不套平台客户专属价。
-    const officialQuotes = userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map<string, TierPricing>();
+    const officialQuotes =
+        userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map<string, TierPricing>();
     const [models, groups, overrides, displayOptions, references] = await Promise.all([
         prisma.catalogModel.findMany({
             where: { enabled: true, tenant_id: PLATFORM_TENANT_ID },
@@ -255,9 +256,7 @@ export async function loadBrowserCatalog(
     for (const model of models) {
         if (HIDDEN_MODELS.has(model.slug)) continue;
         const allMemberships = currentMemberships(model.upstream_map, topology);
-        const memberships = partner
-            ? allMemberships.filter((tier) => partner.openTiers.has(tier))
-            : allMemberships;
+        const memberships = partner ? allMemberships.filter((tier) => partner.openTiers.has(tier)) : allMemberships;
         if (memberships.length === 0) continue;
         const latestPrices = new Map<string, (typeof model.prices)[number]>();
         for (const price of model.prices) {

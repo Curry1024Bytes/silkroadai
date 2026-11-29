@@ -139,7 +139,8 @@ export const partnerMessages = defineMessages(
         },
         earnings: {
             title: '收益明细',
-            summary: (total: number, profit: string) => `共 ${total} 条结算记录，显示最新 50 条。本页合计利润：¥${profit}`,
+            summary: (total: number, profit: string) =>
+                `共 ${total} 条结算记录，显示最新 50 条。本页合计利润：¥${profit}`,
             model: '模型',
             group: '分组',
             tokens: 'Token',
@@ -184,8 +185,7 @@ export const partnerMessages = defineMessages(
         },
         pricing: {
             title: 'Pricing',
-            intro:
-                'The retail ratio is what your customers are charged in each group. Charged = base price × retail ratio, and that is what customers see in logs and balances.',
+            intro: 'The retail ratio is what your customers are charged in each group. Charged = base price × retail ratio, and that is what customers see in logs and balances.',
             group: 'Group',
             wholesale: 'Wholesale',
             retail: 'Retail ratio',
@@ -203,8 +203,7 @@ export const partnerMessages = defineMessages(
             confirmClose:
                 'Groups left empty are hidden from your customers, and their existing keys on those groups stop working. Save anyway?',
             saved: 'Saved. All customers are charged the new price immediately.',
-            rules1:
-                'Retail cannot be below wholesale. Profit = charged amount × (1 − wholesale ÷ retail), settled into your wallet per call.',
+            rules1: 'Retail cannot be below wholesale. Profit = charged amount × (1 − wholesale ÷ retail), settled into your wallet per call.',
             rules2: 'Empty groups are hidden from your customers. The default tier must stay open for new customers to sign up.',
             rules3: 'Changes apply to all customers immediately; past charges are unchanged.',
         },
@@ -242,8 +241,7 @@ export const partnerMessages = defineMessages(
         },
         domain: {
             title: 'Domains',
-            intro:
-                'Bind your own domain. Add the TXT record below to prove ownership; the domain only goes live after verification.',
+            intro: 'Bind your own domain. Add the TXT record below to prove ownership; the domain only goes live after verification.',
             current: 'Primary domain',
             none: 'No domain bound yet',
             pending: 'Domain awaiting verification',

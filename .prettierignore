@@ -20,3 +20,6 @@ vendor/stripe-node
 
 # Vendored new-api web code keeps upstream formatting (src/vendor/newapi-web/NOTICE.md)
 src/vendor
+
+# Preserve the exact bytes of the versioned new-api plugin loaded in production.
+deploy/newapi/llmroute-seedance.js

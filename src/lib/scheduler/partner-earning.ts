@@ -92,7 +92,8 @@ function byTenantGroup<T>(rows: Array<HistoryRow<T>>): Map<string, Array<History
         bucket.push(row);
         buckets.set(key, bucket);
     }
-    for (const bucket of buckets.values()) bucket.sort((a, b) => b.effective_from.getTime() - a.effective_from.getTime());
+    for (const bucket of buckets.values())
+        bucket.sort((a, b) => b.effective_from.getTime() - a.effective_from.getTime());
     return buckets;
 }
 
@@ -148,7 +149,8 @@ export function settleLog(args: {
     const groupKey = args.groupKeys.get(log.group);
     if (!groupKey) return { kind: 'skip', reason: 'group_unknown' };
     const at = new Date(log.created_at * 1000);
-    if (!args.retailAt(args.tenantId, groupKey, at).includes(retailRatio)) return { kind: 'skip', reason: 'ratio_not_partner' };
+    if (!args.retailAt(args.tenantId, groupKey, at).includes(retailRatio))
+        return { kind: 'skip', reason: 'ratio_not_partner' };
     const wholesaleRatio = args.wholesaleAt(args.tenantId, groupKey, at);
     if (!wholesaleRatio) return { kind: 'skip', reason: 'no_wholesale' };
 
@@ -190,7 +192,17 @@ function taskIdOf(log: NewApiUsageLog): string | null {
 /** 退款冲减：按退款 quota 占扣费 quota 的比例，把扣费那一行的收入/成本/利润都反向记一遍。 */
 export function settleRefund(args: {
     log: NewApiUsageLog;
-    consume: { group_key: string; charged_quota: bigint; retail_ratio: Prisma.Decimal; wholesale_ratio: Prisma.Decimal; retail_cny: Prisma.Decimal; wholesale_cny: Prisma.Decimal; profit_cny: Prisma.Decimal; task_id: string | null; model_slug: string };
+    consume: {
+        group_key: string;
+        charged_quota: bigint;
+        retail_ratio: Prisma.Decimal;
+        wholesale_ratio: Prisma.Decimal;
+        retail_cny: Prisma.Decimal;
+        wholesale_cny: Prisma.Decimal;
+        profit_cny: Prisma.Decimal;
+        task_id: string | null;
+        model_slug: string;
+    };
     userId: string;
     tenantId: string;
     /** 该任务此前已经冲减掉的 quota。 */
@@ -240,12 +252,7 @@ async function settleUpperBound(): Promise<number | null> {
 }
 
 /** 某客户 id 在 (after, upTo] 内的指定类型日志。日志按 id 倒序返回。 */
-async function customerLogs(
-    username: string,
-    type: 2 | 6,
-    after: number,
-    upTo: number,
-): Promise<NewApiUsageLog[]> {
+async function customerLogs(username: string, type: 2 | 6, after: number, upTo: number): Promise<NewApiUsageLog[]> {
     const result: NewApiUsageLog[] = [];
     for (let page = 1; page <= MAX_PAGES_PER_CUSTOMER; page += 1) {
         const { items } = await queryLogs({ type, username, page, page_size: PAGE_SIZE });
@@ -254,7 +261,9 @@ async function customerLogs(
         }
         if (items.length < PAGE_SIZE || items[items.length - 1].id <= after) return result;
     }
-    throw new Error(`[partner-earning] ${username} 一轮内日志超过 ${MAX_PAGES_PER_CUSTOMER * PAGE_SIZE} 条，本轮不结算`);
+    throw new Error(
+        `[partner-earning] ${username} 一轮内日志超过 ${MAX_PAGES_PER_CUSTOMER * PAGE_SIZE} 条，本轮不结算`,
+    );
 }
 
 async function advanceCursor(db: Prisma.TransactionClient, from: number, to: number): Promise<void> {
@@ -415,7 +424,10 @@ export async function runPartnerEarning(): Promise<PartnerEarningResult> {
 
     const profitByTenant = new Map<string, Prisma.Decimal>();
     for (const row of rows) {
-        profitByTenant.set(row.tenant_id, (profitByTenant.get(row.tenant_id) ?? new Prisma.Decimal(0)).plus(row.profit_cny));
+        profitByTenant.set(
+            row.tenant_id,
+            (profitByTenant.get(row.tenant_id) ?? new Prisma.Decimal(0)).plus(row.profit_cny),
+        );
     }
 
     await prisma.$transaction(async (tx) => {
@@ -435,7 +447,9 @@ export async function runPartnerEarning(): Promise<PartnerEarningResult> {
     result.earningsCreated = rows.length;
     result.cursorAfter = upper;
 
-    const negative = rows.filter((row) => row.kind === 'consume' && row.profit_cny.isNegative()).map((row) => row.newapi_log_id);
+    const negative = rows
+        .filter((row) => row.kind === 'consume' && row.profit_cny.isNegative())
+        .map((row) => row.newapi_log_id);
     if (negative.length) console.warn('[partner-earning] 零售率低于批发率的日志', { logIds: negative.slice(0, 20) });
     const warnings = Object.fromEntries(Object.entries(result.skipped).filter(([reason]) => reason !== 'zero_quota'));
     if (Object.keys(warnings).length) {
@@ -462,8 +476,11 @@ export async function runPartnerTick(): Promise<void> {
 export function startPartnerEarningScheduler(): void {
     if (timer) return;
     // 首次延迟 2 分钟，避免进程启动时和 shadow-meter 并发争 queryLogs
-    setTimeout(() => {
-        void runPartnerTick();
-        timer = setInterval(() => void runPartnerTick(), INTERVAL_MS);
-    }, 2 * 60 * 1_000);
+    setTimeout(
+        () => {
+            void runPartnerTick();
+            timer = setInterval(() => void runPartnerTick(), INTERVAL_MS);
+        },
+        2 * 60 * 1_000,
+    );
 }

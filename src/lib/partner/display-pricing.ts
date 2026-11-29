@@ -44,7 +44,9 @@ async function publicGroupRatios(): Promise<Record<string, number>> {
 }
 
 /** 代理站显示口径；平台站点或配置不全时返回 null（保持原样）。 */
-export async function loadPartnerPriceDisplay(tenantId: string | null | undefined): Promise<PartnerPriceDisplay | null> {
+export async function loadPartnerPriceDisplay(
+    tenantId: string | null | undefined,
+): Promise<PartnerPriceDisplay | null> {
     if (!isPartnerTenant(tenantId)) return null;
     const [prices, tiers, ratios] = await Promise.all([
         prisma.partnerGroupPrice.findMany({

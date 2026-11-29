@@ -77,15 +77,25 @@ export default async function PartnerEarningsPage() {
                                         </td>
                                         <td className="px-4 py-3 font-mono text-xs text-portal-muted">{e.group_key}</td>
                                         <td className="px-4 py-3 text-right text-xs text-portal-muted">
-                                            {refund ? '—' : `${e.prompt_tokens.toLocaleString()} / ${e.completion_tokens.toLocaleString()}`}
+                                            {refund
+                                                ? '—'
+                                                : `${e.prompt_tokens.toLocaleString()} / ${e.completion_tokens.toLocaleString()}`}
                                         </td>
-                                        <td className="px-4 py-3 text-right text-portal-muted">¥{Number(e.wholesale_cny).toFixed(4)}</td>
-                                        <td className="px-4 py-3 text-right text-portal-ink">¥{Number(e.retail_cny).toFixed(4)}</td>
-                                        <td className={`px-4 py-3 text-right font-semibold ${profit < 0 ? 'text-red-500' : 'text-emerald-600'}`}>
+                                        <td className="px-4 py-3 text-right text-portal-muted">
+                                            ¥{Number(e.wholesale_cny).toFixed(4)}
+                                        </td>
+                                        <td className="px-4 py-3 text-right text-portal-ink">
+                                            ¥{Number(e.retail_cny).toFixed(4)}
+                                        </td>
+                                        <td
+                                            className={`px-4 py-3 text-right font-semibold ${profit < 0 ? 'text-red-500' : 'text-emerald-600'}`}
+                                        >
                                             {profit < 0 ? '−' : '+'}¥{Math.abs(profit).toFixed(4)}
                                         </td>
                                         <td className="px-4 py-3 text-right text-xs text-portal-muted">
-                                            {new Date(e.settled_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
+                                            {new Date(e.settled_at).toLocaleString('zh-CN', {
+                                                timeZone: 'Asia/Shanghai',
+                                            })}
                                         </td>
                                     </tr>
                                 );

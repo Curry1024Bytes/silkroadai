@@ -83,7 +83,8 @@ export async function POST(request: NextRequest) {
     // POST { action: 'verify' } — 按待验证的域名核对 TXT（归属）与 CNAME（访问链路）
     if (typeof body === 'object' && body !== null && (body as Record<string, unknown>).action === 'verify') {
         const claim = await prisma.partnerDomainClaim.findUnique({ where: { tenant_id: tenantId } });
-        if (!claim) return NextResponse.json({ error: 'no_pending_domain', message: '没有待验证的域名' }, { status: 400 });
+        if (!claim)
+            return NextResponse.json({ error: 'no_pending_domain', message: '没有待验证的域名' }, { status: 400 });
 
         let txtRecords: string[] = [];
         let cnameRecords: string[] = [];
@@ -127,10 +128,7 @@ export async function POST(request: NextRequest) {
             where: { id: PLATFORM_TENANT_ID },
             select: { primary_domain: true, domains: true },
         });
-        if (
-            platform &&
-            (platform.primary_domain === claim.domain || platform.domains.includes(claim.domain))
-        ) {
+        if (platform && (platform.primary_domain === claim.domain || platform.domains.includes(claim.domain))) {
             return NextResponse.json({ error: 'domain_taken', message: '该域名属于平台' }, { status: 409 });
         }
 
@@ -167,7 +165,10 @@ export async function POST(request: NextRequest) {
     // POST { domain } — 生成待验证的域名与 TXT token（不生效）
     const parsed = setDomainSchema.safeParse(body);
     if (!parsed.success) {
-        return NextResponse.json({ error: 'invalid_input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+        return NextResponse.json(
+            { error: 'invalid_input', issues: parsed.error.flatten().fieldErrors },
+            { status: 400 },
+        );
     }
     const normalized = normalizeHost(parsed.data.domain);
     if (!DOMAIN_RE.test(normalized)) {
@@ -186,9 +187,16 @@ export async function POST(request: NextRequest) {
             where: { id: PLATFORM_TENANT_ID },
             select: { primary_domain: true, domains: true },
         }),
-        prisma.partnerDomainClaim.findFirst({ where: { domain: normalized, tenant_id: { not: tenantId } }, select: { tenant_id: true } }),
+        prisma.partnerDomainClaim.findFirst({
+            where: { domain: normalized, tenant_id: { not: tenantId } },
+            select: { tenant_id: true },
+        }),
     ]);
-    if (conflict || claimedByOther || (platform && (platform.primary_domain === normalized || platform.domains.includes(normalized)))) {
+    if (
+        conflict ||
+        claimedByOther ||
+        (platform && (platform.primary_domain === normalized || platform.domains.includes(normalized)))
+    ) {
         return NextResponse.json({ error: 'domain_taken', message: '该域名已被其他站点使用' }, { status: 409 });
     }
 

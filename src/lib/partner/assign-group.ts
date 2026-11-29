@@ -111,7 +111,8 @@ export async function assignExistingPartnerCustomer(userId: string, tenantId: st
 
         await updateUserGroupWithReadback({ user: remote, group, operation: 'partner-assign-existing' });
         const reloaded = await getUser(newapiUserId);
-        if (reloaded.group !== group) throw new PartnerPricingError('new-api 未按预期保存客户分组，请核对后重试。', 502);
+        if (reloaded.group !== group)
+            throw new PartnerPricingError('new-api 未按预期保存客户分组，请核对后重试。', 502);
         return result('assigned');
     });
 }

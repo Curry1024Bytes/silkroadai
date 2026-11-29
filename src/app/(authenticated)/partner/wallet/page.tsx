@@ -109,21 +109,29 @@ export default function PartnerWalletPage() {
                 </div>
             )}
             {msg && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{msg}</div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+                    {msg}
+                </div>
             )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.wallet.available}</p>
-                    <p className="mt-1 text-2xl font-bold text-brand-accent">¥{Number(wallet?.balance_cny ?? 0).toFixed(2)}</p>
+                    <p className="mt-1 text-2xl font-bold text-brand-accent">
+                        ¥{Number(wallet?.balance_cny ?? 0).toFixed(2)}
+                    </p>
                 </div>
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.wallet.pending}</p>
-                    <p className="mt-1 text-2xl font-bold text-amber-500">¥{Number(wallet?.pending_cny ?? 0).toFixed(2)}</p>
+                    <p className="mt-1 text-2xl font-bold text-amber-500">
+                        ¥{Number(wallet?.pending_cny ?? 0).toFixed(2)}
+                    </p>
                 </div>
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.wallet.totalEarned}</p>
-                    <p className="mt-1 text-2xl font-bold text-portal-ink">¥{Number(wallet?.total_earned_cny ?? 0).toFixed(2)}</p>
+                    <p className="mt-1 text-2xl font-bold text-portal-ink">
+                        ¥{Number(wallet?.total_earned_cny ?? 0).toFixed(2)}
+                    </p>
                 </div>
             </div>
 
@@ -187,11 +195,15 @@ export default function PartnerWalletPage() {
                                         <td className={`px-4 py-2 text-right text-xs ${STATUS_CLS[row.status]}`}>
                                             {m.wallet.status[row.status]}
                                         </td>
-                                        <td className="px-4 py-2 text-right text-xs text-portal-muted">{fmt(row.created_at)}</td>
+                                        <td className="px-4 py-2 text-right text-xs text-portal-muted">
+                                            {fmt(row.created_at)}
+                                        </td>
                                         <td className="px-4 py-2 text-right text-xs text-portal-muted">
                                             {row.processed_at ? fmt(row.processed_at) : '—'}
                                         </td>
-                                        <td className="px-4 py-2 text-left text-xs text-portal-muted">{row.admin_note ?? '—'}</td>
+                                        <td className="px-4 py-2 text-left text-xs text-portal-muted">
+                                            {row.admin_note ?? '—'}
+                                        </td>
                                     </tr>
                                 ))}
                             </tbody>
