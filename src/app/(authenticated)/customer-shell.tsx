@@ -15,6 +15,8 @@ interface CustomerShellProps {
     partnerMode?: boolean;
     notices: ReactNode;
     brandStyle?: CSSProperties;
+    support?: ReactNode;
+    partnerApplication?: ReactNode;
     children: ReactNode;
 }
 
@@ -25,6 +27,8 @@ export function CustomerShell({
     partnerMode = false,
     notices,
     brandStyle,
+    support,
+    partnerApplication,
     children,
 }: CustomerShellProps) {
     const m = useMessages(commonMessages).shell;
@@ -79,6 +83,7 @@ export function CustomerShell({
                     </div>
 
                     <div className="ml-auto flex h-full items-center gap-2 px-3 sm:gap-3 sm:px-5">
+                        {partnerApplication}
                         <div className="hidden min-w-0 items-center gap-2.5 sm:flex">
                             <span
                                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-accent-soft text-xs font-semibold text-brand-accent"
@@ -108,6 +113,11 @@ export function CustomerShell({
                     <div className="mx-auto w-full max-w-[1320px]">
                         {notices}
                         {children}
+                        {support && (
+                            <footer className="mt-8 flex flex-wrap gap-x-5 gap-y-2 border-t border-portal-line pt-4 text-xs text-portal-muted">
+                                {support}
+                            </footer>
+                        )}
                     </div>
                 </main>
             </div>

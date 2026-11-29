@@ -1,8 +1,9 @@
 import 'server-only';
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { getSaleRuleOptions, putOption } from '@/lib/newapi/client';
+import { getSaleRuleOptions, listChannelsForCatalogSync, putOption } from '@/lib/newapi/client';
 import {
     assertOptionSyncWritable,
     putJsonOptionWithReadback,
@@ -23,77 +24,50 @@ import {
     type RatioMap,
 } from '@/lib/pricing-rules/options';
 import { PartnerPricingError } from '@/lib/partner/errors';
-import { partnerUserGroup } from '@/lib/partner/group';
-
-/**
- * 代理定价写 new-api 的唯一入口。每个代理只占两个配置项里的 partner-X 一行，其余行原样保留：
- *  - GroupGroupRatio[partner-X] = { 计费分组: 零售率 }，只含已开放（有零售率）的分组
- *  - group_ratio_setting.group_special_usable_group[partner-X] = { "-:分组": "" }，其余可用分组全部隐藏
- *
- * 顺序：持定价锁 → 读 Portal 与 new-api 现值 → 调用方校验并给出改动后的行 → 写 new-api 并回读
- * → Portal 落库。落库失败时把 new-api 恢复成写之前的原值。
- */
-
-export interface PartnerPriceRow {
-    group_key: string;
-    wholesale_ratio: number;
-    retail_ratio: number | null;
-}
+import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
+import { loadPartnerModelQuotes, loadPartnerNativePriceCells } from '@/lib/partner/model-pricing';
+import {
+    PARTNER_BILLING_GROUP,
+    loadProvisionedPartnerRoutes,
+    partnerNativeRouteMatches,
+    partnerRouteKey,
+} from '@/lib/partner/native-route';
+import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 
 type SpecialUsable = Record<string, Record<string, string>>;
 
-export interface PartnerOptionsPlan {
+interface PartnerOptionsPlan {
     ratios: NestedRatioMap;
     special: SpecialUsable;
 }
 
-export interface PartnerPricingContext {
-    /** 该代理现在的全部价格行。 */
-    current: PartnerPriceRow[];
-    /** 平台启用中的档次：key → new-api 计费分组。 */
-    billingGroups: Map<string, string>;
-    /** new-api 现行 GroupRatio，用于校验计费分组存在。 */
-    groupRatio: RatioMap;
-}
-
-export interface PartnerPricingChange<T> {
-    /** 改动后的全部价格行，用来算 new-api 的目标值。 */
-    next: PartnerPriceRow[];
-    /** Portal 落库，只在 new-api 回读通过后执行。 */
-    persist: () => Promise<T>;
-}
-
-/** 已开放给代理客户的计费分组 → 零售率。只算有零售率、且平台档次仍启用的分组。 */
-export function openRetailRatios(rows: PartnerPriceRow[], billingGroups: Map<string, string>): RatioMap {
-    const result: RatioMap = {};
-    for (const row of rows) {
-        if (row.retail_ratio == null) continue;
-        const group = billingGroups.get(row.group_key);
-        if (group) result[group] = row.retail_ratio;
-    }
-    return result;
-}
-
-/** 只重写 userGroup 这一行。retail 为空时删掉零售率行，所有可用分组都隐藏。 */
+/** Rewrite one partner's private prices and the groups their keys can use. */
 export function planPartnerOptions(args: {
     userGroup: string;
-    retail: RatioMap;
     ratios: NestedRatioMap;
     usableGroups: Record<string, string>;
     special: SpecialUsable;
+    modelGroups: ReadonlySet<string>;
+    native: RatioMap;
 }): PartnerOptionsPlan {
     const ratios = cloneNested(args.ratios);
-    if (Object.keys(args.retail).length) ratios[args.userGroup] = { ...args.retail };
+    if (Object.keys(args.native).length) ratios[args.userGroup] = args.native;
     else delete ratios[args.userGroup];
 
     const special = cloneNested(args.special);
     const hidden = Object.fromEntries(
         Object.keys(args.usableGroups)
-            .filter((group) => !Object.hasOwn(args.retail, group))
+            .filter((group) => !args.modelGroups.has(group))
             .sort()
             .map((group) => [`-:${group}`, '']),
     );
-    if (Object.keys(hidden).length) special[args.userGroup] = hidden;
+    const grants = Object.fromEntries(
+        [...Object.keys(args.native), ...args.modelGroups]
+            .filter((group) => !Object.hasOwn(args.usableGroups, group))
+            .sort()
+            .map((group) => [`+:${group}`, group]),
+    );
+    if (Object.keys(hidden).length || Object.keys(grants).length) special[args.userGroup] = { ...grants, ...hidden };
     else delete special[args.userGroup];
     return { ratios, special };
 }
@@ -122,6 +96,13 @@ async function readLiveOptions(): Promise<LiveOptions> {
     const options = await getSaleRuleOptions();
     const [classic, dotted] = GROUP_GROUP_RATIO_KEYS;
     const ratios = parseNestedRatioMap(options[classic], classic);
+    const [groupKey, dottedGroupKey] = GROUP_RATIO_KEYS;
+    const groupRatio = parseRatioMap(options[groupKey], groupKey);
+    if (
+        mirrorRowPresent(options, dottedGroupKey) &&
+        !sameRatioMaps(parseRatioMap(options[dottedGroupKey], dottedGroupKey), groupRatio)
+    )
+        throw new PartnerPricingError('new-api 的分组倍率两份配置不一致，请核对后重新同步。', 409);
     const mirrored = mirrorRowPresent(options, dotted);
     if (mirrored && !sameRatioMaps(parseNestedRatioMap(options[dotted], dotted), ratios)) {
         throw new PartnerPricingError(
@@ -130,7 +111,7 @@ async function readLiveOptions(): Promise<LiveOptions> {
         );
     }
     return {
-        groupRatio: parseRatioMap(options[GROUP_RATIO_KEYS[0]], GROUP_RATIO_KEYS[0]),
+        groupRatio,
         ratios,
         mirrored,
         usableGroups: parseUsableGroups(options[USABLE_GROUPS_KEY]),
@@ -242,19 +223,6 @@ async function writePartnerOptions(
     return restore;
 }
 
-async function loadPartnerRows(tenantId: string): Promise<PartnerPriceRow[]> {
-    const rows = await prisma.partnerGroupPrice.findMany({
-        where: { tenant_id: tenantId },
-        orderBy: { group_key: 'asc' },
-        select: { group_key: true, wholesale_ratio: true, retail_ratio: true },
-    });
-    return rows.map((row) => ({
-        group_key: row.group_key,
-        wholesale_ratio: Number(row.wholesale_ratio),
-        retail_ratio: row.retail_ratio == null ? null : Number(row.retail_ratio),
-    }));
-}
-
 /** 平台启用中的档次 key → new-api 计费分组。代理只能被开放平台的档次。 */
 export async function loadPlatformBillingGroups(): Promise<Map<string, string>> {
     const groups = await prisma.channelGroup.findMany({
@@ -264,63 +232,113 @@ export async function loadPlatformBillingGroups(): Promise<Map<string, string>> 
     return new Map(groups.map((group) => [group.key, group.newapi_group]));
 }
 
-function planFor(tenantId: string, rows: PartnerPriceRow[], billingGroups: Map<string, string>, live: LiveOptions) {
-    return planPartnerOptions({
-        userGroup: partnerUserGroup(tenantId),
-        retail: openRetailRatios(rows, billingGroups),
+async function retainTaskGroups(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    live: LiveOptions,
+    plan: PartnerOptionsPlan,
+) {
+    const tasks = await db.partnerRequest.groupBy({
+        where: { tenant_id: tenantId, task_id: { not: null } },
+        by: ['owner_call', 'billing_group'],
+    });
+    for (const { owner_call, billing_group } of tasks) {
+        if (
+            !PARTNER_BILLING_GROUP.test(billing_group) ||
+            !(live.groupRatio[billing_group] > 0) ||
+            Object.hasOwn(live.usableGroups, billing_group)
+        )
+            continue;
+        const userGroup = owner_call ? partnerOwnerUserGroup(tenantId) : partnerUserGroup(tenantId);
+        (plan.special[userGroup] ??= {})[`+:${billing_group}`] = billing_group;
+    }
+}
+
+async function planNativePrices(tenantId: string, live: LiveOptions) {
+    const routes = loadProvisionedPartnerRoutes();
+    const cells = await loadPartnerNativePriceCells(tenantId);
+    const channels = cells.length && routes.size ? await listChannelsForCatalogSync() : [];
+    const owner: RatioMap = {};
+    const customer: RatioMap = {};
+    const ownerGroups = new Set<string>();
+    const customerGroups = new Set<string>();
+    for (const cell of cells) {
+        const route = routes.get(partnerRouteKey(cell.groupKey, cell.model, cell.condition));
+        if (
+            !route ||
+            !partnerNativeRouteMatches({
+                ...cell,
+                route,
+                channels,
+                groupRatio: live.groupRatio,
+                usableGroups: live.usableGroups,
+            })
+        )
+            continue;
+        if (cell.wholesale <= 0 || (cell.retail !== null && cell.retail <= 0)) continue;
+        owner[route.billingGroup] = cell.wholesale;
+        ownerGroups.add(cell.sourceGroup);
+        if (cell.retail === null) continue;
+        customer[route.billingGroup] = cell.retail;
+        customerGroups.add(cell.sourceGroup);
+    }
+    const userGroup = partnerUserGroup(tenantId);
+    const ownerGroup = partnerOwnerUserGroup(tenantId);
+    assertSafePartnerGroup(userGroup, live);
+    assertSafePartnerGroup(ownerGroup, live);
+    const customerPlan = planPartnerOptions({
+        userGroup,
+        native: customer,
+        modelGroups: customerGroups,
         ratios: live.ratios,
         usableGroups: live.usableGroups,
         special: live.special,
     });
+    return planPartnerOptions({
+        userGroup: ownerGroup,
+        native: owner,
+        modelGroups: ownerGroups,
+        usableGroups: live.usableGroups,
+        ...customerPlan,
+    });
 }
 
-/**
- * 修改一个代理的价格。change 在定价锁内执行：拿到现有行，校验后返回改动后的全部行和落库步骤。
- * new-api 只在目标值和现值不同时才写；落库失败时恢复 new-api。
- */
-export async function changePartnerPricing<T>(args: {
-    tenantId: string;
-    operation: string;
-    change: (context: PartnerPricingContext) => Promise<PartnerPricingChange<T>>;
-}): Promise<T> {
+/** Publish the two native user-group rows with new requests paused for this partner. */
+export function resyncPartnerPricing(tenantId: string): Promise<boolean> {
     return withOptionSyncLock(async () => {
-        const [current, billingGroups, live] = await Promise.all([
-            loadPartnerRows(args.tenantId),
-            loadPlatformBillingGroups(),
-            readLiveOptions(),
-        ]);
-        assertSafePartnerGroup(partnerUserGroup(args.tenantId), live);
-        const { next, persist } = await args.change({ current, billingGroups, groupRatio: live.groupRatio });
-        const restore = await writePartnerOptions(
-            live,
-            planFor(args.tenantId, next, billingGroups, live),
-            args.operation,
-        );
-        try {
-            return await persist();
-        } catch (err) {
-            await restore();
-            if (err instanceof PartnerPricingError) throw err;
-            console.error('[partner-pricing] Portal 落库失败，已尝试恢复 new-api', {
-                operation: args.operation,
-                tenantId: args.tenantId,
-                error: err instanceof Error ? err.message : String(err),
+        const live = await readLiveOptions();
+        const plan = await planNativePrices(tenantId, live);
+        await retainTaskGroups(prisma, tenantId, live, plan);
+        const tenant = await prisma.tenant.findUniqueOrThrow({
+            where: { id: tenantId },
+            select: { partner_price_sync_pending: true },
+        });
+        if (!plannedWrites(live, plan).length && !tenant.partner_price_sync_pending) return false;
+        const revision = await prisma.$transaction(async (tx) => {
+            const row = await tx.tenant.update({
+                where: { id: tenantId },
+                data: {
+                    partner_price_sync_pending: true,
+                    ...(tenant.partner_price_sync_pending ? {} : { price_revision: { increment: 1 } }),
+                },
+                select: { price_revision: true },
             });
-            throw new PartnerPricingError('Portal 保存失败，已尝试把 new-api 恢复成原值，请核对后重试。', 502);
-        }
+            await assertPartnerPriceChangeSafe(tx, tenantId);
+            // A task submitted since the preflight can acquire a verified consume event before the tenant lock.
+            await retainTaskGroups(tx, tenantId, live, plan);
+            return row.price_revision;
+        });
+        await writePartnerOptions(live, plan, 'partner-model-resync');
+        const updated = await prisma.tenant.updateMany({
+            where: { id: tenantId, price_revision: revision, partner_price_sync_pending: true },
+            data: { partner_price_sync_pending: false },
+        });
+        if (updated.count !== 1) throw new PartnerPricingError('代理价格版本已变更，请重新核对同步状态。', 409);
+        return true;
     });
 }
 
-/** 按 Portal 现有价格重写该代理在 new-api 的两行配置。 */
-export function resyncPartnerPricing(tenantId: string): Promise<void> {
-    return changePartnerPricing({
-        tenantId,
-        operation: 'partner-resync',
-        change: async ({ current }) => ({ next: current, persist: async () => undefined }),
-    });
-}
-
-const PARTNER_GROUP_PATTERN = /^partner-([0-9a-f]{32})$/;
+const PARTNER_GROUP_PATTERN = /^partner-(?:owner-)?([0-9a-f]{32})$/;
 
 function tenantIdFromPartnerGroup(group: string): string | null {
     const hex = PARTNER_GROUP_PATTERN.exec(group)?.[1];
@@ -337,25 +355,28 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
     const fromOptions = [...Object.keys(live.ratios), ...Object.keys(live.special)]
         .map(tenantIdFromPartnerGroup)
         .filter((id): id is string => id !== null);
-    const priced = await prisma.partnerGroupPrice.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } });
-    const candidates = [...new Set([...priced.map((row) => row.tenant_id), ...fromOptions])];
+    const [priced, modelPriced, pending] = await Promise.all([
+        prisma.partnerGroupPrice.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } }),
+        prisma.partnerModelPrice.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } }),
+        prisma.tenant.findMany({ where: { partner_price_sync_pending: true }, select: { id: true } }),
+    ]);
+    const candidates = [
+        ...new Set([
+            ...priced.map((row) => row.tenant_id),
+            ...modelPriced.map((row) => row.tenant_id),
+            ...fromOptions,
+            ...pending.map((row) => row.id),
+        ]),
+    ];
     if (!candidates.length) return [];
     const tenants = await prisma.tenant.findMany({
         where: { id: { in: candidates.filter((id) => id !== PLATFORM_TENANT_ID) } },
         select: { id: true },
     });
-    const billingGroups = await loadPlatformBillingGroups();
     const rewritten: string[] = [];
     for (const { id } of tenants) {
-        const userGroup = partnerUserGroup(id);
-        const plan = planFor(id, await loadPartnerRows(id), billingGroups, live);
-        const inSync =
-            sameRatioMaps(plan.ratios[userGroup] ?? null, live.ratios[userGroup] ?? null) &&
-            sameRatioMaps(plan.special[userGroup] ?? null, live.special[userGroup] ?? null);
-        if (inSync) continue;
         try {
-            await resyncPartnerPricing(id);
-            rewritten.push(id);
+            if (await resyncPartnerPricing(id)) rewritten.push(id);
         } catch (err) {
             console.error('[partner-pricing] 代理配置对账失败', {
                 tenantId: id,
@@ -368,6 +389,6 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
 
 /** 该代理已开放（有零售率）的 new-api 计费分组。 */
 export async function openPartnerGroups(tenantId: string): Promise<Set<string>> {
-    const [rows, billingGroups] = await Promise.all([loadPartnerRows(tenantId), loadPlatformBillingGroups()]);
-    return new Set(Object.keys(openRetailRatios(rows, billingGroups)));
+    const [quotes, billingGroups] = await Promise.all([loadPartnerModelQuotes(tenantId), loadPlatformBillingGroups()]);
+    return new Set([...billingGroups].filter(([tier]) => quotes.openTiers.has(tier)).map(([, group]) => group));
 }

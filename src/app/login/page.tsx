@@ -14,6 +14,7 @@
  * `@/components/ui/`.
  */
 import { Suspense } from 'react';
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -25,12 +26,16 @@ import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { authMessages } from '@/lib/i18n/messages/auth';
+import { landingMessages } from '@/lib/i18n/messages/landing';
 import { LoginForm } from './login-form';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    const m = pickMessages(authMessages, await getLocale());
-    return { title: m.login.pageTitle };
+    const [locale, tenant] = await Promise.all([getLocale(), getCurrentTenant()]);
+    return { title: pickMessages(authMessages, locale).login.pageTitle(tenant.brand_name) };
 }
 
 async function getSessionUser() {
@@ -62,8 +67,9 @@ export default async function LoginPage({
     const next = typeof params.next === 'string' ? safeNext(params.next) : '/dashboard';
     const oauthError = typeof params.oauth_error === 'string' ? params.oauth_error : null;
 
-    const user = await getSessionUser();
-    if (user) {
+    const [user, tenant] = await Promise.all([getSessionUser(), getCurrentTenant()]);
+    const isPlatform = tenant.id === PLATFORM_TENANT_ID;
+    if (user && (isPlatform || (user.tenant_id === tenant.id && tenant.status === 'active'))) {
         redirect(next);
     }
 
@@ -82,7 +88,7 @@ export default async function LoginPage({
             <div className="w-full max-w-[420px]">
                 <header className="mb-8 flex flex-col items-center text-center">
                     <BrandLogo variant="primary-flat" size={32} />
-                    <p className="m-0 mt-3 text-sm text-minor-ink">One route. Every model.</p>
+                    {isPlatform && <p className="m-0 mt-3 text-sm text-minor-ink">One route. Every model.</p>}
                     <LocaleSwitcher className="mt-4" />
                 </header>
                 <Card className="w-full p-7 sm:p-8">
@@ -90,7 +96,7 @@ export default async function LoginPage({
                         <h1 className="m-0 font-display text-2xl font-semibold leading-tight text-navy">
                             {m.login.heading}
                         </h1>
-                        <p className="m-0 mt-2 text-sm text-muted-ink">{m.login.subtitle}</p>
+                        <p className="m-0 mt-2 text-sm text-muted-ink">{m.login.subtitle(tenant.brand_name)}</p>
                     </div>
                     {oauthMessage ? (
                         <div className="mb-4">
@@ -98,8 +104,15 @@ export default async function LoginPage({
                         </div>
                     ) : null}
                     <Suspense fallback={<p className="text-sm text-muted-ink">{m.loading}</p>}>
-                        <LoginForm next={next} />
+                        <LoginForm next={next} allowOAuth={isPlatform} />
                     </Suspense>
+                    {isPlatform && isPublicPartnerActivationEnabled() && next !== '/become-partner' && (
+                        <p className="m-0 mt-3 text-center text-sm">
+                            <Link href="/become-partner" className="font-semibold text-brand-accent hover:underline">
+                                {pickMessages(landingMessages, locale).header.partner}
+                            </Link>
+                        </p>
+                    )}
                 </Card>
             </div>
         </main>

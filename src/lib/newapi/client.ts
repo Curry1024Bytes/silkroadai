@@ -1023,6 +1023,24 @@ export async function queryLogs(args: {
     });
 }
 
+/** Admin task lookup for reconciling the final persisted net charge. */
+export async function getTaskBillingRecord(taskId: string) {
+    const data = await call<{ items: unknown[] }>('GET', '/api/task', undefined, { task_id: taskId, page_size: 10 });
+    return z
+        .array(
+            z.object({
+                task_id: z.string(),
+                user_id: z.number().int(),
+                group: z.string(),
+                status: z.string(),
+                finish_time: z.number().int().nonnegative(),
+                quota: z.number().nonnegative().int().safe(),
+            }),
+        )
+        .parse(data.items)
+        .filter((task) => task.task_id === taskId);
+}
+
 /**
  * 拉某客户在时间窗内的退款(type=6)明细。
  *

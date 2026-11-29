@@ -47,7 +47,9 @@ vi.mock('@/lib/db', () => ({
         // 机器可读模型目录(GET /models 增强)用:空目录 + 无 token 行 → 增强成功、
         // pricing 全 null,让 /models 捕获用例走【增强成功】路径而非回退
         catalogModel: { findMany: async () => [] },
-        newApiToken: { findUnique: async () => null },
+        newApiToken: { findUnique: async () => null, findMany: async () => [] },
+        customerPricingTokenIdentity: { findUnique: async () => null },
+        user: { findMany: async () => [] },
     },
 }));
 

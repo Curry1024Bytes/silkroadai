@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db';
 import { getEnv } from '@/lib/config';
 import { ORDER_STATUS } from '@/lib/constants';
 import { generateRechargeCode } from './code-gen';
-import { getMethodDailyLimit } from './limits';
+import { getMethodDailyLimit, getMethodSingleLimit } from './limits';
 import { getMethodFeeRate, calculatePayAmount } from './fee';
 import { ensureDBProviders, paymentRegistry } from '@/lib/payment';
 import type { PaymentType, PaymentNotification } from '@/lib/payment';
@@ -44,6 +44,19 @@ import { writeCommissionInTx, isAttributionActive } from '@/lib/reseller/commiss
 import { applyLedgerEntry } from '@/lib/billing/ledger';
 import { syncNewapiGate } from '@/lib/billing/newapi-gate';
 import { billingSourceIsPortal } from '@/lib/billing/billing-source';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { OrderError } from './errors';
+import { canCreatePartnerActivation } from './partner-activation-access';
+import { confirmPartnerFunding, executePartnerFunding, isPartnerApplicant, lockFundingUser } from './partner-funding';
+import {
+    isPartnerFundingOrder,
+    PARTNER_ACTIVATION_AMOUNT,
+    PARTNER_ACTIVATION_OPEN_STATUSES,
+    PARTNER_OFFLINE_PAYMENT,
+    type PartnerOrderType,
+} from './partner-types';
+
+export { OrderError } from './errors';
 
 const DEFAULT_MAX_PENDING_ORDERS = 3;
 /** Decimal(10,2) 允许的最大金额 */
@@ -82,8 +95,9 @@ export interface CreateOrderInput {
     srcUrl?: string;
     locale?: Locale;
     // 订阅订单专用
-    orderType?: 'balance' | 'subscription';
+    orderType?: 'balance' | 'subscription' | PartnerOrderType;
     planId?: string;
+    returnOrigin?: string;
 }
 
 export interface CreateOrderResult {
@@ -114,6 +128,11 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const locale = input.locale ?? 'zh';
     const todayStart = getBizDayStartUTC();
     const orderType = input.orderType ?? 'balance';
+    const activation = orderType === 'partner_activation';
+    const offline = input.paymentType === PARTNER_OFFLINE_PAYMENT;
+    if ((activation && input.amount !== PARTNER_ACTIVATION_AMOUNT) || (offline && !activation)) {
+        throw new OrderError('INVALID_ACTIVATION_ORDER', '代理开通款必须为 ¥2,000', 400);
+    }
 
     // ── 订阅订单前置校验 ──
     let subscriptionPlan: {
@@ -199,10 +218,13 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     }
     const portalUser = await prisma.user.findUnique({
         where: { id: input.user_id },
-        select: { id: true, email: true, nickname: true, status: true },
+        select: { id: true, email: true, nickname: true, status: true, tenant_id: true },
     });
     if (!portalUser) {
         throw new OrderError('USER_NOT_FOUND', message(locale, '用户不存在', 'User not found'), 404);
+    }
+    if (activation && !canCreatePartnerActivation(portalUser.id)) {
+        throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '当前账户无法申请开通代理', 403);
     }
     if (portalUser.status !== 'active') {
         throw new OrderError('USER_INACTIVE', message(locale, '用户账号已被禁用', 'User account is disabled'), 403);
@@ -316,15 +338,21 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         }
     }
 
-    const feeRate = getMethodFeeRate(input.paymentType);
+    const feeRate = activation ? 0 : getMethodFeeRate(input.paymentType);
     const payAmountStr = calculatePayAmount(input.amount, feeRate);
     const payAmountNum = Number(payAmountStr);
+    if (activation && !offline) {
+        const methodLimit = await getMethodSingleLimit(input.paymentType);
+        if (methodLimit > 0 && payAmountNum > methodLimit) {
+            throw new OrderError('PAYMENT_LIMIT', '此方式的单笔限额低于 ¥2,000，请更换方式或申请线下付款', 400);
+        }
+    }
 
     const orderTimeoutConfig = await getSystemConfig('ORDER_TIMEOUT_MINUTES');
     const orderTimeoutMinutes = orderTimeoutConfig
         ? parseInt(orderTimeoutConfig, 10) || env.ORDER_TIMEOUT_MINUTES
         : env.ORDER_TIMEOUT_MINUTES;
-    const expiresAt = new Date(Date.now() + orderTimeoutMinutes * 60 * 1000);
+    const expiresAt = new Date(Date.now() + (offline ? 7 * 24 * 60 : orderTimeoutMinutes) * 60 * 1000);
 
     // 读取最大支付中订单数配置
     const maxPendingConfig = await getSystemConfig('MAX_PENDING_ORDERS');
@@ -340,6 +368,30 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 
     // 将限额校验与订单创建放在同一个 serializable 事务中，防止并发突破限额
     const order = await prisma.$transaction(async (tx) => {
+        if (isPartnerFundingOrder(orderType)) {
+            const fundingUser = await lockFundingUser(tx, portalUser.id);
+            if (activation) {
+                if (!fundingUser || !isPartnerApplicant(fundingUser)) {
+                    throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '当前账户无法申请开通代理', 403);
+                }
+                const prior = await tx.order.findFirst({
+                    where: { user_id: portalUser.id, orderType, status: { in: [...PARTNER_ACTIVATION_OPEN_STATUSES] } },
+                    select: { id: true },
+                });
+                if (prior) throw new OrderError('ACTIVATION_IN_PROGRESS', '已有代理开通申请，请先查看该订单', 409);
+            } else {
+                const tenant = await tx.tenant.findUnique({ where: { partner_owner_id: portalUser.id } });
+                if (
+                    !tenant ||
+                    tenant.status !== 'active' ||
+                    tenant.id !== fundingUser?.tenant_id ||
+                    fundingUser.tenant_id !== portalUser.tenant_id ||
+                    fundingUser.status !== 'active'
+                ) {
+                    throw new OrderError('INVALID_PARTNER', '只有有效的代理所有者可以充值运营余额', 403);
+                }
+            }
+        }
         // 待支付订单数限制
         const pendingCount = await tx.order.count({
             where: { user_id: input.user_id, status: ORDER_STATUS.PENDING },
@@ -357,7 +409,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         }
 
         // 每日累计充值限额校验（0 = 不限制）
-        if (maxDailyRechargeAmount > 0) {
+        if (!activation && maxDailyRechargeAmount > 0) {
             const dailyAgg = await tx.order.aggregate({
                 where: {
                     user_id: input.user_id,
@@ -382,7 +434,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         }
 
         // 渠道每日全平台限额校验（0 = 不限）
-        const methodDailyLimit = await getMethodDailyLimit(input.paymentType);
+        const methodDailyLimit = offline ? 0 : await getMethodDailyLimit(input.paymentType);
         if (methodDailyLimit > 0) {
             const methodAgg = await tx.order.aggregate({
                 where: {
@@ -430,6 +482,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
                 srcHost: input.srcHost || null,
                 srcUrl: input.srcUrl || null,
                 orderType,
+                tenant_id: portalUser.tenant_id ?? PLATFORM_TENANT_ID,
                 planId: subscriptionPlan?.id ?? null,
                 subscriptionGroupId: subscriptionPlan?.groupId ?? null,
                 subscriptionDays: subscriptionPlan
@@ -444,8 +497,34 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             data: { rechargeCode },
         });
 
+        if (offline) {
+            await tx.auditLog.create({
+                data: {
+                    orderId: created.id,
+                    action: 'ORDER_CREATED',
+                    detail: JSON.stringify({ amount: input.amount, paymentType: input.paymentType, orderType }),
+                    operator: `user:${portalUser.id}`,
+                },
+            });
+        }
+
         return { ...created, rechargeCode };
     });
+
+    if (offline) {
+        return {
+            orderId: order.id,
+            amount: input.amount,
+            payAmount: payAmountNum,
+            feeRate,
+            status: ORDER_STATUS.PENDING,
+            paymentType: input.paymentType,
+            userName: user.username,
+            userBalance: 0,
+            expiresAt,
+            statusAccessToken: createOrderStatusAccessToken(order.id, input.user_id),
+        };
+    }
 
     try {
         await ensureDBProviders();
@@ -458,7 +537,12 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         const strategyConfig = await getSystemConfig('LOAD_BALANCE_STRATEGY');
         const strategy = (strategyConfig === 'least-amount' ? 'least-amount' : 'round-robin') as LoadBalanceStrategy;
 
-        const instanceResult = await selectInstance(provider.providerKey, strategy, input.paymentType, input.amount);
+        const instanceResult = await selectInstance(
+            provider.providerKey,
+            strategy,
+            input.paymentType,
+            activation ? payAmountNum : input.amount,
+        );
         if (instanceResult) {
             if (provider.providerKey === 'easypay') {
                 const { EasyPayProvider } = await import('@/lib/easy-pay/provider');
@@ -487,7 +571,11 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         }
 
         const statusAccessToken = createOrderStatusAccessToken(order.id, input.user_id);
-        const orderResultUrl = buildOrderResultUrl(env.NEXT_PUBLIC_APP_URL, order.id, input.user_id);
+        const orderResultUrl = buildOrderResultUrl(
+            input.returnOrigin ?? env.NEXT_PUBLIC_APP_URL,
+            order.id,
+            input.user_id,
+        );
 
         // 只有 easypay 从外部传入 notifyUrl，return_url 统一回到带访问令牌的结果页
         let notifyUrl: string | undefined;
@@ -507,6 +595,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             // R3: 订阅订单优先使用套餐自定义商品名称
             paymentSubject =
                 subscriptionPlan.productName || `Sub2API 订阅 ${subscriptionGroupName || subscriptionPlan.name}`;
+        } else if (isPartnerFundingOrder(orderType)) {
+            paymentSubject = activation ? 'LLmRoute 代理开通' : 'LLmRoute 代理运营余额充值';
         } else {
             // R5: 余额订单使用前缀/后缀配置
             const nameConfigs = await getSystemConfigs(['PRODUCT_NAME_PREFIX', 'PRODUCT_NAME_SUFFIX']);
@@ -519,6 +609,12 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             }
         }
 
+        if (isPartnerFundingOrder(orderType)) {
+            await prisma.order.update({
+                where: { id: order.id },
+                data: { fundingProvider: actualProvider.name, providerInstanceId: selectedInstanceId },
+            });
+        }
         const paymentResult = await actualProvider.createPayment({
             orderId: order.id,
             amount: payAmountNum,
@@ -535,12 +631,18 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             await tx.order.update({
                 where: { id: order.id },
                 data: {
-                    paymentTradeNo: paymentResult.tradeNo,
+                    ...(!isPartnerFundingOrder(orderType) && { paymentTradeNo: paymentResult.tradeNo }),
                     payUrl: paymentResult.payUrl || null,
                     qrCode: paymentResult.qrCode || null,
                     providerInstanceId: selectedInstanceId ?? null,
                 },
             });
+            if (isPartnerFundingOrder(orderType)) {
+                await tx.order.updateMany({
+                    where: { id: order.id, paidAt: null },
+                    data: { paymentTradeNo: paymentResult.tradeNo },
+                });
+            }
 
             await tx.auditLog.create({
                 data: {
@@ -583,7 +685,14 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     } catch (error) {
         // 清理已创建的订单，出错时记录但不阻塞
         try {
-            await prisma.order.delete({ where: { id: order.id } });
+            if (isPartnerFundingOrder(orderType)) {
+                await prisma.order.updateMany({
+                    where: { id: order.id, status: ORDER_STATUS.PENDING },
+                    data: { status: ORDER_STATUS.CANCELLED },
+                });
+            } else {
+                await prisma.order.delete({ where: { id: order.id } });
+            }
         } catch (deleteErr) {
             console.error(`Failed to cleanup order ${order.id}:`, deleteErr);
             // 继续处理原始错误，不让清理失败隐藏业务错误
@@ -643,9 +752,15 @@ export async function cancelOrderCore(options: {
             if (providerInstanceId) {
                 const instConfig = await getInstanceConfig(providerInstanceId);
                 if (instConfig) {
-                    // 目前仅 easypay 支持多实例
-                    const { EasyPayProvider } = await import('@/lib/easy-pay/provider');
-                    provider = new EasyPayProvider(providerInstanceId, instConfig);
+                    await ensureDBProviders();
+                    const configuredProvider = paymentRegistry.getProvider(paymentType);
+                    if (configuredProvider.providerKey === 'easypay') {
+                        const { EasyPayProvider } = await import('@/lib/easy-pay/provider');
+                        provider = new EasyPayProvider(providerInstanceId, instConfig);
+                    } else if (configuredProvider.providerKey === 'stripe') {
+                        const { StripeProvider } = await import('@/lib/stripe/provider');
+                        provider = new StripeProvider(providerInstanceId, instConfig);
+                    }
                 }
             }
             if (!provider) {
@@ -657,7 +772,7 @@ export async function cancelOrderCore(options: {
             if (queryResult.status === 'paid') {
                 await confirmPayment({
                     orderId,
-                    tradeNo: paymentTradeNo,
+                    tradeNo: queryResult.tradeNo,
                     paidAmount: queryResult.amount,
                     providerName: provider.name,
                 });
@@ -790,6 +905,21 @@ export async function confirmPayment(input: {
     if (paidAmount.lte(0)) {
         console.error(`${input.providerName} notify: non-positive amount:`, input.paidAmount);
         return false;
+    }
+    if (isPartnerFundingOrder(order.orderType)) {
+        try {
+            if (!order.fundingProvider || input.providerName !== order.fundingProvider) return false;
+            await confirmPartnerFunding({
+                orderId: order.id,
+                tradeNo: input.tradeNo,
+                paidAmount: new Prisma.Decimal(input.paidAmount),
+                operator: input.providerName,
+            });
+            return true;
+        } catch (error) {
+            console.error('Partner funding confirmation failed for order:', order.id, error);
+            return false;
+        }
     }
     const expectedAmount = order.payAmount ?? order.amount;
     if (!paidAmount.equals(expectedAmount)) {
@@ -926,6 +1056,8 @@ export async function executeFulfillment(orderId: string): Promise<void> {
 
     if (order.orderType === 'subscription') {
         await executeSubscriptionFulfillment(orderId);
+    } else if (isPartnerFundingOrder(order.orderType)) {
+        await executePartnerFunding(orderId);
     } else {
         await executeRecharge(orderId);
     }
@@ -1552,6 +1684,7 @@ export async function retryRecharge(orderId: string, locale: Locale = 'zh'): Pro
         where: { id: orderId },
         select: {
             id: true,
+            orderType: true,
             status: true,
             paidAt: true,
             completedAt: true,
@@ -1563,6 +1696,11 @@ export async function retryRecharge(orderId: string, locale: Locale = 'zh'): Pro
     }
 
     assertRetryAllowed(order, locale);
+
+    if (isPartnerFundingOrder(order.orderType)) {
+        await executePartnerFunding(orderId);
+        return;
+    }
 
     const result = await prisma.order.updateMany({
         where: {
@@ -1925,6 +2063,9 @@ export async function processRefund(input: RefundInput): Promise<RefundResult> {
     const deductBalance = input.deductBalance ?? true;
     const order = await prisma.order.findUnique({ where: { id: input.orderId } });
     if (!order) throw new OrderError('NOT_FOUND', message(locale, '订单不存在', 'Order not found'), 404);
+    if (isPartnerFundingOrder(order.orderType)) {
+        throw new OrderError('INVALID_ORDER_TYPE', '代理开通及运营余额订单需人工复核退款', 409);
+    }
 
     const allowedStatuses = [ORDER_STATUS.COMPLETED, ORDER_STATUS.REFUND_REQUESTED, ORDER_STATUS.REFUND_FAILED];
     if (!allowedStatuses.includes(order.status as (typeof allowedStatuses)[number])) {
@@ -2120,19 +2261,5 @@ export async function processRefund(input: RefundInput): Promise<RefundResult> {
             });
         }
         throw error;
-    }
-}
-
-export class OrderError extends Error {
-    code: string;
-    statusCode: number;
-    data?: Record<string, unknown>;
-
-    constructor(code: string, message: string, statusCode: number = 400, data?: Record<string, unknown>) {
-        super(message);
-        this.name = 'OrderError';
-        this.code = code;
-        this.statusCode = statusCode;
-        this.data = data;
     }
 }

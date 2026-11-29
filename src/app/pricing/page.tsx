@@ -175,16 +175,33 @@ async function loadPricingSheet(
                 : {};
         const seen = new Set<string>();
         const rows: PriceCell[] = [];
-        for (const p of m.prices) {
+        if (partner) {
+            for (const group of groups) {
+                const key = `${m.slug}\u0000${group.key}`;
+                const partnerQuote = partner.models.prices.get(key);
+                if (!partnerQuote) continue;
+                rows.push({
+                    tierKey: group.key,
+                    tierLabel: group.display_name,
+                    inputCny: partnerQuote.input_cny_per_1m,
+                    outputCny: partnerQuote.output_cny_per_1m,
+                    perImageCny: partnerQuote.per_image_cny,
+                    publicMultiplier: null,
+                    effectiveMultiplier: partner.models.ratios.get(key) ?? null,
+                    billingDetails: sanitizeCatalogDisplayDetails(m.slug, partnerQuote.billing_details ?? null),
+                    special: false,
+                });
+            }
+        }
+        for (const p of partner ? [] : m.prices) {
             if (seen.has(p.tier)) continue; // 降序首条 = 现行价
             seen.add(p.tier);
             if (!Object.hasOwn(upstreamMap, p.tier)) continue; // 旧价只留审计,不能冒充当前可售档
             if (!tierLabel.has(p.tier)) continue; // 档次已停用 → 不挂公开价
-            if (partner && !partner.openTiers.has(p.tier)) continue; // 代理没开放 → 代理站不展示
             const billingGroup = groupByTier.get(p.tier) ?? '';
             const publicMultiplier = groupRatios[billingGroup] ?? null;
-            const dedicatedMultiplier = partner ? undefined : overridesByGroup.get(billingGroup);
-            let multiplierScale = partner ? (partner.scales.get(p.tier) ?? 1) : 1;
+            const dedicatedMultiplier = overridesByGroup.get(billingGroup);
+            let multiplierScale = 1;
             if (dedicatedMultiplier !== undefined) {
                 if (
                     publicMultiplier === null ||
@@ -215,10 +232,8 @@ async function loadPricingSheet(
                         : scalePricingAmount(Number(p.output_cny_per_1m), multiplierScale)),
                 perImageCny:
                     p.per_image_cny == null ? null : scalePricingAmount(Number(p.per_image_cny), multiplierScale),
-                publicMultiplier: partner ? (partner.retail.get(p.tier) ?? publicMultiplier) : publicMultiplier,
-                effectiveMultiplier: partner
-                    ? (partner.retail.get(p.tier) ?? publicMultiplier)
-                    : (dedicatedMultiplier ?? publicMultiplier),
+                publicMultiplier,
+                effectiveMultiplier: dedicatedMultiplier ?? publicMultiplier,
                 billingDetails,
                 special:
                     !partner &&

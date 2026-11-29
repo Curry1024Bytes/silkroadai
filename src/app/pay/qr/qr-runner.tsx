@@ -9,10 +9,7 @@
  *   - 15 minutes elapsed        → /pay/result   (timeout fallback)
  *   - rechargeStatus closed/failed terminal      → /pay/result
  *
- * The poll endpoint is `GET /api/orders/[id]?t=<accessToken>` —
- * gated by the per-order status access token (token-of-bearer)
- * issued by createOrder. Admin token also works (verifyAdminToken
- * fallback in route.ts) but the portal flow uses the t= param.
+ * The poll endpoint is gated by the per-order status access token issued by createOrder.
  *
  * Transient poll failures are SWALLOWED. A single failed poll (flaky
  * mobile network, the tab backgrounded while the customer is in the
@@ -27,6 +24,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMessages } from '@/lib/i18n/client';
 import { payMessages } from '@/lib/i18n/messages/pay';
+import { buildOrderStatusUrl } from '@/lib/order/status-url';
+import { isPartnerFundingOrder } from '@/lib/order/partner-types';
 
 const POLL_INTERVAL_MS = 3_000;
 const TIMEOUT_MS = 15 * 60 * 1_000; // 15 minutes
@@ -59,6 +58,7 @@ interface PollResponse {
     rechargeSuccess: boolean;
     rechargeStatus: 'not_paid' | 'paid_pending' | 'recharging' | 'success' | 'failed' | 'closed';
     failedReason: string | null;
+    orderType?: string;
 }
 
 // W7 P3: status colors swapped from inline hex to design-system tokens.
@@ -110,9 +110,10 @@ export function QrPollRunner({ orderId, accessToken }: { orderId: string; access
             if (next.phase) setPhase(next.phase);
         };
 
-        const url = accessToken
-            ? `/api/orders/${encodeURIComponent(orderId)}?t=${encodeURIComponent(accessToken)}`
-            : `/api/orders/${encodeURIComponent(orderId)}`;
+        const url = buildOrderStatusUrl(encodeURIComponent(orderId), accessToken);
+        const resultQuery = new URLSearchParams({ order_id: orderId });
+        if (accessToken) resultQuery.set('access_token', accessToken);
+        const resultUrl = `/pay/result?${resultQuery}`;
 
         const tick = async () => {
             if (redirectedRef.current || cancelled) return;
@@ -135,12 +136,12 @@ export function QrPollRunner({ orderId, accessToken }: { orderId: string; access
 
                 if (data.rechargeSuccess) {
                     setPhase('success');
-                    goTo('/balance');
+                    goTo(isPartnerFundingOrder(data.orderType) ? resultUrl : '/balance');
                     return;
                 }
                 if (data.rechargeStatus === 'failed' || data.rechargeStatus === 'closed') {
                     setPhase('failed');
-                    goTo(`/pay/result?order_id=${encodeURIComponent(orderId)}`);
+                    goTo(resultUrl);
                     return;
                 }
                 if (data.rechargeStatus === 'recharging') {
@@ -166,7 +167,7 @@ export function QrPollRunner({ orderId, accessToken }: { orderId: string; access
         const timeoutId = window.setTimeout(() => {
             if (redirectedRef.current || cancelled) return;
             setPhase('timeout');
-            goTo(`/pay/result?order_id=${encodeURIComponent(orderId)}`);
+            goTo(resultUrl);
         }, TIMEOUT_MS);
 
         return () => {

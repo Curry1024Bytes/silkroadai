@@ -1,0 +1,54 @@
+# Copy as a .conf file for one verified partner hostname.
+# Replace every partner.example.com with the verified hostname.
+log_format partner.example.com '$remote_addr [$time_local] '
+                               '"$request_method $uri $server_protocol" $status $body_bytes_sent '
+                               'rt=$request_time urt=$upstream_response_time';
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name partner.example.com;
+
+    access_log /var/log/nginx/partner.example.com.access.log partner.example.com;
+    if ($host != partner.example.com) { return 421; }
+    return 301 https://partner.example.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name partner.example.com;
+
+    ssl_certificate /etc/letsencrypt/live/partner.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/partner.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    access_log /var/log/nginx/partner.example.com.access.log partner.example.com;
+    error_log /var/log/nginx/partner.example.com.error.log warn;
+
+    client_max_body_size 100m;
+    client_body_timeout 120s;
+    send_timeout 650s;
+
+    if ($host != partner.example.com) { return 421; }
+
+    location ~* ^/(image-adapter|image-adapter25|gemini-adapter|minimax-adapter|seedream-adapter|seedance-adapter|seedance-cn-adapter|seedance-reverse-adapter|admin|enterprise-admin|api/admin)(/|$) {
+        return 404;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3002;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 650s;
+        proxy_send_timeout 650s;
+    }
+}

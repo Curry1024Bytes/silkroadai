@@ -20,6 +20,7 @@ import { listAvailableModels } from '@/lib/newapi/client';
 import { groupModels, VENDOR_ORDER, type TypeName, type VendorName, type GroupedModels } from '@/lib/models/categorize';
 import { getModelGroupMap } from './model-groups';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
+import { isPartnerTenant } from '@/lib/partner/group';
 
 /** Type buckets that are valid chat targets. Vision models accept text
  *  prompts, so they belong here; everything else does not. */
@@ -99,6 +100,7 @@ function collapseChatModels(grouped: GroupedModels): ChatModelList {
  * error/empty state instead of crashing (mirrors /models page behavior).
  */
 export async function listChatModels(userId?: string, tenantId: string | null = null): Promise<ChatModelList> {
+    const partner = isPartnerTenant(tenantId);
     let raw: string[] = [];
     try {
         raw = await listAvailableModels();
@@ -106,16 +108,13 @@ export async function listChatModels(userId?: string, tenantId: string | null = 
         console.warn('[chat/models] listAvailableModels failed:', err);
         return { groups: [], flat: [], totalModels: 0 };
     }
-    const { grouped } = groupModels(raw);
-    const list = collapseChatModels(grouped);
-
     // Attach each model's routing group + price multiplier (premium tiers) so
     // the picker can flag pricier models. `flat` and `groups` share the same
     // ChatModel object refs, so one pass updates both. Best-effort —
     // getModelGroupMap never throws; on a miss the model just has no badge.
     const [gmap, overrides] = await Promise.all([
-        getModelGroupMap(tenantId),
-        userId
+        getModelGroupMap(tenantId, userId),
+        userId && !partner
             ? listUserTierMultipliers(userId).catch((err) => {
                   console.warn(`[chat/models] dedicated multiplier lookup failed for user ${userId}:`, err);
                   return [];
@@ -125,6 +124,8 @@ export async function listChatModels(userId?: string, tenantId: string | null = 
     const effectiveByGroup = new Map(
         overrides.map((override) => [override.newapi_billing_group, Number(override.multiplier)]),
     );
+    const { grouped } = groupModels(partner ? raw.filter((model) => gmap.has(model)) : raw);
+    const list = collapseChatModels(grouped);
     for (const m of list.flat) {
         const info = gmap.get(m.id);
         if (info) {
@@ -134,7 +135,7 @@ export async function listChatModels(userId?: string, tenantId: string | null = 
             // both ordinary customers (public 0.20) and override customers
             // (for example 0.18). Public callers omit userId and retain the
             // existing premium-relative badge behavior.
-            if (userId) m.effectiveRatio = effectiveByGroup.get(info.group) ?? info.ratio;
+            if (userId || partner) m.effectiveRatio = effectiveByGroup.get(info.group) ?? info.ratio;
         }
     }
     return list;

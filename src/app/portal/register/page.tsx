@@ -21,11 +21,13 @@ import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { authMessages } from '@/lib/i18n/messages/auth';
 import { RegisterForm } from './register-form';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    const m = pickMessages(authMessages, await getLocale());
-    return { title: m.register.pageTitle };
+    const [locale, tenant] = await Promise.all([getLocale(), getCurrentTenant()]);
+    return { title: pickMessages(authMessages, locale).register.pageTitle(tenant.brand_name) };
 }
 
 async function getSessionUser() {
@@ -39,8 +41,9 @@ async function getSessionUser() {
 }
 
 export default async function RegisterPage() {
-    const user = await getSessionUser();
-    if (user) {
+    const [user, tenant] = await Promise.all([getSessionUser(), getCurrentTenant()]);
+    const isPlatform = tenant.id === PLATFORM_TENANT_ID;
+    if (user && (isPlatform || (user.tenant_id === tenant.id && tenant.status === 'active'))) {
         // Already signed in — skip the form, drop them on the dashboard.
         redirect('/dashboard');
     }
@@ -53,7 +56,7 @@ export default async function RegisterPage() {
             <Card className="w-full max-w-md p-8">
                 <header className="mb-6 flex items-center gap-3">
                     <BrandLogo variant="primary-flat" size={28} />
-                    <p className="m-0 text-xs text-minor-ink">One route. Every model.</p>
+                    {isPlatform && <p className="m-0 text-xs text-minor-ink">One route. Every model.</p>}
                     <LocaleSwitcher className="ml-auto" />
                 </header>
                 <h2 className="m-0 mb-1 text-base font-semibold text-navy">{m.heading}</h2>

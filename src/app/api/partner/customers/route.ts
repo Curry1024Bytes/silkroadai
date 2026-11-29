@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getPartnerCustomerRecharges, listPartnerCustomers, partnerPageNumber } from '@/lib/partner/customers';
 
 export const runtime = 'nodejs';
 
@@ -15,29 +15,13 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10));
-    const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('page_size') ?? '20', 10)));
-    const skip = (page - 1) * pageSize;
-
-    const [users, total] = await Promise.all([
-        prisma.user.findMany({
-            where: { tenant_id: admin.tenant_id },
-            select: {
-                id: true,
-                email: true,
-                newapi_username: true,
-                nickname: true,
-                role: true,
-                status: true,
-                created_at: true,
-                newapi_user_id: true,
-            },
-            orderBy: { created_at: 'desc' },
-            skip,
-            take: pageSize,
-        }),
-        prisma.user.count({ where: { tenant_id: admin.tenant_id } }),
-    ]);
-
-    return NextResponse.json({ users, total, page, pageSize });
+    const page = partnerPageNumber(searchParams.get('page'));
+    const pageSize = Math.min(50, partnerPageNumber(searchParams.get('page_size') ?? '20'));
+    const customerId = searchParams.get('customer');
+    if (customerId) {
+        const details = await getPartnerCustomerRecharges(admin.tenant_id, customerId, page, pageSize);
+        if (!details) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
+        return NextResponse.json(details);
+    }
+    return NextResponse.json(await listPartnerCustomers(admin.tenant_id, page, pageSize));
 }

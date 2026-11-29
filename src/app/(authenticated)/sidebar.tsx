@@ -74,7 +74,6 @@ function resellerNavLabel(status: SidebarProps['resellerStatus'], m: CommonMessa
 function partnerNav(labels: Record<string, string>): NavItem[] {
     return [
         { href: '/partner/dashboard', label: labels.dashboard, icon: Store },
-        { href: '/partner/wholesale', label: labels.wholesale, icon: Boxes },
         { href: '/partner/pricing', label: labels.pricing, icon: CreditCard },
         { href: '/partner/customers', label: labels.customers, icon: UsersRound },
         { href: '/partner/earnings', label: labels.earnings, icon: ScrollText },

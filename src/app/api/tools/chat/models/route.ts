@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { categorizeByType, HIDDEN_MODELS } from '@/lib/models/categorize';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 
 // 工具 — 对话模型列表(用客户 key 拉 /v1/models,只回 chat/vision 类)。
-const BASE = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
 
 export async function GET(req: NextRequest) {
     const auth = req.headers.get('authorization') || '';
     if (!auth) return NextResponse.json({ error: '缺少 API Key' }, { status: 401 });
     let up: Response;
     try {
-        up = await fetch(`${BASE}/v1/models`, { headers: { Authorization: auth } });
+        up = await fetch(`${PORTAL_SELF_V1_BASE}/v1/models`, { headers: { Authorization: auth } });
     } catch (e) {
         return NextResponse.json({ error: { message: `上游不可达: ${String(e)}` } }, { status: 502 });
     }

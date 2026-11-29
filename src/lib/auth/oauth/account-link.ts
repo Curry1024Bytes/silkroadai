@@ -24,10 +24,9 @@
  */
 import { prisma } from '@/lib/db';
 import { withCustomerKeyMutation } from '@/lib/newapi/customer-key-mutation';
-import { getDefaultChannelGroup } from '@/lib/channel-group';
 import { enqueueCustomerProvisioningJob } from '@/lib/auth/customer-provisioning-queue';
-import { partnerAcceptsCustomers } from '@/lib/partner/assign-group';
 import { isPartnerTenant } from '@/lib/partner/group';
+import { getDefaultCustomerTierGroup } from '@/lib/partner/tiers';
 
 export interface OAuthIdentity {
     /** 'google', 'github', etc — matches `oauth_accounts.provider`. */
@@ -52,7 +51,7 @@ export type LinkOrCreateOutcome =
 async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string): Promise<string | null> {
     let defaultGroup;
     try {
-        defaultGroup = await getDefaultChannelGroup(tenantId ?? null);
+        defaultGroup = await getDefaultCustomerTierGroup(tenantId ?? null);
     } catch (err) {
         console.error(
             `[oauth/account-link] default channel group unavailable for tenant ${tenantId ?? 'platform'} ` +
@@ -62,25 +61,15 @@ async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string
         return null;
     }
 
-    // 白标代理的默认档次没开放时不接新客户（同邮箱注册）。
-    if (isPartnerTenant(tenantId)) {
-        const accepts = await partnerAcceptsCustomers(tenantId, defaultGroup.newapi_group).catch((err: unknown) => {
-            console.error(`[oauth/account-link] partner pricing unavailable for tenant ${tenantId}:`, err);
-            return false;
-        });
-        if (!accepts) {
-            console.warn(`[oauth/account-link] tenant ${tenantId} has not opened its default tier; signup refused`);
-            return null;
-        }
-    }
+    if (!defaultGroup) return null;
 
     try {
         return await withCustomerKeyMutation(
             {
-                tenantId: tenantId ?? null,
+                tenantId: defaultGroup.tenant_id ?? tenantId ?? null,
                 tierKey: defaultGroup.key,
                 newapiGroup: defaultGroup.newapi_group,
-                requireDefault: true,
+                requireDefault: !isPartnerTenant(tenantId),
             },
             async (tx) => {
                 const user = await tx.user.create({

@@ -1,7 +1,9 @@
 import { cache } from 'react';
 import type { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@prisma/client';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { prisma } from '@/lib/db';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
 import { signSession as signSessionRaw, verifySession } from './jwt';
 
 export const SESSION_COOKIE_NAME = 'silkroad_session';
@@ -29,6 +31,16 @@ const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 export function brandCookieDomain(): string | undefined {
     const v = process.env.BRAND_COOKIE_DOMAIN;
     return v && v.length > 0 ? v : undefined;
+}
+
+function sessionCookieDomain(req?: NextRequest): string | undefined {
+    const domain = brandCookieDomain();
+    const hostHeader = req?.headers.get('host');
+    if (!domain || !hostHeader) return domain;
+
+    const host = hostHeader.split(':')[0].toLowerCase().replace(/\.$/, '');
+    const base = domain.trim().toLowerCase().replace(/^\./, '');
+    return host === base || host.endsWith(`.${base}`) ? domain : undefined;
 }
 
 export class UnauthorizedError extends Error {
@@ -82,7 +94,15 @@ const _resolveUserFromCookie = cache(async (cookieValue: string | undefined): Pr
  */
 export async function getCurrentUser(req: NextRequest): Promise<User | null> {
     const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-    return _resolveUserFromCookie(token);
+    const user = await _resolveUserFromCookie(token);
+    const host = req.headers.get('host');
+    if (user && host) {
+        const tenant = await resolveTenantByHost(host);
+        if (tenant.id !== PLATFORM_TENANT_ID && (user.tenant_id !== tenant.id || tenant.status !== 'active')) {
+            return null;
+        }
+    }
+    return user;
 }
 
 export async function requireUser(req: NextRequest): Promise<User> {
@@ -142,11 +162,11 @@ export function setSessionCookie(res: NextResponse, token: string, req?: NextReq
         sameSite: 'lax',
         path: '/',
         maxAge: SESSION_MAX_AGE_SECONDS,
-        domain: brandCookieDomain(),
+        domain: sessionCookieDomain(req),
     });
 }
 
-export function clearSessionCookie(res: NextResponse): void {
+export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
     // Domain MUST match what setSessionCookie wrote — otherwise the browser
     // treats the clear as setting a different cookie and the original is
     // left untouched.
@@ -154,10 +174,10 @@ export function clearSessionCookie(res: NextResponse): void {
         name: SESSION_COOKIE_NAME,
         value: '',
         httpOnly: true,
-        secure: cookieSecure(),
+        secure: req ? cookieSecureForRequest(req) : cookieSecure(),
         sameSite: 'lax',
         path: '/',
         maxAge: 0,
-        domain: brandCookieDomain(),
+        domain: sessionCookieDomain(req),
     });
 }

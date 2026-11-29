@@ -18,6 +18,9 @@ import { prisma } from '@/lib/db';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { payMessages } from '@/lib/i18n/messages/pay';
+import { isPartnerFundingOrder } from '@/lib/order/partner-types';
+import { verifyOrderStatusAccessToken } from '@/lib/order/status-access';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { QrPollRunner } from './qr-runner';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +55,8 @@ export default async function PayQrPage({
 }) {
     const params = (await searchParams) ?? {};
     const orderId = typeof params.orderId === 'string' ? params.orderId : null;
-    const accessToken = typeof params.t === 'string' ? params.t : null;
+    const rawAccessToken = params.access_token ?? params.t;
+    const accessToken = typeof rawAccessToken === 'string' ? rawAccessToken : null;
 
     if (!orderId) {
         redirect('/pay');
@@ -68,10 +72,15 @@ export default async function PayQrPage({
             paymentType: true,
             qrCode: true,
             status: true,
+            tenant_id: true,
+            orderType: true,
         },
     });
+    const verifyOrder =
+        order &&
+        (isPartnerFundingOrder(order.orderType) || (order.tenant_id && order.tenant_id !== PLATFORM_TENANT_ID));
 
-    if (!order) {
+    if (!order || (verifyOrder && !verifyOrderStatusAccessToken(orderId, accessToken))) {
         return (
             <main style={containerStyle}>
                 <div style={cardStyle}>
@@ -107,7 +116,13 @@ export default async function PayQrPage({
     }
 
     // If status already terminal, skip the QR render and bounce.
-    if (order.status === 'COMPLETED') redirect('/balance');
+    if (order.status === 'COMPLETED') {
+        if (isPartnerFundingOrder(order.orderType)) {
+            const result = new URLSearchParams({ order_id: orderId, access_token: accessToken ?? '' });
+            redirect(`/pay/result?${result}`);
+        }
+        redirect('/balance');
+    }
 
     const typeLabel = m.providers[order.paymentType] ?? order.paymentType;
     const amountDisplay = `¥${Number(order.amount).toFixed(2)}`;

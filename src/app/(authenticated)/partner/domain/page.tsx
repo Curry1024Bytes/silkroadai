@@ -92,6 +92,10 @@ export default function PartnerDomainPage() {
                 body: JSON.stringify({ action: 'verify' }),
             });
             const data = await res.json();
+            if (!res.ok) {
+                setError(data.message || data.error || m.common.saveFailed);
+                return;
+            }
             setVerifyResult(data);
             if (data.verified) await fetchInfo();
         } catch {
@@ -124,7 +128,17 @@ export default function PartnerDomainPage() {
             <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                 <h2 className="mb-2 text-sm font-semibold text-portal-ink">{m.domain.current}</h2>
                 {info?.primary_domain ? (
-                    <p className="font-mono text-portal-ink">{info.primary_domain}</p>
+                    <>
+                        <a
+                            href={`https://${info.primary_domain}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="break-all font-mono text-portal-ink underline decoration-portal-line underline-offset-2 hover:text-brand-accent"
+                        >
+                            {info.primary_domain}
+                        </a>
+                        <p className="mt-2 text-xs text-portal-muted">{m.domain.bound}</p>
+                    </>
                 ) : (
                     <p className="text-sm text-portal-muted">{m.domain.none}</p>
                 )}

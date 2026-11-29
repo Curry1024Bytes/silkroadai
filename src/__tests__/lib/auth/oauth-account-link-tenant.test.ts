@@ -13,6 +13,8 @@ const mockProvisioningJobUpsert = vi.fn();
 const mockTransaction = vi.fn();
 const mockProvision = vi.fn();
 const mockGetOrCreateSystemToken = vi.fn();
+const mockListEnabledChannelGroups = vi.fn();
+const mockPartnerQuotes = vi.fn();
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -39,10 +41,10 @@ vi.mock('@/lib/newapi/client', () => ({
 const mockGetDefaultChannelGroup = vi.fn();
 vi.mock('@/lib/channel-group', () => ({
     getDefaultChannelGroup: (...a: unknown[]) => mockGetDefaultChannelGroup(...a),
+    listEnabledChannelGroups: (...a: unknown[]) => mockListEnabledChannelGroups(...a),
 }));
-const mockPartnerAccepts = vi.fn();
-vi.mock('@/lib/partner/assign-group', () => ({
-    partnerAcceptsCustomers: (...a: unknown[]) => mockPartnerAccepts(...a),
+vi.mock('@/lib/partner/model-pricing', () => ({
+    loadPartnerModelQuotes: (...a: unknown[]) => mockPartnerQuotes(...a),
 }));
 vi.mock('@/lib/newapi/system-token', () => ({
     getOrCreateSystemToken: (...a: unknown[]) => mockGetOrCreateSystemToken(...a),
@@ -70,13 +72,15 @@ beforeEach(() => {
         work((await import('@/lib/db')).prisma),
     );
     mockGetOrCreateSystemToken.mockResolvedValue(undefined);
-    mockPartnerAccepts.mockResolvedValue(true);
-    mockGetDefaultChannelGroup.mockResolvedValue({
+    const group = {
         key: 'gpt特惠分组',
         newapi_group: 'GPT-特惠反代',
         is_default: true,
         enabled: true,
-    });
+    };
+    mockGetDefaultChannelGroup.mockResolvedValue(group);
+    mockListEnabledChannelGroups.mockResolvedValue([group]);
+    mockPartnerQuotes.mockResolvedValue({ openTiers: new Set([group.key]) });
 });
 
 describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
@@ -84,7 +88,7 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
         const out = await linkOrCreateOAuthUser(IDENTITY, 'tenant-7');
         expect(out).toEqual({ ok: true, userId: 'u1', branch: 4 });
         expect(mockUserCreate.mock.calls[0][0].data.tenant_id).toBe('tenant-7');
-        expect(mockGetDefaultChannelGroup).toHaveBeenCalledWith('tenant-7');
+        expect(mockPartnerQuotes).toHaveBeenCalledWith('tenant-7', { forOwner: false });
         expect(mockProvisioningJobUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
                 create: expect.objectContaining({
@@ -96,11 +100,11 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
         );
     });
 
-    it('partner tenant whose default tier is not open → refuses signup, no user created', async () => {
-        mockPartnerAccepts.mockResolvedValue(false);
+    it('partner tenant with no published retail prices refuses signup', async () => {
+        mockPartnerQuotes.mockResolvedValue({ openTiers: new Set() });
         const out = await linkOrCreateOAuthUser(IDENTITY, 'tenant-7');
         expect(out).toEqual({ ok: false, error: 'provisioning_failed' });
-        expect(mockPartnerAccepts).toHaveBeenCalledWith('tenant-7', 'GPT-特惠反代');
+        expect(mockPartnerQuotes).toHaveBeenCalledWith('tenant-7', { forOwner: false });
         expect(mockUserCreate).not.toHaveBeenCalled();
     });
 

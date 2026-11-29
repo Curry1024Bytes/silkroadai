@@ -27,6 +27,7 @@ import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { useMessages } from '@/lib/i18n/client';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { BRAND_NAME, BRAND_TAGLINE, SUPPORT_EMAIL, SUPPORT_WECHAT } from '@/lib/public-config';
+import type { TenantBrand } from '@/lib/tenant/resolve';
 
 const CUSTOMER_WORKSPACE_ROOTS = [
     '/balance',
@@ -46,7 +47,7 @@ export function isCustomerWorkspacePath(pathname: string): boolean {
     return CUSTOMER_WORKSPACE_ROOTS.some((root) => pathname === root || pathname.startsWith(`${root}/`));
 }
 
-export function Footer() {
+export function Footer({ brand }: { brand?: TenantBrand }) {
     const pathname = usePathname();
     const m = useMessages(commonMessages);
     const useWorkspaceLinks = isCustomerWorkspacePath(pathname);
@@ -58,8 +59,16 @@ export function Footer() {
             <div className="mx-auto w-full max-w-[1200px]">
                 <div className="flex flex-col gap-5 py-6 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-3">
-                        <Logo variant="primary-flat" size={22} />
-                        <span className="text-minor-ink">{BRAND_TAGLINE}</span>
+                        {brand ? (
+                            <Link href="/" className="font-display text-sm font-semibold text-portal-ink">
+                                {brand.brand_name}
+                            </Link>
+                        ) : (
+                            <>
+                                <Logo variant="primary-flat" size={22} />
+                                <span className="text-minor-ink">{BRAND_TAGLINE}</span>
+                            </>
+                        )}
                     </div>
 
                     <nav className="flex flex-wrap items-center gap-x-5 gap-y-3" aria-label={m.nav.footerAria}>
@@ -83,24 +92,37 @@ export function Footer() {
 
                 <div className="flex flex-col gap-3 border-t border-brand-border py-4 text-minor-ink sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                        <span>
-                            {m.footer.wechat} <code className="font-mono text-xs text-muted-ink">{SUPPORT_WECHAT}</code>
-                        </span>
-                        <a
-                            href={`mailto:${SUPPORT_EMAIL}`}
-                            className="text-muted-ink no-underline transition-colors hover:text-brand-accent"
-                        >
-                            {SUPPORT_EMAIL}
-                        </a>
+                        <SupportContacts
+                            wechat={brand ? brand.support_wechat : SUPPORT_WECHAT}
+                            email={brand ? brand.support_email : SUPPORT_EMAIL}
+                        />
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                         <span>
-                            © {year} {BRAND_NAME}
+                            © {year} {brand?.brand_name ?? BRAND_NAME}
                         </span>
                         <LocaleSwitcher />
                     </div>
                 </div>
             </div>
         </footer>
+    );
+}
+
+export function SupportContacts({ wechat, email }: { wechat: string | null; email: string | null }) {
+    const m = useMessages(commonMessages);
+    return (
+        <>
+            {wechat && (
+                <span>
+                    {m.footer.wechat} <code className="font-mono text-xs text-muted-ink">{wechat}</code>
+                </span>
+            )}
+            {email && (
+                <a href={`mailto:${email}`} className="break-all text-muted-ink no-underline hover:text-brand-accent">
+                    {email}
+                </a>
+            )}
+        </>
     );
 }

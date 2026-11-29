@@ -6,6 +6,7 @@ import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
 import { useMessages } from '@/lib/i18n/client';
 import { payMessages } from '@/lib/i18n/messages/pay';
+import { PARTNER_OFFLINE_PAYMENT, type PartnerOrderType } from '@/lib/order/partner-types';
 
 /** Default tiers (CNY). Approved values from W4-1 D2 brief — adjust by
  *  editing this constant; no DB-config knob exists yet. */
@@ -23,17 +24,25 @@ interface OrderResponse {
     [key: string]: unknown;
 }
 
-export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[] }) {
+export function PayForm({
+    enabledPaymentTypes,
+    orderType,
+    fixedAmount,
+}: {
+    enabledPaymentTypes: string[];
+    orderType?: PartnerOrderType;
+    fixedAmount?: number;
+}) {
     // Friendly labels for known payment-type codes ("alipay" / "wxpay" / …)
     // live in the messages module; unknown codes render verbatim.
-    const m = useMessages(payMessages).form;
+    const { form: m, partner } = useMessages(payMessages);
     const [selectedTier, setSelectedTier] = useState<number | 'custom'>(DEFAULT_TIERS_CNY[2]);
     const [customAmount, setCustomAmount] = useState<string>('');
     const [paymentType, setPaymentType] = useState<string>(enabledPaymentTypes[0] ?? '');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const effectiveAmount = selectedTier === 'custom' ? Number.parseFloat(customAmount) : selectedTier;
+    const effectiveAmount = fixedAmount ?? (selectedTier === 'custom' ? Number.parseFloat(customAmount) : selectedTier);
 
     const canSubmit =
         Number.isFinite(effectiveAmount) && (effectiveAmount as number) > 0 && paymentType.length > 0 && !submitting;
@@ -50,6 +59,7 @@ export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[]
                 credentials: 'same-origin',
                 body: JSON.stringify({
                     amount: effectiveAmount,
+                    order_type: orderType,
                     payment_type: paymentType,
                     is_mobile: typeof window !== 'undefined' && /Mobile|Android|iPhone/i.test(navigator.userAgent),
                 }),
@@ -61,6 +71,10 @@ export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[]
                 return;
             }
             const data = (await r.json()) as OrderResponse;
+            if (paymentType === PARTNER_OFFLINE_PAYMENT) {
+                window.location.assign('/become-partner');
+                return;
+            }
             // W5 D6: easypay returns a QR image URL — zpayz `qrcode`/`img`
             // shortlinks (qr.alipay.com / weixin://wxpay) fail when redirected
             // on PC (browser opens an app-download landing). Show inline
@@ -96,52 +110,54 @@ export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[]
 
     return (
         <form onSubmit={handleSubmit}>
-            <fieldset className="border-0 p-0 m-0 mb-5">
-                <legend className="text-sm text-muted-ink p-0 mb-2">{m.amountLegend}</legend>
-                <div className="grid grid-cols-5 gap-1.5">
-                    {DEFAULT_TIERS_CNY.map((tier) => {
-                        const active = selectedTier === tier;
-                        return (
-                            <button
-                                key={tier}
-                                type="button"
-                                onClick={() => setSelectedTier(tier)}
-                                className={[
-                                    'py-2.5 rounded-lg border text-sm cursor-pointer',
-                                    'transition-colors duration-150 ease-brand',
-                                    active
-                                        ? 'bg-navy text-paper border-navy'
-                                        : 'bg-paper-muted text-ink border-brand-border hover:border-navy',
-                                ].join(' ')}
-                            >
-                                ¥{tier}
-                            </button>
-                        );
-                    })}
-                </div>
-                <label className="flex items-center gap-2 mt-3">
-                    <input
-                        type="radio"
-                        name="amount-source"
-                        checked={selectedTier === 'custom'}
-                        onChange={() => setSelectedTier('custom')}
-                        className="accent-navy"
-                    />
-                    <span className="text-sm text-muted-ink">{m.customAmount}</span>
-                    <Input
-                        type="number"
-                        step="0.01"
-                        min="1"
-                        max="99999999.99"
-                        placeholder="¥"
-                        value={customAmount}
-                        onFocus={() => setSelectedTier('custom')}
-                        onChange={(e) => setCustomAmount(e.target.value)}
-                        block={false}
-                        className="flex-1 h-9 text-sm"
-                    />
-                </label>
-            </fieldset>
+            {fixedAmount === undefined && (
+                <fieldset className="border-0 p-0 m-0 mb-5">
+                    <legend className="text-sm text-muted-ink p-0 mb-2">{m.amountLegend}</legend>
+                    <div className="grid grid-cols-5 gap-1.5">
+                        {DEFAULT_TIERS_CNY.map((tier) => {
+                            const active = selectedTier === tier;
+                            return (
+                                <button
+                                    key={tier}
+                                    type="button"
+                                    onClick={() => setSelectedTier(tier)}
+                                    className={[
+                                        'py-2.5 rounded-lg border text-sm cursor-pointer',
+                                        'transition-colors duration-150 ease-brand',
+                                        active
+                                            ? 'bg-navy text-paper border-navy'
+                                            : 'bg-paper-muted text-ink border-brand-border hover:border-navy',
+                                    ].join(' ')}
+                                >
+                                    ¥{tier}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <label className="flex items-center gap-2 mt-3">
+                        <input
+                            type="radio"
+                            name="amount-source"
+                            checked={selectedTier === 'custom'}
+                            onChange={() => setSelectedTier('custom')}
+                            className="accent-navy"
+                        />
+                        <span className="text-sm text-muted-ink">{m.customAmount}</span>
+                        <Input
+                            type="number"
+                            step="0.01"
+                            min="1"
+                            max="99999999.99"
+                            placeholder="¥"
+                            value={customAmount}
+                            onFocus={() => setSelectedTier('custom')}
+                            onChange={(e) => setCustomAmount(e.target.value)}
+                            block={false}
+                            className="flex-1 h-9 text-sm"
+                        />
+                    </label>
+                </fieldset>
+            )}
 
             <fieldset className="border-0 p-0 m-0 mb-6">
                 <legend className="text-sm text-muted-ink p-0 mb-2">{m.methodLegend}</legend>
@@ -165,7 +181,9 @@ export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[]
                                 onChange={() => setPaymentType(t)}
                                 className="accent-navy"
                             />
-                            <span className="text-sm text-ink">{m.providers[t] ?? t}</span>
+                            <span className="text-sm text-ink">
+                                {t === PARTNER_OFFLINE_PAYMENT ? partner.offline : (m.providers[t] ?? t)}
+                            </span>
                         </label>
                     ))}
                 </div>
@@ -174,7 +192,7 @@ export function PayForm({ enabledPaymentTypes }: { enabledPaymentTypes: string[]
             <FormError>{error}</FormError>
 
             <Button type="submit" block size="lg" loading={submitting} disabled={!canSubmit}>
-                {submitting ? m.submitting : m.submit}
+                {submitting ? m.submitting : paymentType === PARTNER_OFFLINE_PAYMENT ? partner.submitOffline : m.submit}
             </Button>
         </form>
     );

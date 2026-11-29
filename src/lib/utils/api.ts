@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { OrderError } from '@/lib/order/service';
+import { OrderError } from '@/lib/order/errors';
 import { resolveLocale } from '@/lib/locale';
 
 /** 统一处理 OrderError 和未知错误 */

@@ -1,207 +1,255 @@
-'use client';
-
-import { useCallback, useEffect, useState } from 'react';
-import { useMessages } from '@/lib/i18n/client';
+import Link from 'next/link';
+import { headers } from 'next/headers';
+import { NextRequest } from 'next/server';
+import { Wallet } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { getAdminUser } from '@/lib/admin/auth';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { prisma } from '@/lib/db';
+import { intlLocale } from '@/lib/i18n';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
+import { getLocale, getMessages } from '@/lib/i18n/server';
+import { partnerPageNumber } from '@/lib/partner/customers';
+import {
+    getPartnerOperatingBalance,
+    listPartnerFunding,
+    listUnconfirmedPartnerRequests,
+} from '@/lib/partner/operating-activity';
+import { BIZ_TZ_NAME } from '@/lib/time/biz-day';
+import { getAppUrl } from '@/lib/url/app-url';
 
-interface Wallet {
-    balance_cny: string;
-    pending_cny: string;
-    total_earned_cny: string;
+export const dynamic = 'force-dynamic';
+export async function generateMetadata() {
+    const m = await getMessages(partnerMessages);
+    return { title: m.wallet.title };
 }
 
-interface Withdrawal {
-    id: string;
-    amount_cny: string;
-    status: 'pending' | 'paid' | 'rejected';
-    admin_note: string | null;
-    created_at: string;
-    processed_at: string | null;
-}
+const columnClass = 'px-3 py-2 text-left font-medium';
 
-const STATUS_CLS: Record<Withdrawal['status'], string> = {
-    pending: 'text-amber-600',
-    paid: 'text-emerald-600',
-    rejected: 'text-portal-subtle',
-};
-
-export default function PartnerWalletPage() {
-    const m = useMessages(partnerMessages);
-    const [wallet, setWallet] = useState<Wallet | null>(null);
-    const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
-    const [withdrawAmount, setWithdrawAmount] = useState('');
-    const [note, setNote] = useState('');
-    const [withdrawing, setWithdrawing] = useState(false);
-    const [msg, setMsg] = useState('');
-
-    const fetchWallet = useCallback(async () => {
-        setLoading(true);
-        try {
-            const res = await fetch('/api/partner/wallet');
-            const data = await res.json();
-            if (!res.ok) {
-                setError(data.message || data.error || m.common.loadFailed);
-                return;
-            }
-            setWallet(data.wallet);
-            setWithdrawals(data.withdrawals ?? []);
-        } catch {
-            setError(m.common.loadFailed);
-        } finally {
-            setLoading(false);
-        }
-    }, [m.common.loadFailed]);
-
-    useEffect(() => {
-        void fetchWallet();
-    }, [fetchWallet]);
-
-    const handleWithdraw = async () => {
-        const amount = parseFloat(withdrawAmount);
-        if (!amount || amount <= 0) {
-            setError(m.wallet.invalidAmount);
-            return;
-        }
-        setWithdrawing(true);
-        setError('');
-        setMsg('');
-        try {
-            const res = await fetch('/api/partner/wallet/withdraw', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ amount_cny: amount, note: note.trim() || undefined }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                setError(data.message || data.error || m.common.saveFailed);
-                return;
-            }
-            setWithdrawAmount('');
-            setNote('');
-            setMsg(m.wallet.requested(amount.toFixed(2)));
-            await fetchWallet();
-        } catch {
-            setError(m.common.saveFailed);
-        } finally {
-            setWithdrawing(false);
-        }
-    };
-
-    const fmt = (value: string) =>
-        new Date(value).toLocaleString(m.common.timezone === 'Asia/Shanghai' ? 'zh-CN' : 'en-US', {
-            timeZone: 'Asia/Shanghai',
-        });
-
-    if (loading) return <div className="p-6 text-sm text-portal-muted">{m.common.loading}</div>;
+export default async function PartnerWalletPage({
+    searchParams,
+}: {
+    searchParams: Promise<{ page?: string | string[]; unconfirmed_page?: string | string[] }>;
+}) {
+    const h = await headers();
+    const user = await getAdminUser(new NextRequest('http://internal/partner/wallet', { headers: h }));
+    if (!user?.tenant_id || user.tenant_id === PLATFORM_TENANT_ID) return null;
+    const { tenant_id: tenantId } = user;
+    const { page: pageParam, unconfirmed_page: unconfirmedParam } = await searchParams;
+    const page = partnerPageNumber(typeof pageParam === 'string' ? pageParam : undefined);
+    const unconfirmedPage = partnerPageNumber(typeof unconfirmedParam === 'string' ? unconfirmedParam : undefined);
+    const [m, locale, balance, funding, unconfirmed, withdrawals] = await Promise.all([
+        getMessages(partnerMessages),
+        getLocale(),
+        getPartnerOperatingBalance(tenantId),
+        listPartnerFunding(tenantId, page, 25),
+        listUnconfirmedPartnerRequests(tenantId, unconfirmedPage, 25),
+        prisma.partnerWithdrawal.findMany({
+            where: { tenant_id: tenantId },
+            orderBy: { created_at: 'desc' },
+            take: 20,
+            select: {
+                id: true,
+                amount_cny: true,
+                status: true,
+                admin_note: true,
+                created_at: true,
+                processed_at: true,
+            },
+        }),
+    ]);
+    const fmt = new Intl.DateTimeFormat(intlLocale(locale), {
+        timeZone: BIZ_TZ_NAME,
+        dateStyle: 'short',
+        timeStyle: 'medium',
+    });
+    const showDate = (date: Date | null) =>
+        date ? <time dateTime={date.toISOString()}>{fmt.format(date)}</time> : '—';
+    const walletPage = (fundingPage: number, waitingPage: number) =>
+        `/partner/wallet?${new URLSearchParams({ page: String(fundingPage), unconfirmed_page: String(waitingPage) })}`;
 
     return (
-        <div className="mx-auto max-w-3xl space-y-6 p-6">
-            <h1 className="text-2xl font-bold text-portal-ink">{m.wallet.title}</h1>
-
-            {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-600">
-                    {error}{' '}
-                    <button onClick={() => setError('')} className="ml-2 opacity-60 hover:opacity-100">
-                        ✕
-                    </button>
-                </div>
-            )}
-            {msg && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
-                    {msg}
-                </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.wallet.available}</p>
-                    <p className="mt-1 text-2xl font-bold text-brand-accent">
-                        ¥{Number(wallet?.balance_cny ?? 0).toFixed(2)}
-                    </p>
-                </div>
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.wallet.pending}</p>
-                    <p className="mt-1 text-2xl font-bold text-amber-500">
-                        ¥{Number(wallet?.pending_cny ?? 0).toFixed(2)}
-                    </p>
-                </div>
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.wallet.totalEarned}</p>
-                    <p className="mt-1 text-2xl font-bold text-portal-ink">
-                        ¥{Number(wallet?.total_earned_cny ?? 0).toFixed(2)}
-                    </p>
-                </div>
+        <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-2xl font-bold text-portal-ink">{m.wallet.title}</h1>
+                {balance.active && balance.ownerId === user.id && (
+                    <Button href={new URL('/become-partner', getAppUrl()).toString()} size="sm">
+                        <Wallet size={16} aria-hidden="true" />
+                        {m.wallet.fund}
+                    </Button>
+                )}
             </div>
-
-            <div className="rounded-xl border border-portal-line bg-portal-soft p-5">
-                <h2 className="mb-3 text-sm font-semibold text-portal-ink">{m.wallet.request}</h2>
-                <div className="space-y-2">
-                    <div className="flex gap-3">
-                        <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={withdrawAmount}
-                            onChange={(e) => setWithdrawAmount(e.target.value)}
-                            placeholder={m.wallet.amountPlaceholder}
-                            className="flex-1 rounded-lg border border-portal-line bg-portal-canvas px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-accent/30"
-                        />
-                        <button
-                            onClick={handleWithdraw}
-                            disabled={withdrawing || !withdrawAmount}
-                            className="rounded-lg bg-brand-accent px-4 py-2 text-sm font-medium text-white hover:bg-brand-accent-strong disabled:opacity-50"
-                        >
-                            {withdrawing ? m.wallet.requesting : m.wallet.requestButton}
-                        </button>
+            <dl className="grid grid-cols-2 gap-4 border-y border-portal-line py-4 sm:grid-cols-3">
+                {[
+                    [m.wallet.available, balance.availableCny],
+                    [m.wallet.reserved, balance.reservedCny],
+                    [m.wallet.balance, balance.balanceCny],
+                ].map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                        <dt className="text-sm text-portal-muted">{label}</dt>
+                        <dd className="mt-1 break-all text-xl font-semibold tabular-nums text-portal-ink">¥{value}</dd>
                     </div>
-                    <input
-                        type="text"
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder={m.wallet.notePlaceholder}
-                        maxLength={500}
-                        className="w-full rounded-lg border border-portal-line bg-portal-canvas px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-accent/30"
-                    />
-                </div>
-                <p className="mt-2 text-xs text-portal-subtle">{m.wallet.note}</p>
-            </div>
+                ))}
+            </dl>
 
-            <div className="rounded-xl border border-portal-line">
-                <h2 className="border-b border-portal-line px-5 py-3 text-sm font-semibold text-portal-ink">
-                    {m.wallet.history}
-                </h2>
-                {withdrawals.length === 0 ? (
-                    <p className="px-5 py-6 text-center text-sm text-portal-muted">{m.wallet.emptyHistory}</p>
-                ) : (
-                    <div className="overflow-x-auto">
+            {(unconfirmed.total > 0 || unconfirmedPage > 1) && (
+                <section className="space-y-3">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                        <h2 id="unconfirmed-requests" className="font-semibold text-portal-ink">
+                            {m.wallet.unconfirmed}
+                        </h2>
+                        <span className="text-sm tabular-nums text-portal-muted">
+                            {m.wallet.unconfirmedCount(unconfirmed.total)}
+                        </span>
+                    </div>
+                    <div className="overflow-x-auto rounded-lg border border-portal-line">
+                        <table aria-labelledby="unconfirmed-requests" className="w-full text-sm">
+                            <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
+                                <tr>
+                                    {[
+                                        m.wallet.calledAt,
+                                        m.earnings.customer,
+                                        m.earnings.model,
+                                        m.wallet.reserved,
+                                        m.wallet.requestId,
+                                    ].map((heading) => (
+                                        <th key={heading} scope="col" className={`${columnClass} whitespace-nowrap`}>
+                                            {heading}
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {unconfirmed.rows.map((row) => (
+                                    <tr key={row.id} className="border-b border-portal-line/50 last:border-0">
+                                        <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
+                                            {showDate(row.created_at)}
+                                        </td>
+                                        <td className="min-w-28 break-all px-3 py-2">{row.user_label}</td>
+                                        <td className="min-w-28 break-all px-3 py-2">{row.model}</td>
+                                        <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                                            ¥{row.reserved_cny.toString()}
+                                        </td>
+                                        <td className="min-w-40 break-all px-3 py-2 font-mono text-xs">{row.id}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    {(unconfirmedPage > 1 || unconfirmedPage * unconfirmed.pageSize < unconfirmed.total) && (
+                        <nav aria-label={m.wallet.unconfirmed} className="flex justify-end gap-4 text-sm">
+                            {unconfirmedPage > 1 && (
+                                <Link href={walletPage(page, unconfirmedPage - 1)} className="underline">
+                                    {m.customers.previous}
+                                </Link>
+                            )}
+                            {unconfirmedPage * unconfirmed.pageSize < unconfirmed.total && (
+                                <Link href={walletPage(page, unconfirmedPage + 1)} className="underline">
+                                    {m.customers.next}
+                                </Link>
+                            )}
+                        </nav>
+                    )}
+                </section>
+            )}
+
+            <section className="space-y-3">
+                <h2 className="font-semibold text-portal-ink">{m.wallet.funding}</h2>
+                <div className="overflow-x-auto rounded-lg border border-portal-line">
+                    <table className="w-full text-sm">
+                        <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
+                            <tr>
+                                <th scope="col" className={columnClass}>
+                                    {m.customers.order}
+                                </th>
+                                <th scope="col" className={columnClass}>
+                                    {m.wallet.fundingType}
+                                </th>
+                                <th scope="col" className={columnClass}>
+                                    {m.wallet.colAmount}
+                                </th>
+                                <th scope="col" className={columnClass}>
+                                    {m.wallet.creditedAt}
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {funding.rows.map((row) => (
+                                <tr key={row.id} className="border-b border-portal-line/50 last:border-0">
+                                    <td className="min-w-40 max-w-64 break-all px-3 py-2 font-mono text-xs">
+                                        {row.id}
+                                    </td>
+                                    <td className="min-w-24 px-3 py-2">
+                                        {row.orderType === 'partner_activation' ? m.wallet.activation : m.wallet.topup}
+                                    </td>
+                                    <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                                        ¥{row.amount.toString()}
+                                    </td>
+                                    <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
+                                        {showDate(row.completedAt ?? row.paidAt)}
+                                    </td>
+                                </tr>
+                            ))}
+                            {funding.rows.length === 0 && (
+                                <tr>
+                                    <td colSpan={4} className="p-6 text-center text-portal-muted">
+                                        {m.wallet.emptyFunding}
+                                    </td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+                {(page > 1 || page * funding.pageSize < funding.total) && (
+                    <nav aria-label={m.wallet.funding} className="flex justify-end gap-4 text-sm">
+                        {page > 1 && (
+                            <Link href={walletPage(page - 1, unconfirmedPage)} className="underline">
+                                {m.customers.previous}
+                            </Link>
+                        )}
+                        {page * funding.pageSize < funding.total && (
+                            <Link href={walletPage(page + 1, unconfirmedPage)} className="underline">
+                                {m.customers.next}
+                            </Link>
+                        )}
+                    </nav>
+                )}
+            </section>
+
+            {withdrawals.length > 0 && (
+                <section className="space-y-3">
+                    <h2 className="font-semibold text-portal-ink">{m.wallet.history}</h2>
+                    <div className="overflow-x-auto rounded-lg border border-portal-line">
                         <table className="w-full text-sm">
-                            <thead>
-                                <tr className="border-b border-portal-line text-portal-muted">
-                                    <th className="px-4 py-2 text-right font-medium">{m.wallet.colAmount}</th>
-                                    <th className="px-4 py-2 text-right font-medium">{m.wallet.colStatus}</th>
-                                    <th className="px-4 py-2 text-right font-medium">{m.wallet.colTime}</th>
-                                    <th className="px-4 py-2 text-right font-medium">{m.wallet.colProcessed}</th>
-                                    <th className="px-4 py-2 text-left font-medium">{m.wallet.colNote}</th>
+                            <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
+                                <tr>
+                                    {[
+                                        m.wallet.colAmount,
+                                        m.wallet.colStatus,
+                                        m.wallet.colTime,
+                                        m.wallet.colProcessed,
+                                        m.wallet.colNote,
+                                    ].map((heading) => (
+                                        <th key={heading} scope="col" className={columnClass}>
+                                            {heading}
+                                        </th>
+                                    ))}
                                 </tr>
                             </thead>
                             <tbody>
                                 {withdrawals.map((row) => (
                                     <tr key={row.id} className="border-b border-portal-line/50 last:border-0">
-                                        <td className="px-4 py-2 text-right font-mono text-portal-ink">
-                                            ¥{Number(row.amount_cny).toFixed(2)}
+                                        <td className="px-3 py-2 tabular-nums">¥{row.amount_cny.toString()}</td>
+                                        <td className="px-3 py-2">
+                                            {m.wallet.status[row.status as keyof typeof m.wallet.status] ?? row.status}
                                         </td>
-                                        <td className={`px-4 py-2 text-right text-xs ${STATUS_CLS[row.status]}`}>
-                                            {m.wallet.status[row.status]}
+                                        <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
+                                            {showDate(row.created_at)}
                                         </td>
-                                        <td className="px-4 py-2 text-right text-xs text-portal-muted">
-                                            {fmt(row.created_at)}
+                                        <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
+                                            {showDate(row.processed_at)}
                                         </td>
-                                        <td className="px-4 py-2 text-right text-xs text-portal-muted">
-                                            {row.processed_at ? fmt(row.processed_at) : '—'}
-                                        </td>
-                                        <td className="px-4 py-2 text-left text-xs text-portal-muted">
+                                        <td className="break-all px-3 py-2 text-xs text-portal-muted">
                                             {row.admin_note ?? '—'}
                                         </td>
                                     </tr>
@@ -209,8 +257,8 @@ export default function PartnerWalletPage() {
                             </tbody>
                         </table>
                     </div>
-                )}
-            </div>
+                </section>
+            )}
         </div>
     );
 }

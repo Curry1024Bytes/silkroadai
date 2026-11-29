@@ -71,6 +71,7 @@ const ARK_MODEL_VARIANTS: Record<string, SeedanceVariant> = {
     'doubao-seedance-2-0-260128': 'pro',
     'doubao-seedance-2-0-fast-260128': 'fast',
     'doubao-seedance-2-0-mini-260615': 'mini',
+    'doubao-seedance-flash-261101': 'pro',
 };
 
 /**

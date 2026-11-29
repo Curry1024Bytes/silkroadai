@@ -4,6 +4,8 @@ import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { tenantScope } from '@/lib/admin/tenant-scope';
 import { Prisma, OrderStatus } from '@prisma/client';
+import { isPartnerFundingOrder } from '@/lib/order/partner-types';
+import { isRechargeRetryable } from '@/lib/order/status';
 
 export async function GET(request: NextRequest) {
     const admin = await resolveAdmin(request, 'admin');
@@ -21,7 +23,9 @@ export async function GET(request: NextRequest) {
     // P1: 租户隔离 —— superadmin 时 tenantScope 返回 {}(看全部),行为不变。
     const where: Prisma.OrderWhereInput = { ...tenantScope(admin) };
     if (status && status in OrderStatus) where.status = status as OrderStatus;
-    if (orderType && (orderType === 'balance' || orderType === 'subscription')) where.orderType = orderType;
+    if (orderType === 'balance' || orderType === 'subscription' || isPartnerFundingOrder(orderType)) {
+        where.orderType = orderType;
+    }
 
     if (userId) {
         where.user_id = userId;
@@ -90,11 +94,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
         orders: orders.map((o) => ({
             ...o,
+            ...(isPartnerFundingOrder(o.orderType) && {
+                rechargeRetryable: admin.role === 'superadmin' && isRechargeRetryable(o),
+            }),
             amount: Number(o.amount),
             payAmount: o.payAmount ? Number(o.payAmount) : null,
             refundAmount: o.refundAmount ? Number(o.refundAmount) : null,
         })),
         total,
+        canConfirmPartnerPayment: admin.role === 'superadmin',
         page,
         page_size: pageSize,
         total_pages: Math.ceil(total / pageSize),

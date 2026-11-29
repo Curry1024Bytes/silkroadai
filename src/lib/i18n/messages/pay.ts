@@ -36,6 +36,12 @@ export const payMessages = defineMessages(
             submit: '前往支付',
             submitting: '正在跳转支付…',
         },
+        partner: {
+            offline: '线下付款',
+            submitOffline: '提交线下付款申请',
+            backToFunding: '返回代理开通与充值',
+            successBody: (amount: string) => `${amount} 已计入代理运营余额。`,
+        },
         qr: {
             pageTitle: `扫码支付 — ${BRAND_NAME}`,
             providers: {
@@ -106,6 +112,12 @@ export const payMessages = defineMessages(
             methodLegend: 'Payment method',
             submit: 'Continue to payment',
             submitting: 'Redirecting to payment…',
+        },
+        partner: {
+            offline: 'Offline payment',
+            submitOffline: 'Request offline payment',
+            backToFunding: 'Back to partner funding',
+            successBody: (amount: string) => `${amount} has been credited to your partner balance.`,
         },
         qr: {
             pageTitle: `Scan to pay — ${BRAND_NAME}`,

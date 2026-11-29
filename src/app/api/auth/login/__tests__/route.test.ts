@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
 const mockUserUpdate = vi.fn();
+const mockTenantFindFirst = vi.fn();
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -12,6 +13,7 @@ vi.mock('@/lib/db', () => ({
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
             update: (...args: unknown[]) => mockUserUpdate(...args),
         },
+        tenant: { findFirst: (...args: unknown[]) => mockTenantFindFirst(...args) },
     },
 }));
 
@@ -25,10 +27,10 @@ vi.mock('bcryptjs', () => ({
 
 import { POST } from '../route';
 
-function makeReq(body: unknown): NextRequest {
+function makeReq(body: unknown, headers: Record<string, string> = {}): NextRequest {
     return new NextRequest('http://localhost/api/auth/login', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...headers },
         body: typeof body === 'string' ? body : JSON.stringify(body),
     });
 }
@@ -40,9 +42,57 @@ beforeEach(() => {
     // last_login_at update is fire-and-forget; default to resolving so the
     // promise doesn't dangle as unhandled rejection across tests.
     mockUserUpdate.mockResolvedValue({});
+    mockTenantFindFirst.mockResolvedValue(null);
 });
 
 describe('POST /api/auth/login', () => {
+    it('issues a host-only session on the matching active partner domain', async () => {
+        vi.stubEnv('BRAND_COOKIE_DOMAIN', '.llmroute.club');
+        try {
+            mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+            mockUserFindUnique.mockResolvedValue({
+                id: PORTAL_USER_ID,
+                tenant_id: 'partner-a',
+                password_hash: '$2a$12$realhashstoredinDB',
+                status: 'active',
+                session_token_version: 1,
+                keys: [],
+            });
+            mockCompare.mockResolvedValue(true);
+            const response = await POST(
+                makeReq(
+                    { email: 'customer@example.com', password: 'password' },
+                    { host: 'partner.example.com', 'x-forwarded-proto': 'https' },
+                ),
+            );
+            expect(response.status).toBe(200);
+            const cookie = response.headers.get('set-cookie');
+            expect(cookie).toContain('silkroad_session=');
+            expect(cookie).toContain('Secure');
+            expect(cookie).not.toContain('Domain=');
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('rejects valid credentials belonging to another tenant on a partner domain', async () => {
+        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            tenant_id: 'partner-b',
+            password_hash: '$2a$12$realhashstoredinDB',
+            status: 'active',
+            keys: [],
+        });
+        mockCompare.mockResolvedValue(true);
+        const response = await POST(
+            makeReq({ email: 'customer@example.com', password: 'password' }, { host: 'partner.example.com' }),
+        );
+        expect(response.status).toBe(401);
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(mockUserUpdate).not.toHaveBeenCalled();
+    });
+
     it('200 + cookie + apiKey when credentials match', async () => {
         // findUnique gets called twice in this flow: once by the route
         // (where: { email }, include: { keys }) → user with keys, and once by

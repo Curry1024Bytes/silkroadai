@@ -63,6 +63,30 @@ beforeEach(() => {
 });
 
 describe('createOrder — auth/user lookup early-return branches (W4-1 D2)', () => {
+    it('rejects an activation order from an account outside the pilot', async () => {
+        vi.stubEnv('PARTNER_ACTIVATION_ENABLED', 'false');
+        vi.stubEnv('PARTNER_ACTIVATION_PILOT_USER_IDS', 'another-user');
+        mockUserFindUnique.mockResolvedValue({
+            id: VALID_USER_ID,
+            email: 'customer@llmroute.club',
+            status: 'active',
+        });
+
+        try {
+            await expect(
+                createOrder({
+                    user_id: VALID_USER_ID,
+                    amount: 2000,
+                    paymentType: 'partner_offline',
+                    clientIp: '127.0.0.1',
+                    orderType: 'partner_activation',
+                }),
+            ).rejects.toMatchObject({ code: 'PARTNER_ACTIVATION_UNAVAILABLE', statusCode: 403 });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('AUTH_REQUIRED 401 when user_id is null (anonymous request)', async () => {
         await expect(
             createOrder({

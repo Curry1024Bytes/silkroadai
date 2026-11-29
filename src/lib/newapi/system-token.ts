@@ -29,6 +29,7 @@
  * standard `import 'server-only'` guard.
  */
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import {
     createTokenForCustomer,
@@ -42,6 +43,7 @@ import { formatTokenForDisplay } from './token-format';
 import { nativeTokenBindingMatches, resolveCustomerTokenBindingForGroup } from '@/lib/customer-pricing/token-binding';
 import type { NativeTokenBinding } from '@/lib/customer-pricing/types';
 import { registerCustomerPricingSystemToken } from '@/lib/customer-pricing/identity';
+import { isPartnerTenant } from '@/lib/partner/group';
 
 /** Reserved token name on new-api side. Must match the filter applied
  *  in /api/portal/keys list/reveal/delete to avoid customer interaction
@@ -84,13 +86,20 @@ export class PortalSystemTokenError extends Error {
  * The token is never shown to the customer (the /keys page filters out every
  * `portal-internal*` name).
  */
-export async function getOrCreateSystemToken(userId: string, group?: string): Promise<string> {
+export async function getOrCreateSystemToken(
+    userId: string,
+    group?: string,
+    tenantId?: string | null,
+): Promise<string> {
     const g = (group ?? '').trim();
     if (!g) {
         throw new PortalSystemTokenError(
             `an explicit new-api routing group is required for user ${userId}`,
             'routing_group_required',
         );
+    }
+    if (isPartnerTenant(tenantId)) {
+        return getGroupSystemToken(userId, g, { group: g, auto_groups: null, cross_group_retry: false }, tenantId);
     }
     const binding = await resolveCustomerTokenBindingForGroup(userId, g);
     if (g === 'default') return getPrimarySystemToken(userId, binding);
@@ -101,7 +110,7 @@ export async function getOrCreateSystemToken(userId: string, group?: string): Pr
  *  sk-. Lost on restart (re-resolved via find-or-create) — fine for the
  *  low-traffic premium path; the primary token uses the durable User-row
  *  cache instead. */
-const groupTokenCache = new Map<string, string>();
+const groupTokenCache = new Map<string, { tokenId: number; wire: string; indexedTenantId: string | null }>();
 
 function verifySystemBinding(token: NewApiToken, binding: NativeTokenBinding, userId: number) {
     if (
@@ -117,16 +126,22 @@ function verifySystemBinding(token: NewApiToken, binding: NativeTokenBinding, us
         );
 }
 
-async function getGroupSystemToken(userId: string, group: string, binding: NativeTokenBinding): Promise<string> {
-    const cacheKey = `${userId}:${group}:${JSON.stringify(binding)}`;
+async function getGroupSystemToken(
+    userId: string,
+    group: string,
+    binding: NativeTokenBinding,
+    partnerTenantId?: string,
+): Promise<string> {
+    const cacheKey = `${userId}:${group}:${JSON.stringify(binding)}:${partnerTenantId ?? ''}`;
     const hit = groupTokenCache.get(cacheKey);
-    if (hit) return hit;
-
     const user = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, newapi_user_id: true, newapi_access_token: true },
+        select: { id: true, tenant_id: true, newapi_user_id: true, newapi_access_token: true },
     });
     if (!user) throw new PortalSystemTokenError(`user ${userId} not found`, 'user_not_found');
+    if (partnerTenantId && user.tenant_id !== partnerTenantId) {
+        throw new PortalSystemTokenError('System token tenant changed', 'pricing_binding_mismatch');
+    }
     if (user.newapi_user_id == null || !user.newapi_access_token) {
         throw new PortalSystemTokenError(
             `user ${userId} has no new-api linkage; cannot provision ${group} system token`,
@@ -134,9 +149,28 @@ async function getGroupSystemToken(userId: string, group: string, binding: Nativ
         );
     }
     const customerAuth = { accessToken: user.newapi_access_token, userId: user.newapi_user_id };
-    const tokenName = `${PORTAL_INTERNAL_TOKEN_NAME}-${group}`;
+    if (hit) {
+        if (isPartnerTenant(user.tenant_id) && hit.indexedTenantId !== user.tenant_id) {
+            await registerCustomerPricingSystemToken({
+                tokenId: hit.tokenId,
+                tokenValue: hit.wire,
+                userId,
+                publicGroup: group,
+                tenantId: user.tenant_id,
+            });
+            hit.indexedTenantId = user.tenant_id;
+        }
+        return hit.wire;
+    }
+    const tokenName = partnerTenantId
+        ? `${PORTAL_INTERNAL_TOKEN_NAME}-p-${createHash('sha256')
+              .update(JSON.stringify([partnerTenantId, group]))
+              .digest('hex')
+              .slice(0, 24)}`
+        : `${PORTAL_INTERNAL_TOKEN_NAME}-${group}`;
 
     let realKey: string;
+    let tokenId: number;
     try {
         // find-or-create: list → match by name; create (group-pinned) if absent.
         const find = async (): Promise<NewApiToken | null> => {
@@ -155,14 +189,18 @@ async function getGroupSystemToken(userId: string, group: string, binding: Nativ
             token = await find();
             if (token == null) throw new Error(`token ${tokenName} not found after create`);
         }
-        if (binding.group === 'auto') verifySystemBinding(token, binding, user.newapi_user_id);
+        if (binding.group === 'auto' || isPartnerTenant(user.tenant_id)) {
+            verifySystemBinding(token, binding, user.newapi_user_id);
+        }
+        tokenId = token.id;
         realKey = await getTokenKey(customerAuth, token.id);
-        if (binding.group === 'auto')
+        if (binding.group === 'auto' || isPartnerTenant(user.tenant_id))
             await registerCustomerPricingSystemToken({
-                tokenId: token.id,
+                tokenId,
                 tokenValue: realKey,
                 userId,
                 publicGroup: group,
+                tenantId: user.tenant_id,
             });
     } catch (err) {
         throw new PortalSystemTokenError(
@@ -172,7 +210,7 @@ async function getGroupSystemToken(userId: string, group: string, binding: Nativ
     }
 
     const wire = formatTokenForDisplay(realKey);
-    groupTokenCache.set(cacheKey, wire);
+    groupTokenCache.set(cacheKey, { tokenId, wire, indexedTenantId: user.tenant_id ?? null });
     return wire;
 }
 
@@ -206,6 +244,7 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
         select: {
             id: true,
             status: true,
+            tenant_id: true,
             newapi_user_id: true,
             newapi_access_token: true,
             newapi_system_token_id: true,
@@ -216,10 +255,11 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
     if (!user) {
         throw new PortalSystemTokenError(`user ${userId} not found`, 'user_not_found');
     }
+    const indexToken = binding.group === 'auto' || isPartnerTenant(user.tenant_id);
 
     // Fast path: token already provisioned.
     if (user.newapi_system_token_value) {
-        if (binding.group === 'auto') {
+        if (indexToken) {
             if (!user.newapi_user_id || !user.newapi_access_token || !user.newapi_system_token_id)
                 throw new PortalSystemTokenError(
                     'System token pricing identity is incomplete',
@@ -235,6 +275,7 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
                 tokenValue: user.newapi_system_token_value,
                 userId,
                 publicGroup: 'default',
+                tenantId: user.tenant_id,
             });
         }
         return formatTokenForDisplay(user.newapi_system_token_value);
@@ -287,7 +328,7 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
         // remain on new-api side; not worth a cleanup here (rare; would
         // need extra delete calls + risk timeouts).
         newapiTokenId = matches[0].id;
-        if (binding.group === 'auto') verifySystemBinding(matches[0], binding, user.newapi_user_id);
+        if (indexToken) verifySystemBinding(matches[0], binding, user.newapi_user_id);
         realKey = await getTokenKey(customerAuth, newapiTokenId);
     } catch (err) {
         throw new PortalSystemTokenError(
@@ -310,25 +351,27 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
     });
 
     if (claim.count === 0) {
-        // Lost the race — another concurrent caller already persisted.
-        // Delete our orphan new-api token (best-effort) and return the
-        // winner's value.
-        await deleteToken(customerAuth, newapiTokenId).catch((err) =>
-            console.warn(`[system-token] orphan cleanup for token ${newapiTokenId} failed:`, err),
-        );
-
         const winner = await prisma.user.findUnique({
             where: { id: userId },
             select: { newapi_system_token_value: true, newapi_system_token_id: true },
         });
         if (winner?.newapi_system_token_value) {
-            if (binding.group === 'auto')
+            const winnerId = Number(winner.newapi_system_token_id);
+            if (winnerId !== newapiTokenId) {
+                await deleteToken(customerAuth, newapiTokenId).catch((err) =>
+                    console.warn(`[system-token] orphan cleanup for token ${newapiTokenId} failed:`, err),
+                );
+            }
+            if (indexToken) {
+                verifySystemBinding(await getTokenForCustomer(customerAuth, winnerId), binding, user.newapi_user_id);
                 await registerCustomerPricingSystemToken({
-                    tokenId: Number(winner.newapi_system_token_id),
+                    tokenId: winnerId,
                     tokenValue: winner.newapi_system_token_value,
                     userId,
                     publicGroup: 'default',
+                    tenantId: user.tenant_id,
                 });
+            }
             return formatTokenForDisplay(winner.newapi_system_token_value);
         }
         // Defensive: race-lost claim but null on re-read shouldn't happen
@@ -339,12 +382,13 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
         );
     }
 
-    if (binding.group === 'auto')
+    if (indexToken)
         await registerCustomerPricingSystemToken({
             tokenId: newapiTokenId,
             tokenValue: realKey,
             userId,
             publicGroup: 'default',
+            tenantId: user.tenant_id,
         });
     return formatTokenForDisplay(realKey);
 }

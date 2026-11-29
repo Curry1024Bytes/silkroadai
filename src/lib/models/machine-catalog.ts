@@ -60,6 +60,8 @@ export interface CatalogPricingContext {
     multiplierScale: number;
     /** Individually verified native quotes for customer/model official-price rules. */
     modelPrices?: Map<string, TierPricing>;
+    /** Explicit allowlist for a managed partner tier. */
+    partnerModels?: Set<string>;
     sdSpecial?: true;
     /** Native key scope for the authenticated empty-list fallback. Null means unrestricted. */
     sdSpecialFallbackSkus?: ReadonlySet<string> | null;
@@ -159,23 +161,57 @@ export async function loadCatalogMeta(): Promise<Map<string, CatalogMetaEntry>> 
  * 代理客户的可读目录口径：把代理租户的档次映射到平台的同名计费分组，
  * 取平台档次的价格快照再乘代理零售率。分组没对代理开放时失败关闭（调用方回退）。
  */
-async function resolvePartnerCatalogContext(partnerTierKey: string, tenantId: string): Promise<CatalogPricingContext> {
+async function resolvePartnerCatalogContext(
+    partnerTierKey: string,
+    tenantId: string,
+    forOwner = false,
+): Promise<CatalogPricingContext> {
     const [partnerTier, display] = await Promise.all([
         prisma.channelGroup.findFirst({
             where: { tenant_id: tenantId, key: partnerTierKey, enabled: true },
             select: { newapi_group: true },
         }),
-        loadPartnerPriceDisplay(tenantId),
+        loadPartnerPriceDisplay(tenantId, { forOwner }),
     ]);
-    if (!partnerTier) throw new Error('catalog tier is unavailable');
     const platformTier = await prisma.channelGroup.findFirst({
-        where: { tenant_id: PLATFORM_TENANT_ID, newapi_group: partnerTier.newapi_group, enabled: true },
+        where: {
+            tenant_id: PLATFORM_TENANT_ID,
+            ...(partnerTier ? { newapi_group: partnerTier.newapi_group } : { key: partnerTierKey }),
+            enabled: true,
+        },
         select: { key: true },
     });
-    if (!platformTier) throw new Error('catalog tier is unavailable');
-    const scale = display?.scales.get(platformTier.key);
-    if (scale === undefined) throw new Error('partner tier is not open for this customer');
-    return { tier: platformTier.key, multiplierScale: scale };
+    if (!platformTier || !display) throw new Error('catalog tier is unavailable');
+    const suffix = `\u0000${platformTier.key}`;
+    const modelPrices = new Map(
+        [...display.models.prices].flatMap(([key, value]) =>
+            key.endsWith(suffix) ? [[key.slice(0, -suffix.length), value] as const] : [],
+        ),
+    );
+    if (!modelPrices.size) throw new Error('partner tier is not open for this customer');
+    const partnerModels = new Set(modelPrices.keys());
+    return { tier: platformTier.key, multiplierScale: 1, modelPrices, partnerModels };
+}
+
+/** The upstream authorizes the original key, and Portal supplies the sellable partner catalog. */
+export async function loadPartnerMachineCatalog(args: {
+    tenantId: string;
+    tierKey: string;
+    allowedModels?: ReadonlySet<string>;
+    forOwner?: boolean;
+}) {
+    const [context, meta] = await Promise.all([
+        resolvePartnerCatalogContext(args.tierKey, args.tenantId, args.forOwner),
+        loadCatalogMeta(),
+    ]);
+    const data = [...(context.partnerModels ?? [])].flatMap((model) =>
+        !args.allowedModels || args.allowedModels.has(model)
+            ? [{ id: model, object: 'model', owned_by: 'llmroute' }]
+            : [],
+    );
+    const catalog = enrichModelList({ object: 'list', data }, context, meta);
+    if (!Array.isArray(catalog.data)) throw new Error('invalid partner model list');
+    return { ...catalog, data: catalog.data as Array<{ id: string; silkroadai: SilkroadaiModelExtra }> };
 }
 
 /** Resolve the customer-specific price factor without caching it across customers. */
@@ -293,7 +329,11 @@ export function enrichModelList(
     const { tier, multiplierScale } = typeof context === 'string' ? { tier: context, multiplierScale: 1 } : context;
     // Validate even an empty catalog; a bad customer context must not be treated as the public price.
     scalePricingAmount(0, multiplierScale);
-    const enriched = data.map((entry) => {
+    const partnerModels = typeof context === 'string' ? undefined : context.partnerModels;
+    const entries = partnerModels
+        ? data.filter((entry) => entry && typeof entry === 'object' && partnerModels.has(entry.id))
+        : data;
+    const enriched = entries.map((entry) => {
         if (!entry || typeof entry !== 'object' || typeof (entry as Record<string, unknown>).id !== 'string') {
             return entry; // 形状怪的条目原样保留
         }

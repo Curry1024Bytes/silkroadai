@@ -11,6 +11,8 @@
 // per-plugin override.
 
 const TASKS_PATH = '/api/v3/contents/generations/tasks';
+const NATIVE_TASKS_PATH = TASKS_PATH;
+const SETTLE_DELIVERED_RESOLUTION = true;
 
 // Per-sec token cost uses the max-pixel 16:9 size of each tier (Ark formula
 // tokens = seconds × W × H × 24 / 1024). Completion replaces the estimate with
@@ -111,8 +113,8 @@ export const meta = {
     usageProfiles: usageProfiles(),
     // Ark's own paths; the gateway also serves them under /llmroute_seedance.
     routes: [
-        { method: 'POST', path: TASKS_PATH, type: 'submit', decode: 'createTask', render: 'taskCreated' },
-        { method: 'GET', path: TASKS_PATH + '/:task_id', type: 'query', render: 'taskStatus' },
+        { method: 'POST', path: NATIVE_TASKS_PATH, type: 'submit', decode: 'createTask', render: 'taskCreated' },
+        { method: 'GET', path: NATIVE_TASKS_PATH + '/:task_id', type: 'query', render: 'taskStatus' },
     ],
     protocols: ['openai_video'],
 };
@@ -462,6 +464,7 @@ export function extractUsageOnComplete(task, _result, body) {
     let tokens = Number(usage.completion_tokens);
     if (!Number.isFinite(tokens) || tokens <= 0) tokens = Number(usage.total_tokens);
     if (Number.isFinite(tokens) && tokens > 0) facts.tokens = tokens;
+    if (!SETTLE_DELIVERED_RESOLUTION) return facts;
     const tier = tierOf((body.content && body.content.resolution) || body.resolution);
     let profile = null;
     try {

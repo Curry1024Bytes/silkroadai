@@ -105,7 +105,7 @@ export default async function KeysPage() {
                 }
             }),
         ),
-        listCustomerTierGroups(user.tenant_id).catch((err) => {
+        listCustomerTierGroups(user.tenant_id, user.id).catch((err) => {
             console.error('[keys] invalid channel-group topology; disabling key creation', err);
             return [];
         }),

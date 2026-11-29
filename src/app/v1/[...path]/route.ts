@@ -62,6 +62,8 @@ import {
 import { newGenerationId } from '@/lib/image/generation-id';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
+import { partnerForRequest, partnerModelResponse, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
+import { PartnerPricingError } from '@/lib/partner/errors';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
 import { getCustomerBalance, type CustomerBalance } from '@/lib/billing/customer-balance';
 import { REAL_USD_TO_CNY, quotaToCny } from '@/lib/newapi/quota-units';
@@ -390,7 +392,8 @@ function isTerminalUpstreamError(bodyText: string): boolean {
 async function geminiGenerateWithFailover(req: NextRequest, model: string, requestBody: string): Promise<Response> {
     const url = (m: string) => `${NEWAPI_BASE_URL}/v1beta/models/${m}:generateContent`;
     const send = (m: string, signal?: AbortSignal) =>
-        fetch(url(m), { method: 'POST', headers: jsonForwardHeaders(req), body: requestBody, signal });
+        partnerRelayFetch(req, url(m), { method: 'POST', headers: jsonForwardHeaders(req), body: requestBody, signal });
+    if (await partnerForRequest(req)) return send(model);
     const backup = FAILOVER_MODELS[model];
     if (!backup) return send(model); // 无候补(pro 4K 等合法耗时长)→ 不设超时,原样透传
     // flash:主请求 80s 超时,慢渠道到点 abort 当失败、连同非 2xx 一并切候补 -hq/ch42
@@ -487,10 +490,12 @@ async function forwardToNewApi(
     } else if (bodyOverride) {
         outgoingBody = JSON.stringify(bodyOverride);
     } else if (hasBody) {
-        if (cap) {
+        if (cap || (await partnerForRequest(req))) {
             const raw = await req.text();
-            const pm = parseModelAndStream(raw);
-            recordRequestBody(cap, raw, pm.model, pm.streamed);
+            if (cap) {
+                const pm = parseModelAndStream(raw);
+                recordRequestBody(cap, raw, pm.model, pm.streamed);
+            }
             outgoingBody = raw;
         } else {
             outgoingBody = req.body as unknown as BodyInit;
@@ -503,7 +508,7 @@ async function forwardToNewApi(
         body: outgoingBody,
         duplex: 'half',
     };
-    let upstream = await fetch(url, init);
+    let upstream = await partnerRelayFetch(req, url, init);
     if (upstream.status === 401 && /^\/videos\/task_[A-Za-z0-9]{32}\/content$/.test(path)) {
         const delivery = await deliverExhaustedSdVideo(req, path);
         if (delivery) {
@@ -517,7 +522,12 @@ async function forwardToNewApi(
     // 透传第二次的真实错误码。429 不重试(限流下立刻重发只会加剧);非 2xx new-api
     // 不记消费日志,重试无重复计费风险。SSE 假 200 后死流不在本层(/messages 有持头
     // 转发覆盖,Responses 面观测到的失败全是干净 5xx)。
-    if (failoverOn5xx && typeof outgoingBody === 'string' && upstream.status >= 500) {
+    if (
+        failoverOn5xx &&
+        typeof outgoingBody === 'string' &&
+        upstream.status >= 500 &&
+        !(await partnerForRequest(req))
+    ) {
         console.warn(`[proxy${path}] upstream 5xx, same-group failover retry`, {
             status: upstream.status,
             requestId: upstream.headers.get('x-oneapi-request-id'),
@@ -1229,12 +1239,13 @@ async function handleGpt4oImageChat(
     const wantStream = body.stream === true;
     let upstream: Response;
     try {
-        upstream = await fetch(`${NEWAPI_BASE_URL}/v1/chat/completions`, {
+        upstream = await partnerRelayFetch(req, `${NEWAPI_BASE_URL}/v1/chat/completions`, {
             method: 'POST',
             headers: jsonForwardHeaders(req),
             body: JSON.stringify({ ...body, stream: false }), // 非流才能取出 url 转存
         });
     } catch (e) {
+        if (await partnerForRequest(req)) return partnerRelayError(e);
         return imageError(`upstream request failed: ${e instanceof Error ? e.message : String(e)}`, 500, cap, {
             type: 'server_error',
         });
@@ -1309,7 +1320,7 @@ function upstreamImageSearch(search: string): string {
 function fetchUpstreamMultipart(req: NextRequest, form: FormData, path: string, search: string): Promise<Response> {
     const headers = forwardHeaders(req);
     headers.delete('content-type');
-    return fetch(`${NEWAPI_BASE_URL}/v1${path}${upstreamImageSearch(search)}`, {
+    return partnerRelayFetch(req, `${NEWAPI_BASE_URL}/v1${path}${upstreamImageSearch(search)}`, {
         method: 'POST',
         headers,
         body: form,
@@ -1319,7 +1330,7 @@ function fetchUpstreamMultipart(req: NextRequest, form: FormData, path: string, 
 
 /** 非 Gemini 图片 JSON 转发 → 返回【原始】响应供 reshape(CT 强制 json)。 */
 function fetchUpstreamJson(req: NextRequest, body: JsonRecord, path: string, search: string): Promise<Response> {
-    return fetch(`${NEWAPI_BASE_URL}/v1${path}${upstreamImageSearch(search)}`, {
+    return partnerRelayFetch(req, `${NEWAPI_BASE_URL}/v1${path}${upstreamImageSearch(search)}`, {
         method: 'POST',
         headers: jsonForwardHeaders(req),
         body: JSON.stringify(body),
@@ -3256,7 +3267,7 @@ function rewriteLocalVideoCacheReferences(value: unknown, taskId: string, depth 
  * 任何故障一律保持平台 R2 直链 —— 绝不因客户 OSS 转存失败而让客户拿不到片。
  */
 async function handleVideoPoll(req: NextRequest, path: string, search: string): Promise<NextResponse> {
-    const upstream = await fetch(`${NEWAPI_BASE_URL}/v1${path}${search}`, {
+    const upstream = await partnerRelayFetch(req, `${NEWAPI_BASE_URL}/v1${path}${search}`, {
         method: 'GET',
         headers: forwardHeaders(req),
     });
@@ -3354,17 +3365,19 @@ async function handleClaudeCachedChat(
 
     let upstream: Response;
     try {
-        upstream = await fetch(`${NEWAPI_BASE_URL}/v1/messages`, {
+        upstream = await partnerRelayFetch(req, `${NEWAPI_BASE_URL}/v1/messages`, {
             method: 'POST',
             headers: jsonForwardHeaders(req),
             body: JSON.stringify(anthropicBody),
         });
-    } catch {
+    } catch (error) {
+        if (await partnerForRequest(req)) return partnerRelayError(error);
         return forwardToNewApi(req, originalBody, path, search, cap); // 网络异常 → 回退透传
     }
 
     // 上游拒(4xx/5xx):翻译请求未产生计费,重发原始请求安全 → 回退透传(零回归)
     if (!upstream.ok) {
+        if (await partnerForRequest(req)) return passthroughResponse(upstream);
         await upstream.body?.cancel().catch(() => {});
         return forwardToNewApi(req, originalBody, path, search, cap);
     }
@@ -3790,6 +3803,15 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
     // 端点(sk-ent- key + 每客户独立上游 key + ¥账本自扣),其余路径 404。主站实例不受影响。
     if (isEnterpriseFlavor()) return handleEnterpriseV1(req, path);
 
+    const partner = req.method !== 'OPTIONS' && (await partnerForRequest(req));
+    if (partner && req.headers.has('sec-websocket-protocol'))
+        return partnerRelayError(new PartnerPricingError('代理调用暂不支持 WebSocket。', 400));
+    if (partner && req.method === 'GET' && /^\/models(?:\/[^/]+)?$/.test(path)) {
+        const model = path === '/models' ? undefined : path.slice('/models/'.length);
+        const catalog = await partnerModelResponse(req, model);
+        if (catalog) return catalog;
+    }
+
     const pinnedPricingError = await rejectUnsupportedCustomerPricingRequest(req, undefined, `/v1${path}`);
     if (pinnedPricingError) return pinnedPricingError;
 
@@ -3994,11 +4016,13 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
         const videoPricingError = await rejectUnsupportedCustomerPricingRequest(req, vbody, `/v1${path}`);
         if (videoPricingError) return videoPricingError;
         if (isSeedanceCnModel(String(vbody.model ?? ''))) {
+            if (partner) return partnerRelayError(new PartnerPricingError('当前代理档次未开放此视频模型。', 404));
             return handleSeedanceVideoSubmit(req, vbody);
         }
         // kling 视频:同款端到端自扣,直连 token.xinhankr.com(new-api 无法中继该上游,
         // 格式恰为统一视频格式 → 纯转发;见 @/lib/kling/proxy 文件头)。
         if (isKlingVideoModel(String(vbody.model ?? ''))) {
+            if (partner) return partnerRelayError(new PartnerPricingError('当前代理档次未开放此视频模型。', 404));
             return handleKlingVideoSubmit(req, vbody);
         }
         const model = typeof vbody.model === 'string' ? vbody.model : '';
@@ -4231,14 +4255,24 @@ export async function OPTIONS(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest, ctx: RouteContext) {
-    return withCors(await handleRequest(req, ctx.params));
+    return handleWithCors(req, ctx);
 }
 export async function POST(req: NextRequest, ctx: RouteContext) {
-    return withCors(await handleRequest(req, ctx.params));
+    return handleWithCors(req, ctx);
 }
 export async function PUT(req: NextRequest, ctx: RouteContext) {
-    return withCors(await handleRequest(req, ctx.params));
+    return handleWithCors(req, ctx);
 }
 export async function DELETE(req: NextRequest, ctx: RouteContext) {
-    return withCors(await handleRequest(req, ctx.params));
+    return handleWithCors(req, ctx);
+}
+
+async function handleWithCors(req: NextRequest, ctx: RouteContext) {
+    try {
+        return withCors(await handleRequest(req, ctx.params));
+    } catch (error) {
+        if (error instanceof PartnerPricingError || (await partnerForRequest(req).catch(() => true)))
+            return withCors(partnerRelayError(error));
+        throw error;
+    }
 }

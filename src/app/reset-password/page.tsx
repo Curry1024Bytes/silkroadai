@@ -1,17 +1,20 @@
 import { Suspense } from 'react';
-import { Logo } from '@/components/brand/Logo';
+import { BrandLogo } from '@/components/brand/BrandLogo';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { authMessages } from '@/lib/i18n/messages/auth';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
 import { ResetPasswordForm } from './reset-password-form';
 
 export async function generateMetadata() {
-    const m = pickMessages(authMessages, await getLocale());
-    return { title: m.reset.pageTitle };
+    const [locale, tenant] = await Promise.all([getLocale(), getCurrentTenant()]);
+    return { title: pickMessages(authMessages, locale).reset.pageTitle(tenant.brand_name) };
 }
 
 export default async function ResetPasswordPage({ searchParams }: { searchParams: Promise<{ token?: string }> }) {
-    const m = pickMessages(authMessages, await getLocale());
+    const [locale, tenant] = await Promise.all([getLocale(), getCurrentTenant()]);
+    const m = pickMessages(authMessages, locale);
     return (
         <main
             style={{
@@ -34,8 +37,10 @@ export default async function ResetPasswordPage({ searchParams }: { searchParams
                 }}
             >
                 <header style={{ marginBottom: 24 }}>
-                    <Logo variant="primary" size={28} />
-                    <p style={{ margin: '6px 0 0', fontSize: 12, color: '#53645f' }}>One route. Every model.</p>
+                    <BrandLogo variant="primary" size={28} />
+                    {tenant.id === PLATFORM_TENANT_ID && (
+                        <p style={{ margin: '6px 0 0', fontSize: 12, color: '#53645f' }}>One route. Every model.</p>
+                    )}
                 </header>
                 <h2 style={{ fontSize: 16, color: '#0e1715', margin: '0 0 16px' }}>{m.reset.heading}</h2>
                 <Suspense fallback={<p>{m.loading}</p>}>

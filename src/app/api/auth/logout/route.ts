@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { clearSessionCookie } from '@/lib/auth/session';
 
 // Cookie work + matches the rest of /api/auth — pin runtime.
@@ -20,8 +20,8 @@ export const runtime = 'nodejs';
  * cross-site POST cannot piggyback the session anyway, and worst case an
  * attacker forces a logout — annoying but not a privilege escalation.
  */
-export async function POST() {
+export async function POST(req?: NextRequest) {
     const res = NextResponse.json({ ok: true });
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     return res;
 }

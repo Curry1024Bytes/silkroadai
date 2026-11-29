@@ -5,6 +5,11 @@ import { getCurrentUser } from '@/lib/auth/session';
 import { getMessages } from '@/lib/i18n/server';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { prisma } from '@/lib/db';
+import {
+    getPartnerOperatingBalance,
+    listPartnerActivity,
+    readPartnerActivityFilters,
+} from '@/lib/partner/operating-activity';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -24,20 +29,14 @@ export default async function PartnerDashboardPage() {
     if (!user?.tenant_id) return null;
     const m = await getMessages(partnerMessages);
 
-    const [wallet, recentEarnings, customerCount] = await Promise.all([
-        prisma.partnerWallet.findUnique({ where: { tenant_id: user.tenant_id } }),
-        prisma.partnerEarning.findMany({
-            where: { tenant_id: user.tenant_id },
-            orderBy: { settled_at: 'desc' },
-            take: 5,
-        }),
-        prisma.user.count({ where: { tenant_id: user.tenant_id } }),
+    const filters = readPartnerActivityFilters(new URLSearchParams({ page_size: '5' }))!;
+    const [balance, activity, customerCount] = await Promise.all([
+        getPartnerOperatingBalance(user.tenant_id),
+        listPartnerActivity(user.tenant_id, filters),
+        prisma.user.count({ where: { tenant_id: user.tenant_id, role: 'customer' } }),
     ]);
 
-    const balanceCny = wallet ? Number(wallet.balance_cny) : 0;
-    const totalEarned = wallet ? Number(wallet.total_earned_cny) : 0;
     const shortcuts = [
-        { href: '/partner/wholesale', label: m.nav.wholesale },
         { href: '/partner/pricing', label: m.nav.pricing },
         { href: '/partner/customers', label: m.nav.customers },
         { href: '/partner/earnings', label: m.nav.earnings },
@@ -50,14 +49,24 @@ export default async function PartnerDashboardPage() {
         <div className="mx-auto max-w-4xl space-y-6 p-6">
             <h1 className="text-2xl font-bold text-portal-ink">{m.dashboard.title}</h1>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.dashboard.balance}</p>
-                    <p className="mt-1 text-2xl font-bold text-brand-accent">¥{balanceCny.toFixed(2)}</p>
+                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-brand-accent">
+                        ¥{balance.availableCny}
+                    </p>
+                </div>
+                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
+                    <p className="text-sm text-portal-muted">{m.dashboard.reserved}</p>
+                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-portal-ink">
+                        ¥{balance.reservedCny}
+                    </p>
                 </div>
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.dashboard.totalEarned}</p>
-                    <p className="mt-1 text-2xl font-bold text-portal-ink">¥{totalEarned.toFixed(2)}</p>
+                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-portal-ink">
+                        ¥{activity.totals.profitCny}
+                    </p>
                 </div>
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <p className="text-sm text-portal-muted">{m.dashboard.customers}</p>
@@ -77,27 +86,24 @@ export default async function PartnerDashboardPage() {
                 ))}
             </div>
 
-            {recentEarnings.length > 0 && (
+            {activity.rows.length > 0 && (
                 <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
                     <h2 className="mb-4 text-sm font-semibold text-portal-ink">{m.dashboard.recent}</h2>
                     <div className="space-y-2">
-                        {recentEarnings.map((e) => {
-                            const profit = Number(e.profit_cny);
-                            return (
-                                <div key={e.id} className="flex items-center justify-between text-sm">
-                                    <span className="font-mono text-xs text-portal-muted">
-                                        {e.model_slug}
-                                        {e.kind === 'refund' ? ` (${m.earnings.refund})` : ''}
-                                    </span>
-                                    <span className={profit < 0 ? 'text-red-500' : 'text-emerald-600'}>
-                                        {profit < 0 ? '−' : '+'}¥{Math.abs(profit).toFixed(4)}
-                                    </span>
-                                    <span className="text-xs text-portal-subtle">
-                                        {new Date(e.settled_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
-                                    </span>
-                                </div>
-                            );
-                        })}
+                        {activity.rows.map((row) => (
+                            <div
+                                key={row.newapi_log_id}
+                                className="flex flex-wrap items-baseline justify-between gap-2 text-sm"
+                            >
+                                <span className="break-all text-xs text-portal-muted">
+                                    {row.request.user_label} · {row.request.model}
+                                </span>
+                                <span className="tabular-nums text-portal-ink">¥{row.wholesale_cny.toString()}</span>
+                                <time className="text-xs text-portal-subtle" dateTime={row.occurred_at.toISOString()}>
+                                    {row.occurred_at.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
+                                </time>
+                            </div>
+                        ))}
                     </div>
                     <Link href="/partner/earnings" className="mt-3 block text-xs text-brand-accent hover:underline">
                         {m.dashboard.viewAll}

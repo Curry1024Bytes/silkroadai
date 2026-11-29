@@ -20,6 +20,9 @@ import { prisma } from '@/lib/db';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { payMessages } from '@/lib/i18n/messages/pay';
+import { isPartnerFundingOrder } from '@/lib/order/partner-types';
+import { ORDER_STATUS_ACCESS_QUERY_KEY, verifyOrderStatusAccessToken } from '@/lib/order/status-access';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -66,7 +69,7 @@ export default async function PayResultPage({
     // direct-from-gateway redirects sometimes carry out_trade_no.
     const orderIdRaw = params.order_id ?? params.out_trade_no;
     const orderId = typeof orderIdRaw === 'string' ? orderIdRaw : null;
-    const m = pickMessages(payMessages, await getLocale()).result;
+    const { result: m, partner } = pickMessages(payMessages, await getLocale());
 
     if (!orderId) {
         return (
@@ -84,10 +87,16 @@ export default async function PayResultPage({
 
     const order = await prisma.order.findUnique({
         where: { id: orderId },
-        select: { id: true, status: true, amount: true },
+        select: { id: true, status: true, amount: true, orderType: true, tenant_id: true },
     });
+    const funding = isPartnerFundingOrder(order?.orderType);
+    const protectedOrder = funding || (order?.tenant_id && order.tenant_id !== PLATFORM_TENANT_ID);
+    const token = params[ORDER_STATUS_ACCESS_QUERY_KEY];
 
-    if (!order) {
+    if (
+        !order ||
+        (protectedOrder && !verifyOrderStatusAccessToken(order.id, typeof token === 'string' ? token : null))
+    ) {
         return (
             <main style={containerStyle}>
                 <div style={cardStyle}>
@@ -124,10 +133,16 @@ export default async function PayResultPage({
                     {success ? m.successTitle : processing ? m.processingTitle : m.abnormalTitle}
                 </h1>
                 <p style={{ margin: '12px 0 0', fontSize: 13, color: '#53645f' }}>
-                    {success ? m.successBody(amount) : processing ? m.processingBody(amount) : m.abnormalBody}
+                    {success
+                        ? funding
+                            ? partner.successBody(amount)
+                            : m.successBody(amount)
+                        : processing
+                          ? m.processingBody(amount)
+                          : m.abnormalBody}
                 </p>
-                <Link href={success || processing ? '/balance' : '/'} style={buttonStyle}>
-                    {success || processing ? m.backToBalance : m.backHome}
+                <Link href={funding ? '/become-partner' : success || processing ? '/balance' : '/'} style={buttonStyle}>
+                    {funding ? partner.backToFunding : success || processing ? m.backToBalance : m.backHome}
                 </Link>
             </div>
         </main>

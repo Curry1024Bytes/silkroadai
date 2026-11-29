@@ -23,6 +23,9 @@ import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { pickMessages } from '@/lib/i18n';
 import { getLocale } from '@/lib/i18n/server';
 import { landingMessages, type LandingMessages } from '@/lib/i18n/messages/landing';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
 
 // Inter is loaded globally via `next/font/google` in `src/app/layout.tsx`
 // (W7 P3) so the @theme `--font-sans` token resolves on every page. We
@@ -52,9 +55,10 @@ export default async function LandingPage({
 }: {
     searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-    const [params, locale] = await Promise.all([
+    const [params, locale, tenant] = await Promise.all([
         searchParams ?? Promise.resolve<Record<string, string | string[] | undefined>>({}),
         getLocale(),
+        getCurrentTenant(),
     ]);
     // Only the top-level page resolves the locale; every section below is a
     // sync component that receives `m` as a prop (see src/lib/i18n/README.md).
@@ -81,7 +85,7 @@ export default async function LandingPage({
              *  the register page can pick up the attribution on the
              *  customer's next navigation. No render — pure side effect. */}
             <InviteCodeBridge />
-            <Header m={m} />
+            <Header m={m} showPartnerLink={tenant.id === PLATFORM_TENANT_ID && isPublicPartnerActivationEnabled()} />
             <Hero m={m} />
             {promoActive ? <PromoBanner m={m} /> : null}
             <WhyUs m={m} />
@@ -125,7 +129,7 @@ function Section({ children, style, id }: { children: React.ReactNode; style?: R
 /* Header                                                                */
 /* ──────────────────────────────────────────────────────────────────── */
 
-function Header({ m }: { m: LandingMessages }) {
+function Header({ m, showPartnerLink }: { m: LandingMessages; showPartnerLink: boolean }) {
     return (
         <header
             style={{
@@ -201,6 +205,14 @@ function Header({ m }: { m: LandingMessages }) {
                     >
                         {m.header.console}
                     </Link>
+                    {showPartnerLink && (
+                        <Link
+                            href="/become-partner"
+                            className="px-3.5 py-2 text-sm font-medium text-navy hover:underline"
+                        >
+                            {m.header.partner}
+                        </Link>
+                    )}
                     {/* 中文 / EN toggle — client island, token classes only (works
                      *  inside this inline-styled header). */}
                     <LocaleSwitcher />

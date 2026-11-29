@@ -18,6 +18,10 @@ const mockUserUpdateMany = vi.fn();
 const mockPricingBindings = vi.fn();
 const mockIdentityFindUnique = vi.fn();
 const mockIdentityUpsert = vi.fn();
+const mockListCustomerTierGroups = vi.fn();
+vi.mock('@/lib/partner/tiers', () => ({
+    listCustomerTierGroups: (...args: unknown[]) => mockListCustomerTierGroups(...args),
+}));
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -59,6 +63,7 @@ const USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 function userBase(
     overrides: Partial<{
         newapi_user_id: number | null;
+        tenant_id: string | null;
         newapi_access_token: string | null;
         newapi_system_token_value: string | null;
         newapi_system_token_id: string | null;
@@ -385,7 +390,7 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
     });
 
     it('process-caches the group token (no second lookup)', async () => {
-        mockUserFindUnique.mockResolvedValueOnce(groupUser());
+        mockUserFindUnique.mockResolvedValue(groupUser());
         mockListTokens.mockResolvedValueOnce({ items: [{ id: 9, name: OFFICIAL_NAME }], total: 1 });
         mockGetTokenKey.mockResolvedValueOnce('i'.repeat(48));
 
@@ -393,8 +398,53 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
         const second = await getOrCreateSystemToken(USER_ID, 'official'); // cache hit
 
         expect(first).toBe(second);
-        expect(mockUserFindUnique).toHaveBeenCalledTimes(1);
+        expect(mockUserFindUnique).toHaveBeenCalledTimes(2);
         expect(mockListTokens).toHaveBeenCalledTimes(1);
+    });
+
+    it('indexes a cached ordinary group token after its owner activates a partner tenant', async () => {
+        const tenantId = 'bbbbbbbb-aaaa-4ccc-9ddd-eeeeeeeeeeee';
+        mockUserFindUnique.mockResolvedValueOnce(groupUser()).mockResolvedValueOnce(userBase({ tenant_id: tenantId }));
+        mockListTokens.mockResolvedValueOnce({ items: [{ id: 9, name: OFFICIAL_NAME }], total: 1 });
+        mockGetTokenKey.mockResolvedValueOnce('i'.repeat(48));
+        mockListCustomerTierGroups.mockResolvedValue([{ key: 'tier-key', newapi_group: 'official' }]);
+
+        const original = await getOrCreateSystemToken(USER_ID, 'official');
+        expect(mockIdentityUpsert).not.toHaveBeenCalled();
+        await expect(getOrCreateSystemToken(USER_ID, 'official')).resolves.toBe(original);
+        expect(mockIdentityUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { token_id: 9 },
+                create: expect.objectContaining({ user_id: USER_ID, tier_key: 'tier-key' }),
+            }),
+        );
+        expect(mockListTokens).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses a separate ordinary token for a partner who already has a platform price binding', async () => {
+        const tenantId = 'bbbbbbbb-aaaa-4ccc-9ddd-eeeeeeeeeeee';
+        mockUserFindUnique.mockResolvedValue(userBase({ tenant_id: tenantId }));
+        mockListCustomerTierGroups.mockResolvedValue([{ key: 'default-tier', newapi_group: 'default' }]);
+        mockListTokens.mockResolvedValueOnce({ items: [], total: 0 });
+        mockCreateToken.mockImplementationOnce((_auth, token) => {
+            mockListTokens.mockResolvedValueOnce({
+                items: [{ ...token, id: 12, user_id: 99, status: 1 }],
+                total: 1,
+            });
+        });
+        mockGetTokenKey.mockResolvedValueOnce('k'.repeat(48));
+
+        await expect(getOrCreateSystemToken(USER_ID, 'default', tenantId)).resolves.toBe('sk-' + 'k'.repeat(48));
+        expect(mockPricingBindings).not.toHaveBeenCalled();
+        expect(mockCreateToken).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                group: 'default',
+                name: expect.stringMatching(/^portal-internal-p-[a-f0-9]{24}$/),
+            }),
+        );
+        expect(mockListCustomerTierGroups).toHaveBeenCalledWith(tenantId, USER_ID);
+        expect(mockIdentityUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { token_id: 12 } }));
     });
 
     it('throws user_not_provisioned when the customer has no new-api linkage', async () => {

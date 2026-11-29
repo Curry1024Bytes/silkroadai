@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/Label';
 import { useMessages } from '@/lib/i18n/client';
 import { authMessages } from '@/lib/i18n/messages/auth';
 
-export function LoginForm({ next }: { next: string }) {
+export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAuth?: boolean }) {
     const m = useMessages(authMessages).loginForm;
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -95,19 +95,23 @@ export function LoginForm({ next }: { next: string }) {
                 </Button>
             </form>
 
-            <div className="my-6 flex items-center gap-3">
-                <hr className="flex-1 border-0 border-t border-brand-border" />
-                <span className="text-xs text-minor-ink">{m.orThirdParty}</span>
-                <hr className="flex-1 border-0 border-t border-brand-border" />
-            </div>
-            <div className="flex flex-col gap-2">
-                <Button href="/api/auth/oauth/google/start" variant="secondary" block>
-                    {m.withGoogle}
-                </Button>
-                <Button href="/api/auth/oauth/github/start" variant="secondary" block>
-                    {m.withGithub}
-                </Button>
-            </div>
+            {allowOAuth && (
+                <>
+                    <div className="my-6 flex items-center gap-3">
+                        <hr className="flex-1 border-0 border-t border-brand-border" />
+                        <span className="text-xs text-minor-ink">{m.orThirdParty}</span>
+                        <hr className="flex-1 border-0 border-t border-brand-border" />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                        <Button href="/api/auth/oauth/google/start" variant="secondary" block>
+                            {m.withGoogle}
+                        </Button>
+                        <Button href="/api/auth/oauth/github/start" variant="secondary" block>
+                            {m.withGithub}
+                        </Button>
+                    </div>
+                </>
+            )}
 
             <p className="m-0 mt-7 text-center text-sm text-minor-ink">
                 {m.noAccount}{' '}

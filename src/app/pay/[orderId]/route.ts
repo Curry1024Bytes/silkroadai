@@ -6,6 +6,7 @@ import { buildAlipayPaymentUrl } from '@/lib/alipay/provider';
 import { deriveOrderState, getOrderDisplayState, type OrderStatusLike } from '@/lib/order/status';
 import { buildOrderResultUrl } from '@/lib/order/status-access';
 import { getSystemConfigs } from '@/lib/system-config';
+import { getPartnerCheckoutOrigin } from '@/lib/tenant/checkout';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,10 +38,6 @@ function escapeHtml(value: string): string {
 
 function buildAppUrl(pathname = '/'): string {
     return new URL(pathname, getEnv().NEXT_PUBLIC_APP_URL).toString();
-}
-
-function buildResultUrl(orderId: string): string {
-    return buildOrderResultUrl(getEnv().NEXT_PUBLIC_APP_URL, orderId);
 }
 
 function serializeScriptString(value: string): string {
@@ -193,7 +190,7 @@ function renderErrorPage(title: string, message: string, orderId?: string, statu
     });
 }
 
-function renderStatusPage(order: ShortLinkOrderStatus): NextResponse {
+function renderStatusPage(order: ShortLinkOrderStatus, resultUrl: string): NextResponse {
     const display = getStatusDisplay(order);
     const html = renderHtml(
         display.label,
@@ -202,7 +199,7 @@ function renderStatusPage(order: ShortLinkOrderStatus): NextResponse {
       <h1>${escapeHtml(display.label)}</h1>
       <p>${escapeHtml(display.message)}</p>
       <div class="order">订单号：${escapeHtml(order.id)}</div>
-      <a class="button secondary" href="${escapeHtml(buildResultUrl(order.id))}">查看订单结果</a>
+      <a class="button secondary" href="${escapeHtml(resultUrl)}">查看订单结果</a>
     </main>`,
     );
 
@@ -214,7 +211,7 @@ function renderStatusPage(order: ShortLinkOrderStatus): NextResponse {
     });
 }
 
-function renderRedirectPage(orderId: string, payUrl: string): NextResponse {
+function renderRedirectPage(orderId: string, payUrl: string, resultUrl: string): NextResponse {
     const html = renderHtml(
         '正在跳转支付宝',
         `<main class="card">
@@ -224,7 +221,7 @@ function renderRedirectPage(orderId: string, payUrl: string): NextResponse {
       <div class="spinner"></div>
       <div class="order">订单号：${escapeHtml(orderId)}</div>
       <p class="hint">如未自动拉起支付宝，请返回原充值页后重新发起支付。</p>
-      <a class="text-link" href="${escapeHtml(buildResultUrl(orderId))}">已支付？查看订单结果</a>
+      <a class="text-link" href="${escapeHtml(resultUrl)}">已支付？查看订单结果</a>
       <script>
         const payUrl = ${serializeScriptString(payUrl)};
         window.location.replace(payUrl);
@@ -261,6 +258,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             paidAt: true,
             completedAt: true,
             orderType: true,
+            tenant_id: true,
+            user_id: true,
+            srcHost: true,
             plan: { select: { productName: true, name: true } },
             subscriptionGroupId: true,
         },
@@ -274,17 +274,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         return renderErrorPage('支付方式不匹配', '该订单不是支付宝直连订单，无法通过当前链接支付', orderId, 400);
     }
 
+    const env = getEnv();
+    const partnerOrigin = await getPartnerCheckoutOrigin(order.srcHost, order.tenant_id);
+    const resultUrl = buildOrderResultUrl(partnerOrigin ?? env.NEXT_PUBLIC_APP_URL, order.id, order.user_id);
+
     if (order.status !== ORDER_STATUS.PENDING) {
-        return renderStatusPage(order);
+        return renderStatusPage(order, resultUrl);
     }
 
     if (order.expiresAt.getTime() <= Date.now()) {
-        return renderStatusPage({
-            id: order.id,
-            status: ORDER_STATUS.EXPIRED,
-            paidAt: order.paidAt,
-            completedAt: order.completedAt,
-        });
+        return renderStatusPage(
+            {
+                id: order.id,
+                status: ORDER_STATUS.EXPIRED,
+                paidAt: order.paidAt,
+                completedAt: order.completedAt,
+            },
+            resultUrl,
+        );
     }
 
     const payAmount = Number(order.payAmount ?? order.amount);
@@ -307,15 +314,14 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         }
     }
 
-    const env = getEnv();
     const payUrl = buildAlipayPaymentUrl({
         orderId: order.id,
         amount: payAmount,
         subject,
         notifyUrl: env.ALIPAY_NOTIFY_URL,
-        returnUrl: isAlipayAppRequest(request) ? null : buildResultUrl(order.id),
+        returnUrl: isAlipayAppRequest(request) ? null : resultUrl,
         isMobile: isMobileRequest(request),
     });
 
-    return renderRedirectPage(order.id, payUrl);
+    return renderRedirectPage(order.id, payUrl, resultUrl);
 }

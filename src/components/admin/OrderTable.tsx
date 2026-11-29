@@ -2,6 +2,7 @@
 
 import { getPaymentDisplayInfo, formatStatus, formatCreatedAt, getStatusBadgeClass } from '@/lib/pay-utils';
 import type { Locale } from '@/lib/locale';
+import { isPartnerFundingOrder, PARTNER_OFFLINE_PAYMENT } from '@/lib/order/partner-types';
 
 interface Order {
     id: string;
@@ -29,6 +30,7 @@ interface OrderTableProps {
     orders: Order[];
     onRetry: (orderId: string) => void;
     onCancel: (orderId: string) => void;
+    onConfirmPartnerPayment?: (orderId: string) => void;
     onRefund: (orderId: string) => void;
     onViewDetail: (orderId: string) => void;
     dark?: boolean;
@@ -39,12 +41,13 @@ export default function OrderTable({
     orders,
     onRetry,
     onCancel,
+    onConfirmPartnerPayment,
     onRefund,
     onViewDetail,
     dark,
     locale = 'zh',
 }: OrderTableProps) {
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = '¥';
     const text =
         locale === 'en'
             ? {
@@ -65,6 +68,9 @@ export default function OrderTable({
                   retryRefund: 'Retry Refund',
                   approveRefund: 'Approve Refund',
                   empty: 'No orders',
+                  confirmOffline: 'Confirm receipt',
+                  partnerActivation: 'Partner activation',
+                  partnerBalance: 'Partner balance',
               }
             : {
                   orderId: '订单号',
@@ -84,6 +90,9 @@ export default function OrderTable({
                   retryRefund: '重试退款',
                   approveRefund: '批准退款',
                   empty: '暂无订单',
+                  confirmOffline: '确认收款',
+                  partnerActivation: '代理开通',
+                  partnerBalance: '代理运营余额',
               };
 
     const thCls = `px-4 py-3 text-left text-xs font-medium uppercase ${dark ? 'text-slate-400' : 'text-gray-500'}`;
@@ -137,13 +146,17 @@ export default function OrderTable({
                                 <span
                                     className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${order.orderType === 'subscription' ? (dark ? 'bg-purple-500/20 text-purple-300' : 'bg-purple-100 text-purple-800') : dark ? 'bg-blue-500/20 text-blue-300' : 'bg-blue-100 text-blue-800'}`}
                                 >
-                                    {order.orderType === 'subscription'
-                                        ? locale === 'en'
-                                            ? 'Subscription'
-                                            : '订阅'
-                                        : locale === 'en'
-                                          ? 'Recharge'
-                                          : '充值'}
+                                    {order.orderType === 'partner_activation'
+                                        ? text.partnerActivation
+                                        : order.orderType === 'partner_balance'
+                                          ? text.partnerBalance
+                                          : order.orderType === 'subscription'
+                                            ? locale === 'en'
+                                                ? 'Subscription'
+                                                : '订阅'
+                                            : locale === 'en'
+                                              ? 'Recharge'
+                                              : '充值'}
                                 </span>
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 text-sm">
@@ -178,6 +191,18 @@ export default function OrderTable({
                             <td className={tdMuted}>{formatCreatedAt(order.createdAt, locale)}</td>
                             <td className="whitespace-nowrap px-4 py-3 text-sm">
                                 <div className="flex gap-1">
+                                    {onConfirmPartnerPayment &&
+                                        order.status === 'PENDING' &&
+                                        order.orderType === 'partner_activation' &&
+                                        order.paymentType === PARTNER_OFFLINE_PAYMENT && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onConfirmPartnerPayment(order.id)}
+                                                className={`rounded px-2 py-1 text-xs ${dark ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30' : 'bg-blue-100 text-blue-700 hover:bg-blue-200'}`}
+                                            >
+                                                {text.confirmOffline}
+                                            </button>
+                                        )}
                                     {order.rechargeRetryable && (
                                         <button
                                             onClick={() => onRetry(order.id)}
@@ -210,14 +235,15 @@ export default function OrderTable({
                                             {text.approveRefund}
                                         </button>
                                     )}
-                                    {(order.status === 'COMPLETED' || order.status === 'REFUND_FAILED') && (
-                                        <button
-                                            onClick={() => onRefund(order.id)}
-                                            className={`rounded px-2 py-1 text-xs ${dark ? 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30' : 'bg-violet-100 text-violet-700 hover:bg-violet-200'}`}
-                                        >
-                                            {order.status === 'REFUND_FAILED' ? text.retryRefund : text.refund}
-                                        </button>
-                                    )}
+                                    {!isPartnerFundingOrder(order.orderType) &&
+                                        (order.status === 'COMPLETED' || order.status === 'REFUND_FAILED') && (
+                                            <button
+                                                onClick={() => onRefund(order.id)}
+                                                className={`rounded px-2 py-1 text-xs ${dark ? 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30' : 'bg-violet-100 text-violet-700 hover:bg-violet-200'}`}
+                                            >
+                                                {order.status === 'REFUND_FAILED' ? text.retryRefund : text.refund}
+                                            </button>
+                                        )}
                                 </div>
                             </td>
                         </tr>

@@ -35,7 +35,8 @@ import { isoToExpiredTime } from '@/lib/newapi/token-meta';
 import { ExpiresAtSchema, QuotaCnySchema } from '@/lib/keys/request-schema';
 import { keyQuotaLimitsEnabled } from '@/lib/keys/quota-policy';
 import { KEY_INACTIVE_MESSAGE } from '@/lib/keys/quota-expiry';
-import { listEnabledChannelGroups, restrictGroupsForUser } from '@/lib/channel-group';
+import { restrictGroupsForUser } from '@/lib/channel-group';
+import { listCustomerTierGroups } from '@/lib/partner/tiers';
 import { withCustomerKeyMutation } from '@/lib/newapi/customer-key-mutation';
 import { PricingPublishError } from '@/lib/admin/pricing-publish-lock';
 import { PORTAL_INTERNAL_TOKEN_NAME } from '@/lib/newapi/system-token';
@@ -151,13 +152,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
             }
             if (expiresAt !== undefined) patch.expired_time = isoToExpiredTime(expiresAt);
             const groups = restrictGroupsForUser(
-                await listEnabledChannelGroups(user.tenant_id),
+                await listCustomerTierGroups(user.tenant_id, user.id),
                 user.allowed_tier_keys ?? [],
             );
             const group = groups.find((candidate) => candidate.key === token.tier);
             if (!group) return NextResponse.json({ error: 'tier_unavailable' }, { status: 403 });
             await withCustomerKeyMutation(
-                { tenantId: user.tenant_id, tierKey: group.key, newapiGroup: group.newapi_group },
+                { tenantId: group.tenant_id, tierKey: group.key, newapiGroup: group.newapi_group },
                 async (tx) => {
                     const result = await newapiUpdateToken(customerAuth, token.newapi_token_id, patch);
                     requiresReactivation = result?.requiresReactivation === true;

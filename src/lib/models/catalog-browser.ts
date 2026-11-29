@@ -15,7 +15,7 @@ import { HIDDEN_MODELS } from '@/lib/models/categorize';
 import type { BrowserCatalog, BrowserModelPricing } from '@/lib/models/catalog-browser-types';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
-import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
+import { partnerCanSellModel, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import {
     parseCatalogBillingDetails,
     sanitizeCatalogDisplayDetails,
@@ -204,7 +204,7 @@ export async function loadBrowserCatalog(
 
     const referenceByModelTier = new Map(references.map((row) => [`${row.model_id}\u0000${row.tier_key}`, row]));
     const topology = new ChannelGroupTopology(PLATFORM_TENANT_ID, groups);
-    const scales = partner ? partner.scales : await customerScales(topology, overrides);
+    const scales = partner ? new Map<string, number>() : await customerScales(topology, overrides);
 
     // Cost rules and GroupRatio are only needed for video-token provenance. Keep ordinary
     // catalog reads on their existing query/mocking path and hide the provenance marker when
@@ -256,7 +256,9 @@ export async function loadBrowserCatalog(
     for (const model of models) {
         if (HIDDEN_MODELS.has(model.slug)) continue;
         const allMemberships = currentMemberships(model.upstream_map, topology);
-        const memberships = partner ? allMemberships.filter((tier) => partner.openTiers.has(tier)) : allMemberships;
+        const memberships = partner
+            ? allMemberships.filter((tier) => partnerCanSellModel(partner, model.slug, tier))
+            : allMemberships;
         if (memberships.length === 0) continue;
         const latestPrices = new Map<string, (typeof model.prices)[number]>();
         for (const price of model.prices) {
@@ -265,6 +267,11 @@ export async function loadBrowserCatalog(
         const breakdownByTier: Record<string, PlazaPriceBreakdown> = {};
         const pricesByTier = Object.fromEntries(
             memberships.map((tier): [string, TierPricing | null] => {
+                const partnerQuote = partner?.models.prices.get(`${model.slug}\u0000${tier}`);
+                if (partnerQuote) {
+                    const details = sanitizeCatalogDisplayDetails(model.slug, partnerQuote.billing_details ?? null);
+                    return [tier, { ...partnerQuote, ...(details ? { billing_details: details } : {}) }];
+                }
                 const price = latestPrices.get(tier);
                 if (!price) return [tier, null];
                 const scale = scales.get(tier) ?? 1;
@@ -383,11 +390,13 @@ export async function loadBrowserCatalog(
     }
 
     return {
-        tiers: groups.map((group) => ({
-            key: group.key,
-            label: useNewApiGroupNames ? group.newapi_group : group.display_name,
-            isDefault: group.is_default,
-        })),
+        tiers: groups
+            .filter((group) => !partner || partner.openTiers.has(group.key))
+            .map((group) => ({
+                key: group.key,
+                label: useNewApiGroupNames ? group.newapi_group : group.display_name,
+                isDefault: group.is_default,
+            })),
         models: publicModels,
     };
 }

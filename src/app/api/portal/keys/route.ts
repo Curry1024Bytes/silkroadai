@@ -38,6 +38,7 @@ import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { PORTAL_INTERNAL_TOKEN_NAME } from '@/lib/newapi/system-token';
 import { restrictGroupsForUser, type listEnabledChannelGroups } from '@/lib/channel-group';
 import { listCustomerTierGroups } from '@/lib/partner/tiers';
+import { isPartnerTenant } from '@/lib/partner/group';
 import { ChannelGroupTopologyError, topologyErrorPayload } from '@/lib/channel-group-topology';
 
 import { cnyToQuota } from '@/lib/newapi/quota-units';
@@ -157,7 +158,7 @@ export async function POST(req: NextRequest) {
     // 页用同一个 restrictGroupsForUser,展示与校验一致。
     let enabled: Awaited<ReturnType<typeof listEnabledChannelGroups>>;
     try {
-        enabled = await listCustomerTierGroups(user.tenant_id);
+        enabled = await listCustomerTierGroups(user.tenant_id, user.id);
     } catch (error) {
         if (error instanceof ChannelGroupTopologyError) {
             console.error('[portal/keys POST] invalid channel-group topology', error);
@@ -177,7 +178,7 @@ export async function POST(req: NextRequest) {
     }
     const chosen = requestedTier
         ? groups.find((g) => g.key === requestedTier)
-        : (groups.find((g) => g.is_default) ?? (restricted ? groups[0] : undefined));
+        : (groups.find((g) => g.is_default) ?? (restricted || isPartnerTenant(user.tenant_id) ? groups[0] : undefined));
     if (!chosen) {
         if (!requestedTier) {
             console.error(`[portal/keys POST] tenant ${user.tenant_id ?? 'platform'} has no enabled default tier`);
@@ -197,8 +198,10 @@ export async function POST(req: NextRequest) {
     let persistenceFailed = false;
     let createFailed = false;
     try {
-        return await withCustomerKeyMutation({ tenantId: user.tenant_id, tierKey: tier, newapiGroup }, async (tx) => {
-            const tokenBinding = await resolveCustomerTokenBinding(user.id, tier, newapiGroup);
+        return await withCustomerKeyMutation({ tenantId: chosen.tenant_id, tierKey: tier, newapiGroup }, async (tx) => {
+            const tokenBinding = isPartnerTenant(user.tenant_id)
+                ? { group: newapiGroup, auto_groups: null, cross_group_retry: false }
+                : await resolveCustomerTokenBinding(user.id, tier, newapiGroup);
             // 3-step new-api flow (mirrors provisionNewCustomer):
             //   1. createTokenForCustomer(name=alias)  — returns void
             //   2. listTokensForCustomer → find by name → get id

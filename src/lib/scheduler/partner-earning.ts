@@ -19,6 +19,7 @@ import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { parseLoggedBill } from '@/lib/admin/pricing-bill-check';
 import { loadPlatformBillingGroups, reconcilePartnerPricing } from '@/lib/partner/pricing-sync';
+import { reconcilePartnerRequests } from '@/lib/partner/reconcile';
 
 const INTERVAL_MS = 15 * 60 * 1_000;
 const PAGE_SIZE = 100;
@@ -466,11 +467,6 @@ export async function runPartnerTick(): Promise<void> {
     } catch (err) {
         console.error('[partner-earning] 代理配置对账失败:', err);
     }
-    try {
-        await runPartnerEarning();
-    } catch (err) {
-        console.error('[partner-earning] 结算失败，游标未推进:', err);
-    }
 }
 
 export function startPartnerEarningScheduler(): void {
@@ -483,4 +479,16 @@ export function startPartnerEarningScheduler(): void {
         },
         2 * 60 * 1_000,
     );
+    let reconciling = false;
+    setInterval(async () => {
+        if (reconciling) return;
+        reconciling = true;
+        try {
+            await reconcilePartnerRequests();
+        } catch (err) {
+            console.error('[partner-ledger] 对账失败:', err);
+        } finally {
+            reconciling = false;
+        }
+    }, 30_000).unref();
 }

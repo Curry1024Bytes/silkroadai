@@ -11,11 +11,10 @@ import { extractClientIP } from '@/lib/auth/extract-ip';
 import { resolveInviteCode, checkIpThrottleAndFlag } from '@/lib/reseller/register-helper';
 import { record as recordAnalytics } from '@/lib/analytics/recorder';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
-import { getDefaultChannelGroup } from '@/lib/channel-group';
 import { enqueueCustomerProvisioningJob } from '@/lib/auth/customer-provisioning-queue';
 import { withCustomerKeyMutation } from '@/lib/newapi/customer-key-mutation';
-import { partnerAcceptsCustomers } from '@/lib/partner/assign-group';
 import { isPartnerTenant } from '@/lib/partner/group';
+import { getDefaultCustomerTierGroup } from '@/lib/partner/tiers';
 
 const VERIFICATION_TOKEN_TTL_HOURS = 24;
 const VERIFICATION_TOKEN_BYTES = 32;
@@ -73,7 +72,7 @@ export async function POST(req: NextRequest) {
     // (platform domain → platform tenant; partner domain → partner tenant).
     // A tenant can disable self-serve signup → reject early.
     const tenant = await resolveTenantByHost(req.headers.get('host'));
-    if (!tenant.signup_enabled) {
+    if (tenant.status === 'suspended' || !tenant.signup_enabled) {
         return NextResponse.json(
             { error: 'signup_disabled', message: '该站点暂未开放自助注册,请联系客服。' },
             { status: 403 },
@@ -126,7 +125,7 @@ export async function POST(req: NextRequest) {
 
     let defaultGroup;
     try {
-        defaultGroup = await getDefaultChannelGroup(tenant.id);
+        defaultGroup = await getDefaultCustomerTierGroup(tenant.id);
     } catch (err) {
         console.error(`[register] default channel group unavailable for tenant ${tenant.id}:`, err);
         return NextResponse.json(
@@ -135,21 +134,11 @@ export async function POST(req: NextRequest) {
         );
     }
 
-    // 白标代理：默认档次没开放（超管没设批发率或代理没设零售率）时不接新客户，
-    // 否则新客户的第一个 Key 用不了。
-    if (isPartnerTenant(tenant.id)) {
-        let accepts = false;
-        try {
-            accepts = await partnerAcceptsCustomers(tenant.id, defaultGroup.newapi_group);
-        } catch (err) {
-            console.error(`[register] partner pricing unavailable for tenant ${tenant.id}:`, err);
-        }
-        if (!accepts) {
-            return NextResponse.json(
-                { error: 'signup_unavailable', message: '该站点暂未开放注册,请联系客服。' },
-                { status: 403 },
-            );
-        }
+    if (!defaultGroup) {
+        return NextResponse.json(
+            { error: 'signup_unavailable', message: '该站点暂未开放注册,请联系客服。' },
+            { status: 403 },
+        );
     }
 
     const password_hash = await hash(password, BCRYPT_ROUNDS);
@@ -164,10 +153,10 @@ export async function POST(req: NextRequest) {
     try {
         ({ user, job: provisioningJob } = await withCustomerKeyMutation(
             {
-                tenantId: tenant.id,
+                tenantId: defaultGroup.tenant_id ?? tenant.id,
                 tierKey: defaultGroup.key,
                 newapiGroup: defaultGroup.newapi_group,
-                requireDefault: true,
+                requireDefault: !isPartnerTenant(tenant.id),
             },
             async (tx) => {
                 const createdUser = await tx.user.create({

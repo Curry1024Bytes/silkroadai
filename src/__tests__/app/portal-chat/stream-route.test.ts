@@ -46,8 +46,10 @@ vi.mock('@/lib/chat/model-groups', () => ({
 }));
 
 import { POST } from '@/app/api/portal/chat/stream/route';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 
-const USER = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', tenant_id: 'tenant-a' };
+const USER = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', tenant_id: PLATFORM_TENANT_ID };
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -88,6 +90,24 @@ function sseResponse(events: string[], status = 200): Response {
 }
 
 describe('POST /api/portal/chat/stream', () => {
+    it('sends white-label chat through Portal with a tenant-specific system key', async () => {
+        const partner = { ...USER, tenant_id: 'partner-a' };
+        mockGetCurrentUser.mockResolvedValueOnce(partner);
+        const fetchSpy = spyFetch(() =>
+            Response.json({ error: { code: 'partner_insufficient_balance' } }, { status: 402 }),
+        );
+
+        const res = await POST(makeReq(VALID_BODY));
+
+        expect(mockResolveModelGroup).toHaveBeenCalledWith(VALID_BODY.model, partner.tenant_id, partner.id);
+        expect(mockGetOrCreateSystemToken).toHaveBeenCalledWith(partner.id, 'default', partner.tenant_id);
+        expect(fetchSpy).toHaveBeenCalledWith(
+            `${PORTAL_SELF_V1_BASE}/v1/chat/completions`,
+            expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer sk-test-123' }) }),
+        );
+        expect(res.status).toBe(402);
+    });
+
     it('401 when unauthenticated', async () => {
         mockGetCurrentUser.mockResolvedValue(null);
         const res = await POST(makeReq(VALID_BODY));

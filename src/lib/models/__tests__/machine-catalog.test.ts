@@ -296,7 +296,7 @@ describe('customer-specific catalog pricing', () => {
             await expect(resolveCatalogPricingContextFromAuthHeader('Bearer customer')).rejects.toThrow();
         },
     );
-    it('prices partner customers by the partner retail ratio on the platform tier snapshot', async () => {
+    it('prices partner customers only by the verified model quote for that tier', async () => {
         mockFindUniqueToken.mockResolvedValue({
             tier: 'partner-sd',
             user_id: 'customer-p',
@@ -306,10 +306,14 @@ describe('customer-specific catalog pricing', () => {
         mockFindGroup.mockImplementation(async ({ where }: { where: { tenant_id: string } }) =>
             where.tenant_id === 'partner-tenant' ? { newapi_group: 'Enterprise' } : { key: 'enterprise' },
         );
-        mockPartnerDisplay.mockResolvedValue({ scales: new Map([['enterprise', 0.5]]) });
-        await expect(resolveCatalogPricingContextFromAuthHeader('Bearer sk-partner')).resolves.toEqual({
+        mockFindManyCatalog.mockResolvedValue([catalogRow('live-model', [{ tier: 'enterprise', in: 0.8 }])]);
+        const quote = { input_cny_per_1m: 0.4, output_cny_per_1m: null, per_image_cny: null };
+        mockPartnerDisplay.mockResolvedValue({ models: { prices: new Map([['live-model\u0000enterprise', quote]]) } });
+        await expect(resolveCatalogPricingContextFromAuthHeader('Bearer sk-partner')).resolves.toMatchObject({
             tier: 'enterprise',
-            multiplierScale: 0.5,
+            multiplierScale: 1,
+            modelPrices: new Map([['live-model', quote]]),
+            partnerModels: new Set(['live-model']),
         });
         expect(mockMultipliers).not.toHaveBeenCalled();
         expect(mockGetOption).not.toHaveBeenCalled();
@@ -325,7 +329,7 @@ describe('customer-specific catalog pricing', () => {
         mockFindGroup.mockImplementation(async ({ where }: { where: { tenant_id: string } }) =>
             where.tenant_id === 'partner-tenant' ? { newapi_group: 'Enterprise' } : { key: 'enterprise' },
         );
-        mockPartnerDisplay.mockResolvedValue({ scales: new Map() });
+        mockPartnerDisplay.mockResolvedValue({ models: { prices: new Map() } });
         await expect(resolveCatalogPricingContextFromAuthHeader('Bearer sk-partner')).rejects.toThrow('not open');
     });
 

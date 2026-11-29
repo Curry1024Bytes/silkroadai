@@ -69,6 +69,7 @@ export async function BrandLogo({ variant = 'primary-flat', size = 24, linkHome 
             src={tenant.logo_url}
             alt={tenant.brand_name}
             height={size}
+            referrerPolicy="no-referrer"
             style={imgStyle}
             className={linkHome ? undefined : className}
         />

@@ -43,6 +43,8 @@ import { getOrCreateSystemToken, PortalSystemTokenError } from '@/lib/newapi/sys
 import { runWebSearch } from '@/lib/chat/web-search';
 import { resolveModelGroup } from '@/lib/chat/model-groups';
 import { guardSseStream } from '@/lib/sse/stream-guard';
+import { isPartnerTenant } from '@/lib/partner/group';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -139,7 +141,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // token. The group is resolved SERVER-SIDE (not trusting the client) from
     // channel data — the cheapest group serving the model; default-group
     // models keep the primary token. resolveModelGroup never throws.
-    const group = await resolveModelGroup(model, user.tenant_id);
+    const partner = isPartnerTenant(user.tenant_id);
+    const group = partner
+        ? await resolveModelGroup(model, user.tenant_id, user.id)
+        : await resolveModelGroup(model, user.tenant_id);
     if (!group) {
         return NextResponse.json(
             { error: 'model_route_unavailable', message: '当前模型没有可用的路由档次,请稍后重试' },
@@ -151,7 +156,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     // (lazy-provisions on first use). Failure maps to a friendly 4xx/503.
     let systemToken: string;
     try {
-        systemToken = await getOrCreateSystemToken(user.id, group);
+        systemToken = partner
+            ? await getOrCreateSystemToken(user.id, group, user.tenant_id)
+            : await getOrCreateSystemToken(user.id, group);
     } catch (err) {
         if (err instanceof PortalSystemTokenError) {
             const status = err.code === 'user_not_provisioned' ? 500 : 503;
@@ -174,7 +181,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     // Forward to the customer-facing /v1/chat/completions with streaming.
     let upstream: Response;
     try {
-        upstream = await fetch(`${NEWAPI_PROXY_URL}/v1/chat/completions`, {
+        const base = partner ? PORTAL_SELF_V1_BASE : NEWAPI_PROXY_URL;
+        upstream = await fetch(`${base}/v1/chat/completions`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${systemToken}`,

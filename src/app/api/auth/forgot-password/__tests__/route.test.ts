@@ -6,6 +6,12 @@ import { NextRequest } from 'next/server';
 const mockUserFindUnique = vi.fn();
 const mockTokenFindFirst = vi.fn();
 const mockTokenCreate = vi.fn();
+const mockResolveTenant = vi.fn();
+
+vi.mock('@/lib/tenant/resolve', async (importActual) => ({
+    ...(await importActual<typeof import('@/lib/tenant/resolve')>()),
+    resolveTenantByHost: (...args: unknown[]) => mockResolveTenant(...args),
+}));
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -25,11 +31,13 @@ vi.mock('@/lib/email/send', () => ({
 }));
 
 import { POST } from '../route';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getAppUrl } from '@/lib/url/app-url';
 
-function makeReq(body: unknown): NextRequest {
+function makeReq(body: unknown, host = 'localhost'): NextRequest {
     return new NextRequest('http://localhost/api/auth/forgot-password', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', host },
         body: typeof body === 'string' ? body : JSON.stringify(body),
     });
 }
@@ -39,6 +47,7 @@ const PORTAL_USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 beforeEach(() => {
     vi.clearAllMocks();
     mockTokenCreate.mockResolvedValue({ id: 'tok-1' });
+    mockResolveTenant.mockResolvedValue({ id: PLATFORM_TENANT_ID });
     mockSendPasswordResetEmail.mockResolvedValue({
         messageId: '<test@example>',
         accepted: ['ok'],
@@ -82,6 +91,38 @@ describe('POST /api/auth/forgot-password', () => {
         expect(mailArgs.to).toBe('real@llmroute.club');
         expect(mailArgs.resetUrl).toMatch(/\/reset-password\?token=[a-f0-9]{64}$/);
         expect(mailArgs.expiresInMinutes).toBe(60);
+    });
+
+    it('only sends password recovery for members of the white-label domain', async () => {
+        mockResolveTenant.mockResolvedValue({
+            id: 'partner-a',
+            status: 'active',
+            primary_domain: 'shop.example.com',
+            domains: ['shop.example.com'],
+        });
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'user@example.com',
+            status: 'active',
+            tenant_id: 'partner-b',
+        });
+
+        const body = { email: 'user@example.com' };
+        expect(await (await POST(makeReq(body, 'shop.example.com'))).json()).toEqual({ ok: true });
+        expect(mockTokenCreate).not.toHaveBeenCalled();
+        expect(mockSendPasswordResetEmail).not.toHaveBeenCalled();
+
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'user@example.com',
+            status: 'active',
+            tenant_id: 'partner-a',
+        });
+        mockTokenFindFirst.mockResolvedValue(null);
+        expect(await (await POST(makeReq(body, 'shop.example.com'))).json()).toEqual({ ok: true });
+        expect(mockSendPasswordResetEmail).toHaveBeenCalledWith(
+            expect.objectContaining({ resetUrl: expect.stringContaining(`${getAppUrl()}/reset-password?`) }),
+        );
     });
 
     it("200 when email doesn't exist: NO token, NO email", async () => {

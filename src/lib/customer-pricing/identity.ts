@@ -2,6 +2,8 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/db';
+import { isPartnerTenant } from '@/lib/partner/group';
+import { listCustomerTierGroups } from '@/lib/partner/tiers';
 
 export interface CustomerPricingTokenIdentity {
     tokenId: number | null;
@@ -86,7 +88,16 @@ export async function registerCustomerPricingSystemToken(args: {
     tokenValue: string;
     userId: string;
     publicGroup: string;
+    tenantId?: string | null;
 }): Promise<void> {
+    if (isPartnerTenant(args.tenantId)) {
+        const tiers = (await listCustomerTierGroups(args.tenantId, args.userId)).filter(
+            (group) => group.newapi_group === args.publicGroup,
+        );
+        if (tiers.length !== 1) throw new Error('Partner system token tier is unavailable');
+        await registerCustomerPricingTokenIdentity({ ...args, tierKey: tiers[0].key });
+        return;
+    }
     const bindings = await prisma.customerPricingBinding.findMany({
         where: { user_id: args.userId, public_group: args.publicGroup },
         select: { tier_key: true, status: true },

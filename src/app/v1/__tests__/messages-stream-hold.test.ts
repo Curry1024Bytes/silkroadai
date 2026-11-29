@@ -28,7 +28,9 @@ vi.mock('@/lib/oss/client', () => ({
 }));
 vi.mock('@/lib/db', () => ({
     prisma: {
-        newApiToken: { findUnique: vi.fn() },
+        newApiToken: { findUnique: vi.fn(), findMany: async () => [] },
+        customerPricingTokenIdentity: { findUnique: async () => null },
+        user: { findMany: async () => [] },
         catalogModel: { findMany: vi.fn(async () => []) },
         imageTask: { create: vi.fn(), update: vi.fn(), findUnique: vi.fn(async () => null) },
         seedanceVideoTask: { findUnique: async () => null },

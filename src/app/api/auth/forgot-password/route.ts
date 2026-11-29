@@ -4,6 +4,9 @@ import { randomBytes, createHash } from 'crypto';
 import { prisma } from '@/lib/db';
 import { sendPasswordResetEmail } from '@/lib/email/send';
 import { getAppUrl } from '@/lib/url/app-url';
+import { getBoundPartnerOrigin } from '@/lib/tenant/checkout';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 // nodemailer + prisma adapter-pg are Node-native; pin runtime so Next doesn't
 // try to put this on the Edge.
@@ -50,13 +53,21 @@ export async function POST(req: NextRequest) {
     // for-real-users patterns by keeping the work small either way.
     const user = await prisma.user.findUnique({
         where: { email },
-        select: { id: true, email: true, status: true },
+        select: { id: true, email: true, status: true, tenant_id: true },
     });
 
     // Don't issue tokens for non-existent users, but also don't reveal it.
     // banned/disabled accounts also don't get reset emails (avoids account
     // recovery as a bypass for status enforcement).
     if (user && user.status === 'active') {
+        const host = req.headers.get('host');
+        const tenant = await resolveTenantByHost(host);
+        if (
+            tenant.id !== PLATFORM_TENANT_ID &&
+            (user.tenant_id !== tenant.id || !getBoundPartnerOrigin(host, tenant))
+        ) {
+            return NextResponse.json({ ok: true });
+        }
         // Throttle: if there's already an unused, unexpired token issued in the
         // last THROTTLE_WINDOW_MINUTES, silently reuse — don't create a new
         // row, don't send a new email. Outward response is still 200.

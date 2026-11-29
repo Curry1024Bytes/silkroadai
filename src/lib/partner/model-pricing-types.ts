@@ -1,0 +1,22 @@
+export interface PartnerPriceCell {
+    condition: string;
+    label: string;
+    base_cny: number | null;
+    wholesale_ratio: number | null;
+    retail_ratio: number | null;
+    effective_wholesale_ratio: number | null;
+    effective_retail_ratio: number | null;
+    route_ready?: boolean;
+}
+
+export interface PartnerModelPricingRow {
+    group_key: string;
+    group_name: string;
+    billing_group: string;
+    model: string;
+    display_name: string;
+    basis: 'native' | 'official_video_token';
+    reference_source: string | null;
+    base_prices: Array<{ key: string; label: string; amount: number; unit: 'million_tokens' | 'call' }>;
+    cells: PartnerPriceCell[];
+}

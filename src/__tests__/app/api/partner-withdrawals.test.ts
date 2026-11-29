@@ -2,10 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
 const mockResolveAdmin = vi.fn();
-const mockWalletUpdateMany = vi.fn();
-const mockWalletFindUnique = vi.fn();
 const mockWalletUpdate = vi.fn();
-const mockWithdrawalCreate = vi.fn();
 const mockWithdrawalFindMany = vi.fn();
 const mockWithdrawalFindUnique = vi.fn();
 const mockWithdrawalUpdateMany = vi.fn();
@@ -18,12 +15,9 @@ vi.mock('@/lib/admin-auth', () => ({
 vi.mock('@/lib/db', () => {
     const tx = {
         partnerWallet: {
-            updateMany: (...a: unknown[]) => mockWalletUpdateMany(...a),
-            findUnique: (...a: unknown[]) => mockWalletFindUnique(...a),
             update: (...a: unknown[]) => mockWalletUpdate(...a),
         },
         partnerWithdrawal: {
-            create: (...a: unknown[]) => mockWithdrawalCreate(...a),
             findUnique: (...a: unknown[]) => mockWithdrawalFindUnique(...a),
             updateMany: (...a: unknown[]) => mockWithdrawalUpdateMany(...a),
         },
@@ -58,13 +52,6 @@ function req(url: string, method: string, body?: object) {
 beforeEach(() => {
     vi.clearAllMocks();
     mockResolveAdmin.mockResolvedValue(STAFF);
-    mockWalletUpdateMany.mockResolvedValue({ count: 1 });
-    mockWalletFindUnique.mockResolvedValue({ balance_cny: '0', pending_cny: '100' });
-    mockWithdrawalCreate.mockImplementation(async ({ data }: { data: object }) => ({
-        id: 'w1',
-        status: 'pending',
-        ...data,
-    }));
     mockWithdrawalFindUnique.mockResolvedValue({ id: 'w1', tenant_id: TENANT, amount_cny: '100', status: 'pending' });
     mockWithdrawalUpdateMany.mockResolvedValue({ count: 1 });
     mockWalletUpdate.mockResolvedValue({ balance_cny: '0', pending_cny: '0' });
@@ -72,33 +59,19 @@ beforeEach(() => {
 });
 
 describe('POST /api/partner/wallet/withdraw', () => {
-    it('holds the amount with one conditional update and records the request', async () => {
+    it('refuses a new payout without changing the wallet or historical withdrawals', async () => {
         const res = await WITHDRAW(
             req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100, note: 'alipay' }),
         );
-        expect(res.status).toBe(200);
-        expect(mockWalletUpdateMany).toHaveBeenCalledWith(
-            expect.objectContaining({
-                where: expect.objectContaining({ tenant_id: TENANT }),
-                data: expect.objectContaining({ pending_cny: { increment: expect.anything() } }),
-            }),
-        );
-        expect(mockWithdrawalCreate).toHaveBeenCalledWith(
-            expect.objectContaining({ data: expect.objectContaining({ tenant_id: TENANT, note: 'alipay' }) }),
-        );
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: 'payout_unavailable' });
+        expect(mockWalletUpdate).not.toHaveBeenCalled();
+        expect(mockWithdrawalUpdateMany).not.toHaveBeenCalled();
     });
 
-    it('rejects when the conditional balance check matches no row', async () => {
-        mockWalletUpdateMany.mockResolvedValue({ count: 0 });
-        const res = await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100 }));
-        expect(res.status).toBe(400);
-        expect(mockWithdrawalCreate).not.toHaveBeenCalled();
-    });
-
-    it('rejects invalid amounts and platform tenants', async () => {
-        expect((await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 0 }))).status).toBe(
-            400,
-        );
+    it('rejects unauthenticated requests and platform tenants', async () => {
+        mockResolveAdmin.mockResolvedValueOnce(null);
+        expect((await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST'))).status).toBe(401);
         mockResolveAdmin.mockResolvedValue({ ...STAFF, tenant_id: PLATFORM });
         expect((await WITHDRAW(req('https://x/api/partner/wallet/withdraw', 'POST', { amount_cny: 100 }))).status).toBe(
             403,

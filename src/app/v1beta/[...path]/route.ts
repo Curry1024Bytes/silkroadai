@@ -19,6 +19,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { forwardHeaders, passthroughResponse } from '@/lib/proxy/forward';
 import { guardSseResponse } from '@/lib/sse/stream-guard';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
+import { partnerForRequest, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
 import {
     beginCapture,
     captureResponse,
@@ -46,8 +47,16 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
     const path = '/' + (segments ?? []).join('/');
     const search = req.nextUrl.search || '';
     const pm = parseGeminiPath(path);
-    const pricingError = await rejectUnsupportedCustomerPricingRequest(req, undefined, `/v1beta${path}`);
-    if (pricingError) return pricingError;
+    let partner = false;
+    try {
+        partner = req.method !== 'OPTIONS' && (await partnerForRequest(req)) !== null;
+    } catch (err) {
+        return partnerRelayError(err);
+    }
+    if (!partner) {
+        const pricingError = await rejectUnsupportedCustomerPricingRequest(req, undefined, `/v1beta${path}`);
+        if (pricingError) return pricingError;
+    }
 
     // 请求日志捕获,与 /v1/* 同一开关/同一 best-effort 语义(见 capture.ts);
     // cap.path 带 /v1beta 前缀,日志里与 OpenAI 面区分。
@@ -70,9 +79,9 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
     let outgoingBody: BodyInit | undefined;
     if (hasBody) {
-        if (cap) {
+        if (cap || partner) {
             const raw = await req.text();
-            recordRequestBody(cap, raw, pm.model, pm.streamed);
+            if (cap) recordRequestBody(cap, raw, pm.model, pm.streamed);
             outgoingBody = raw;
         } else {
             outgoingBody = req.body as unknown as BodyInit; // 开关 off:stream 直传,字节级不变
@@ -81,13 +90,16 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
 
     let upstream: Response;
     try {
-        upstream = await fetch(`${NEWAPI_BASE_URL}/v1beta${path}${search}`, {
+        const url = `${NEWAPI_BASE_URL}/v1beta${path}${search}`;
+        const init = {
             method: req.method,
             headers: forwardHeaders(req),
             body: outgoingBody,
-            duplex: 'half',
-        } as RequestInit & { duplex: 'half' });
+            duplex: 'half' as const,
+        };
+        upstream = partner ? await partnerRelayFetch(req, url, init) : await fetch(url, init);
     } catch (err) {
+        if (partner) return partnerRelayError(err);
         // 上游不可达:Gemini native 错误形(客户端 SDK 按 error.status 分支)
         const body = {
             error: {

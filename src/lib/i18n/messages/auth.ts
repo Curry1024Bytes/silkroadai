@@ -3,16 +3,15 @@
  * /reset-password, /verify-email. Shared chrome strings (nav labels, generic
  * network error) stay in `common.ts`.
  */
-import { BRAND_NAME } from '@/lib/public-config';
 import { defineMessages } from '../index';
 
 export const authMessages = defineMessages(
     {
         loading: '加载中…',
         login: {
-            pageTitle: `登录 — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `登录 — ${brandName}`,
             heading: '欢迎回来',
-            subtitle: `登录你的 ${BRAND_NAME} 账户。`,
+            subtitle: (brandName: string) => `登录你的 ${brandName} 账户。`,
             oauthErrors: {
                 google_denied: 'Google 登录被取消,请重试。',
                 github_denied: 'GitHub 登录被取消,请重试。',
@@ -41,7 +40,7 @@ export const authMessages = defineMessages(
             createAccount: '创建账户 →',
         },
         register: {
-            pageTitle: `注册 — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `注册 — ${brandName}`,
             heading: '注册账户',
             subtitle: '邮箱注册 · 5 秒到账 · 已经有账户?',
             goLogin: '前往登录',
@@ -74,7 +73,7 @@ export const authMessages = defineMessages(
             goLogin: '登录 →',
         },
         forgot: {
-            pageTitle: `找回密码 — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `找回密码 — ${brandName}`,
             heading: '找回密码',
         },
         forgotForm: {
@@ -95,7 +94,7 @@ export const authMessages = defineMessages(
             backToLoginArrow: '返回登录 →',
         },
         reset: {
-            pageTitle: `重置密码 — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `重置密码 — ${brandName}`,
             heading: '重置密码',
             missingToken: '缺少 token 参数,请从邮件链接打开。',
         },
@@ -113,7 +112,7 @@ export const authMessages = defineMessages(
             submitting: '提交中…',
         },
         verify: {
-            pageTitle: `邮箱验证 — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `邮箱验证 — ${brandName}`,
             heading: '邮箱验证',
             missingToken: '缺少 token 参数,请从邮件链接打开。',
         },
@@ -130,9 +129,9 @@ export const authMessages = defineMessages(
     {
         loading: 'Loading…',
         login: {
-            pageTitle: `Log in — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `Log in — ${brandName}`,
             heading: 'Welcome back',
-            subtitle: `Log in to your ${BRAND_NAME} account.`,
+            subtitle: (brandName: string) => `Log in to your ${brandName} account.`,
             oauthErrors: {
                 google_denied: 'Google sign-in was cancelled. Please try again.',
                 github_denied: 'GitHub sign-in was cancelled. Please try again.',
@@ -161,7 +160,7 @@ export const authMessages = defineMessages(
             createAccount: 'Create account →',
         },
         register: {
-            pageTitle: `Sign up — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `Sign up — ${brandName}`,
             heading: 'Create your account',
             subtitle: 'Sign up with email · ready in 5 seconds · Already have an account?',
             goLogin: 'Log in',
@@ -194,7 +193,7 @@ export const authMessages = defineMessages(
             goLogin: 'Log in →',
         },
         forgot: {
-            pageTitle: `Reset password — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `Reset password — ${brandName}`,
             heading: 'Reset password',
         },
         forgotForm: {
@@ -215,7 +214,7 @@ export const authMessages = defineMessages(
             backToLoginArrow: 'Back to log in →',
         },
         reset: {
-            pageTitle: `Set new password — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `Set new password — ${brandName}`,
             heading: 'Set new password',
             missingToken: 'Missing token. Please open this page from the link in your email.',
         },
@@ -233,7 +232,7 @@ export const authMessages = defineMessages(
             submitting: 'Submitting…',
         },
         verify: {
-            pageTitle: `Verify email — ${BRAND_NAME}`,
+            pageTitle: (brandName: string) => `Verify email — ${brandName}`,
             heading: 'Verify email',
             missingToken: 'Missing token. Please open this page from the link in your email.',
         },

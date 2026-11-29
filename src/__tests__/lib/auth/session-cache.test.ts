@@ -24,11 +24,13 @@ import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
+const mockTenantFindFirst = vi.fn();
 vi.mock('@/lib/db', () => ({
     prisma: {
         user: {
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
         },
+        tenant: { findFirst: (...args: unknown[]) => mockTenantFindFirst(...args) },
     },
 }));
 
@@ -45,8 +47,9 @@ import { getCurrentUser } from '@/lib/auth/session';
 
 const PORTAL_USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
-function makeReq(cookieValue: string | null): NextRequest {
+function makeReq(cookieValue: string | null, host?: string): NextRequest {
     const headers: Record<string, string> = cookieValue ? { cookie: `silkroad_session=${cookieValue}` } : {};
+    if (host) headers.host = host;
     return new NextRequest('http://localhost/internal', { method: 'GET', headers });
 }
 
@@ -65,6 +68,21 @@ describe('getCurrentUser — behavioral (cache() impact transparent)', () => {
 
         const u = await getCurrentUser(makeReq('jwt-aaa'));
         expect(u?.id).toBe(PORTAL_USER_ID);
+    });
+
+    it('scopes authenticated requests on a white-label host to that active tenant', async () => {
+        mockVerifySession.mockResolvedValue({ userId: PORTAL_USER_ID, tokenVersion: 1 });
+        mockUserFindUnique.mockResolvedValue({ id: PORTAL_USER_ID, session_token_version: 1, tenant_id: 'partner-a' });
+        const request = makeReq('jwt-a', 'partner.example.com');
+
+        mockTenantFindFirst.mockResolvedValue({ id: 'partner-b', status: 'active' });
+        await expect(getCurrentUser(request)).resolves.toBeNull();
+
+        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'suspended' });
+        await expect(getCurrentUser(request)).resolves.toBeNull();
+
+        mockTenantFindFirst.mockResolvedValue({ id: 'partner-a', status: 'active' });
+        await expect(getCurrentUser(request)).resolves.toMatchObject({ id: PORTAL_USER_ID });
     });
 
     it('no cookie → returns null without verifying or hitting DB', async () => {

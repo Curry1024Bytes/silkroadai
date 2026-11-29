@@ -10,11 +10,17 @@ export const runtime = 'nodejs';
 const colorRe = /^#[0-9a-fA-F]{6}$/;
 
 const patchSchema = z.object({
-    brand_name: z.string().min(1).max(100).optional(),
-    logo_url: z.string().url().max(500).nullable().optional(),
+    brand_name: z.string().trim().min(1).max(100).optional(),
+    logo_url: z
+        .string()
+        .url()
+        .max(500)
+        .refine((value) => value.startsWith('https://'), 'Logo 地址需使用 HTTPS')
+        .nullable()
+        .optional(),
     primary_color: z.string().regex(colorRe, '需 #RRGGBB 十六进制色值').nullable().optional(),
-    support_email: z.string().email().max(254).nullable().optional(),
-    support_wechat: z.string().max(64).nullable().optional(),
+    support_email: z.string().trim().email().max(254).nullable().optional(),
+    support_wechat: z.string().trim().max(64).nullable().optional(),
 });
 
 /** GET /api/partner/brand — 读取品牌配置 */

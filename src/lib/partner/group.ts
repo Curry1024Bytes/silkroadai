@@ -7,6 +7,10 @@ export function partnerUserGroup(tenantId: string): string {
     return `partner-${tenantId.replaceAll('-', '')}`;
 }
 
+export function partnerOwnerUserGroup(tenantId: string): string {
+    return `partner-owner-${tenantId.replaceAll('-', '')}`;
+}
+
 export function isPartnerUserGroup(group: string): boolean {
     return /^partner-[0-9a-f]{32}$/.test(group);
 }

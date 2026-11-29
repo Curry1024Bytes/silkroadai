@@ -61,10 +61,12 @@ vi.mock('@sentry/nextjs', () => ({
 }));
 
 import { POST } from '@/app/api/portal/image/generate/route';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 
 const USER = {
     id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-    tenant_id: 'tenant-a',
+    tenant_id: PLATFORM_TENANT_ID,
     newapi_user_id: 99,
     newapi_access_token: 'access-stub',
 };
@@ -92,6 +94,26 @@ const VALID_BODY = {
     count: 1,
     size: '1024x1024',
 };
+
+it('sends white-label image generation through Portal using a tenant-specific system key', async () => {
+    const partner = { ...USER, tenant_id: 'partner-a' };
+    mockGetCurrentUser.mockResolvedValueOnce(partner);
+    mockGetOrCreateSystemToken.mockResolvedValueOnce('sk-partner');
+    const fetchSpy = spyFetch(() =>
+        Response.json({ error: { code: 'partner_insufficient_balance' } }, { status: 402 }),
+    );
+
+    const res = await POST(makeReq(VALID_BODY));
+
+    expect(mockResolveModelGroup).toHaveBeenCalledWith(VALID_BODY.model, partner.tenant_id, partner.id);
+    expect(mockGetOrCreateSystemToken).toHaveBeenCalledWith(partner.id, '图片模型', partner.tenant_id);
+    expect(fetchSpy).toHaveBeenCalledWith(
+        `${PORTAL_SELF_V1_BASE}/v1/images/generations`,
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer sk-partner' }) }),
+    );
+    expect(res.status).toBe(402);
+    expect(mockImgGenCreate).not.toHaveBeenCalled();
+});
 
 /** Spy on globalThis.fetch with a URL-aware handler. afterEach's
  *  restoreAllMocks also cleans up so a failed assertion before an explicit

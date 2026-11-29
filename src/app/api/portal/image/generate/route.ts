@@ -53,6 +53,8 @@ import { cnyToQuota, REAL_USD_TO_CNY } from '@/lib/newapi/quota-units';
 import { extractB64Images } from '@/lib/image-gen/extract-b64';
 import { imageKey, uploadImage, getPublicUrl } from '@/lib/r2/client';
 import { record as recordAnalytics } from '@/lib/analytics/recorder';
+import { isPartnerTenant } from '@/lib/partner/group';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 
 export const runtime = 'nodejs';
 /** Vercel-only deadline (self-hosted Node ignores). Bumped from 60→300
@@ -211,7 +213,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Resolve the live new-api group serving this model. The legacy registry
     // used to pin gpt-image-2 to image2/ch36 and send everything else through
     // literal default; both assumptions are stale and can misroute billing.
-    const group = await resolveModelGroup(model, user.tenant_id);
+    const partner = isPartnerTenant(user.tenant_id);
+    const group = partner
+        ? await resolveModelGroup(model, user.tenant_id, user.id)
+        : await resolveModelGroup(model, user.tenant_id);
     if (!group) {
         return NextResponse.json(
             { error: 'model_route_unavailable', message: '当前图片模型没有可用渠道,请稍后重试' },
@@ -223,7 +228,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Lazy-provisions on first use; failures map to a 503 so the customer can retry.
     let systemToken: string;
     try {
-        systemToken = await getOrCreateSystemToken(user.id, group);
+        systemToken = partner
+            ? await getOrCreateSystemToken(user.id, group, user.tenant_id)
+            : await getOrCreateSystemToken(user.id, group);
     } catch (err) {
         const latencyMs = Date.now() - startedAt;
         if (err instanceof PortalSystemTokenError) {
@@ -264,6 +271,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             size,
             systemToken,
             userId: user.id,
+            baseUrl: partner ? PORTAL_SELF_V1_BASE : NEWAPI_PROXY_URL,
         });
     } catch (err) {
         const latencyMs = Date.now() - startedAt;
@@ -458,6 +466,7 @@ interface FetchArgs {
     size: string;
     systemToken: string;
     userId: string;
+    baseUrl: string;
 }
 
 /**
@@ -517,7 +526,7 @@ async function fetchImagesFromUpstream(args: FetchArgs): Promise<Buffer[]> {
  *  response shape `{ data: [{ b64_json | url }] }`. Used for gpt-image-2
  *  and Imagen models. */
 async function fetchViaImagesGenerations(args: FetchArgs): Promise<Buffer[]> {
-    const upstreamRes = await fetch(`${NEWAPI_PROXY_URL}/v1/images/generations`, {
+    const upstreamRes = await fetch(`${args.baseUrl}/v1/images/generations`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${args.systemToken}`,
@@ -584,7 +593,7 @@ async function fetchViaImagesGenerations(args: FetchArgs): Promise<Buffer[]> {
  *  safety-filter rejection, surfaced as 502 with friendly message). */
 async function fetchViaChatCompletions(args: FetchArgs): Promise<Buffer[]> {
     const single = async (): Promise<Buffer[]> => {
-        const upstreamRes = await fetch(`${NEWAPI_PROXY_URL}/v1/chat/completions`, {
+        const upstreamRes = await fetch(`${args.baseUrl}/v1/chat/completions`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${args.systemToken}`,
@@ -640,7 +649,7 @@ async function fetchViaChatCompletions(args: FetchArgs): Promise<Buffer[]> {
  *  inlineData), surfaced as a friendly content_filter 400 by the caller. */
 async function fetchViaGeminiNative(args: FetchArgs, imageSize: '2K' | '4K'): Promise<Buffer[]> {
     const aspectRatio = sizeToAspectRatio(args.size);
-    const url = `${NEWAPI_PROXY_URL}/v1beta/models/${encodeURIComponent(args.model)}:generateContent`;
+    const url = `${args.baseUrl}/v1beta/models/${encodeURIComponent(args.model)}:generateContent`;
 
     const single = async (): Promise<Buffer[]> => {
         const upstreamRes = await fetch(url, {

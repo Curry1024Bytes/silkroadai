@@ -21,7 +21,7 @@ import {
     type LiveSaleOptions,
 } from '@/lib/pricing-rules/options';
 import { PartnerPricingError } from '@/lib/partner/errors';
-import { isPartnerTenant, partnerUserGroup } from '@/lib/partner/group';
+import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 import { openPartnerGroups } from '@/lib/partner/pricing-sync';
 
 /**
@@ -35,8 +35,12 @@ export async function partnerAcceptsCustomers(tenantId: string, defaultNewapiGro
 }
 
 /** 新开户：在 new-api 建号成功后、Portal 落库前调用。重试时已在代理分组则不动。 */
-export async function assignNewPartnerCustomer(args: { tenantId: string; newapiUserId: number }): Promise<void> {
-    const group = partnerUserGroup(args.tenantId);
+export async function assignNewPartnerCustomer(args: {
+    tenantId: string;
+    newapiUserId: number;
+    forOwner?: boolean;
+}): Promise<void> {
+    const group = args.forOwner ? partnerOwnerUserGroup(args.tenantId) : partnerUserGroup(args.tenantId);
     await withOptionSyncLock(async () => {
         const user = await getUser(args.newapiUserId);
         if (user.group === group) return;

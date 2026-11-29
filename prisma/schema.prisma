@@ -53,6 +53,7 @@ model Order {
   subscriptionGroupId Int?              @map("subscription_group_id")
   subscriptionDays    Int?              @map("subscription_days")
   providerInstanceId  String?           @map("provider_instance_id")
+  fundingProvider     String?           @map("funding_provider")
 
   // ── 白标租户(P1)──
   tenant_id String? @db.Uuid
@@ -209,7 +210,12 @@ model Tenant {
   brand_name          String
   primary_domain      String?
   status              String  @default("active") // active / suspended
-  prepaid_balance_cny Decimal @default(0) @db.Decimal(20, 4) // 白标预付池(P6 用,P1 先建列)
+  prepaid_balance_cny Decimal @default(0) @db.Decimal(24, 8) // 白标代理运营余额
+  partner_reserved_cny Decimal @default(0) @db.Decimal(24, 8)
+  price_revision Int @default(0)
+  partner_price_sync_pending Boolean @default(false)
+  partner_owner_id    String? @unique @db.Uuid
+  partner_owner       User?   @relation("PartnerOwner", fields: [partner_owner_id], references: [id], onDelete: Restrict)
 
   // ── 品牌/域名配置(P6a)──
   // 客户侧按请求 Host 解析到 tenant 后,用这些字段渲染 header/logo/品牌色/客服联系。
@@ -235,14 +241,30 @@ model Tenant {
   channel_groups             ChannelGroup[]
   announcements              Announcement[]
   partner_group_prices       PartnerGroupPrice[]
+  partner_model_prices       PartnerModelPrice[]
   partner_wholesale_history  PartnerWholesaleRatioHistory[]
   partner_retail_history     PartnerRetailRatioHistory[]
   partner_wallet             PartnerWallet?
   partner_earnings           PartnerEarning[]
+  partner_requests           PartnerRequest[]
   partner_withdrawals        PartnerWithdrawal[]
   partner_domain_claim       PartnerDomainClaim?
+  owner_relay_identity       PartnerOwnerRelayIdentity?
 
   @@map("tenants")
+}
+
+model PartnerOwnerRelayIdentity {
+  tenant_id               String   @id @db.Uuid
+  tenant                  Tenant   @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+  username                String   @unique @db.VarChar(20)
+  password_ciphertext      String
+  newapi_user_id           Int?     @unique
+  access_token_ciphertext  String?
+  pat_creation_started    Boolean  @default(false)
+  verified_at             DateTime?
+
+  @@map("partner_owner_relay_identities")
 }
 
 /// 运营公告 — 客户控制台顶部通栏 banner。superadmin 在 /admin/announcements 发布;
@@ -314,6 +336,7 @@ model User {
   role      UserRole @default(customer)
   tenant_id String?  @db.Uuid
   tenant    Tenant?  @relation(fields: [tenant_id], references: [id])
+  owned_partner_tenant Tenant? @relation("PartnerOwner")
 
   // ── new-api 后端关联 ──
   // newapi_user.id 是 int(不是 UUID)
@@ -2018,6 +2041,80 @@ model PartnerGroupPrice {
   @@unique([tenant_id, group_key])
   @@index([tenant_id])
   @@map("partner_group_prices")
+}
+
+model PartnerModelPrice {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenant_id       String   @db.Uuid
+  group_key       String   @db.VarChar(80)
+  model           String   @db.VarChar(180)
+  condition       String   @default("") @db.VarChar(32)
+  wholesale_ratio Decimal? @db.Decimal(12, 6)
+  retail_ratio    Decimal? @db.Decimal(12, 6)
+  updated_at      DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, group_key, model, condition])
+  @@index([tenant_id, model])
+  @@map("partner_model_prices")
+}
+
+/// A charge attempt reserves wholesale funds until new-api billing is observed.
+model PartnerRequest {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenant_id          String    @db.Uuid
+  user_id            String    @db.Uuid
+  user_label         String
+  newapi_user_id     Int
+  newapi_username    String
+  newapi_token_id    Int
+  newapi_token_name  String?   @db.VarChar(191)
+  newapi_request_id  String?   @unique @db.VarChar(64)
+  task_id            String?   @db.VarChar(191)
+  group_key          String    @db.VarChar(80)
+  billing_group      String    @db.VarChar(80)
+  model              String    @db.VarChar(180)
+  condition          String    @db.VarChar(32)
+  owner_call         Boolean
+  wholesale_ratio    Decimal   @db.Decimal(12, 6)
+  retail_ratio       Decimal   @db.Decimal(12, 6)
+  native_retail_ratio Decimal  @db.Decimal(16, 8)
+  quota_per_cny      Decimal   @db.Decimal(24, 8)
+  reserved_cny       Decimal   @db.Decimal(24, 8)
+  net_quota          BigInt    @default(0)
+  wholesale_cny      Decimal   @default(0) @db.Decimal(24, 8)
+  retail_cny         Decimal   @default(0) @db.Decimal(24, 8)
+  status             String    @default("pending") @db.VarChar(16)
+  next_check_at      DateTime?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  tenant Tenant               @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+  events PartnerRequestEvent[]
+
+  @@unique([newapi_user_id, task_id])
+  @@index([tenant_id, created_at(sort: Desc)])
+  @@index([tenant_id, user_id, created_at(sort: Desc)])
+  @@index([next_check_at])
+  @@index([newapi_user_id, newapi_token_id, status])
+  @@map("partner_requests")
+}
+
+model PartnerRequestEvent {
+  newapi_log_id Int      @id
+  request_id    String   @db.Uuid
+  kind          String   @db.VarChar(16)
+  quota_delta   BigInt
+  wholesale_cny Decimal  @db.Decimal(24, 8)
+  retail_cny    Decimal  @db.Decimal(24, 8)
+  occurred_at   DateTime
+
+  request PartnerRequest @relation(fields: [request_id], references: [id], onDelete: Restrict)
+
+  @@index([request_id])
+  @@index([occurred_at])
+  @@map("partner_request_events")
 }
 
 /// 批发率历史：超管每次保存追加一行，结算按日志时间取当时生效的值。

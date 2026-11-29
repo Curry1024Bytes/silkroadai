@@ -5,6 +5,18 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PartnerPricingError } from '@/lib/partner/errors';
+
+const relay = vi.hoisted(() => ({ identify: vi.fn(), fetch: vi.fn() }));
+vi.mock('@/lib/partner/relay', () => ({
+    partnerForRequest: relay.identify,
+    partnerRelayFetch: relay.fetch,
+    partnerRelayError: (error: PartnerPricingError) =>
+        Response.json(
+            { error: { code: 'partner_insufficient_balance', message: error.message } },
+            { status: error.status },
+        ),
+}));
 
 // Ordinary-customer relay fixtures; dedicated-price verification has its own tests.
 vi.mock('@/lib/customer-pricing/request-guard', () => ({
@@ -46,6 +58,7 @@ const NEWAPI_BASE = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
 const mockFetch = vi.fn();
 beforeEach(() => {
     vi.clearAllMocks();
+    relay.identify.mockResolvedValue(null);
     global.fetch = mockFetch as typeof fetch;
 });
 
@@ -66,6 +79,42 @@ const SUBMIT_BODY = JSON.stringify({
     resolution: '720p',
     ratio: '16:9',
     duration: 5,
+});
+
+it('routes native partner submissions through billing and preserves its balance error', async () => {
+    relay.identify.mockResolvedValueOnce({ user: { tenant_id: 'partner-a' } });
+    relay.fetch.mockRejectedValueOnce(new PartnerPricingError('代理运营余额不足。', 402));
+    const req = makeReq('POST', '/contents/generations/tasks', SUBMIT_BODY);
+
+    const res = await handleArkNativeVideo(req, { kind: 'submit' });
+
+    expect(relay.fetch).toHaveBeenCalledWith(
+        req,
+        `${NEWAPI_BASE}/api/v3/contents/generations/tasks`,
+        expect.objectContaining({ method: 'POST', body: SUBMIT_BODY }),
+    );
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ error: { code: 'partner_insufficient_balance' } });
+    expect(mockFetch).not.toHaveBeenCalled();
+});
+
+it('queries accepted partner tasks and their status using the same relay identity', async () => {
+    relay.identify.mockResolvedValueOnce({ user: { tenant_id: 'partner-a' } });
+    relay.fetch
+        .mockResolvedValueOnce(Response.json({ id: 'task_abc' }))
+        .mockResolvedValueOnce(Response.json({ data: { status: 'IN_PROGRESS' } }));
+    const req = makeReq('GET', '/contents/generations/tasks/task_abc');
+
+    const res = await handleArkNativeVideo(req, { kind: 'query', taskId: 'task_abc' });
+
+    expect(relay.fetch).toHaveBeenNthCalledWith(
+        2,
+        req,
+        `${NEWAPI_BASE}/v1/video/generations/task_abc`,
+        expect.objectContaining({ method: 'GET' }),
+    );
+    expect(await res.json()).toMatchObject({ id: 'task_abc', status: 'running' });
+    expect(mockFetch).not.toHaveBeenCalled();
 });
 
 describe('matchArkNativeVideoPath', () => {

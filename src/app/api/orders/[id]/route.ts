@@ -25,6 +25,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         where: { id },
         select: {
             id: true,
+            orderType: true,
             status: true,
             expiresAt: true,
             paidAt: true,
@@ -41,6 +42,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     return NextResponse.json({
         id: order.id,
+        orderType: order.orderType,
         status: order.status,
         expiresAt: order.expiresAt,
         paymentSuccess: derived.paymentSuccess,

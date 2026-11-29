@@ -4,6 +4,9 @@ import { randomBytes, createHash } from 'crypto';
 import { prisma } from '@/lib/db';
 import { sendVerificationEmail } from '@/lib/email/send';
 import { getAppUrl } from '@/lib/url/app-url';
+import { getBoundPartnerOrigin } from '@/lib/tenant/checkout';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 // nodemailer + prisma adapter-pg are Node-native; pin runtime so Next doesn't
 // try to put this on the Edge.
@@ -44,13 +47,21 @@ export async function POST(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
         where: { email },
-        select: { id: true, email: true, email_verified_at: true, status: true },
+        select: { id: true, email: true, email_verified_at: true, status: true, tenant_id: true },
     });
 
     // Quietly noop for: missing user, already-verified user, banned/disabled
     // user. Outward response is always 200 — same shape as forgot-password,
     // for the same no-existence-leak reason.
     if (user && user.status === 'active' && user.email_verified_at === null) {
+        const host = req.headers.get('host');
+        const tenant = await resolveTenantByHost(host);
+        if (
+            tenant.id !== PLATFORM_TENANT_ID &&
+            (user.tenant_id !== tenant.id || !getBoundPartnerOrigin(host, tenant))
+        ) {
+            return NextResponse.json({ ok: true });
+        }
         // 5min throttle: if there's a still-valid unused token issued recently,
         // don't issue a new one and don't send a new email.
         const throttleSince = new Date(Date.now() - THROTTLE_WINDOW_MINUTES * 60 * 1000);

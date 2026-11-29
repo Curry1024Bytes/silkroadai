@@ -21,10 +21,10 @@
  * logo or text wordmark through BrandLogo.
  */
 import type { ReactNode } from 'react';
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
-import type { CSSProperties } from 'react';
 import { getCurrentUser } from '@/lib/auth/session';
 import { fetchResellerStatus } from '@/lib/reseller/fetch-status';
 import { BrandLogo } from '@/components/brand/BrandLogo';
@@ -35,6 +35,12 @@ import { UnverifiedBanner } from './unverified-banner';
 import { AnnouncementBanner } from './announcement-banner';
 import { getActiveAnnouncements } from '@/lib/announcements/fetch-active';
 import { CustomerShell } from './customer-shell';
+import { SupportContacts } from '@/components/Footer';
+import { getLocale } from '@/lib/i18n/server';
+import { pickMessages } from '@/lib/i18n';
+import { landingMessages } from '@/lib/i18n/messages/landing';
+import { isPartnerApplicant } from '@/lib/order/partner-funding';
+import { canCreatePartnerActivation } from '@/lib/order/partner-activation-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,17 +81,9 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     // DB round-trip.
     const { status: resellerStatus } = await fetchResellerStatus(user.id);
 
-    // Tenant color is an interaction accent, never a body-text color. This
-    // keeps white-label themes legible while preserving the neutral console.
     const tenant = await getCurrentTenant();
     const isPlatformTenant = tenant.id === PLATFORM_TENANT_ID;
-    const brandStyle =
-        !isPlatformTenant && tenant.primary_color
-            ? ({
-                  ['--color-brand-accent']: tenant.primary_color,
-                  ['--color-portal-gold']: tenant.primary_color,
-              } as CSSProperties)
-            : undefined;
+    if (!isPlatformTenant && (user.tenant_id !== tenant.id || tenant.status !== 'active')) redirect('/login');
 
     // 运营公告(顶部通栏)— 全局(tenant_id=null)+ 该客户所属租户;client island 按
     // localStorage 关闭。查询抽到 helper 便于 layout 单测 mock(不连 prisma)。
@@ -101,7 +99,21 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
             userEmail={user.email}
             resellerStatus={resellerStatus}
             partnerMode={partnerMode}
-            brandStyle={brandStyle}
+            partnerApplication={
+                isPlatformTenant && isPartnerApplicant(user) && canCreatePartnerActivation(user.id) ? (
+                    <Link
+                        href="/become-partner"
+                        className="whitespace-nowrap text-sm font-medium text-brand-accent hover:underline"
+                    >
+                        {pickMessages(landingMessages, await getLocale()).header.partner}
+                    </Link>
+                ) : undefined
+            }
+            support={
+                !isPlatformTenant && (tenant.support_email || tenant.support_wechat) ? (
+                    <SupportContacts email={tenant.support_email} wechat={tenant.support_wechat} />
+                ) : undefined
+            }
             notices={
                 <>
                     {showUnverifiedBanner && <UnverifiedBanner email={user.email} />}

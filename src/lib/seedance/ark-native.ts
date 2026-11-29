@@ -27,6 +27,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardHeaders, STRIP_RESPONSE_HEADERS } from '@/lib/proxy/forward';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
+import { partnerForRequest, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
 import {
     beginCapture,
     captureJsonResponse,
@@ -126,15 +127,22 @@ const NEWAPI_TO_ARK_STATUS: Readonly<Record<string, string>> = {
  * 查询响应缺 `status` 时,用 new-api 通用任务查询补上(见文件头)。已有 status、补查失败或
  * 状态补不出时原样返回 text。失败原因不透给客户(可能含上游信息),只给通用说明和任务号。
  */
-export async function fillMissingStatus(text: string, req: NextRequest, taskId: string): Promise<string> {
+export async function fillMissingStatus(
+    text: string,
+    req: NextRequest,
+    taskId: string,
+    partner = false,
+): Promise<string> {
     const record = parseRecord(text);
     if (!record || record.status !== undefined) return text;
     let taskStatus: unknown;
     try {
-        const res = await fetch(`${NEWAPI_BASE_URL}${TASK_RECORD_PATH}/${taskId}`, {
+        const url = `${NEWAPI_BASE_URL}${TASK_RECORD_PATH}/${taskId}`;
+        const init = {
             method: 'GET',
             headers: forwardHeaders(req),
-        });
+        };
+        const res = partner ? await partnerRelayFetch(req, url, init) : await fetch(url, init);
         if (!res.ok) return text;
         const envelope = parseRecord(await res.text());
         const data = envelope?.data;
@@ -235,13 +243,23 @@ export async function handleArkNativeVideo(req: NextRequest, route: ArkNativeVid
         }
     }
 
-    const pricingError = await rejectUnsupportedCustomerPricingRequest(req, body, `/api/v3${clientPath}`);
-    if (pricingError) return pricingError;
+    let partner: boolean;
+    try {
+        partner = (await partnerForRequest(req)) !== null;
+    } catch (err) {
+        return partnerRelayError(err);
+    }
+    if (!partner) {
+        const pricingError = await rejectUnsupportedCustomerPricingRequest(req, body, `/api/v3${clientPath}`);
+        if (pricingError) return pricingError;
+    }
 
     let upstream: Response;
     try {
-        upstream = await fetch(upstreamUrl, { method: req.method, headers: forwardHeaders(req), body });
+        const init = { method: req.method, headers: forwardHeaders(req), body };
+        upstream = partner ? await partnerRelayFetch(req, upstreamUrl, init) : await fetch(upstreamUrl, init);
     } catch (err) {
+        if (partner) return partnerRelayError(err);
         console.warn('[ark-native] new-api unreachable', { err: err instanceof Error ? err.message : String(err) });
         const errBody = {
             error: {
@@ -270,7 +288,7 @@ export async function handleArkNativeVideo(req: NextRequest, route: ArkNativeVid
         if (cap) captureJsonResponse(cap, masked.status, masked.body);
         return NextResponse.json(masked.body, { status: masked.status });
     }
-    if (route.kind === 'query' && upstream.ok) text = await fillMissingStatus(text, req, route.taskId);
+    if (route.kind === 'query' && upstream.ok) text = await fillMissingStatus(text, req, route.taskId, partner);
     // 204/205/304 不允许带响应体,构造 Response 会抛错。
     const finalBody = NULL_BODY_STATUSES.has(upstream.status) ? null : (rewriteUpstreamModel(text) ?? text);
     if (cap) return captureResponse(cap, new Response(finalBody, { status: upstream.status, headers }));

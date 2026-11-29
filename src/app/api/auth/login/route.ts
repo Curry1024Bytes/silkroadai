@@ -5,6 +5,8 @@ import { compare } from 'bcryptjs';
 import { prisma } from '@/lib/db';
 import { signSession, setSessionCookie } from '@/lib/auth/session';
 import { extractClientIP } from '@/lib/auth/extract-ip';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
 
 // bcryptjs + prisma adapter-pg are Node-native; pin runtime so Next doesn't
 // try to put this on the Edge.
@@ -80,6 +82,14 @@ async function handleLogin(req: NextRequest) {
     // Refusing logins for disabled / banned accounts (still 401, no leak).
     if (user.status !== 'active') {
         return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
+    }
+
+    const host = req.headers.get('host');
+    if (host) {
+        const tenant = await resolveTenantByHost(host);
+        if (tenant.id !== PLATFORM_TENANT_ID && (user.tenant_id !== tenant.id || tenant.status !== 'active')) {
+            return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
+        }
     }
 
     // Best-effort last_login_at + last_login_ip touch (W5 D4: ip captured

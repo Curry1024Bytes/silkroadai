@@ -31,15 +31,17 @@ import 'server-only';
 import { listChannels, getOption } from '@/lib/newapi/client';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { listEnabledChannelGroups } from '@/lib/channel-group';
-import { loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
+import { prisma } from '@/lib/db';
+import { isPartnerTenant } from '@/lib/partner/group';
+import { loadPartnerModelQuotes } from '@/lib/partner/model-pricing';
 
 export interface ModelGroupInfo {
     /** Cheapest group serving the model. */
     group: string;
     /** That group's GroupRatio (absolute, e.g. 1 / 2.4615 / 7.2913). */
-    ratio: number;
+    ratio?: number;
     /** ratio relative to the default group (>1 ⇒ premium). For the picker badge. */
-    multiplier: number;
+    multiplier?: number;
 }
 
 interface ModelGroupCache {
@@ -78,12 +80,8 @@ async function build(tenantId: string | null): Promise<Map<string, ModelGroupInf
         getOption('GroupRatio'),
         listEnabledChannelGroups(tenantId),
     ]);
-    // 代理客户只认代理开放的分组和零售率：既用于价格徽章，也用于聊天实际选组。
-    const partner = await loadPartnerPriceDisplay(tenantId);
-    const ratios = partner ? Object.fromEntries(partner.retailByGroup) : parseRatios(ratioRaw);
-    const allowedGroups = partner
-        ? new Set(partner.openGroups)
-        : new Set(portalGroups.map((group) => group.newapi_group));
+    const ratios = parseRatios(ratioRaw);
+    const allowedGroups = new Set(portalGroups.map((group) => group.newapi_group));
     const allowedRatios = portalGroups
         .map((group) => ratios[group.newapi_group])
         .filter((ratio): ratio is number => Number.isFinite(ratio) && ratio > 0);
@@ -134,9 +132,47 @@ async function build(tenantId: string | null): Promise<Map<string, ModelGroupInf
     return map;
 }
 
-/** The model→group map, cached per tenant for TTL_MS. Never throws — returns
- *  only that tenant's last good map (or empty) on upstream/topology failure. */
-export async function getModelGroupMap(tenantId: string | null = null): Promise<Map<string, ModelGroupInfo>> {
+async function buildPartnerMap(tenantId: string, userId?: string): Promise<Map<string, ModelGroupInfo>> {
+    const tenant = await prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { partner_owner_id: true, status: true },
+    });
+    if (tenant?.status !== 'active') return new Map();
+
+    const [quotes, tiers] = await Promise.all([
+        loadPartnerModelQuotes(tenantId, { forOwner: !!userId && tenant.partner_owner_id === userId }),
+        listEnabledChannelGroups(PLATFORM_TENANT_ID),
+    ]);
+    const byTier = new Map(tiers.map((tier) => [tier.key, tier]));
+    const map = new Map<string, ModelGroupInfo>();
+    for (const key of quotes.prices.keys()) {
+        const [model, tierKey] = key.split('\u0000');
+        const tier = byTier.get(tierKey);
+        if (!tier) continue;
+        const ratio = quotes.ratios.get(key);
+        const current = map.get(model);
+        const candidateRate = ratio ?? Number.POSITIVE_INFINITY;
+        const currentRate = current?.ratio ?? Number.POSITIVE_INFINITY;
+        if (!current || candidateRate < currentRate || (candidateRate === currentRate && tier.is_default)) {
+            map.set(model, { group: tier.newapi_group, ratio });
+        }
+    }
+    return map;
+}
+
+/** Platform mappings use the last good channel topology. Partner mappings require live prices. */
+export async function getModelGroupMap(
+    tenantId: string | null = null,
+    userId?: string,
+): Promise<Map<string, ModelGroupInfo>> {
+    if (isPartnerTenant(tenantId)) {
+        try {
+            return await buildPartnerMap(tenantId, userId);
+        } catch (err) {
+            console.warn('[model-groups] partner build failed:', err);
+            return new Map();
+        }
+    }
     const cacheKey = tenantId ?? PLATFORM_TENANT_ID;
     const cache = cacheByTenant.get(cacheKey);
     const now = Date.now();
@@ -155,8 +191,12 @@ export async function getModelGroupMap(tenantId: string | null = null): Promise<
  * Server-authoritative routing group for a model. Unknown / unmapped → null.
  * NEVER invents a default group.
  */
-export async function resolveModelGroup(model: string, tenantId: string | null = null): Promise<string | null> {
-    const map = await getModelGroupMap(tenantId);
+export async function resolveModelGroup(
+    model: string,
+    tenantId: string | null = null,
+    userId?: string,
+): Promise<string | null> {
+    const map = await getModelGroupMap(tenantId, userId);
     return map.get(model)?.group ?? null;
 }
 

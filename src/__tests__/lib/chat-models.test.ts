@@ -15,7 +15,7 @@ vi.mock('@/lib/newapi/client', () => ({
 
 const mockGetModelGroupMap = vi.fn();
 vi.mock('@/lib/chat/model-groups', () => ({
-    getModelGroupMap: () => mockGetModelGroupMap(),
+    getModelGroupMap: (...args: unknown[]) => mockGetModelGroupMap(...args),
 }));
 
 const mockListUserTierMultipliers = vi.fn();
@@ -116,5 +116,16 @@ describe('listChatModels', () => {
 
         mockListUserTierMultipliers.mockResolvedValueOnce([]);
         expect((await listChatModels('customer-b')).flat[0].effectiveRatio).toBe(0.2);
+    });
+
+    it('shows only the partner’s published models and uses the provided retail rate', async () => {
+        mockListAvailableModels.mockResolvedValue(['gpt-5.4', 'claude-fable-5']);
+        mockGetModelGroupMap.mockResolvedValue(new Map([['gpt-5.4', { group: 'gpt', ratio: 0.16 }]]));
+        const tenantId = '11111111-2222-3333-4444-555555555555';
+        const { flat } = await listChatModels('partner-customer', tenantId);
+        expect(flat).toHaveLength(1);
+        expect(flat[0]).toMatchObject({ id: 'gpt-5.4', group: 'gpt', effectiveRatio: 0.16 });
+        expect(mockGetModelGroupMap).toHaveBeenCalledWith(tenantId, 'partner-customer');
+        expect(mockListUserTierMultipliers).not.toHaveBeenCalled();
     });
 });

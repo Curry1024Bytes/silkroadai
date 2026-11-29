@@ -29,6 +29,7 @@ import { type CaptureCtx, captureJsonResponse, captureResponse, recordRequestBod
 import { ANTHROPIC_SPEC, guardRawBody, validateRequired, violationBody } from '@/lib/proxy/body-guard';
 import { anthropicInvalidRequestBody, validateAnthropicTools } from '@/lib/proxy/anthropic-tools-guard';
 import { remapModelNotFound } from '@/lib/proxy/model-not-found';
+import { partnerForRequest, partnerRelayFetch } from '@/lib/partner/relay';
 
 const NEWAPI_BASE_URL = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
 
@@ -70,14 +71,18 @@ export async function handleAnthropicMessages(
     if (cap) recordRequestBody(cap, raw, pm.model, pm.streamed); // 记【原始】输入,不记强转后的
 
     const url = `${NEWAPI_BASE_URL}/v1${path}${search}`;
+    const isPartner = Boolean(await partnerForRequest(req));
     const doFetch = () =>
-        fetch(url, { method: 'POST', headers: forwardHeaders(req), body: g.body, duplex: 'half' } as RequestInit & {
-            duplex: 'half';
+        partnerRelayFetch(req, url, {
+            method: 'POST',
+            headers: forwardHeaders(req),
+            body: g.body,
+            duplex: 'half',
         });
 
     const rawAuth = req.headers.get('authorization') || req.headers.get('x-api-key');
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= (isPartner ? 1 : MAX_ATTEMPTS); attempt++) {
         let upstream: Response;
         try {
             upstream = await doFetch();
@@ -137,6 +142,15 @@ export async function handleAnthropicMessages(
             requestId,
             err: verdict.errorMessage.slice(0, 200),
         });
+        if (isPartner) {
+            return NextResponse.json(
+                {
+                    type: 'error',
+                    error: { type: 'api_error', message: '上游连接中断，消费以实际用量记录为准。' },
+                },
+                { status: 502 },
+            );
+        }
         // 件②:这次失败的 attempt 可能已被 new-api 计了输入费,按 request_id 精确冲账
         scheduleStreamFailRefund({
             upstreamRequestId: requestId,

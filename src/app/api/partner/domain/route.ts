@@ -23,6 +23,19 @@ const CNAME_TARGET = process.env.PARTNER_CNAME_TARGET ?? 'custom.llmroute.club';
 const TXT_PREFIX = '_llmroute-verify';
 const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 
+function isPlatformDomain(domain: string, platform: { primary_domain: string | null; domains: string[] } | null) {
+    const reserved = [
+        ...(platform?.domains ?? []),
+        platform?.primary_domain,
+        CNAME_TARGET,
+        process.env.BRAND_COOKIE_DOMAIN,
+    ];
+    return reserved.some((value) => {
+        const host = normalizeHost(value).replace(/^\./, '');
+        return host && (domain === host || domain.endsWith(`.${host}`));
+    });
+}
+
 const setDomainSchema = z.object({
     domain: z.string().min(4).max(253),
 });
@@ -128,7 +141,7 @@ export async function POST(request: NextRequest) {
             where: { id: PLATFORM_TENANT_ID },
             select: { primary_domain: true, domains: true },
         });
-        if (platform && (platform.primary_domain === claim.domain || platform.domains.includes(claim.domain))) {
+        if (isPlatformDomain(claim.domain, platform)) {
             return NextResponse.json({ error: 'domain_taken', message: '该域名属于平台' }, { status: 409 });
         }
 
@@ -192,11 +205,7 @@ export async function POST(request: NextRequest) {
             select: { tenant_id: true },
         }),
     ]);
-    if (
-        conflict ||
-        claimedByOther ||
-        (platform && (platform.primary_domain === normalized || platform.domains.includes(normalized)))
-    ) {
+    if (conflict || claimedByOther || isPlatformDomain(normalized, platform)) {
         return NextResponse.json({ error: 'domain_taken', message: '该域名已被其他站点使用' }, { status: 409 });
     }
 

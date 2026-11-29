@@ -6,7 +6,18 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PartnerPricingError } from '@/lib/partner/errors';
 
+const relay = vi.hoisted(() => ({ identify: vi.fn(), fetch: vi.fn() }));
+vi.mock('@/lib/partner/relay', () => ({
+    partnerForRequest: relay.identify,
+    partnerRelayFetch: relay.fetch,
+    partnerRelayError: (error: PartnerPricingError) =>
+        Response.json(
+            { error: { code: 'partner_insufficient_balance', message: error.message } },
+            { status: error.status },
+        ),
+}));
 // These fixtures exercise ordinary forwarding; dedicated pricing-guard tests cover
 // binding verification and fail-closed behavior independently of stream/capture mocks.
 vi.mock('@/lib/customer-pricing/request-guard', () => ({
@@ -34,6 +45,7 @@ const NEWAPI_BASE = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
 const mockFetch = vi.fn();
 beforeEach(() => {
     vi.clearAllMocks();
+    relay.identify.mockResolvedValue(null);
     global.fetch = mockFetch as typeof fetch;
 });
 
@@ -54,6 +66,23 @@ function ctx(...segments: string[]) {
 }
 
 describe('/v1beta native 透传', () => {
+    it('passes the Gemini payload to partner billing even when request capture is disabled', async () => {
+        relay.identify.mockResolvedValueOnce({ user: { tenant_id: 'partner-a' } });
+        relay.fetch.mockRejectedValueOnce(new PartnerPricingError('代理运营余额不足。', 402));
+        const model = 'gemini-3-pro:generateContent';
+        const body = { contents: [{ parts: [{ text: 'hello' }] }] };
+        const req = makeReq(`/models/${model}`, { body, search: '?key=sk-partner' });
+        const res = await POST(req, ctx('models', model));
+
+        expect(relay.fetch).toHaveBeenCalledWith(
+            req,
+            `${NEWAPI_BASE}/v1beta/models/${model}?key=sk-partner`,
+            expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }),
+        );
+        expect(res.status).toBe(402);
+        expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     it('POST generateContent:URL/鉴权头/body 原样转发,响应原样返回', async () => {
         mockFetch.mockResolvedValueOnce(
             new Response('{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}]}', {

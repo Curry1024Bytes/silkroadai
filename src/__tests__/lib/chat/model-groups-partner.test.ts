@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockListChannels = vi.fn();
 const mockGetOption = vi.fn();
 const mockListEnabledChannelGroups = vi.fn();
-const mockPartnerDisplay = vi.fn();
+const mockPartnerQuotes = vi.fn();
+const mockFindTenant = vi.fn();
 
 vi.mock('@/lib/newapi/client', () => ({
     listChannels: (...a: unknown[]) => mockListChannels(...a),
@@ -12,8 +13,11 @@ vi.mock('@/lib/newapi/client', () => ({
 vi.mock('@/lib/channel-group', () => ({
     listEnabledChannelGroups: (...a: unknown[]) => mockListEnabledChannelGroups(...a),
 }));
-vi.mock('@/lib/partner/display-pricing', () => ({
-    loadPartnerPriceDisplay: (...a: unknown[]) => mockPartnerDisplay(...a),
+vi.mock('@/lib/partner/model-pricing', () => ({
+    loadPartnerModelQuotes: (...a: unknown[]) => mockPartnerQuotes(...a),
+}));
+vi.mock('@/lib/db', () => ({
+    prisma: { tenant: { findUnique: (...args: unknown[]) => mockFindTenant(...args) } },
 }));
 
 import { _resetModelGroupCacheForTest, getModelGroupMap, resolveModelGroup } from '@/lib/chat/model-groups';
@@ -29,7 +33,8 @@ beforeEach(() => {
         { key: 'sd-official', newapi_group: 'SD官转', is_default: true },
         { key: 'sd-cheap', newapi_group: 'SD特惠', is_default: false },
     ]);
-    mockPartnerDisplay.mockResolvedValue(null);
+    mockFindTenant.mockResolvedValue({ status: 'active', partner_owner_id: 'owner' });
+    mockPartnerQuotes.mockResolvedValue({ prices: new Map(), ratios: new Map() });
 });
 
 describe('chat model group map', () => {
@@ -41,24 +46,44 @@ describe('chat model group map', () => {
         expect(info?.multiplier).toBeCloseTo(0.8);
     });
 
-    it('partner customers only see groups open to them at the retail ratio', async () => {
-        mockPartnerDisplay.mockResolvedValue({
-            retailByGroup: new Map([['SD官转', 0.09]]),
-            openGroups: new Set(['SD官转']),
+    it('only routes models with a verified partner price at that tier', async () => {
+        mockPartnerQuotes.mockResolvedValue({
+            prices: new Map([
+                ['model-a\u0000sd-official', {}],
+                ['model-a\u0000sd-cheap', {}],
+            ]),
+            ratios: new Map([
+                ['model-a\u0000sd-official', 0.09],
+                ['model-a\u0000sd-cheap', 0.1],
+            ]),
         });
         const map = await getModelGroupMap(PARTNER);
-        expect(map.get('model-a')).toMatchObject({ group: 'SD官转', ratio: 0.09, multiplier: 1 });
-        expect(mockPartnerDisplay).toHaveBeenCalledWith(PARTNER);
+        expect(map.get('model-a')).toEqual({ group: 'SD官转', ratio: 0.09 });
+        expect(map.has('model-b')).toBe(false);
+        expect(mockPartnerQuotes).toHaveBeenCalledWith(PARTNER, { forOwner: false });
+    });
+
+    it('uses the wholesale quote for the owner and omits scalar prices for conditional models', async () => {
+        mockPartnerQuotes.mockResolvedValue({
+            prices: new Map([
+                ['model-a\u0000sd-official', {}],
+                ['model-b\u0000sd-cheap', {}],
+            ]),
+            ratios: new Map([['model-a\u0000sd-official', 0.06]]),
+        });
+        const map = await getModelGroupMap(PARTNER, 'owner');
+        expect(map.get('model-a')).toEqual({ group: 'SD官转', ratio: 0.06 });
+        expect(map.get('model-b')).toEqual({ group: 'SD特惠', ratio: undefined });
+        expect(mockPartnerQuotes).toHaveBeenCalledWith(PARTNER, { forOwner: true });
     });
 
     it('partner customers with nothing open get an empty map instead of a platform-price fallback', async () => {
-        mockPartnerDisplay.mockResolvedValue({ retailByGroup: new Map(), openGroups: new Set() });
         expect((await getModelGroupMap(PARTNER)).size).toBe(0);
         expect(await resolveModelGroup('model-a', PARTNER)).toBeNull();
     });
 
     it('platform callers never load partner display data', async () => {
         await getModelGroupMap(null);
-        expect(mockPartnerDisplay).toHaveBeenCalledWith(null);
+        expect(mockPartnerQuotes).not.toHaveBeenCalled();
     });
 });
