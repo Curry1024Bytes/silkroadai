@@ -18,6 +18,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { resellerMessages } from '@/lib/i18n/messages/reseller';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -66,15 +67,24 @@ export default async function ResellerEntryPage() {
         );
     }
 
-    // null status → never joined → render join page.
+    if (!(await isReferralProgramEnabled())) {
+        return (
+            <Card>
+                <CardHeader>
+                    <CardTitle as="h1">{m.joinTitle}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <p className="m-0 text-sm text-muted-ink">{m.paused}</p>
+                </CardContent>
+            </Card>
+        );
+    }
+
     return (
         <div className="space-y-6">
             <Card>
                 <CardHeader>
-                    <div className="flex flex-col gap-1">
-                        <p className="text-xs uppercase tracking-wider text-muted-ink m-0">{m.programKicker}</p>
-                        <CardTitle as="h1">{m.joinTitle}</CardTitle>
-                    </div>
+                    <CardTitle as="h1">{m.joinTitle}</CardTitle>
                 </CardHeader>
                 <CardContent>
                     <p className="text-sm leading-relaxed text-muted-ink mb-4">

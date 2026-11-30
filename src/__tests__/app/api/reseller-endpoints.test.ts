@@ -21,6 +21,11 @@ vi.mock('@/lib/auth/session', () => ({
     getCurrentUser: (...args: unknown[]) => mockGetCurrentUser(...args),
 }));
 
+const mockIsReferralProgramEnabled = vi.fn();
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: () => mockIsReferralProgramEnabled(),
+}));
+
 const mockResellerFindUnique = vi.fn();
 const mockResellerCreate = vi.fn();
 const mockCodeFindMany = vi.fn();
@@ -93,6 +98,7 @@ const RESELLER = {
 beforeEach(() => {
     vi.clearAllMocks();
     mockGetCurrentUser.mockResolvedValue(USER);
+    mockIsReferralProgramEnabled.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -110,7 +116,8 @@ describe('POST /api/portal/reseller/join', () => {
         expect(r.status).toBe(401);
     });
 
-    it('200 + created=false when already a reseller', async () => {
+    it('200 + created=false for an existing reseller while new enrollment is paused', async () => {
+        mockIsReferralProgramEnabled.mockResolvedValue(false);
         mockResellerFindUnique.mockResolvedValueOnce(RESELLER);
         const { POST } = await import('@/app/api/portal/reseller/join/route');
         const r = await POST(new NextRequest('http://x/join', { method: 'POST' }));
@@ -118,6 +125,16 @@ describe('POST /api/portal/reseller/join', () => {
         const body = await r.json();
         expect(body.created).toBe(false);
         expect(body.reseller.id).toBe('reseller-uuid');
+    });
+
+    it('403 when a new user tries to join while enrollment is paused', async () => {
+        mockIsReferralProgramEnabled.mockResolvedValueOnce(false);
+        mockResellerFindUnique.mockResolvedValueOnce(null);
+        const { POST } = await import('@/app/api/portal/reseller/join/route');
+        const r = await POST(new NextRequest('http://x/join', { method: 'POST' }));
+        expect(r.status).toBe(403);
+        expect((await r.json()).error).toBe('referral_program_disabled');
+        expect(mockTransaction).not.toHaveBeenCalled();
     });
 
     it('201 + creates Reseller + default code on first call', async () => {
@@ -177,6 +194,16 @@ describe('POST /api/portal/reseller/codes', () => {
             body: JSON.stringify(body),
         });
     }
+
+    it('403 when an existing reseller tries to create a code while referrals are paused', async () => {
+        mockIsReferralProgramEnabled.mockResolvedValueOnce(false);
+        mockResellerFindUnique.mockResolvedValueOnce(RESELLER);
+        const { POST } = await import('@/app/api/portal/reseller/codes/route');
+        const r = await POST(makeReq({ code: 'NEW-CODE-001' }));
+        expect(r.status).toBe(403);
+        expect((await r.json()).error).toBe('referral_program_disabled');
+        expect(mockCodeCreate).not.toHaveBeenCalled();
+    });
 
     it('400 on env-collision (calibration #3)', async () => {
         mockResellerFindUnique.mockResolvedValueOnce(RESELLER);

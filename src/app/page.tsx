@@ -85,7 +85,10 @@ export default async function LandingPage({
              *  the register page can pick up the attribution on the
              *  customer's next navigation. No render — pure side effect. */}
             <InviteCodeBridge />
-            <Header m={m} showPartnerLink={tenant.id === PLATFORM_TENANT_ID && isPublicPartnerActivationEnabled()} />
+            <Header
+                m={m}
+                showPartnerLink={tenant.id === PLATFORM_TENANT_ID && (await isPublicPartnerActivationEnabled())}
+            />
             <Hero m={m} />
             {promoActive ? <PromoBanner m={m} /> : null}
             <WhyUs m={m} />

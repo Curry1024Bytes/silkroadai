@@ -31,11 +31,21 @@ vi.mock('@/lib/auth/session', () => ({
     getCurrentUser: (...args: unknown[]) => mockGetCurrentUser(...args),
 }));
 
-// PR-U2: layout now calls fetchResellerStatus to decide whether to show
-// the 代理后台 sidebar entry. Mock the helper so the layout test stays a
-// pure SSR smoke without needing the resellers table on the test DB.
 vi.mock('@/lib/reseller/fetch-status', () => ({
-    fetchResellerStatus: vi.fn(async () => ({ isReseller: false })),
+    fetchResellerStatus: vi.fn(async () => ({ status: null, isReseller: false })),
+}));
+
+const mockIsReferralEnabled = vi.fn<() => Promise<boolean>>();
+const mockCanCreatePartnerActivation = vi.fn<() => Promise<boolean>>();
+const mockFindOpenPartnerActivation = vi.fn();
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: () => mockIsReferralEnabled(),
+}));
+vi.mock('@/lib/order/partner-activation-access', () => ({
+    canCreatePartnerActivation: () => mockCanCreatePartnerActivation(),
+}));
+vi.mock('@/lib/order/open-partner-activation', () => ({
+    findOpenPartnerActivation: (userId: string) => mockFindOpenPartnerActivation(userId),
 }));
 
 // 公告 banner: layout 调 getActiveAnnouncements;mock 成空,保持 layout 为纯 SSR
@@ -68,11 +78,16 @@ const VERIFIED_USER = {
     nickname: 'Happy',
     email_verified: true,
     status: 'active',
+    role: 'customer',
+    tenant_id: PLATFORM_TENANT_ID,
 };
 const UNVERIFIED_USER = { ...VERIFIED_USER, email_verified: false };
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockIsReferralEnabled.mockResolvedValue(true);
+    mockCanCreatePartnerActivation.mockResolvedValue(true);
+    mockFindOpenPartnerActivation.mockResolvedValue(null);
     mockHeadersGet.mockImplementation((name: string) => {
         if (name === 'cookie') return 'silkroad_session=fake-jwt';
         if (name === 'x-invoke-path') return '/keys';
@@ -144,5 +159,28 @@ describe('<AuthenticatedLayout />', () => {
         expect(html).toContain('happy@llmroute.club');
         expect(html).toContain('CHILD_OK');
         expect(mockRedirect).not.toHaveBeenCalled();
+    });
+
+    it('applies each program switch independently to the customer menu', async () => {
+        mockGetCurrentUser.mockResolvedValue(VERIFIED_USER);
+        mockCanCreatePartnerActivation.mockResolvedValue(false);
+        const referralOnly = renderToString(await AuthenticatedLayout({ children: <div /> }));
+        expect(referralOnly).toContain('href="/reseller"');
+        expect(referralOnly).not.toContain('href="/become-partner"');
+
+        mockCanCreatePartnerActivation.mockResolvedValue(true);
+        mockIsReferralEnabled.mockResolvedValue(false);
+        const partnerOnly = renderToString(await AuthenticatedLayout({ children: <div /> }));
+        expect(partnerOnly).toContain('href="/become-partner"');
+        expect(partnerOnly).not.toContain('href="/reseller"');
+    });
+
+    it('keeps the white-label application entry for an open order while paused', async () => {
+        mockGetCurrentUser.mockResolvedValue(VERIFIED_USER);
+        mockCanCreatePartnerActivation.mockResolvedValue(false);
+        mockFindOpenPartnerActivation.mockResolvedValue({ id: 'open-order' });
+        const html = renderToString(await AuthenticatedLayout({ children: <div /> }));
+        expect(mockFindOpenPartnerActivation).toHaveBeenCalledWith(VERIFIED_USER.id);
+        expect(html).toContain('href="/become-partner"');
     });
 });

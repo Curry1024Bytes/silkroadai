@@ -62,7 +62,13 @@ function fireAnalytics(eventType: string, properties: Record<string, unknown>): 
     });
 }
 
-export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
+export function CodesClient({
+    initialRows,
+    referralEnabled = true,
+}: {
+    initialRows: CodeRow[];
+    referralEnabled?: boolean;
+}) {
     const router = useRouter();
     const locale = useLocale();
     const all = useMessages(resellerMessages);
@@ -93,6 +99,7 @@ export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
     const handleCreate = useCallback(
         async (e: React.FormEvent<HTMLFormElement>) => {
             e.preventDefault();
+            if (!referralEnabled) return;
             setSubmitError(null);
             const trimmed = newCode.trim();
             if (!trimmed) {
@@ -143,7 +150,7 @@ export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
                 setSubmitting(false);
             }
         },
-        [newCode, newLabel, m, all],
+        [referralEnabled, newCode, newLabel, m, all],
     );
 
     const handleDelete = useCallback(
@@ -174,18 +181,25 @@ export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
                     <p className="text-xs uppercase tracking-wider text-muted-ink m-0">{all.common.consoleKicker}</p>
                     <CardTitle as="h1">{m.title}</CardTitle>
                 </div>
-                <Button onClick={() => setCreating((v) => !v)} disabled={atCap} type="button">
-                    {creating ? m.cancel : m.create(activeCount, MAX_CODES)}
-                </Button>
+                {referralEnabled && (
+                    <Button onClick={() => setCreating((v) => !v)} disabled={atCap} type="button">
+                        {creating ? m.cancel : m.create(activeCount, MAX_CODES)}
+                    </Button>
+                )}
             </CardHeader>
             <CardContent className="space-y-4">
-                {atCap && (
+                {!referralEnabled && (
+                    <p className="m-0 rounded-lg border border-portal-line bg-portal-soft px-4 py-3 text-sm text-portal-ink">
+                        {all.common.paused}
+                    </p>
+                )}
+                {referralEnabled && atCap && (
                     <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 m-0">
                         {m.capWarning(MAX_CODES)}
                     </p>
                 )}
 
-                {creating && (
+                {referralEnabled && creating && (
                     <form
                         onSubmit={handleCreate}
                         className="rounded-xl border border-brand-border bg-paper-muted/40 p-4 space-y-3"
@@ -235,11 +249,13 @@ export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
                 {rows.length === 0 ? (
                     <EmptyState
                         title={m.emptyTitle}
-                        body={m.emptyBody}
+                        body={referralEnabled ? m.emptyBody : undefined}
                         action={
-                            <Button onClick={() => setCreating(true)} type="button">
-                                {m.createFirst}
-                            </Button>
+                            referralEnabled && (
+                                <Button onClick={() => setCreating(true)} type="button">
+                                    {m.createFirst}
+                                </Button>
+                            )
                         }
                     />
                 ) : (
@@ -271,7 +287,7 @@ export function CodesClient({ initialRows }: { initialRows: CodeRow[] }) {
                                         </p>
                                     </div>
                                     <div className="flex gap-2 flex-wrap">
-                                        {r.is_active && (
+                                        {referralEnabled && r.is_active && (
                                             <Button
                                                 variant="secondary"
                                                 size="sm"

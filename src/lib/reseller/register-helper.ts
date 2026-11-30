@@ -13,6 +13,7 @@
  *      return the env-bonus payload (User.invite_code = raw string).
  *   3. Neither hit + code non-empty → "invalid_invite_code" error.
  *      Empty code → no attribution, no error.
+ *      While referrals are paused, existing referral links allow signup without referral attribution.
  *
  * 防控 rules (executed only when the code resolves to a reseller code):
  *   #1 self-invite: reseller's owning user email == registering email →
@@ -31,12 +32,13 @@ import { isValidInviteCode } from '@/lib/invite/code';
 import { normalizeForLookup } from '@/lib/reseller/code';
 import { computeAttributionExpiry } from '@/lib/reseller/attribution';
 import { record as recordAnalytics } from '@/lib/analytics/recorder';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 const IP_THROTTLE_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const IP_THROTTLE_COUNT_THRESHOLD = 2; // count BEFORE current → 3rd trips it
 
 export type ResolveOutcome =
-    | { kind: 'none' /* user typed nothing */ }
+    | { kind: 'none' }
     | {
           kind: 'reseller';
           inviter_code_id: string;
@@ -58,7 +60,7 @@ export interface ResolveInput {
 
 /**
  * Resolve a typed invite code into one of:
- *   - 'none'                  — empty input, no attribution
+ *   - 'none'                  — empty input or paused referral code, no attribution
  *   - 'reseller'              — code maps to a ResellerInviteCode (active)
  *   - 'env_invite_code'       — code maps to env INVITE_CODES allow-list
  *   - 'self_invite_rejected'  — code maps to a Reseller whose owning user
@@ -90,7 +92,8 @@ export async function resolveInviteCode(input: ResolveInput): Promise<ResolveOut
             },
         },
     });
-    if (resellerCode && resellerCode.is_active && resellerCode.reseller.status === 'active') {
+    const referralPaused = resellerCode && !(await isReferralProgramEnabled());
+    if (resellerCode && !referralPaused && resellerCode.is_active && resellerCode.reseller.status === 'active') {
         // 防控 #1: self-invite — code's owning user's email matches
         // registering email (case-insensitive, both already lowercased).
         if (resellerCode.reseller.user.email.toLowerCase() === input.registeringEmail.toLowerCase()) {
@@ -110,6 +113,8 @@ export async function resolveInviteCode(input: ResolveInput): Promise<ResolveOut
     if (input.typedCode && isValidInviteCode(input.typedCode)) {
         return { kind: 'env_invite_code', invite_code: input.typedCode.trim() };
     }
+
+    if (referralPaused) return { kind: 'none' };
 
     // Neither matched.
     return { kind: 'invalid' };

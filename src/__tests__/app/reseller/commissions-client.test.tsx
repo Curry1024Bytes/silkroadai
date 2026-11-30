@@ -138,7 +138,7 @@ describe('<CommissionsClient /> (en)', () => {
                 </LocaleProvider>,
             ),
         );
-        expect(html).toContain('Reseller console');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Commissions');
         expect(html).toContain('Payable');
         expect(html).toContain('Paid out');

@@ -41,6 +41,8 @@ import { pickMessages } from '@/lib/i18n';
 import { landingMessages } from '@/lib/i18n/messages/landing';
 import { isPartnerApplicant } from '@/lib/order/partner-funding';
 import { canCreatePartnerActivation } from '@/lib/order/partner-activation-access';
+import { findOpenPartnerActivation } from '@/lib/order/open-partner-activation';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 
@@ -74,23 +76,20 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     }
 
     const showUnverifiedBanner = !user.email_verified;
-    // PR-U2 + fix/reseller-entry-discovery: lookup reseller status to drive
-    // the Sidebar's always-visible polymorphic reseller entry (邀请赚佣金
-    // vs 代理后台 vs greyed 代理后台). Cached via React.cache() in the
-    // helper so nested server components on /reseller/* don't pay a second
-    // DB round-trip.
-    const { status: resellerStatus } = await fetchResellerStatus(user.id);
-
     const tenant = await getCurrentTenant();
     const isPlatformTenant = tenant.id === PLATFORM_TENANT_ID;
     if (!isPlatformTenant && (user.tenant_id !== tenant.id || tenant.status !== 'active')) redirect('/login');
 
-    // 运营公告(顶部通栏)— 全局(tenant_id=null)+ 该客户所属租户;client island 按
-    // localStorage 关闭。查询抽到 helper 便于 layout 单测 mock(不连 prisma)。
-    const announcements = await getActiveAnnouncements(user.tenant_id ?? null);
-
-    // P1-partner: 代理后台入口 —— role >= staff 且非平台租户的 user 在
-    // sidebar 显示「代理后台」分组。
+    const [{ status: resellerStatus }, showReferralProgram, canOpenPartner, announcements] = await Promise.all([
+        fetchResellerStatus(user.id),
+        isReferralProgramEnabled(),
+        isPlatformTenant && isPartnerApplicant(user)
+            ? canCreatePartnerActivation(user.id).then(
+                  async (canApply) => canApply || !!(await findOpenPartnerActivation(user.id)),
+              )
+            : false,
+        getActiveAnnouncements(user.tenant_id ?? null),
+    ]);
     const partnerMode = roleAtLeast(user.role, 'staff') && !!user.tenant_id && user.tenant_id !== PLATFORM_TENANT_ID;
 
     return (
@@ -98,9 +97,10 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
             logo={<BrandLogo variant="primary-flat" size={30} />}
             userEmail={user.email}
             resellerStatus={resellerStatus}
+            showReferralProgram={showReferralProgram}
             partnerMode={partnerMode}
             partnerApplication={
-                isPlatformTenant && isPartnerApplicant(user) && canCreatePartnerActivation(user.id) ? (
+                canOpenPartner ? (
                     <Link
                         href="/become-partner"
                         className="whitespace-nowrap text-sm font-medium text-brand-accent hover:underline"

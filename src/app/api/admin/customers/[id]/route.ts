@@ -8,6 +8,8 @@ import { quotaToCny } from '@/lib/newapi/client';
 import { getQuotaWithCache } from '@/lib/newapi/quota-cache';
 import { billingSourceIsPortal } from '@/lib/billing/billing-source';
 import { isPartnerApplicant } from '@/lib/order/partner-funding';
+import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
+import { PARTNER_OFFLINE_PAYMENT } from '@/lib/order/partner-types';
 
 export const runtime = 'nodejs';
 
@@ -114,6 +116,22 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         }),
     ]);
 
+    const canSetPartner =
+        admin.role === 'superadmin' &&
+        isPartnerApplicant(user) &&
+        ((await isPublicPartnerActivationEnabled()) ||
+            Boolean(
+                await prisma.order.findFirst({
+                    where: {
+                        user_id: id,
+                        orderType: 'partner_activation',
+                        paymentType: PARTNER_OFFLINE_PAYMENT,
+                        status: 'PENDING',
+                        paidAt: null,
+                    },
+                    select: { id: true },
+                }),
+            ));
     return NextResponse.json({
         customer: {
             id: user.id,
@@ -132,7 +150,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         },
         // flip-guardrail:全局闸是否为 portal。前端据此灰掉「迁移到 portal」钮(闸关时翻 portal 路由 409)。
         billing_source_portal: billingSourceIsPortal(),
-        can_set_partner: admin.role === 'superadmin' && isPartnerApplicant(user),
+        can_set_partner: canSetPartner,
         keys: keys.map((k) => ({
             id: k.id,
             key_alias: k.key_alias,

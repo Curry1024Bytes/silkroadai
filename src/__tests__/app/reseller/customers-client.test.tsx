@@ -92,7 +92,7 @@ describe('<CustomersClient /> (en)', () => {
                 </LocaleProvider>,
             ),
         );
-        expect(html).toContain('Reseller console');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Customers (45)');
         expect(html).toContain('Attributing');
         expect(html).toContain('Banned');

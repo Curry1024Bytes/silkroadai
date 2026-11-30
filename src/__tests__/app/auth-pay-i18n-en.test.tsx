@@ -49,7 +49,10 @@ vi.mock('@/lib/payment/resolve-enabled-types', () => ({
 }));
 const mockOrderFindUnique = vi.fn();
 vi.mock('@/lib/db', () => ({
-    prisma: { order: { findUnique: (...args: unknown[]) => mockOrderFindUnique(...args) } },
+    prisma: {
+        order: { findUnique: (...args: unknown[]) => mockOrderFindUnique(...args) },
+        systemConfig: { findUnique: async () => null },
+    },
 }));
 
 import { LoginForm } from '@/app/login/login-form';

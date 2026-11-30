@@ -106,7 +106,7 @@ export default async function LoginPage({
                     <Suspense fallback={<p className="text-sm text-muted-ink">{m.loading}</p>}>
                         <LoginForm next={next} allowOAuth={isPlatform} />
                     </Suspense>
-                    {isPlatform && isPublicPartnerActivationEnabled() && next !== '/become-partner' && (
+                    {isPlatform && next !== '/become-partner' && (await isPublicPartnerActivationEnabled()) && (
                         <p className="m-0 mt-3 text-center text-sm">
                             <Link href="/become-partner" className="font-semibold text-brand-accent hover:underline">
                                 {pickMessages(landingMessages, locale).header.partner}

@@ -54,6 +54,9 @@ vi.mock('@/lib/db', () => ({
 }));
 
 import ResellerDashboardPage, { generateMetadata } from '@/app/(authenticated)/reseller/dashboard/page';
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: vi.fn(async () => true),
+}));
 
 function strip(html: string): string {
     return html.replace(/<!-- -->/g, '');
@@ -96,8 +99,7 @@ describe('/reseller/dashboard', () => {
 
     it('zh (default) → hero, tier badge, progress, month strip and quick actions', async () => {
         const html = strip(renderToString(await ResellerDashboardPage()));
-        expect(html).toContain('代理身份');
-        expect(html).toContain('代理后台');
+        expect(html).toContain('邀请赚佣金');
         expect(html).toContain('白银');
         expect(html).toContain('¥25,000.00');
         expect(html).toContain('累计 GMV');
@@ -114,7 +116,7 @@ describe('/reseller/dashboard', () => {
         expect(html).toContain('客户列表 (12)');
         expect(html).toContain('佣金明细');
         expect(html).toContain('上一笔 2026-09 · paid');
-        await expect(generateMetadata()).resolves.toEqual({ title: '代理后台 — LLmRoute' });
+        await expect(generateMetadata()).resolves.toEqual({ title: '邀请赚佣金 — LLmRoute' });
     });
 
     it('gold tier (zh) → top-tier message instead of progress bar', async () => {
@@ -129,8 +131,7 @@ describe('/reseller/dashboard', () => {
     it('en → English copy, English tier label, locale-aware numbers', async () => {
         state.locale = 'en';
         const html = strip(renderToString(await ResellerDashboardPage()));
-        expect(html).toContain('Reseller account');
-        expect(html).toContain('Reseller console');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Silver');
         expect(html).toContain('Total GMV');
         expect(html).toContain('¥25,000.00');
@@ -142,8 +143,8 @@ describe('/reseller/dashboard', () => {
         expect(html).toContain('Invite codes (3)');
         expect(html).toContain('Customers (12)');
         expect(html).toContain('Last: 2026-09 · paid');
-        expect(html).not.toContain('代理后台');
+        expect(html).not.toContain('邀请赚佣金');
         expect(html).not.toContain('白银');
-        await expect(generateMetadata()).resolves.toEqual({ title: 'Reseller console — LLmRoute' });
+        await expect(generateMetadata()).resolves.toEqual({ title: 'Refer & earn — LLmRoute' });
     });
 });

@@ -20,7 +20,7 @@ export const landingMessages = defineMessages(
             tools: '工具',
             gpu: 'GPU 租赁',
             console: '进入控制台 →',
-            partner: '成为代理',
+            partner: '白标代理',
         },
         hero: {
             title: '一个 Key,接入 200+ AI 模型',
@@ -148,7 +148,7 @@ export const landingMessages = defineMessages(
             tools: 'Tools',
             gpu: 'GPU rental',
             console: 'Open console →',
-            partner: 'Become a partner',
+            partner: 'White-label partner',
         },
         hero: {
             title: 'One key, 200+ AI models',

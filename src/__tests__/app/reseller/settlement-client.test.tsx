@@ -167,7 +167,7 @@ describe('<SettlementClient /> (en)', () => {
         );
         expect(html).toContain('Payout details on file');
         expect(html).toContain('Method alipay · Payee Frank · Account ****.com');
-        expect(html).toContain('Reseller console');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Settlement history');
         expect(html).toContain('This month · 2026-05');
         expect(html).toContain('Last month · 2026-04');

@@ -4,7 +4,7 @@
  * `/reseller/settlement`, and the shared `src/components/reseller/*`
  * islands (agreement disclosure, promo card, tier badge).
  *
- * `zh` is the exact pre-i18n copy (tests assert it); `en` mirrors the shape.
+ * zh and en share the same message structure.
  * Interpolation = functions; JSX stays in the components (sentences that
  * wrap a <strong> are split into before / strong / after parts).
  */
@@ -19,29 +19,30 @@ export interface AgreementPoint {
 export const resellerMessages = defineMessages(
     {
         meta: {
-            entryTitle: `加入代理 — ${BRAND_NAME}`,
-            dashboardTitle: `代理后台 — ${BRAND_NAME}`,
-            codesTitle: '邀请码 — 代理后台',
-            customersTitle: '客户列表 — 代理后台',
-            commissionsTitle: '佣金明细 — 代理后台',
-            settlementTitle: '结算 — 代理后台',
+            entryTitle: `邀请赚佣金 — ${BRAND_NAME}`,
+            dashboardTitle: `邀请赚佣金 — ${BRAND_NAME}`,
+            codesTitle: '邀请码 — 邀请赚佣金',
+            customersTitle: '客户列表 — 邀请赚佣金',
+            commissionsTitle: '佣金明细 — 邀请赚佣金',
+            settlementTitle: '结算 — 邀请赚佣金',
         },
         common: {
-            consoleKicker: '代理后台',
+            consoleKicker: '邀请赚佣金',
+            paused: '新邀请已暂停。现有邀请关系仍按规则计佣，佣金记录和结算照常开放。',
             prevPage: '← 上一页',
             nextPage: '下一页 →',
             serverError: (status: number) => `服务端错误 (${status})`,
         },
         entry: {
-            statusKicker: '代理状态',
+            statusKicker: '邀请返佣状态',
             bannedTitle: '账户已封禁',
             suspendedTitle: '账户已暂停',
             bannedBody:
                 '你的代理身份已被封禁。已发生的合规佣金按规则照付,封禁前的结算申请仍会处理。如有疑问请联系运营。',
             suspendedBody:
                 '你的代理身份已被暂停,新的引流不再产生佣金。已确认的佣金仍可正常申请结算。请联系运营了解详情。',
-            programKicker: '代理计划',
-            joinTitle: `加入 ${BRAND_NAME} 代理`,
+            joinTitle: '邀请赚佣金',
+            paused: '邀请赚佣金暂时停止接受新申请。',
             introBefore: '将你的邀请链接分享给朋友 / 社群 / 自媒体粉丝,他们注册后的所有充值都有你的佣金, 长达',
             introStrong: '24 个月归因期',
             introAfter: '。累计 GMV 越高,费率越高: Bronze 10% → Silver 15% → Gold 20%。',
@@ -55,9 +56,9 @@ export const resellerMessages = defineMessages(
             agreeFirst: `请先阅读并勾选同意《${BRAND_NAME} 代理合作协议》`,
             failed: '加入失败,请稍后重试',
             checkboxLabel: `我已阅读并同意上方《${BRAND_NAME} 代理合作协议》摘要`,
-            hint: '勾选后点击下方按钮即可立即激活代理身份,系统会为你自动生成第一个邀请码。',
+            hint: '加入后，系统会为你自动生成第一个邀请码。',
             submitting: '加入中...',
-            submit: '加入代理计划',
+            submit: '加入邀请返佣',
         },
         agreement: {
             toggle: `📜 《${BRAND_NAME} 代理合作协议》摘要`,
@@ -100,8 +101,8 @@ export const resellerMessages = defineMessages(
             rates: '10% / 15% / 20%',
             bodyMid: ',归因期 ',
             attribution: '24 个月',
-            bodyAfter: ',月结打款。最低门槛,代理人人可申请。',
-            cta: '了解代理计划',
+            bodyAfter: ',月结打款。',
+            cta: '查看邀请返佣',
         },
         tier: {
             bronze: '青铜',
@@ -109,8 +110,7 @@ export const resellerMessages = defineMessages(
             gold: '黄金',
         },
         dashboard: {
-            kicker: '代理身份',
-            title: '代理后台',
+            title: '邀请赚佣金',
             cumulativeGmv: '累计 GMV',
             nextTierBefore: '距离下一档 ',
             toAccumulate: (amount: string) => `${amount} 待累积`,
@@ -231,29 +231,30 @@ export const resellerMessages = defineMessages(
     },
     {
         meta: {
-            entryTitle: `Join the reseller program — ${BRAND_NAME}`,
-            dashboardTitle: `Reseller console — ${BRAND_NAME}`,
-            codesTitle: 'Invite codes — Reseller console',
-            customersTitle: 'Customers — Reseller console',
-            commissionsTitle: 'Commissions — Reseller console',
-            settlementTitle: 'Settlement — Reseller console',
+            entryTitle: `Refer & earn — ${BRAND_NAME}`,
+            dashboardTitle: `Refer & earn — ${BRAND_NAME}`,
+            codesTitle: 'Invite codes — Refer & earn',
+            customersTitle: 'Customers — Refer & earn',
+            commissionsTitle: 'Commissions — Refer & earn',
+            settlementTitle: 'Settlement — Refer & earn',
         },
         common: {
-            consoleKicker: 'Reseller console',
+            consoleKicker: 'Refer & earn',
+            paused: 'New referrals are paused. Existing referrals continue to earn commission under the program rules. Commission history and payouts are available.',
             prevPage: '← Previous',
             nextPage: 'Next →',
             serverError: (status: number) => `Server error (${status})`,
         },
         entry: {
-            statusKicker: 'Reseller status',
+            statusKicker: 'Referral account status',
             bannedTitle: 'Account banned',
             suspendedTitle: 'Account suspended',
             bannedBody:
                 'Your reseller account has been banned. Compliant commissions already earned are still paid out under the program rules, and settlement requests filed before the ban will be processed. Contact support with any questions.',
             suspendedBody:
                 'Your reseller account has been suspended — new referrals no longer earn commission. Confirmed commissions can still be settled as usual. Contact support for details.',
-            programKicker: 'Reseller program',
-            joinTitle: `Become a ${BRAND_NAME} reseller`,
+            joinTitle: 'Refer & earn',
+            paused: 'The referral program has paused new enrollment.',
             introBefore:
                 'Share your invite link with friends, communities or your audience — every top-up they make after signing up earns you commission, for a',
             introStrong: '24-month attribution window',
@@ -268,9 +269,9 @@ export const resellerMessages = defineMessages(
             agreeFirst: `Please read and accept the ${BRAND_NAME} Reseller Agreement first`,
             failed: 'Failed to join — please try again later',
             checkboxLabel: `I have read and agree to the ${BRAND_NAME} Reseller Agreement summary above`,
-            hint: 'Tick the box and click the button below to activate your reseller account immediately — your first invite code is generated automatically.',
+            hint: 'Your first invite code is generated when you join.',
             submitting: 'Joining...',
-            submit: 'Join the reseller program',
+            submit: 'Join the referral program',
         },
         agreement: {
             toggle: `📜 ${BRAND_NAME} Reseller Agreement — summary`,
@@ -313,8 +314,8 @@ export const resellerMessages = defineMessages(
             rates: '10% / 15% / 20%',
             bodyMid: ', a ',
             attribution: '24-month',
-            bodyAfter: ' attribution window, monthly payouts. Low barrier — anyone can apply.',
-            cta: 'About the reseller program',
+            bodyAfter: ' attribution window and monthly payouts.',
+            cta: 'View referral program',
         },
         tier: {
             bronze: 'Bronze',
@@ -322,8 +323,7 @@ export const resellerMessages = defineMessages(
             gold: 'Gold',
         },
         dashboard: {
-            kicker: 'Reseller account',
-            title: 'Reseller console',
+            title: 'Refer & earn',
             cumulativeGmv: 'Total GMV',
             nextTierBefore: 'Next tier: ',
             toAccumulate: (amount: string) => `${amount} to go`,

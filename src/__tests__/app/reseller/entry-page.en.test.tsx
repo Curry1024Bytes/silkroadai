@@ -28,6 +28,9 @@ const mockFetchResellerStatus = vi.fn();
 vi.mock('@/lib/reseller/fetch-status', () => ({
     fetchResellerStatus: (...args: unknown[]) => mockFetchResellerStatus(...args),
 }));
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: vi.fn(async () => true),
+}));
 
 vi.mock('@/lib/i18n/server', () => ({
     getLocale: async () => 'en',
@@ -46,21 +49,20 @@ beforeEach(() => {
 
 describe('/reseller entry page (en)', () => {
     it('generateMetadata → English title', async () => {
-        await expect(generateMetadata()).resolves.toEqual({ title: 'Join the reseller program — LLmRoute' });
+        await expect(generateMetadata()).resolves.toEqual({ title: 'Refer & earn — LLmRoute' });
     });
 
     it('status=null → English join page (intro + bullets + agreement + form)', async () => {
         mockFetchResellerStatus.mockResolvedValueOnce({ status: null, isReseller: false });
         const el = await ResellerEntryPage();
         const html = renderToString(<LocaleProvider locale="en">{el}</LocaleProvider>);
-        expect(html).toContain('Reseller program');
-        expect(html).toContain('Become a LLmRoute reseller');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('24-month attribution window');
         expect(html).toContain('Bronze 10% → Silver 15% → Gold 20%');
         expect(html).toContain('Open enrollment');
         expect(html).toContain('LLmRoute Reseller Agreement'); // disclosure toggle
         expect(html).toContain('I have read and agree'); // join form checkbox
-        expect(html).not.toContain('加入 LLmRoute 代理');
+        expect(html).not.toContain('邀请赚佣金');
         expect(html).not.toContain('我已阅读并同意');
     });
 
@@ -68,7 +70,7 @@ describe('/reseller entry page (en)', () => {
         mockFetchResellerStatus.mockResolvedValueOnce({ status: 'suspended', isReseller: false });
         const el = await ResellerEntryPage();
         const html = renderToString(<LocaleProvider locale="en">{el}</LocaleProvider>);
-        expect(html).toContain('Reseller status');
+        expect(html).toContain('Referral account status');
         expect(html).toContain('Account suspended');
         expect(html).toContain('new referrals no longer earn commission');
         expect(html).not.toContain('I have read and agree');

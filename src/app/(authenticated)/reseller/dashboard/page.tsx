@@ -32,6 +32,7 @@ import { DashboardViewBeacon } from './view-beacon';
 import { getLocale } from '@/lib/i18n/server';
 import { intlLocale, pickMessages, type Locale } from '@/lib/i18n';
 import { resellerMessages } from '@/lib/i18n/messages/reseller';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -72,7 +73,7 @@ export default async function ResellerDashboardPage() {
     if (!reseller) redirect('/reseller');
 
     const { start, end } = currentMonthBounds();
-    const [monthAgg, customersCount, activeCodesCount, lastSettlement, locale] = await Promise.all([
+    const [monthAgg, customersCount, activeCodesCount, lastSettlement, locale, referralEnabled] = await Promise.all([
         prisma.resellerCommission.groupBy({
             by: ['status'],
             where: { reseller_id: reseller.id, created_at: { gte: start, lt: end } },
@@ -86,8 +87,10 @@ export default async function ResellerDashboardPage() {
             select: { period_month: true, status: true, total_commission: true, paid_at: true },
         }),
         getLocale(),
+        isReferralProgramEnabled(),
     ]);
-    const m = pickMessages(resellerMessages, locale).dashboard;
+    const messages = pickMessages(resellerMessages, locale);
+    const m = messages.dashboard;
     const cny = (v: number) => fmtCny(v, locale);
 
     let monthGmv = 0;
@@ -112,14 +115,18 @@ export default async function ResellerDashboardPage() {
             <Card>
                 <CardHeader>
                     <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                        <div className="flex-1">
-                            <p className="text-xs uppercase tracking-wider text-muted-ink m-0">{m.kicker}</p>
-                            <CardTitle as="h1">{m.title}</CardTitle>
-                        </div>
+                        <CardTitle as="h1" className="flex-1">
+                            {m.title}
+                        </CardTitle>
                         <TierBadge tier={reseller.tier as ResellerTierKey} size="md" locale={locale} />
                     </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                    {!referralEnabled && (
+                        <p className="m-0 rounded-lg border border-portal-line bg-portal-soft px-4 py-3 text-sm text-portal-ink">
+                            {messages.common.paused}
+                        </p>
+                    )}
                     <div className="flex items-baseline gap-3">
                         <p className="text-3xl font-semibold text-navy m-0">{cny(cumulativeGmv)}</p>
                         <span className="text-sm text-muted-ink">{m.cumulativeGmv}</span>

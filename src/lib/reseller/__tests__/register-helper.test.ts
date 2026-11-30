@@ -25,6 +25,11 @@ vi.mock('@/lib/analytics/recorder', () => ({
     record: (...args: unknown[]) => mockRecord(...args),
 }));
 
+const mockIsReferralProgramEnabled = vi.fn();
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: () => mockIsReferralProgramEnabled(),
+}));
+
 import { resolveInviteCode, checkIpThrottleAndFlag } from '@/lib/reseller/register-helper';
 
 const baseNow = new Date('2026-05-11T12:00:00.000Z');
@@ -33,6 +38,7 @@ describe('resolveInviteCode', () => {
     const originalEnv = process.env.INVITE_CODES;
     beforeEach(() => {
         vi.clearAllMocks();
+        mockIsReferralProgramEnabled.mockResolvedValue(true);
     });
     afterEach(() => {
         if (originalEnv === undefined) delete process.env.INVITE_CODES;
@@ -84,6 +90,40 @@ describe('resolveInviteCode', () => {
             now: baseNow,
         });
         expect(r.kind).toBe('self_invite_rejected');
+    });
+
+    it('permits registration from an existing referral link without attribution while referrals are paused', async () => {
+        delete process.env.INVITE_CODES;
+        mockIsReferralProgramEnabled.mockResolvedValueOnce(false);
+        mockResellerInviteCodeFindUnique.mockResolvedValue({
+            id: 'code-uuid',
+            reseller_id: 'reseller-uuid',
+            is_active: true,
+            reseller: { status: 'active', user: { email: 'reseller@example.com' } },
+        });
+        const result = await resolveInviteCode({
+            typedCode: 'frank-wx',
+            registeringEmail: 'newcust@gmail.com',
+            now: baseNow,
+        });
+        expect(result).toEqual({ kind: 'none' });
+    });
+
+    it('preserves a legacy env invite code even when a paused referral code shares its name', async () => {
+        process.env.INVITE_CODES = 'LAUNCH-A';
+        mockIsReferralProgramEnabled.mockResolvedValueOnce(false);
+        mockResellerInviteCodeFindUnique.mockResolvedValue({
+            id: 'code-uuid',
+            reseller_id: 'reseller-uuid',
+            is_active: true,
+            reseller: { status: 'active', user: { email: 'reseller@example.com' } },
+        });
+        const result = await resolveInviteCode({
+            typedCode: 'launch-a',
+            registeringEmail: 'newcust@gmail.com',
+            now: baseNow,
+        });
+        expect(result).toEqual({ kind: 'env_invite_code', invite_code: 'launch-a' });
     });
 
     it('inactive reseller code → falls through to env then invalid', async () => {

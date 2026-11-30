@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 import { getAuthedUserId } from '@/lib/reseller/auth-helper';
 import { MAX_CODE_LENGTH } from '@/lib/reseller/code';
 
@@ -73,6 +74,9 @@ export async function POST(req: NextRequest) {
     const existing = await prisma.reseller.findUnique({ where: { user_id: userId } });
     if (existing) {
         return NextResponse.json({ reseller: existing, created: false }, { status: 200 });
+    }
+    if (!(await isReferralProgramEnabled())) {
+        return NextResponse.json({ error: 'referral_program_disabled', message: '邀请赚佣金已暂停' }, { status: 403 });
     }
 
     // Fetch email to derive the default code.

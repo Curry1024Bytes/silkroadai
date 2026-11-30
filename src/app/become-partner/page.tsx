@@ -11,11 +11,11 @@ import { SUPPORT_WECHAT } from '@/lib/public-config';
 import { buildOrderResultUrl, createOrderStatusAccessToken } from '@/lib/order/status-access';
 import { isPartnerApplicant } from '@/lib/order/partner-funding';
 import { canCreatePartnerActivation } from '@/lib/order/partner-activation-access';
+import { findOpenPartnerActivation } from '@/lib/order/open-partner-activation';
 import { getMethodSingleLimit } from '@/lib/order/limits';
 import { getEnabledPaymentTypes } from '@/lib/payment/resolve-enabled-types';
 import {
     PARTNER_ACTIVATION_AMOUNT,
-    PARTNER_ACTIVATION_OPEN_STATUSES,
     PARTNER_OFFLINE_PAYMENT,
     supportsPartnerFundingPayment,
 } from '@/lib/order/partner-types';
@@ -36,18 +36,8 @@ export default async function BecomePartnerPage() {
     });
     const isOwner = !!owned && owned.id === user.tenant_id;
     const isApplicant = !owned && isPartnerApplicant(user);
-    const canApply = isApplicant && canCreatePartnerActivation(user.id);
-    const applicantOrder = isApplicant
-        ? await prisma.order.findFirst({
-              where: {
-                  user_id: user.id,
-                  orderType: 'partner_activation',
-                  status: { in: [...PARTNER_ACTIVATION_OPEN_STATUSES] },
-              },
-              orderBy: { createdAt: 'desc' },
-              select: { id: true, status: true, paymentType: true, qrCode: true, payUrl: true, paidAt: true },
-          })
-        : null;
+    const canApply = isApplicant && (await canCreatePartnerActivation(user.id));
+    const applicantOrder = isApplicant ? await findOpenPartnerActivation(user.id) : null;
     let enabledTypes: string[] = [];
     if ((canApply && !applicantOrder) || (isOwner && owned.status === 'active')) {
         enabledTypes = (await getEnabledPaymentTypes().catch(() => [])).filter(supportsPartnerFundingPayment);
@@ -63,8 +53,8 @@ export default async function BecomePartnerPage() {
             ? 'Partner operating balance'
             : '代理运营余额'
         : en
-          ? 'Become a partner'
-          : '成为代理';
+          ? 'Become a white-label partner'
+          : '开通白标代理';
     const linkClass = 'font-medium text-navy underline underline-offset-4';
     const offline = applicantOrder?.paymentType === PARTNER_OFFLINE_PAYMENT;
     const pending = applicantOrder?.status === 'PENDING';
@@ -99,8 +89,8 @@ export default async function BecomePartnerPage() {
                     <p className="text-2xl font-medium tabular-nums">¥2,000.00</p>
                     <p className="text-sm text-muted-ink">
                         {en
-                            ? 'The full amount becomes your spendable partner balance once payment is confirmed.'
-                            : '确认收款后，开通资格，¥2,000 全额计入代理运营余额。'}
+                            ? 'Sell models under your own domain and brand. The full ¥2,000 becomes your operating balance once payment is confirmed.'
+                            : '用自己的域名和品牌销售模型。开通后，¥2,000 全额计入代理运营余额。'}
                     </p>
                     {(!applicantOrder || offline) && (
                         <p className="text-sm text-muted-ink">
@@ -150,7 +140,7 @@ export default async function BecomePartnerPage() {
                 </div>
             ) : (
                 <p className="mt-6 text-sm text-muted-ink">
-                    {en ? 'This account is ineligible for partner activation.' : '当前账号无法开通代理资格。'}
+                    {en ? 'White-label enrollment is unavailable for this account.' : '当前账号暂无法开通白标代理。'}
                 </p>
             )}
         </main>

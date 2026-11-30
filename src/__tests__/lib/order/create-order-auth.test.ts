@@ -23,6 +23,7 @@ vi.mock('@/lib/db', () => ({
         // in these early-exit tests. If a path tries to use them, the test
         // fails loudly rather than silently doing the wrong thing.
         order: {},
+        systemConfig: { findUnique: vi.fn().mockResolvedValue(null) },
         auditLog: { count: vi.fn().mockResolvedValue(0) },
         paymentProviderInstance: {},
         rechargeLog: {},

@@ -92,6 +92,10 @@ vi.mock('@/lib/reseller/fetch-status', () => ({
     fetchResellerStatus: vi.fn(async () => ({ status: null, isReseller: false })),
 }));
 
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: vi.fn(async () => true),
+}));
+
 // Stub the recharts chart — assert it receives the right stack keys.
 // P2 起 sections.tsx 走懒加载壳(model-consumption-chart-lazy),mock 壳本身。
 vi.mock('@/app/(authenticated)/dashboard/model-consumption-chart-lazy', () => ({

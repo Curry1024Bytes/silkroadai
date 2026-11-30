@@ -18,6 +18,11 @@ const mockEnqueueCustomerProvisioningJob = vi.fn();
 const mockResellerCodeFindUnique = vi.fn();
 const mockUserCount = vi.fn();
 const mockAnalyticsEventCreate = vi.fn();
+const mockIsReferralProgramEnabled = vi.fn();
+
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: () => mockIsReferralProgramEnabled(),
+}));
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -107,6 +112,7 @@ beforeEach(() => {
     // resolved.kind === 'none' for blank invite_code in the existing tests).
     // user.count / analyticsEvent.create are no-ops by default.
     mockResellerCodeFindUnique.mockResolvedValue(null);
+    mockIsReferralProgramEnabled.mockResolvedValue(true);
     mockUserCount.mockResolvedValue(0);
     mockAnalyticsEventCreate.mockResolvedValue({});
     mockGetDefaultChannelGroup.mockResolvedValue({
@@ -536,6 +542,44 @@ describe('POST /api/auth/register (W7 D4 invite_code)', () => {
         expect(mockProvision).not.toHaveBeenCalled();
         expect(mockEmailVerificationTokenCreate).not.toHaveBeenCalled();
         expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+
+    it('registers users following existing referral links without new attribution during a pause', async () => {
+        mockIsReferralProgramEnabled.mockResolvedValueOnce(false);
+        mockResellerCodeFindUnique.mockResolvedValueOnce({
+            id: 'existing-code',
+            reseller_id: 'existing-inviter',
+            is_active: true,
+            reseller: { status: 'active', user: { email: 'inviter@llmroute.club' } },
+        });
+        mockUserFindUnique.mockImplementation(async (args: { where: { id?: string } }) =>
+            args.where.id === PORTAL_USER_ID ? { session_token_version: 1 } : null,
+        );
+        mockUserCreate.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'invited@llmroute.club',
+            nickname: null,
+            email_verified: false,
+            locale: 'zh-CN',
+            status: 'active',
+            created_at: new Date(),
+        });
+
+        const res = await POST(
+            makeReq({ email: 'invited@llmroute.club', password: 'goodpass123', invite_code: 'OLD-LINK' }),
+        );
+
+        expect(res.status).toBe(200);
+        expect(mockUserCreate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    invite_code: null,
+                    inviter_code_id: null,
+                    inviter_reseller_id: null,
+                    attribution_expires_at: null,
+                }),
+            }),
+        );
     });
 
     it('absent invite_code: registers cleanly, persists invite_code: null', async () => {

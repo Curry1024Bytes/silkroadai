@@ -60,17 +60,14 @@ function resourceNav(m: CommonMessages): NavItem[] {
 
 export interface SidebarProps {
     resellerStatus?: 'active' | 'suspended' | 'banned' | null;
+    showReferralProgram?: boolean;
+    showPartnerApplication?: boolean;
     partnerMode?: boolean;
     mobileOpen?: boolean;
     onMobileClose?: () => void;
 }
 
-function resellerNavLabel(status: SidebarProps['resellerStatus'], m: CommonMessages): string {
-    if (status === 'active' || status === 'suspended' || status === 'banned') return m.nav.resellerConsole;
-    return m.nav.resellerJoin;
-}
-
-/** 代理后台导航（P1-partner），仅 partnerMode=true 时注入 */
+/** 已开通白标代理的管理菜单 */
 function partnerNav(labels: Record<string, string>): NavItem[] {
     return [
         { href: '/partner/dashboard', label: labels.dashboard, icon: Store },
@@ -205,6 +202,8 @@ function NavigationPanel({
 
 export function Sidebar({
     resellerStatus = null,
+    showReferralProgram = true,
+    showPartnerApplication = false,
     partnerMode = false,
     mobileOpen = false,
     onMobileClose,
@@ -213,22 +212,24 @@ export function Sidebar({
     const m = useMessages(commonMessages);
     const p = useMessages(partnerMessages);
     const resellerMuted = resellerStatus === 'suspended' || resellerStatus === 'banned';
+    const more: NavItem[] = [];
+    if (showPartnerApplication && !partnerMode) {
+        more.push({ href: '/become-partner', label: p.nav.console, icon: Store });
+    }
+    if (showReferralProgram || resellerStatus) {
+        more.push({
+            href: '/reseller',
+            label: m.nav.referralProgram,
+            icon: UsersRound,
+            muted: resellerMuted,
+            status: resellerStatus ?? 'none',
+        });
+    }
+    more.push({ href: '/gpu', label: m.sidebar.gpu, icon: Cpu });
     const groups: NavGroup[] = [
         { label: m.sidebar.groupWorkspace, items: workspaceNav(m) },
         { label: m.sidebar.groupResources, items: resourceNav(m) },
-        {
-            label: m.sidebar.groupMore,
-            items: [
-                {
-                    href: '/reseller',
-                    label: resellerNavLabel(resellerStatus, m),
-                    icon: UsersRound,
-                    muted: resellerMuted,
-                    status: resellerStatus ?? 'none',
-                },
-                { href: '/gpu', label: m.sidebar.gpu, icon: Cpu },
-            ],
-        },
+        { label: m.sidebar.groupMore, items: more },
     ];
     if (partnerMode) {
         groups.push({ label: p.nav.console, items: partnerNav(p.nav) });

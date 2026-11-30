@@ -15,6 +15,7 @@ import { CodesClient, type CodeRow } from './codes-client';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { resellerMessages } from '@/lib/i18n/messages/reseller';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -50,7 +51,7 @@ export default async function ResellerCodesPage() {
 
     // Per-code attribution count + sum of GMV from the customers that used it.
     // Two parallel groupBys mirror the GET /codes endpoint logic.
-    const [countsByCode, gmvSource] = await Promise.all([
+    const [countsByCode, gmvSource, referralEnabled] = await Promise.all([
         prisma.user.groupBy({
             by: ['inviter_code_id'],
             where: { inviter_code_id: { in: codes.map((c) => c.id) } },
@@ -63,6 +64,7 @@ export default async function ResellerCodesPage() {
                 reseller_commissions_as_customer: { select: { attributed_gmv: true } },
             },
         }),
+        isReferralProgramEnabled(),
     ]);
 
     const countMap = new Map<string, number>();
@@ -85,5 +87,5 @@ export default async function ResellerCodesPage() {
         created_at: c.created_at.toISOString(),
     }));
 
-    return <CodesClient initialRows={initialRows} />;
+    return <CodesClient initialRows={initialRows} referralEnabled={referralEnabled} />;
 }

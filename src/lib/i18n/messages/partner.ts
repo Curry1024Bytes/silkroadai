@@ -7,7 +7,7 @@ import { defineMessages } from '../index';
 export const partnerMessages = defineMessages(
     {
         nav: {
-            console: '代理后台',
+            console: '白标代理',
             dashboard: '代理仪表盘',
             pricing: '定价设置',
             customers: '我的客户',
@@ -28,7 +28,7 @@ export const partnerMessages = defineMessages(
             timezone: 'Asia/Shanghai',
         },
         dashboard: {
-            title: '代理后台',
+            title: '白标代理',
             balance: '可用运营余额',
             reserved: '调用预留',
             totalEarned: '累计客户利润',
@@ -189,7 +189,7 @@ export const partnerMessages = defineMessages(
     },
     {
         nav: {
-            console: 'Partner Console',
+            console: 'White-label partner',
             dashboard: 'Partner Dashboard',
             pricing: 'Pricing',
             customers: 'My Customers',
@@ -210,7 +210,7 @@ export const partnerMessages = defineMessages(
             timezone: 'Asia/Shanghai',
         },
         dashboard: {
-            title: 'Partner Console',
+            title: 'White-label partner',
             balance: 'Available operating balance',
             reserved: 'Reserved for requests',
             totalEarned: 'Total customer profit',

@@ -4,6 +4,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { ORDER_STATUS } from '@/lib/constants';
 import { generateRechargeCode } from './code-gen';
 import { OrderError } from './errors';
+import { isPublicPartnerActivationEnabled } from './partner-activation-access';
 import {
     isPartnerFundingOrder,
     PARTNER_ACTIVATION_AMOUNT,
@@ -150,6 +151,9 @@ export async function activatePartnerOffline(userId: string, operator: string) {
             select: { id: true },
         });
         if (other) throw new OrderError('ACTIVATION_IN_PROGRESS', '该客户已有待处理开通订单，请先核对原订单', 409);
+        if (!legacy && !(await isPublicPartnerActivationEnabled(tx))) {
+            throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '白标代理暂未开放新开通', 403);
+        }
 
         const paidAt = new Date();
         const amount = new Prisma.Decimal(PARTNER_ACTIVATION_AMOUNT);

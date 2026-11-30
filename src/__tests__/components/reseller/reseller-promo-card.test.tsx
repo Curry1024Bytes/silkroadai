@@ -12,7 +12,7 @@ describe('<ResellerPromoCard />', () => {
         expect(html).toContain('邀请朋友充值,你也赚佣金');
         expect(html).toContain('10% / 15% / 20%');
         expect(html).toContain('24 个月');
-        expect(html).toContain('了解代理计划');
+        expect(html).toContain('查看邀请返佣');
         expect(html).toContain('href="/reseller"');
     });
 
@@ -38,7 +38,7 @@ describe('<ResellerPromoCard /> (en)', () => {
         expect(html).toContain('Refer friends who top up and earn commission');
         expect(html).toContain('10% / 15% / 20%');
         expect(html).toContain('24-month');
-        expect(html).toContain('About the reseller program');
+        expect(html).toContain('View referral program');
         expect(html).toContain('href="/reseller"');
         expect(html).not.toContain('邀请朋友充值');
     });

@@ -32,6 +32,10 @@ const mockFetchResellerStatus = vi.fn();
 vi.mock('@/lib/reseller/fetch-status', () => ({
     fetchResellerStatus: (...args: unknown[]) => mockFetchResellerStatus(...args),
 }));
+const mockIsReferralEnabled = vi.fn<() => Promise<boolean>>();
+vi.mock('@/lib/partner-programs', () => ({
+    isReferralProgramEnabled: () => mockIsReferralEnabled(),
+}));
 
 import ResellerEntryPage from '@/app/(authenticated)/reseller/page';
 
@@ -41,6 +45,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockGetCurrentUser.mockReturnValue(USER);
     mockHeadersGet.mockReturnValue('silkroad_session=fake');
+    mockIsReferralEnabled.mockResolvedValue(true);
 });
 
 describe('/reseller entry page', () => {
@@ -58,9 +63,17 @@ describe('/reseller entry page', () => {
         mockFetchResellerStatus.mockResolvedValueOnce({ status: null, isReseller: false });
         const el = await ResellerEntryPage();
         const html = renderToString(el);
-        expect(html).toContain('加入 LLmRoute 代理');
+        expect(html).toContain('邀请赚佣金');
         expect(html).toContain('代理合作协议'); // disclosure toggle
         expect(html).toContain('我已阅读并同意'); // join form checkbox
+    });
+
+    it('shows the pause instead of the join form for new participants when closed', async () => {
+        mockFetchResellerStatus.mockResolvedValueOnce({ status: null, isReseller: false });
+        mockIsReferralEnabled.mockResolvedValue(false);
+        const html = renderToString(await ResellerEntryPage());
+        expect(html).toContain('暂时停止接受新申请');
+        expect(html).not.toContain('加入邀请返佣');
     });
 
     it('status=suspended → renders 账户已暂停 view (NOT join form)', async () => {

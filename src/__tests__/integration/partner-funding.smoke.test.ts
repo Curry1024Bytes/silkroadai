@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { activatePartnerOffline, confirmPartnerFunding } from '@/lib/order/partner-funding';
+import { WHITE_LABEL_SETTING } from '@/lib/partner-programs';
 
 const ids: string[] = [];
 
@@ -41,7 +42,10 @@ function confirm(orderId: string, tradeNo: string, amount: number, offline = fal
 }
 
 describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner order PostgreSQL transactions', () => {
+    beforeAll(() => vi.stubEnv('PARTNER_ACTIVATION_ENABLED', 'true'));
+
     afterAll(async () => {
+        vi.unstubAllEnvs();
         const orders = await prisma.order.findMany({ where: { user_id: { in: ids } }, select: { id: true } });
         await prisma.auditLog.deleteMany({ where: { orderId: { in: orders.map(({ id }) => id) } } });
         await prisma.order.deleteMany({ where: { user_id: { in: ids } } });
@@ -169,5 +173,37 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
             code: 'PARTNER_ACTIVATION_UNAVAILABLE',
         });
         expect(await prisma.order.count({ where: { user_id: user.id } })).toBe(0);
+    });
+
+    it('pauses new manual activations while letting existing online and offline orders complete', async () => {
+        const newApplicant = await applicant();
+        const offlineApplicant = await applicant();
+        const onlineApplicant = await applicant();
+        await order(offlineApplicant.id, { offline: true });
+        const online = await order(onlineApplicant.id);
+
+        const prior = await prisma.systemConfig.findUnique({ where: { key: WHITE_LABEL_SETTING } });
+        await prisma.systemConfig.upsert({
+            where: { key: WHITE_LABEL_SETTING },
+            create: { key: WHITE_LABEL_SETTING, value: 'false' },
+            update: { value: 'false' },
+        });
+        try {
+            await expect(activatePartnerOffline(newApplicant.id, 'admin:fixture')).rejects.toMatchObject({
+                code: 'PARTNER_ACTIVATION_UNAVAILABLE',
+                statusCode: 403,
+            });
+            expect(await prisma.order.count({ where: { user_id: newApplicant.id } })).toBe(0);
+            const offline = await activatePartnerOffline(offlineApplicant.id, 'admin:fixture');
+            expect(offline.alreadyActivated).toBe(false);
+            await confirm(online.id, randomUUID(), 2000);
+            expect(await prisma.order.findUnique({ where: { id: online.id } })).toMatchObject({ status: 'COMPLETED' });
+        } finally {
+            if (prior) {
+                await prisma.systemConfig.update({ where: { key: WHITE_LABEL_SETTING }, data: { value: prior.value } });
+            } else {
+                await prisma.systemConfig.delete({ where: { key: WHITE_LABEL_SETTING } });
+            }
+        }
     });
 });

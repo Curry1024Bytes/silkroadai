@@ -19,6 +19,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { isReferralProgramEnabled } from '@/lib/partner-programs';
 import { getAuthedReseller } from '@/lib/reseller/auth-helper';
 import { validateAndNormalizeCode, MAX_CODES_PER_RESELLER, MAX_CODE_LENGTH } from '@/lib/reseller/code';
 
@@ -97,6 +98,9 @@ export async function POST(req: NextRequest) {
     const auth = await getAuthedReseller(req);
     if (!auth.ok) return auth.response;
     const { ctx } = auth;
+    if (!(await isReferralProgramEnabled())) {
+        return NextResponse.json({ error: 'referral_program_disabled', message: '邀请赚佣金已暂停' }, { status: 403 });
+    }
 
     let body: unknown;
     try {

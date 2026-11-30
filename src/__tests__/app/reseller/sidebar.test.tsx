@@ -1,11 +1,5 @@
 /**
- * fix/reseller-entry-discovery — Sidebar polymorphic reseller entry.
- *
- * Behavior:
- *   - Always renders the reseller entry (CTA discoverability)
- *   - Label depends on status: null → "邀请赚佣金"; active → "代理后台";
- *     suspended/banned → "代理后台" + muted text color
- *   - Same href "/reseller" in all cases
+ * The sidebar has separate links for white-label partners and referrals.
  *
  * usePathname is mocked because the Sidebar is a client component using
  * next/navigation hooks.
@@ -42,26 +36,25 @@ describe('<Sidebar />', () => {
         expect(html).not.toContain('代理后台');
     });
 
-    it('resellerStatus=active → 代理后台 (not muted)', () => {
+    it('resellerStatus=active → 邀请赚佣金 (not muted)', () => {
         const html = renderToString(<Sidebar resellerStatus="active" />);
-        expect(html).toContain('代理后台');
-        expect(html).not.toContain('邀请赚佣金');
+        expect(html).toContain('邀请赚佣金');
         expect(html).toContain('data-status="active"');
         // Active is NOT muted (uses standard nav text color)
         expect(html).not.toMatch(/text-minor-ink\/70/);
     });
 
-    it('resellerStatus=suspended → 代理后台 with muted text', () => {
+    it('resellerStatus=suspended → 邀请赚佣金 with muted text', () => {
         const html = renderToString(<Sidebar resellerStatus="suspended" />);
-        expect(html).toContain('代理后台');
+        expect(html).toContain('邀请赚佣金');
         expect(html).toContain('data-status="suspended"');
         // Suspended uses text-minor-ink/70 (grey-out)
         expect(html).toMatch(/text-minor-ink\/70/);
     });
 
-    it('resellerStatus=banned → 代理后台 with muted text', () => {
+    it('resellerStatus=banned → 邀请赚佣金 with muted text', () => {
         const html = renderToString(<Sidebar resellerStatus="banned" />);
-        expect(html).toContain('代理后台');
+        expect(html).toContain('邀请赚佣金');
         expect(html).toContain('data-status="banned"');
         expect(html).toMatch(/text-minor-ink\/70/);
     });
@@ -69,7 +62,7 @@ describe('<Sidebar />', () => {
     it('reseller entry sits between /docs and /gpu in nav order', () => {
         const html = renderToString(<Sidebar resellerStatus="active" />);
         const docsIdx = html.indexOf('文档');
-        const resellerIdx = html.indexOf('代理后台');
+        const resellerIdx = html.indexOf('邀请赚佣金');
         const gpuIdx = html.indexOf('GPU 租赁');
         expect(docsIdx).toBeGreaterThan(-1);
         expect(resellerIdx).toBeGreaterThan(docsIdx);
@@ -80,5 +73,24 @@ describe('<Sidebar />', () => {
         mockUsePathname.mockReturnValue('/reseller');
         const html = renderToString(<Sidebar resellerStatus="active" />);
         expect(html).toContain('aria-current="page"');
+    });
+
+    it('lists the white-label application and referral program as separate entries', () => {
+        const html = renderToString(<Sidebar showPartnerApplication />);
+        expect(html).toContain('白标代理');
+        expect(html).toContain('href="/become-partner"');
+        expect(html).toContain('邀请赚佣金');
+        expect(html).toContain('href="/reseller"');
+    });
+
+    it('hides new applications and gives existing participants access to their programs', () => {
+        const newcomer = renderToString(<Sidebar showReferralProgram={false} />);
+        expect(newcomer).not.toContain('href="/reseller"');
+        expect(newcomer).not.toContain('href="/become-partner"');
+
+        const existing = renderToString(<Sidebar showReferralProgram={false} resellerStatus="active" partnerMode />);
+        expect(existing).toContain('href="/reseller"');
+        expect(existing).toContain('href="/partner/dashboard"');
+        expect(existing).not.toContain('href="/become-partner"');
     });
 });

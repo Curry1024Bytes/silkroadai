@@ -57,6 +57,15 @@ describe('<CodesClient />', () => {
         expect(html).toContain('1/10');
     });
 
+    it('keeps existing rows and disables issuing and sharing invites when paused', () => {
+        const html = renderToString(<CodesClient initialRows={[baseRow]} referralEnabled={false} />);
+        expect(html).toContain('新邀请已暂停');
+        expect(html).toContain('FRANK-DEFAULT');
+        expect(html).toContain('删除');
+        expect(html).not.toContain('创建邀请码');
+        expect(html).not.toContain('复制落地链接');
+    });
+
     it('at-cap (10 active codes) → shows the cap warning banner', () => {
         const tenActive = Array.from({ length: 10 }, (_, i) => ({
             ...baseRow,
@@ -77,7 +86,7 @@ describe('<CodesClient /> (en)', () => {
                 </LocaleProvider>,
             ),
         );
-        expect(html).toContain('Reseller console');
+        expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Invite codes');
         expect(html).toContain('Disabled');
         expect(html).toContain('5 customers · total GMV ¥250.00');

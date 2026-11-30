@@ -225,8 +225,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     if (!portalUser) {
         throw new OrderError('USER_NOT_FOUND', message(locale, '用户不存在', 'User not found'), 404);
     }
-    if (activation && !canCreatePartnerActivation(portalUser.id)) {
-        throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '当前账户无法申请开通代理', 403);
+    if (activation && !(await canCreatePartnerActivation(portalUser.id))) {
+        throw new OrderError('PARTNER_ACTIVATION_UNAVAILABLE', '当前账号暂无法开通白标代理', 403);
     }
     if (portalUser.status !== 'active') {
         throw new OrderError('USER_INACTIVE', message(locale, '用户账号已被禁用', 'User account is disabled'), 403);

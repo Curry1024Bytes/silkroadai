@@ -12,6 +12,7 @@ interface CustomerShellProps {
     logo: ReactNode;
     userEmail: string;
     resellerStatus: SidebarProps['resellerStatus'];
+    showReferralProgram?: boolean;
     partnerMode?: boolean;
     notices: ReactNode;
     brandStyle?: CSSProperties;
@@ -24,6 +25,7 @@ export function CustomerShell({
     logo,
     userEmail,
     resellerStatus,
+    showReferralProgram,
     partnerMode = false,
     notices,
     brandStyle,
@@ -105,6 +107,8 @@ export function CustomerShell({
             <div className="flex min-h-[calc(100dvh-60px)]">
                 <Sidebar
                     resellerStatus={resellerStatus}
+                    showReferralProgram={showReferralProgram}
+                    showPartnerApplication={!!partnerApplication}
                     partnerMode={partnerMode}
                     mobileOpen={mobileNavOpen}
                     onMobileClose={() => setMobileNavOpen(false)}

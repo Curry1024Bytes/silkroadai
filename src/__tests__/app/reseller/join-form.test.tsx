@@ -21,7 +21,7 @@ describe('<JoinForm />', () => {
         const html = renderToString(<JoinForm />);
         expect(html).toContain('我已阅读并同意');
         expect(html).toContain('代理合作协议');
-        expect(html).toContain('加入代理计划');
+        expect(html).toContain('加入邀请返佣');
         // Checkbox unchecked by default
         expect(html).toMatch(/type="checkbox"/);
         // Submit button rendered disabled (agreed=false)
@@ -30,7 +30,7 @@ describe('<JoinForm />', () => {
 
     it('renders the hint copy explaining what happens on click', () => {
         const html = renderToString(<JoinForm />);
-        expect(html).toContain('立即激活代理身份');
+        expect(html).toContain('系统会为你自动生成第一个邀请码');
         expect(html).toContain('系统会为你自动生成第一个邀请码');
     });
 });
@@ -43,8 +43,8 @@ describe('<JoinForm /> (en)', () => {
             </LocaleProvider>,
         );
         expect(html).toContain('I have read and agree to the LLmRoute Reseller Agreement summary above');
-        expect(html).toContain('your first invite code is generated automatically');
-        expect(html).toContain('Join the reseller program');
+        expect(html).toContain('Your first invite code is generated when you join.');
+        expect(html).toContain('Join the referral program');
         expect(html).toMatch(/disabled/);
         expect(html).not.toContain('我已阅读并同意');
     });
