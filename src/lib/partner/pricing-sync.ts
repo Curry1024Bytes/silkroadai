@@ -275,12 +275,14 @@ async function planNativePrices(tenantId: string, live: LiveOptions) {
             })
         )
             continue;
-        if (cell.wholesale <= 0 || (cell.retail !== null && cell.retail <= 0)) continue;
-        owner[route.billingGroup] = cell.wholesale;
-        ownerGroups.add(cell.sourceGroup);
-        if (cell.retail === null) continue;
-        customer[route.billingGroup] = cell.retail;
-        customerGroups.add(cell.sourceGroup);
+        if (cell.owner !== null && cell.owner > 0) {
+            owner[route.billingGroup] = cell.owner;
+            ownerGroups.add(cell.sourceGroup);
+        }
+        if (cell.retail !== null && cell.retail > 0) {
+            customer[route.billingGroup] = cell.retail;
+            customerGroups.add(cell.sourceGroup);
+        }
     }
     const userGroup = partnerUserGroup(tenantId);
     const ownerGroup = partnerOwnerUserGroup(tenantId);

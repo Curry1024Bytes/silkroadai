@@ -94,20 +94,20 @@ beforeEach(() => {
             ...ROUTE,
             sourceGroup: 'SD官转',
             sourceChannelIds: [13],
-            wholesale: 0.08,
+            owner: 0.085,
             retail: 0.09,
         },
     ]);
 });
 
 describe('resyncPartnerPricing', () => {
-    it('writes owner wholesale and customer retail to private groups, preserves unrelated rows and verifies both mirrors', async () => {
+    it('writes distinct self-use and customer retail rates, preserves unrelated rows and verifies both mirrors', async () => {
         live[MIRROR] = live.GroupGroupRatio;
         expect(await resyncPartnerPricing(TENANT)).toBe(true);
         expect(JSON.parse(live.GroupGroupRatio)).toEqual({
             vip: { Claude: 0.9 },
             [CUSTOMER]: { [ROUTE.billingGroup]: 0.09 },
-            [OWNER]: { [ROUTE.billingGroup]: 0.08 },
+            [OWNER]: { [ROUTE.billingGroup]: 0.085 },
         });
         expect(JSON.parse(live[MIRROR])).toEqual(JSON.parse(live.GroupGroupRatio));
         expect(JSON.parse(live[SPECIAL])).toEqual({
@@ -187,13 +187,13 @@ describe('resyncPartnerPricing', () => {
         expect(JSON.parse(live[SPECIAL])[OWNER]).toEqual({ ...hidden, [`+:${oldOwner}`]: oldOwner });
     });
 
-    it('exposes a wholesale-only model exclusively to the owner', async () => {
+    it('exposes a self-use-only model exclusively to the owner', async () => {
         mocks.prices.mockResolvedValue([
             {
                 ...ROUTE,
                 sourceGroup: 'SD官转',
                 sourceChannelIds: [13],
-                wholesale: 0.08,
+                owner: 0.08,
                 retail: null,
             },
         ]);

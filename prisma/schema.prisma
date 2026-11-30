@@ -2051,6 +2051,7 @@ model PartnerModelPrice {
   condition       String   @default("") @db.VarChar(32)
   wholesale_ratio Decimal? @db.Decimal(12, 6)
   retail_ratio    Decimal? @db.Decimal(12, 6)
+  owner_ratio     Decimal? @db.Decimal(12, 6)
   updated_at      DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)

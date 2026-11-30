@@ -6,7 +6,11 @@ import { prisma } from '@/lib/db';
 import type { NewApiUsageLog } from '@/lib/newapi/client';
 import { cnyToQuota } from '@/lib/newapi/quota-units';
 import type { PartnerModelPriceQuote } from '@/lib/partner/model-pricing';
-import { listUnconfirmedPartnerRequests } from '@/lib/partner/operating-activity';
+import {
+    listPartnerActivity,
+    listUnconfirmedPartnerRequests,
+    readPartnerActivityFilters,
+} from '@/lib/partner/operating-activity';
 import {
     applyPartnerRequestLogs,
     recordPartnerUpstreamResponse,
@@ -141,6 +145,84 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
             const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
             expect(balance.prepaid_balance_cny.toNumber()).toBe(1_994);
             expect(balance.partner_reserved_cny.toNumber()).toBe(0);
+        });
+
+        it('settles the original owner price against the shared balance after a price change', async () => {
+            const { tenant, owner, first } = await fixture(2_000);
+            const initialOwnerQuote = {
+                ...owner.quote,
+                wholesaleRatio: 0.16,
+                retailRatio: 0.16,
+                nativeWholesaleGroupRatio: 0.16,
+                nativeRetailGroupRatio: 0.16,
+            };
+            const ownerCall = { ...owner, quote: initialOwnerQuote };
+            const ownerRequest = await reservePartnerRequest({ ...ownerCall, estimateCny: 8 });
+            const customerRequest = await reservePartnerRequest({ ...first, estimateCny: 6 });
+            const reserved = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+            expect(reserved.partner_reserved_cny.toNumber()).toBe(14);
+
+            const taskId = 'task_owner_price_snapshot';
+            const initial = consumption(ownerCall, 4);
+            await recordPartnerUpstreamResponse(
+                ownerRequest,
+                new Response(JSON.stringify({ id: taskId }), {
+                    headers: { 'content-type': 'application/json', 'x-oneapi-request-id': initial.request_id },
+                }),
+                true,
+            );
+            await applyPartnerRequestLogs({ id: ownerRequest, logs: [initial], taskId, done: false });
+
+            const changedTenant = await prisma.tenant.update({
+                where: { id: tenant.id },
+                data: { price_revision: { increment: 1 } },
+            });
+            const adjusted = { ...consumption(ownerCall, 4), other: JSON.stringify({ task_id: taskId }) };
+            const finish = () =>
+                applyPartnerRequestLogs({
+                    id: ownerRequest,
+                    logs: [initial, adjusted],
+                    taskId,
+                    done: true,
+                    expectedQuota: BigInt(cnyToQuota(8)),
+                });
+            await Promise.all([finish(), finish()]);
+            const settled = await prisma.partnerRequest.findUniqueOrThrow({ where: { id: ownerRequest } });
+            expect(settled.owner_call).toBe(true);
+            expect(Number(settled.wholesale_ratio)).toBe(0.16);
+            expect(Number(settled.native_retail_ratio)).toBe(0.16);
+            expect(Number(settled.wholesale_cny)).toBe(8);
+            expect(Number(settled.retail_cny)).toBe(0);
+            await settle(customerRequest, consumption(first, 10));
+
+            const nextOwnerCall = {
+                ...ownerCall,
+                priceRevision: changedTenant.price_revision,
+                quote: {
+                    ...initialOwnerQuote,
+                    wholesaleRatio: 0.18,
+                    retailRatio: 0.18,
+                    nativeWholesaleGroupRatio: 0.18,
+                    nativeRetailGroupRatio: 0.18,
+                },
+            };
+            const nextRequest = await reservePartnerRequest({ ...nextOwnerCall, estimateCny: 9 });
+            const nextSettled = await settle(nextRequest, consumption(nextOwnerCall, 9));
+            expect(Number(nextSettled.wholesale_cny)).toBe(9);
+            expect(Number(nextSettled.retail_cny)).toBe(0);
+
+            const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+            expect(Number(balance.prepaid_balance_cny)).toBe(1_977);
+            expect(Number(balance.partner_reserved_cny)).toBe(0);
+
+            const filters = readPartnerActivityFilters(new URLSearchParams());
+            if (!filters) throw new Error('Could not construct partner activity filters');
+            const activity = await listPartnerActivity(tenant.id, filters);
+            expect(activity.total).toBe(4);
+            expect(activity.totals).toEqual({ retailCny: '10', wholesaleCny: '23', profitCny: '4' });
+            expect(activity.rows.filter((row) => row.request.owner_call).map((row) => Number(row.profit_cny))).toEqual([
+                0, 0, 0,
+            ]);
         });
 
         it('keeps two original keys isolated when their customer shares an internal relay token', async () => {

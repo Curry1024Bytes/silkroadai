@@ -22,18 +22,20 @@ import { loadProvisionedPartnerRoutes, partnerNativeRouteMatches, partnerRouteKe
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
 
-const partnerRateEditSchema = z.object({
+export const partnerRateEditSchema = z.object({
     group_key: z.string().min(1).max(80),
     model: z.string().min(1).max(180),
     condition: z.string().max(32),
     ratio: ratioSchema.nullable(),
 });
 
-export const partnerModelPricesSchema = z.object({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
+export const partnerModelPricesSchema = z.strictObject({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
 
 type ModelRateEdit = z.infer<typeof partnerRateEditSchema>;
 type DB = typeof prisma | Prisma.TransactionClient;
-type StoredRates = Map<string, { wholesale_ratio: number | null; retail_ratio: number | null }>;
+type PriceSide = 'wholesale' | 'retail' | 'owner';
+type ModelPriceChanges = Partial<Record<PriceSide, ModelRateEdit[]>>;
+type StoredRates = Map<string, Record<`${PriceSide}_ratio`, number | null>>;
 type PriceInput = { groupKey?: string; model?: string };
 
 const groupModelKey = (groupKey: string, model: string) => `${groupKey}\u0000${model}`;
@@ -188,6 +190,7 @@ async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Pro
             {
                 wholesale_ratio: row.wholesale_ratio == null ? null : Number(row.wholesale_ratio),
                 retail_ratio: row.retail_ratio == null ? null : Number(row.retail_ratio),
+                owner_ratio: row.owner_ratio == null ? null : Number(row.owner_ratio),
             },
         ]),
     );
@@ -197,12 +200,25 @@ function cellRates(model: Pick<EligibleModel, 'groupKey' | 'model'>, condition: 
     const key = rateKey(model.groupKey, model.model, condition);
     const own = rates.get(key);
     const fallback = rates.get(rateKey(model.groupKey, model.model, ''));
+    const wholesale = own?.wholesale_ratio ?? fallback?.wholesale_ratio ?? null;
     return {
         wholesale_ratio: own?.wholesale_ratio ?? null,
         retail_ratio: own?.retail_ratio ?? null,
-        effective_wholesale_ratio: own?.wholesale_ratio ?? fallback?.wholesale_ratio ?? null,
+        owner_ratio: own?.owner_ratio ?? null,
+        effective_wholesale_ratio: wholesale,
         effective_retail_ratio: own?.retail_ratio ?? fallback?.retail_ratio ?? null,
+        effective_owner_ratio: own?.owner_ratio ?? fallback?.owner_ratio ?? wholesale,
     };
+}
+
+function effectiveCallRates(cell: ReturnType<typeof cellRates>, forOwner: boolean) {
+    if (forOwner) {
+        const cost = cell.effective_owner_ratio;
+        return cost == null ? null : { cost, charge: cost };
+    }
+    const cost = cell.effective_wholesale_ratio;
+    const charge = cell.effective_retail_ratio;
+    return cost == null || charge == null || charge < cost ? null : { cost, charge };
 }
 
 function listCells(model: EligibleModel, stored: StoredRates): PartnerPriceCell[] {
@@ -223,12 +239,10 @@ export async function loadPartnerNativePriceCells(tenantId: string) {
     return (await loadEligibleModels(prisma)).flatMap((model) => {
         const conditions = model.videoCells.length ? model.videoCells.map((cell) => cell.condition) : [''];
         return conditions.flatMap((condition) => {
-            const { effective_wholesale_ratio: wholesale, effective_retail_ratio: retail } = cellRates(
-                model,
-                condition,
-                stored,
-            );
-            if (wholesale == null) return [];
+            const cell = cellRates(model, condition, stored);
+            const owner = effectiveCallRates(cell, true);
+            const customer = effectiveCallRates(cell, false);
+            if (!owner && !customer) return [];
             const video = model.videoCells.find((cell) => cell.condition === condition);
             const factor = video ? video.official / video.native : 1;
             return [
@@ -238,8 +252,8 @@ export async function loadPartnerNativePriceCells(tenantId: string) {
                     condition,
                     sourceGroup: model.billingGroup,
                     sourceChannelIds: model.channelIds,
-                    wholesale: nativeRatio(factor * wholesale),
-                    retail: retail != null && retail >= wholesale ? nativeRatio(factor * retail) : null,
+                    owner: owner ? nativeRatio(factor * owner.charge) : null,
+                    retail: customer ? nativeRatio(factor * customer.charge) : null,
                 },
             ];
         });
@@ -297,17 +311,10 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
         if (billing_details?.mode === 'video_token') {
             const available = new Map(
                 model.videoCells.flatMap((cell) => {
-                    const { effective_retail_ratio, effective_wholesale_ratio: wholesale } = cellRates(
-                        model,
-                        cell.condition,
-                        stored,
-                    );
-                    const retail = forOwner ? wholesale : effective_retail_ratio;
-                    return retail != null &&
-                        wholesale != null &&
-                        retail >= wholesale &&
-                        published(model, cell.condition, nativeRatio((cell.official / cell.native) * retail))
-                        ? [[cell.condition, roundPrice(cell.official * retail)] as const]
+                    const rates = effectiveCallRates(cellRates(model, cell.condition, stored), forOwner);
+                    return rates &&
+                        published(model, cell.condition, nativeRatio((cell.official / cell.native) * rates.charge))
+                        ? [[cell.condition, roundPrice(cell.official * rates.charge)] as const]
                         : [];
                 }),
             );
@@ -323,13 +330,11 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
                 billing_details: { ...billing_details, cells },
             });
         } else {
-            const { effective_retail_ratio, effective_wholesale_ratio: wholesale } = cellRates(model, '', stored);
-            const retail = forOwner ? wholesale : effective_retail_ratio;
-            if (retail == null || wholesale == null || retail < wholesale || !published(model, '', nativeRatio(retail)))
-                continue;
-            const { billing_details: details, ...amounts } = customerPrice(model.base, retail);
+            const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
+            if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
+            const { billing_details: details, ...amounts } = customerPrice(model.base, rates.charge);
             prices.set(key, { ...amounts, ...(details ? { billing_details: details } : {}) });
-            ratios.set(key, retail);
+            ratios.set(key, rates.charge);
         }
         openTiers.add(model.groupKey);
     }
@@ -363,7 +368,11 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
             );
             return { ...cell, route_ready };
         });
-        if (side === 'retail' && !cells.some((cell) => cell.effective_wholesale_ratio != null)) return [];
+        if (
+            side === 'retail' &&
+            !cells.some((cell) => cell.effective_owner_ratio != null || cell.effective_wholesale_ratio != null)
+        )
+            return [];
         return [
             {
                 group_key: model.groupKey,
@@ -380,8 +389,13 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
     });
 }
 
-export async function savePartnerModelPrices(tenantId: string, side: 'wholesale' | 'retail', edits: ModelRateEdit[]) {
+export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits: ModelRateEdit[]) {
+    return savePartnerModelPriceChanges(tenantId, { [side]: edits });
+}
+
+export async function savePartnerModelPriceChanges(tenantId: string, changes: ModelPriceChanges) {
     if (!isPartnerTenant(tenantId)) throw new PartnerPricingError('平台主体无需设置代理模型价格。');
+    const sides = ['wholesale', 'retail', 'owner'] as const;
     try {
         await prisma.$transaction(
             async (tx) => {
@@ -396,22 +410,27 @@ export async function savePartnerModelPrices(tenantId: string, side: 'wholesale'
                 const eligible = new Map(
                     (await loadEligibleModels(tx)).map((model) => [groupModelKey(model.groupKey, model.model), model]),
                 );
-                const edited = new Set<string>();
+                const edited = new Map<string, ModelRateEdit>();
                 const affected = new Set<EligibleModel>();
-                for (const edit of edits) {
-                    const key = rateKey(edit.group_key, edit.model, edit.condition);
-                    if (edited.has(key)) throw new PartnerPricingError('同一模型的计费条件只能出现一次。');
-                    edited.add(key);
-                    const model = eligible.get(groupModelKey(edit.group_key, edit.model));
-                    if (
-                        (!model ||
-                            (edit.condition && !model.videoCells.some((cell) => cell.condition === edit.condition))) &&
-                        edit.ratio != null
-                    )
-                        throw new PartnerPricingError('该模型或计费条件未开放，或计费基准无法核验。');
-                    if (model) affected.add(model);
-                    const row = stored.get(key) ?? { wholesale_ratio: null, retail_ratio: null };
-                    stored.set(key, { ...row, [`${side}_ratio`]: edit.ratio });
+                for (const side of sides) {
+                    const seen = new Set<string>();
+                    for (const edit of changes[side] ?? []) {
+                        const key = rateKey(edit.group_key, edit.model, edit.condition);
+                        if (seen.has(key)) throw new PartnerPricingError('同一模型的计费条件只能出现一次。');
+                        seen.add(key);
+                        edited.set(key, edit);
+                        const model = eligible.get(groupModelKey(edit.group_key, edit.model));
+                        if (
+                            (!model ||
+                                (edit.condition &&
+                                    !model.videoCells.some((cell) => cell.condition === edit.condition))) &&
+                            edit.ratio != null
+                        )
+                            throw new PartnerPricingError('该模型或计费条件未开放，或计费基准无法核验。');
+                        if (model) affected.add(model);
+                        const row = stored.get(key) ?? { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
+                        stored.set(key, { ...row, [`${side}_ratio`]: edit.ratio });
+                    }
                 }
 
                 for (const model of affected) {
@@ -422,7 +441,7 @@ export async function savePartnerModelPrices(tenantId: string, side: 'wholesale'
                         if (
                             wholesale == null &&
                             cell.retail_ratio != null &&
-                            side === 'retail' &&
+                            changes.retail !== undefined &&
                             (cell.condition !== '' || model.videoCells.length === 0 || !hasWholesale)
                         )
                             throw new PartnerPricingError(`${model.displayName} ${cell.label} 没有开放批发价。`);
@@ -433,15 +452,19 @@ export async function savePartnerModelPrices(tenantId: string, side: 'wholesale'
                             );
                     }
                 }
-                for (const edit of edits) {
+                for (const [key, edit] of edited) {
                     const identity = {
                         tenant_id: tenantId,
                         group_key: edit.group_key,
                         model: edit.model,
                         condition: edit.condition,
                     };
-                    const newRates = stored.get(rateKey(edit.group_key, edit.model, edit.condition))!;
-                    if (newRates.wholesale_ratio == null && newRates.retail_ratio == null) {
+                    const newRates = stored.get(key)!;
+                    if (
+                        newRates.wholesale_ratio == null &&
+                        newRates.retail_ratio == null &&
+                        newRates.owner_ratio == null
+                    ) {
                         await tx.partnerModelPrice.deleteMany({ where: identity });
                     } else {
                         await tx.partnerModelPrice.upsert({
@@ -503,9 +526,10 @@ export async function resolvePartnerModelPrice(args: {
     const video = model.videoCells.find((cell) => cell.condition === condition);
     if (model.videoCells.length && (!video || args.hasVideo === undefined)) return null;
     const cell = cellRates(model, condition, stored);
-    const wholesaleRatio = cell.effective_wholesale_ratio;
-    const retailRatio = args.forOwner ? wholesaleRatio : cell.effective_retail_ratio;
-    if (wholesaleRatio == null || retailRatio == null || retailRatio < wholesaleRatio) return null;
+    const rates = effectiveCallRates(cell, args.forOwner ?? false);
+    if (!rates) return null;
+    // Snapshots use the amount charged to the operating balance, including owner calls.
+    const { cost: wholesaleRatio, charge: retailRatio } = rates;
     const factor = video ? video.official / video.native : 1;
     const nativeRetailGroupRatio = nativeRatio(retailRatio * factor);
     const nativeWholesaleGroupRatio = nativeRatio(wholesaleRatio * factor);

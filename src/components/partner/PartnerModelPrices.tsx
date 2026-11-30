@@ -5,9 +5,15 @@ import { Save, Search } from 'lucide-react';
 import type { PartnerModelPricingRow } from '@/lib/partner/model-pricing-types';
 
 type Side = 'wholesale' | 'retail';
+type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
 
 function cellId(group: string, model: string, condition: string): string {
     return JSON.stringify([group, model, condition]);
+}
+
+function draftRatio(draft: string | undefined, saved: number | null): number | null {
+    if (draft === undefined) return saved;
+    return draft.trim() === '' ? null : Number(draft);
 }
 
 const formatCny = new Intl.NumberFormat('en', { maximumFractionDigits: 6 });
@@ -58,8 +64,10 @@ export function PartnerModelPrices({
     dark?: boolean;
 }) {
     const en = locale === 'en';
+    const adminEdit = side === 'wholesale';
     const [rows, setRows] = useState<PartnerModelPricingRow[]>([]);
     const [drafts, setDrafts] = useState<Record<string, string>>({});
+    const [ownerDrafts, setOwnerDrafts] = useState<Record<string, string>>({});
     const [group, setGroup] = useState('');
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(true);
@@ -92,18 +100,24 @@ export function PartnerModelPrices({
         (row) =>
             (!group || row.group_key === group) && `${row.model} ${row.display_name}`.toLowerCase().includes(query),
     );
-    const changes = rows.flatMap((row) =>
-        row.cells.flatMap((cell) => {
-            const id = cellId(row.group_key, row.model, cell.condition);
-            const draft = drafts[id];
-            if (draft === undefined) return [];
-            const ratio = draft.trim() === '' ? null : Number(draft);
-            return ratio === cell[field]
-                ? []
-                : [{ group_key: row.group_key, model: row.model, condition: cell.condition, ratio }];
-        }),
-    );
-    const invalid = changes.some(({ ratio }) => ratio !== null && (!Number.isFinite(ratio) || ratio <= 0));
+    const collectChanges = (edited: Record<string, string>, rateField: EditableRatio) =>
+        rows.flatMap((row) =>
+            row.cells.flatMap((cell) => {
+                const id = cellId(row.group_key, row.model, cell.condition);
+                const ratio = draftRatio(edited[id], cell[rateField]);
+                return ratio === cell[rateField]
+                    ? []
+                    : [{ group_key: row.group_key, model: row.model, condition: cell.condition, ratio }];
+            }),
+        );
+    const changes = collectChanges(drafts, field);
+    const ownerChanges = adminEdit ? collectChanges(ownerDrafts, 'owner_ratio') : [];
+    const changeCount = changes.length + ownerChanges.length;
+    const invalid = [...changes, ...ownerChanges].some(({ ratio }) => {
+        if (ratio === null) return false;
+        const rounded = Math.round(ratio * 1e6) / 1e6;
+        return !Number.isFinite(rounded) || rounded <= 0 || rounded > 100;
+    });
 
     async function save() {
         setSaving(true);
@@ -113,12 +127,16 @@ export function PartnerModelPrices({
             const response = await fetch(endpoint, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ prices: changes }),
+                body: JSON.stringify({
+                    ...(changes.length > 0 && { prices: changes }),
+                    ...(ownerChanges.length > 0 && { owner_prices: ownerChanges }),
+                }),
             });
             const result = await response.json();
             if (!response.ok) throw new Error(result.message || (en ? 'Unable to save prices.' : '价格保存失败。'));
             setRows(result.prices);
             setDrafts({});
+            setOwnerDrafts({});
             setSaved(true);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : en ? 'Unable to save prices.' : '价格保存失败。');
@@ -126,6 +144,9 @@ export function PartnerModelPrices({
             setSaving(false);
         }
     }
+
+    const primaryLabel = adminEdit ? (en ? 'Wholesale' : '批发率') : en ? 'Retail' : '零售率';
+    const ownerLabel = en ? 'Self-use price' : '自用价';
 
     return (
         <section className="space-y-3">
@@ -163,12 +184,12 @@ export function PartnerModelPrices({
                 <button
                     type="button"
                     onClick={save}
-                    disabled={!changes.length || changes.length > 100 || invalid || saving}
+                    disabled={!changeCount || changeCount > 100 || invalid || saving}
                     className="inline-flex items-center gap-2 rounded-lg bg-brand-accent px-3 py-2 text-sm text-white disabled:opacity-50"
                 >
                     <Save size={15} aria-hidden />
                     {saving ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
-                    {changes.length ? ` (${changes.length})` : ''}
+                    {changeCount ? ` (${changeCount})` : ''}
                 </button>
             </div>
             {error && (
@@ -183,12 +204,19 @@ export function PartnerModelPrices({
             )}
             {invalid && (
                 <p role="alert" className="text-sm text-red-600">
-                    {en ? 'Enter a positive multiplier.' : '请输入大于 0 的倍率。'}
+                    {en ? 'Enter a multiplier above 0 and up to 100.' : '请输入大于 0 且不超过 100 的倍率。'}
                 </p>
             )}
-            {changes.length > 100 && (
+            {changeCount > 100 && (
                 <p role="alert" className="text-sm text-red-600">
                     {en ? 'Save up to 100 changes at a time.' : '每次最多保存 100 项改动。'}
+                </p>
+            )}
+            {adminEdit && (
+                <p className="text-xs opacity-80">
+                    {en
+                        ? 'Self-use prices apply when the partner uses the model. Leave blank to inherit the model’s self-use price or the wholesale price.'
+                        : '自用价用于代理本人调用。留空时沿用整模型自用价，未设置整模型自用价则沿用批发率。'}
                 </p>
             )}
             {loading ? (
@@ -215,18 +243,18 @@ export function PartnerModelPrices({
                                     {side === 'retail' ? (en ? 'Wholesale' : '批发率') : en ? 'Retail' : '零售率'}
                                 </th>
                                 <th scope="col" className="p-3">
-                                    {side === 'retail' ? (en ? 'Retail' : '零售率') : en ? 'Wholesale' : '批发率'}
+                                    {primaryLabel}
+                                </th>
+                                <th scope="col" className="p-3">
+                                    {ownerLabel}
                                 </th>
                             </tr>
                         </thead>
                         {visible.map((row) => {
-                            const modelDraft = drafts[cellId(row.group_key, row.model, '')];
-                            const modelRatio =
-                                modelDraft === undefined
-                                    ? row.cells[0][field]
-                                    : modelDraft.trim()
-                                      ? Number(modelDraft)
-                                      : null;
+                            const modelCell = row.cells[0];
+                            const modelId = cellId(row.group_key, row.model, '');
+                            const modelRatio = draftRatio(drafts[modelId], modelCell[field]);
+                            const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
                             return (
                                 <tbody
                                     key={cellId(row.group_key, row.model, '')}
@@ -237,9 +265,13 @@ export function PartnerModelPrices({
                                         const ratio = cell[field];
                                         const draft = drafts[id];
                                         const inherited = cell.condition ? modelRatio : null;
-                                        const priceRatio =
-                                            (draft === undefined ? ratio : draft.trim() ? Number(draft) : null) ??
-                                            inherited;
+                                        const priceRatio = draftRatio(draft, ratio) ?? inherited;
+                                        const ownerDraft = ownerDrafts[id];
+                                        const ownerInherited = (cell.condition ? modelOwnerRatio : null) ?? priceRatio;
+                                        const ownerPrice = adminEdit
+                                            ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
+                                            : cell.effective_owner_ratio;
+                                        const accessibleLabel = `${row.display_name} ${row.group_name} ${cell.label}`;
                                         const opposite =
                                             side === 'retail'
                                                 ? cell.effective_wholesale_ratio
@@ -319,7 +351,8 @@ export function PartnerModelPrices({
                                                         type="number"
                                                         step="any"
                                                         min="0"
-                                                        aria-label={`${row.display_name} ${row.group_name} ${cell.label}`}
+                                                        max="100"
+                                                        aria-label={`${primaryLabel} ${accessibleLabel}`}
                                                         className={`${inputClass} w-28 text-right font-mono disabled:opacity-50`}
                                                         disabled={!allowed || saving}
                                                         value={draft ?? ratio?.toString() ?? ''}
@@ -336,6 +369,36 @@ export function PartnerModelPrices({
                                                         row={row}
                                                         conditionBase={cell.base_cny}
                                                         ratio={priceRatio}
+                                                        en={en}
+                                                    />
+                                                </td>
+                                                <td className="p-2">
+                                                    {adminEdit ? (
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            max="100"
+                                                            aria-label={`${ownerLabel} ${accessibleLabel}`}
+                                                            className={`${inputClass} w-28 text-right font-mono disabled:opacity-50`}
+                                                            disabled={saving}
+                                                            value={ownerDraft ?? cell.owner_ratio?.toString() ?? ''}
+                                                            placeholder={ownerInherited?.toString() ?? '—'}
+                                                            onChange={(event) => {
+                                                                setOwnerDrafts((current) => ({
+                                                                    ...current,
+                                                                    [id]: event.target.value,
+                                                                }));
+                                                                setSaved(false);
+                                                            }}
+                                                        />
+                                                    ) : (
+                                                        <div className="font-mono">{ownerPrice ?? '—'}</div>
+                                                    )}
+                                                    <PriceAmounts
+                                                        row={row}
+                                                        conditionBase={cell.base_cny}
+                                                        ratio={ownerPrice}
                                                         en={en}
                                                     />
                                                 </td>

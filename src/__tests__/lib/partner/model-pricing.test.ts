@@ -35,6 +35,7 @@ vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resyn
 import {
     loadPartnerNativePriceCells,
     resolvePartnerModelPrice,
+    savePartnerModelPriceChanges,
     savePartnerModelPrices,
 } from '@/lib/partner/model-pricing';
 
@@ -126,9 +127,76 @@ describe('partner video prices', () => {
         ]);
         expect(mocks.upsert).toHaveBeenCalledWith(
             expect.objectContaining({
-                update: { wholesale_ratio: 0.75, retail_ratio: 0.8 },
+                update: { wholesale_ratio: 0.75, retail_ratio: 0.8, owner_ratio: null },
             }),
         );
         expect(mocks.resync).toHaveBeenCalledWith(tenantId);
+    });
+
+    it('uses explicit self-use rates independently of wholesale and customer retail', async () => {
+        mocks.prices.mockResolvedValue([
+            { ...rows[0], owner_ratio: 0.5 },
+            { ...rows[1], owner_ratio: 0.9 },
+        ]);
+        const ownerWithVideo = await resolvePartnerModelPrice({
+            ...baseArgs,
+            resolution: '480p',
+            hasVideo: true,
+            forOwner: true,
+        });
+        expect(ownerWithVideo).toMatchObject({ wholesaleRatio: 0.9, retailRatio: 0.9 });
+        expect(
+            await resolvePartnerModelPrice({
+                ...baseArgs,
+                resolution: '480p',
+                hasVideo: false,
+                forOwner: true,
+            }),
+        ).toMatchObject({ wholesaleRatio: 0.5, retailRatio: 0.5 });
+        expect(
+            await resolvePartnerModelPrice({
+                ...baseArgs,
+                resolution: '480p',
+                hasVideo: true,
+            }),
+        ).toMatchObject({ wholesaleRatio: 0.6, retailRatio: 0.8 });
+        expect(await loadPartnerNativePriceCells(tenantId)).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ condition: '480p·video', owner: 1.05882353, retail: 0.94117647 }),
+            ]),
+        );
+    });
+
+    it('quotes a self-use-only condition and does not quote it for customers', async () => {
+        mocks.prices.mockResolvedValue([{ ...rows[1], wholesale_ratio: null, retail_ratio: null, owner_ratio: 0.87 }]);
+        expect(
+            await resolvePartnerModelPrice({
+                ...baseArgs,
+                resolution: '480p',
+                hasVideo: true,
+                forOwner: true,
+            }),
+        ).toMatchObject({ wholesaleRatio: 0.87, retailRatio: 0.87 });
+        expect(
+            await resolvePartnerModelPrice({
+                ...baseArgs,
+                resolution: '480p',
+                hasVideo: true,
+            }),
+        ).toBeNull();
+    });
+
+    it('saves wholesale and self-use edits on the same condition in one upsert', async () => {
+        const edit = { group_key: groupKey, model, condition: '480p·video' };
+        await savePartnerModelPriceChanges(tenantId, {
+            wholesale: [{ ...edit, ratio: 0.75 }],
+            owner: [{ ...edit, ratio: 0.9 }],
+        });
+        expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                update: { wholesale_ratio: 0.75, retail_ratio: 0.8, owner_ratio: 0.9 },
+            }),
+        );
+        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
     });
 });

@@ -4,8 +4,10 @@ export interface PartnerPriceCell {
     base_cny: number | null;
     wholesale_ratio: number | null;
     retail_ratio: number | null;
+    owner_ratio: number | null;
     effective_wholesale_ratio: number | null;
     effective_retail_ratio: number | null;
+    effective_owner_ratio: number | null;
     route_ready?: boolean;
 }
 

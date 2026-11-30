@@ -67,6 +67,7 @@ function getTexts(locale: Locale) {
               colStatus: 'Status',
               colActions: 'Actions',
               edit: 'Edit',
+              partnerPrices: 'Partner prices',
               platform: 'platform',
               fieldSlug: 'Slug',
               fieldSlugHint: 'lowercase a-z 0-9 -, immutable after creation',
@@ -104,6 +105,7 @@ function getTexts(locale: Locale) {
               colStatus: '状态',
               colActions: '操作',
               edit: '编辑',
+              partnerPrices: '代理定价',
               platform: '平台主体',
               fieldSlug: 'Slug',
               fieldSlugHint: '小写字母/数字/连字符,创建后不可改',
@@ -165,7 +167,7 @@ function TenantsContent() {
     const [form, setForm] = useState<FormData>(emptyForm);
     const [saving, setSaving] = useState(false);
 
-    // 批发率 modal state
+    // 代理定价弹窗
     const [priceTenant, setPriceTenant] = useState<Tenant | null>(null);
     const [priceModalOpen, setPriceModalOpen] = useState(false);
     const [priceError, setPriceError] = useState('');
@@ -469,7 +471,7 @@ function TenantsContent() {
                                                             : 'text-amber-600 hover:underline',
                                                     ].join(' ')}
                                                 >
-                                                    批发率
+                                                    {t.partnerPrices}
                                                 </button>
                                             )}
                                         </td>
@@ -655,7 +657,7 @@ function TenantsContent() {
                         style={{ maxHeight: '90vh' }}
                     >
                         <h2 className={`mb-1 text-lg font-semibold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
-                            批发率设置
+                            {t.partnerPrices}
                         </h2>
                         <p className={`mb-4 text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                             {priceTenant.brand_name}

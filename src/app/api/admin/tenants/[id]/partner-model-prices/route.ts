@@ -5,9 +5,21 @@ import { unauthorizedResponse } from '@/lib/admin-auth';
 import { prisma } from '@/lib/db';
 import { partnerErrorResponse } from '@/lib/partner/errors';
 import { isPartnerTenant } from '@/lib/partner/group';
-import { listPartnerModelPrices, partnerModelPricesSchema, savePartnerModelPrices } from '@/lib/partner/model-pricing';
+import {
+    listPartnerModelPrices,
+    partnerRateEditSchema,
+    savePartnerModelPriceChanges,
+} from '@/lib/partner/model-pricing';
 
 type Context = { params: Promise<{ id: string }> };
+
+const edits = z.array(partnerRateEditSchema).min(1).max(100);
+const adminUpdates = z
+    .strictObject({ prices: edits.optional(), owner_prices: edits.optional() })
+    .refine(({ prices, owner_prices }) => {
+        const count = (prices?.length ?? 0) + (owner_prices?.length ?? 0);
+        return count > 0 && count <= 100;
+    });
 
 async function respond(request: NextRequest, context: Context, write: boolean) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
@@ -18,9 +30,9 @@ async function respond(request: NextRequest, context: Context, write: boolean) {
         return NextResponse.json({ error: 'not_found' }, { status: 404 });
     try {
         if (write) {
-            const parsed = partnerModelPricesSchema.safeParse(await request.json().catch(() => null));
+            const parsed = adminUpdates.safeParse(await request.json().catch(() => null));
             if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-            await savePartnerModelPrices(id, 'wholesale', parsed.data.prices);
+            await savePartnerModelPriceChanges(id, { wholesale: parsed.data.prices, owner: parsed.data.owner_prices });
         }
         return NextResponse.json({ prices: await listPartnerModelPrices(id, 'wholesale') });
     } catch (error) {
