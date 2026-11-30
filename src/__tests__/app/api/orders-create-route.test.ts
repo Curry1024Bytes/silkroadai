@@ -25,8 +25,9 @@ vi.mock('@/lib/payment/resolve-enabled-types', () => ({
     getEnabledPaymentTypes: (...args: unknown[]) => mockGetEnabledPaymentTypes(...args),
 }));
 
+const mockGetSystemConfigs = vi.fn();
 vi.mock('@/lib/system-config', () => ({
-    getSystemConfigs: vi.fn().mockResolvedValue({}),
+    getSystemConfigs: (...args: unknown[]) => mockGetSystemConfigs(...args),
 }));
 
 vi.mock('@/lib/config', () => ({
@@ -63,6 +64,7 @@ function makeReq(body: unknown): NextRequest {
 beforeEach(() => {
     vi.clearAllMocks();
     mockGetEnabledPaymentTypes.mockResolvedValue(['alipay', 'wxpay', 'stripe']);
+    mockGetSystemConfigs.mockResolvedValue({});
 });
 
 describe('POST /api/orders (W4-1 D2 cookie-auth)', () => {
@@ -109,6 +111,33 @@ describe('POST /api/orders (W4-1 D2 cookie-auth)', () => {
         // anything below MIN_RECHARGE_AMOUNT (1 in our mock).
         const res = await POST(makeReq({ amount: 0.5, payment_type: 'alipay' }));
         expect(res.status).toBe(400);
+        expect(mockCreateOrder).not.toHaveBeenCalled();
+    });
+
+    it('allows a recharge above the default maximum when the configured maximum is zero', async () => {
+        mockGetCurrentUser.mockResolvedValue({ id: PORTAL_USER_ID });
+        mockGetSystemConfigs.mockResolvedValue({ RECHARGE_MAX_AMOUNT: '0' });
+        mockCreateOrder.mockResolvedValue({ orderId: 'ord-no-max' });
+
+        const res = await POST(makeReq({ amount: 2000, payment_type: 'alipay' }));
+
+        expect(res.status).toBe(200);
+        expect(mockCreateOrder).toHaveBeenCalledWith(expect.objectContaining({ amount: 2000 }));
+    });
+
+    it.each([0.5, 100_000_000])('keeps minimum and storage validation with a zero maximum (%s)', async (amount) => {
+        mockGetCurrentUser.mockResolvedValue({ id: PORTAL_USER_ID });
+        mockGetSystemConfigs.mockResolvedValue({ RECHARGE_MAX_AMOUNT: '0' });
+
+        expect((await POST(makeReq({ amount, payment_type: 'alipay' }))).status).toBe(400);
+        expect(mockCreateOrder).not.toHaveBeenCalled();
+    });
+
+    it('uses the configured positive recharge maximum', async () => {
+        mockGetCurrentUser.mockResolvedValue({ id: PORTAL_USER_ID });
+        mockGetSystemConfigs.mockResolvedValue({ RECHARGE_MAX_AMOUNT: '1500' });
+
+        expect((await POST(makeReq({ amount: 2000, payment_type: 'alipay' }))).status).toBe(400);
         expect(mockCreateOrder).not.toHaveBeenCalled();
     });
 

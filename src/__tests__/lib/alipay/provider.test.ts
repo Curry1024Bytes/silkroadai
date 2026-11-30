@@ -51,7 +51,7 @@ describe('AlipayProvider', () => {
 
         it('should have default limits', () => {
             expect(provider.defaultLimits).toEqual({
-                alipay_direct: { singleMax: 1000, dailyMax: 10000 },
+                alipay_direct: { singleMax: 0, dailyMax: 0 },
             });
         });
     });

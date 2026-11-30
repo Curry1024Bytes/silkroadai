@@ -363,10 +363,11 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         : DEFAULT_MAX_PENDING_ORDERS;
 
     // 每日充值限额配置（参考 /api/user 覆盖模式：getSystemConfig → env 兜底）
-    const dailyLimitConfig = await getSystemConfig('DAILY_RECHARGE_LIMIT');
-    const maxDailyRechargeAmount = dailyLimitConfig
-        ? parseFloat(dailyLimitConfig) || env.MAX_DAILY_RECHARGE_AMOUNT
-        : env.MAX_DAILY_RECHARGE_AMOUNT;
+    const configuredDailyLimit = parseFloat((await getSystemConfig('DAILY_RECHARGE_LIMIT')) ?? '');
+    const maxDailyRechargeAmount =
+        Number.isFinite(configuredDailyLimit) && configuredDailyLimit >= 0
+            ? configuredDailyLimit
+            : env.MAX_DAILY_RECHARGE_AMOUNT;
 
     // 将限额校验与订单创建放在同一个 serializable 事务中，防止并发突破限额
     const order = await prisma.$transaction(async (tx) => {

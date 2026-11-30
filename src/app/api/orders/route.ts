@@ -79,12 +79,17 @@ export async function POST(request: NextRequest) {
             const effectiveMin = amountConfigs['RECHARGE_MIN_AMOUNT']
                 ? parseFloat(amountConfigs['RECHARGE_MIN_AMOUNT']) || env.MIN_RECHARGE_AMOUNT
                 : env.MIN_RECHARGE_AMOUNT;
-            const effectiveMax = amountConfigs['RECHARGE_MAX_AMOUNT']
-                ? parseFloat(amountConfigs['RECHARGE_MAX_AMOUNT']) || env.MAX_RECHARGE_AMOUNT
-                : env.MAX_RECHARGE_AMOUNT;
-            if (amount < effectiveMin || amount > effectiveMax) {
+            const configuredMax = parseFloat(amountConfigs['RECHARGE_MAX_AMOUNT'] ?? '');
+            const effectiveMax =
+                Number.isFinite(configuredMax) && configuredMax >= 0 ? configuredMax : env.MAX_RECHARGE_AMOUNT;
+            if (amount < effectiveMin || (effectiveMax > 0 && amount > effectiveMax)) {
                 return NextResponse.json(
-                    { error: `充值金额需在 ${effectiveMin} - ${effectiveMax} 之间` },
+                    {
+                        error:
+                            effectiveMax > 0
+                                ? `充值金额需在 ${effectiveMin} - ${effectiveMax} 之间`
+                                : `充值金额至少为 ${effectiveMin} 元`,
+                    },
                     { status: 400 },
                 );
             }

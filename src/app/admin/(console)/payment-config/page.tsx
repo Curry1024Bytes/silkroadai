@@ -38,7 +38,7 @@ function getTexts(locale: Locale) {
               overrideEnvHint: 'When enabled, database settings override environment variables',
               enabledProviders: 'Enabled Provider Types',
               minRechargeAmount: 'Min Recharge Amount',
-              maxRechargeAmount: 'Max Recharge Amount',
+              maxRechargeAmount: 'Max Recharge Amount (0 = unlimited)',
               dailyRechargeLimit: 'Daily Limit (0=unlimited)',
               orderTimeoutMinutes: 'Order Timeout (min)',
               loadingEnvDefaults: 'Loading defaults...',
@@ -99,7 +99,7 @@ function getTexts(locale: Locale) {
               overrideEnvHint: '开启后，数据库配置将覆盖环境变量',
               enabledProviders: '启用的服务商类型',
               minRechargeAmount: '最小充值金额',
-              maxRechargeAmount: '最大充值金额',
+              maxRechargeAmount: '最大充值金额（0 为不限）',
               dailyRechargeLimit: '每日限额（0=不限）',
               orderTimeoutMinutes: '订单超时（分钟）',
               loadingEnvDefaults: '加载默认值...',
@@ -364,8 +364,8 @@ function PaymentConfigContent() {
                 setRcEnabledProviders(configuredProviders.join(','));
                 setRcEnabledPaymentTypes(d.ENABLED_PAYMENT_TYPES || '');
                 setRcMinAmount(d.RECHARGE_MIN_AMOUNT || '1');
-                setRcMaxAmount(d.RECHARGE_MAX_AMOUNT || '1000');
-                setRcDailyLimit(d.DAILY_RECHARGE_LIMIT || '10000');
+                setRcMaxAmount(d.RECHARGE_MAX_AMOUNT || '0');
+                setRcDailyLimit(d.DAILY_RECHARGE_LIMIT || '0');
                 setRcOrderTimeout(d.ORDER_TIMEOUT_MINUTES || '5');
                 if (d.MAX_PENDING_ORDERS) setRcMaxPendingOrders(d.MAX_PENDING_ORDERS);
 
