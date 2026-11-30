@@ -2254,3 +2254,54 @@ model PartnerDomainClaim {
 
   @@map("partner_domain_claims")
 }
+
+// Active probes on the customer model and group. IDs outlive catalog and key changes.
+model ModelQualityConfig {
+  id                    String   @id @default(uuid()) @db.Uuid
+  group_id              String   @db.Uuid
+  model_id              String   @db.Uuid
+  token_id              String   @db.Uuid
+  protocol              String
+  enabled               Boolean  @default(false)
+  daily_budget_cny      Decimal  @db.Decimal(16, 6)
+  reserve_per_check_cny Decimal  @db.Decimal(16, 6)
+  created_at            DateTime @default(now())
+  updated_at            DateTime @updatedAt
+
+  checks ModelQualityCheck[]
+
+  @@unique([group_id, model_id])
+  @@map("model_quality_configs")
+}
+
+model ModelQualityCheck {
+  id                String             @id @default(uuid()) @db.Uuid
+  config_id         String             @db.Uuid
+  config            ModelQualityConfig @relation(fields: [config_id], references: [id], onDelete: Restrict)
+  scheduled_at      DateTime
+  kind              String
+  state             String             @default("queued")
+  prompt            String             @default("")
+  expected          String             @default("")
+  answer            String             @default("")
+  reason            String             @default("")
+  frames            String[]           @default([])
+  started_at        DateTime?
+  finished_at       DateTime?
+  duration_ms       Int?
+  request_id        String?
+  response_id       String?
+  proxy_retried     Boolean            @default(false)
+  newapi_group      String?
+  reservation_cny   Decimal            @default(0) @db.Decimal(16, 6)
+  actual_cny        Decimal?           @db.Decimal(16, 6)
+  billed_at         DateTime?
+  last_reconcile_at DateTime?
+  newapi_user_id    Int?
+  newapi_token_id   Int?
+
+  @@unique([config_id, scheduled_at, kind])
+  @@index([state, scheduled_at])
+  @@index([billed_at, last_reconcile_at])
+  @@map("model_quality_checks")
+}

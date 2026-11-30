@@ -22,6 +22,7 @@ const NAV_ITEMS: NavItem[] = [
     // Legacy Sub2API consoles remain routable but are intentionally omitted from navigation.
     { path: '/admin/channel-groups', label: { zh: '渠道分组', en: 'Channel Groups' }, superadminOnly: true },
     { path: '/admin/models', label: { zh: '模型管理', en: 'Models' }, superadminOnly: true },
+    { path: '/admin/model-quality', label: { zh: '质量检测', en: 'Quality Checks' }, superadminOnly: true },
     { path: '/admin/pricing', label: { zh: '定价', en: 'Pricing' }, superadminOnly: true },
     { path: '/admin/margin-report', label: { zh: '模型毛利', en: 'Model Margin' }, superadminOnly: true },
     { path: '/admin/tenants', label: { zh: '租户管理', en: 'Tenants' }, superadminOnly: true },

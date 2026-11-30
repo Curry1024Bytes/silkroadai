@@ -1,3 +1,5 @@
+import Link from 'next/link';
+import { Activity } from 'lucide-react';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { modelsMessages } from '@/lib/i18n/messages/models';
@@ -12,6 +14,7 @@ import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { PlazaLoader } from './plaza-loader';
 import { loadPlazaRuntime } from './runtime';
+import { qualityMessages } from './quality/messages';
 
 async function pricingViewer() {
     const h = await headers();
@@ -28,6 +31,15 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
     const locale = await getLocale();
     const m = pickMessages(modelsMessages, locale);
     const c = pickMessages(commonMessages, locale);
+    const quality = (
+        <Link
+            href={embedded ? '/workspace/models/quality' : '/models/quality'}
+            className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg border border-brand-border bg-surface px-3 text-sm font-semibold text-navy hover:bg-paper-muted focus-visible:outline-2 focus-visible:outline-brand-accent"
+        >
+            <Activity size={16} aria-hidden="true" />
+            {pickMessages(qualityMessages, locale).nav}
+        </Link>
+    );
     let catalog: Awaited<ReturnType<typeof loadPlazaData>> | null = null;
     try {
         const viewer = await pricingViewer();
@@ -51,7 +63,12 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
     );
 
     if (embedded) {
-        return <section className="space-y-6">{content}</section>;
+        return (
+            <section className="space-y-4">
+                <div className="flex justify-end">{quality}</div>
+                {content}
+            </section>
+        );
     }
 
     return (
@@ -62,9 +79,12 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
                         <span aria-hidden="true">←</span>
                         <span>{c.nav.back}</span>
                     </BackButton>
-                    <div className="flex items-center gap-3">
-                        <Logo variant="primary-flat" size={28} />
-                        <p className="m-0 text-xs text-minor-ink">One route. Every model.</p>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                            <Logo variant="primary-flat" size={28} />
+                            <p className="m-0 text-xs text-minor-ink">One route. Every model.</p>
+                        </div>
+                        {quality}
                     </div>
                 </header>
                 {content}
