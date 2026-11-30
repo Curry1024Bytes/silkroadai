@@ -22,6 +22,10 @@ vi.mock('next/font/google', () => ({
     Inter: () => ({ className: 'mock-inter', style: { fontFamily: 'Inter' } }),
 }));
 
+vi.mock('@/lib/partner-programs', () => ({
+    getWhiteLabelOverride: async () => undefined,
+}));
+
 // P6a: the landing header now uses the async <BrandLogo> (reads getCurrentTenant).
 // Render it as the default platform <Logo> (synchronous) so renderToString still
 // works and the brand-logo assertion (img alt="LLmRoute" 28×112) holds.
