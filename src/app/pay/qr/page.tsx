@@ -14,6 +14,9 @@
  */
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
+import { headers } from 'next/headers';
+import { NextRequest } from 'next/server';
+import { getCurrentUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
@@ -21,6 +24,7 @@ import { payMessages } from '@/lib/i18n/messages/pay';
 import { isPartnerFundingOrder } from '@/lib/order/partner-types';
 import { verifyOrderStatusAccessToken } from '@/lib/order/status-access';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { ActivationWatcher } from '@/app/become-partner/activation-watcher';
 import { QrPollRunner } from './qr-runner';
 
 export const dynamic = 'force-dynamic';
@@ -74,6 +78,7 @@ export default async function PayQrPage({
             status: true,
             tenant_id: true,
             orderType: true,
+            user_id: true,
         },
     });
     const verifyOrder =
@@ -124,6 +129,11 @@ export default async function PayQrPage({
         redirect('/balance');
     }
 
+    const activationUser =
+        order.orderType === 'partner_activation'
+            ? await getCurrentUser(new NextRequest('http://internal/pay/qr', { headers: await headers() }))
+            : null;
+    const ownActivation = activationUser?.id === order.user_id && activationUser?.status === 'active';
     const typeLabel = m.providers[order.paymentType] ?? order.paymentType;
     const amountDisplay = `¥${Number(order.amount).toFixed(2)}`;
 
@@ -178,6 +188,7 @@ export default async function PayQrPage({
                  *  and redirects on COMPLETED or 15-min timeout. Renders
                  *  the live status text below. */}
                 <QrPollRunner orderId={order.id} accessToken={accessToken} />
+                {ownActivation && <ActivationWatcher accountId={activationUser.id} />}
 
                 <div
                     style={{

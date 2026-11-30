@@ -37,6 +37,7 @@ export default async function PartnerDashboardPage() {
     ]);
 
     const shortcuts = [
+        { href: '/partner/onboarding', label: m.nav.onboarding },
         { href: '/partner/pricing', label: m.nav.pricing },
         { href: '/partner/customers', label: m.nav.customers },
         { href: '/partner/earnings', label: m.nav.earnings },

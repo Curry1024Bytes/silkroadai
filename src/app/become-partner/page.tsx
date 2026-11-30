@@ -21,6 +21,7 @@ import {
 } from '@/lib/order/partner-types';
 import { PayForm } from '../pay/pay-form';
 import { CancelApplication } from './cancel-application';
+import { ActivationWatcher } from './activation-watcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,9 +33,10 @@ export default async function BecomePartnerPage() {
 
     const owned = await prisma.tenant.findUnique({
         where: { partner_owner_id: user.id },
-        select: { id: true },
+        select: { id: true, status: true },
     });
-    if (owned && owned.id === user.tenant_id) redirect('/partner/wallet');
+    if (user.status === 'active' && user.role === 'staff' && owned?.status === 'active' && owned.id === user.tenant_id)
+        redirect('/partner/onboarding');
     const isApplicant = !owned && isPartnerApplicant(user);
     const canApply = isApplicant && (await canCreatePartnerActivation(user.id));
     const applicantOrder = isApplicant ? await findOpenPartnerActivation(user.id) : null;
@@ -47,6 +49,9 @@ export default async function BecomePartnerPage() {
 
     const en = locale === 'en';
     const heading = en ? 'Become a white-label partner' : '开通白标代理';
+    const steps = en
+        ? ['Activate partnership', 'Prepare your site and models', 'Set retail prices']
+        : ['开通代理', '准备站点和模型', '设置零售价'];
     const linkClass = 'font-medium text-navy underline underline-offset-4';
     const offline = applicantOrder?.paymentType === PARTNER_OFFLINE_PAYMENT;
     const pending = applicantOrder?.status === 'PENDING';
@@ -60,14 +65,33 @@ export default async function BecomePartnerPage() {
             : null;
 
     return (
-        <main className="mx-auto w-full max-w-lg px-5 py-12 text-ink">
+        <main className="mx-auto w-full max-w-xl px-5 py-10 text-ink sm:py-12">
+            {isApplicant && <ActivationWatcher accountId={user.id} />}
             <Link href="/" className={linkClass}>
                 {en ? 'Back to home' : '返回主站首页'}
             </Link>
             <h1 className="mt-5 text-2xl font-semibold">{heading}</h1>
             <p className="mt-2 break-all text-sm text-muted-ink">{user.email}</p>
+            <ol aria-label={en ? 'Partner setup progress' : '代理开通进度'} className="my-6 grid gap-2 sm:grid-cols-3">
+                {steps.map((step, index) => (
+                    <li
+                        key={step}
+                        aria-current={index === 0 ? 'step' : undefined}
+                        className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${
+                            index === 0
+                                ? 'border-navy bg-paper-muted font-semibold text-navy'
+                                : 'border-brand-border text-muted-ink'
+                        }`}
+                    >
+                        <span aria-hidden="true" className="tabular-nums">
+                            {index + 1}
+                        </span>
+                        {step}
+                    </li>
+                ))}
+            </ol>
             {canApply || applicantOrder ? (
-                <div className="mt-6 space-y-5">
+                <div className="space-y-5 rounded-xl border border-brand-border bg-surface p-5 sm:p-6">
                     <p className="text-2xl font-medium tabular-nums">¥2,000.00</p>
                     <p className="text-sm text-muted-ink">
                         {en
@@ -77,8 +101,8 @@ export default async function BecomePartnerPage() {
                     {(!applicantOrder || offline) && (
                         <p className="text-sm text-muted-ink">
                             {en
-                                ? `For offline payment, contact support on WeChat (${SUPPORT_WECHAT}) with your account email.`
-                                : `线下付款请联系微信客服 ${SUPPORT_WECHAT}，并告知你的账号邮箱。`}
+                                ? `For offline payment, contact support on WeChat (${SUPPORT_WECHAT}) with your account email. This page advances once staff activates your account.`
+                                : `线下付款请联系微信客服 ${SUPPORT_WECHAT}，并告知你的账号邮箱。后台确认开通后，本页会自动进入下一步。`}
                         </p>
                     )}
                     {applicantOrder ? (

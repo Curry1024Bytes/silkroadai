@@ -12,6 +12,7 @@ import {
     HardDrive,
     KeyRound,
     LayoutDashboard,
+    ListChecks,
     ScrollText,
     Store,
     UsersRound,
@@ -73,6 +74,7 @@ export interface SidebarProps {
 function partnerNav(labels: Record<string, string>): NavItem[] {
     return [
         { href: '/partner/dashboard', label: labels.dashboard, icon: Store },
+        { href: '/partner/onboarding', label: labels.onboarding, icon: ListChecks },
         { href: '/partner/pricing', label: labels.pricing, icon: CreditCard },
         { href: '/partner/customers', label: labels.customers, icon: UsersRound },
         { href: '/partner/earnings', label: labels.earnings, icon: ScrollText },

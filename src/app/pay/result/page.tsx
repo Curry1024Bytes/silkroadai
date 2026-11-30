@@ -2,7 +2,7 @@
  * /pay/result — easy-pay (and any other gateway) return-URL landing page.
  *
  * This route is referenced by `buildOrderResultUrl` (W4-1 D2) which hands
- * easypay a returnUrl shaped `?order_id=X&t=Y`. After the user pays, easypay
+ * easypay a returnUrl shaped `?order_id=X&access_token=Y`. After the user pays, easypay
  * redirects them here. The async webhook (`/api/easy-pay/notify`) is what
  * actually credits the balance; this page is just the "we got you back"
  * confirmation. By the time the user lands here the webhook may or may not
@@ -16,6 +16,10 @@
  * snapshot is enough.
  */
 import Link from 'next/link';
+import { headers } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { NextRequest } from 'next/server';
+import { getCurrentUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
@@ -23,6 +27,8 @@ import { payMessages } from '@/lib/i18n/messages/pay';
 import { isPartnerFundingOrder } from '@/lib/order/partner-types';
 import { ORDER_STATUS_ACCESS_QUERY_KEY, verifyOrderStatusAccessToken } from '@/lib/order/status-access';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getOwnedPartnerOperatingBalance } from '@/lib/partner/operating-activity';
+import { ActivationWatcher } from '@/app/become-partner/activation-watcher';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -87,7 +93,7 @@ export default async function PayResultPage({
 
     const order = await prisma.order.findUnique({
         where: { id: orderId },
-        select: { id: true, status: true, amount: true, orderType: true, tenant_id: true },
+        select: { id: true, status: true, amount: true, orderType: true, tenant_id: true, user_id: true },
     });
     const funding = isPartnerFundingOrder(order?.orderType);
     const protectedOrder = funding || (order?.tenant_id && order.tenant_id !== PLATFORM_TENANT_ID);
@@ -112,17 +118,41 @@ export default async function PayResultPage({
         );
     }
 
+    const activation = order.orderType === 'partner_activation';
     const success = order.status === 'COMPLETED';
     const processing = order.status === 'PAID' || order.status === 'RECHARGING';
+    const waitingForActivation = activation && (order.status === 'PENDING' || processing);
+    const activationUser = activation
+        ? await getCurrentUser(new NextRequest('http://internal/pay/result', { headers: await headers() }))
+        : null;
+    const ownActivation = activationUser?.id === order.user_id && activationUser?.status === 'active';
+    if (ownActivation && (await getOwnedPartnerOperatingBalance(activationUser))?.active)
+        redirect('/partner/onboarding');
+
     const amount = `¥${Number(order.amount).toFixed(2)}`;
-    const backToWallet = order.orderType === 'partner_balance' || (funding && success);
-    const back = backToWallet
-        ? { href: '/partner/wallet', label: partner.backToWallet }
-        : funding
-          ? { href: '/become-partner', label: partner.backToFunding }
-          : success || processing
-            ? { href: '/balance', label: m.backToBalance }
-            : { href: '/', label: m.backHome };
+    let activationLabel = partner.backToFunding;
+    if (!activationUser && (success || waitingForActivation)) activationLabel = partner.activateSignIn;
+    else if (success && ownActivation) activationLabel = partner.activateNext;
+    const back =
+        order.orderType === 'partner_balance'
+            ? { href: '/partner/wallet', label: partner.backToWallet }
+            : activation
+              ? { href: '/become-partner', label: activationLabel }
+              : success || processing
+                ? { href: '/balance', label: m.backToBalance }
+                : { href: '/', label: m.backHome };
+    const title = success
+        ? m.successTitle
+        : processing
+          ? m.processingTitle
+          : waitingForActivation
+            ? partner.activatePendingTitle
+            : m.abnormalTitle;
+    let body = m.abnormalBody;
+    if (success) body = funding ? partner.successBody(amount) : m.successBody(amount);
+    else if (waitingForActivation && ownActivation) body = partner.activatePendingAuto;
+    else if (processing) body = m.processingBody(amount);
+    else if (waitingForActivation) body = partner.activatePending;
 
     return (
         <main style={containerStyle}>
@@ -133,22 +163,15 @@ export default async function PayResultPage({
                         fontSize: 18,
                         color: success
                             ? 'var(--color-status-success-text)'
-                            : processing
+                            : processing || waitingForActivation
                               ? 'var(--color-navy)'
                               : 'var(--color-status-error-text)',
                     }}
                 >
-                    {success ? m.successTitle : processing ? m.processingTitle : m.abnormalTitle}
+                    {title}
                 </h1>
-                <p style={{ margin: '12px 0 0', fontSize: 13, color: '#53645f' }}>
-                    {success
-                        ? funding
-                            ? partner.successBody(amount)
-                            : m.successBody(amount)
-                        : processing
-                          ? m.processingBody(amount)
-                          : m.abnormalBody}
-                </p>
+                <p style={{ margin: '12px 0 0', fontSize: 13, color: '#53645f' }}>{body}</p>
+                {ownActivation && <ActivationWatcher accountId={activationUser.id} />}
                 <Link href={back.href} style={buttonStyle}>
                     {back.label}
                 </Link>

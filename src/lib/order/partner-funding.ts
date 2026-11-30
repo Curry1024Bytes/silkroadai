@@ -52,6 +52,7 @@ async function creditPartnerFunding(
                 slug: `partner-${userId}`,
                 brand_name: `${order.userName || 'LLmRoute'} 代理站`,
                 partner_owner_id: userId,
+                signup_enabled: false,
             },
             select: { id: true },
         });

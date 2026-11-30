@@ -13,6 +13,26 @@ import { renderToString } from 'react-dom/server';
 import { Prisma } from '@prisma/client';
 
 const mockOrderFindUnique = vi.fn();
+const { getCurrentUser, getOwnedPartnerOperatingBalance, redirect } = vi.hoisted(() => ({
+    getCurrentUser: vi.fn(),
+    getOwnedPartnerOperatingBalance: vi.fn(),
+    redirect: vi.fn((path: string) => {
+        throw new Error(`Redirected to ${path}`);
+    }),
+}));
+
+vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
+vi.mock('next/navigation', () => ({ redirect }));
+vi.mock('@/lib/i18n/server', () => ({ getLocale: async () => 'zh' }));
+vi.mock('@/lib/auth/session', () => ({ getCurrentUser }));
+vi.mock('@/lib/partner/operating-activity', () => ({ getOwnedPartnerOperatingBalance }));
+vi.mock('@/lib/order/status-access', () => ({
+    ORDER_STATUS_ACCESS_QUERY_KEY: 'access_token',
+    verifyOrderStatusAccessToken: (orderId: string, token: string | null) => token === `valid-${orderId}`,
+}));
+vi.mock('@/app/become-partner/activation-watcher', () => ({
+    ActivationWatcher: ({ accountId }: { accountId: string }) => <span data-activation-watcher={accountId} />,
+}));
 vi.mock('@/lib/db', () => ({
     prisma: {
         order: {
@@ -22,11 +42,23 @@ vi.mock('@/lib/db', () => ({
 }));
 
 import PayResultPage from '@/app/pay/result/page';
+import PayQrPage from '@/app/pay/qr/page';
 
 const ORDER_ID = 'order-w5d2-test-1';
+const activationOrder = {
+    id: ORDER_ID,
+    status: 'COMPLETED',
+    amount: new Prisma.Decimal('2000.00'),
+    orderType: 'partner_activation',
+    tenant_id: 'activation-tenant',
+    user_id: 'applicant',
+};
+const applicant = { id: 'applicant', status: 'active' };
 
 beforeEach(() => {
     vi.clearAllMocks();
+    getCurrentUser.mockResolvedValue(null);
+    getOwnedPartnerOperatingBalance.mockResolvedValue(null);
 });
 
 describe('<PayResultPage /> SSR smoke (W5 D2)', () => {
@@ -129,5 +161,74 @@ describe('<PayResultPage /> SSR smoke (W5 D2)', () => {
         });
 
         expect(mockOrderFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'real' } }));
+    });
+});
+
+describe('partner activation payment handoff', () => {
+    const resultParams = { order_id: ORDER_ID, access_token: `valid-${ORDER_ID}` };
+
+    it.each(['COMPLETED', 'CANCELLED'])('redirects the activated owner from a %s order', async (status) => {
+        mockOrderFindUnique.mockResolvedValue({ ...activationOrder, status });
+        getCurrentUser.mockResolvedValue(applicant);
+        getOwnedPartnerOperatingBalance.mockResolvedValue({ active: true });
+
+        await expect(PayResultPage({ searchParams: Promise.resolve(resultParams) })).rejects.toThrow(
+            'Redirected to /partner/onboarding',
+        );
+        expect(getOwnedPartnerOperatingBalance).toHaveBeenCalledWith(applicant);
+    });
+
+    it('lets a signed-out payer sign in to continue when payment has been completed', async () => {
+        mockOrderFindUnique.mockResolvedValue(activationOrder);
+
+        const html = renderToString(await PayResultPage({ searchParams: Promise.resolve(resultParams) }));
+
+        expect(html).toContain('付款成功');
+        expect(html).toContain('href="/become-partner"');
+        expect(html).toContain('登录后继续配置');
+        expect(html).not.toContain('data-activation-watcher');
+    });
+
+    it('waits for confirmation only in the signed-in applicant account', async () => {
+        mockOrderFindUnique.mockResolvedValue({ ...activationOrder, status: 'PENDING' });
+        getCurrentUser.mockResolvedValueOnce(applicant).mockResolvedValueOnce({ ...applicant, id: 'other-user' });
+
+        const ownResult = renderToString(await PayResultPage({ searchParams: Promise.resolve(resultParams) }));
+        const otherResult = renderToString(await PayResultPage({ searchParams: Promise.resolve(resultParams) }));
+
+        expect(ownResult).toContain('等待支付确认');
+        expect(ownResult).toContain('data-activation-watcher="applicant"');
+        expect(otherResult).not.toContain('data-activation-watcher');
+        expect(redirect).not.toHaveBeenCalled();
+        expect(getOwnedPartnerOperatingBalance).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks the order access token before inspecting the signed-in account', async () => {
+        mockOrderFindUnique.mockResolvedValue(activationOrder);
+        getCurrentUser.mockResolvedValue(applicant);
+
+        const html = renderToString(
+            await PayResultPage({ searchParams: Promise.resolve({ order_id: ORDER_ID, access_token: 'invalid' }) }),
+        );
+
+        expect(html).toContain('未找到该订单');
+        expect(getCurrentUser).not.toHaveBeenCalled();
+    });
+
+    it('checks activation while the applicant waits on the checkout QR page', async () => {
+        mockOrderFindUnique.mockResolvedValue({
+            ...activationOrder,
+            status: 'PENDING',
+            qrCode: 'https://example.com/payment.png',
+            paymentType: 'alipay',
+        });
+        getCurrentUser.mockResolvedValue(applicant);
+
+        const html = renderToString(
+            await PayQrPage({ searchParams: Promise.resolve({ orderId: ORDER_ID, t: resultParams.access_token }) }),
+        );
+
+        expect(html).toContain('使用支付宝扫码支付');
+        expect(html).toContain('data-activation-watcher="applicant"');
     });
 });

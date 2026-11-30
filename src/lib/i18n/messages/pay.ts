@@ -44,6 +44,11 @@ export const payMessages = defineMessages(
             submitOffline: '提交线下付款申请',
             backToFunding: '返回代理开通与充值',
             successBody: (amount: string) => `${amount} 已计入代理运营余额。`,
+            activateNext: '继续配置代理站点',
+            activateSignIn: '登录后继续配置',
+            activatePendingTitle: '等待支付确认',
+            activatePending: '支付完成后，可以返回代理开通页查看进度。',
+            activatePendingAuto: '确认开通后，本页会自动进入下一步。',
         },
         qr: {
             pageTitle: `扫码支付 — ${BRAND_NAME}`,
@@ -124,6 +129,11 @@ export const payMessages = defineMessages(
             submitOffline: 'Request offline payment',
             backToFunding: 'Back to partner funding',
             successBody: (amount: string) => `${amount} has been credited to your partner balance.`,
+            activateNext: 'Continue to site setup',
+            activateSignIn: 'Sign in to continue setup',
+            activatePendingTitle: 'Waiting for payment confirmation',
+            activatePending: 'After payment, check your progress on the partnership application page.',
+            activatePendingAuto: 'This page advances once your partnership is active.',
         },
         qr: {
             pageTitle: `Scan to pay — ${BRAND_NAME}`,

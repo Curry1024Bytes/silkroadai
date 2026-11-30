@@ -66,6 +66,7 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
         await Promise.all(Array.from({ length: 5 }, () => confirm(activation.id, tradeNo, 2000)));
         const tenant = await prisma.tenant.findUniqueOrThrow({ where: { partner_owner_id: user.id } });
         expect(tenant.prepaid_balance_cny.toNumber()).toBe(2000);
+        expect(tenant.signup_enabled).toBe(false);
         expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({
             tenant_id: tenant.id,
             role: 'staff',
@@ -77,10 +78,12 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
         expect(await prisma.auditLog.count({ where: { orderId: activation.id, action: 'PARTNER_ACTIVATED' } })).toBe(1);
 
         const topup = await order(user.id, { tenantId: tenant.id });
+        await prisma.tenant.update({ where: { id: tenant.id }, data: { signup_enabled: true } });
         const topupRef = randomUUID();
         await Promise.all(Array.from({ length: 5 }, () => confirm(topup.id, topupRef, 20)));
         const funded = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
         expect(funded.prepaid_balance_cny.toNumber()).toBe(2020);
+        expect(funded.signup_enabled).toBe(true);
         expect(await prisma.auditLog.count({ where: { orderId: topup.id, action: 'PARTNER_BALANCE_FUNDED' } })).toBe(1);
         expect(await prisma.rechargeLog.count({ where: { user_id: user.id } })).toBe(0);
     });
