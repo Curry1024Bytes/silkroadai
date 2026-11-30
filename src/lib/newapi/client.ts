@@ -592,6 +592,47 @@ export async function addQuota(args: {
     });
 }
 
+/** A balance transfer advances only after an explicit new-api accounting acknowledgement. */
+export async function debitQuotaForPartnerTransfer(userId: number, quota: number): Promise<void> {
+    await call<null>(
+        'POST',
+        '/api/user/manage',
+        { id: userId, action: 'add_quota', mode: 'subtract', value: quota },
+        undefined,
+        { requireSuccess: true, redirect: 'error' },
+    );
+}
+
+export async function hasPendingPartnerLegacyTasks(userId: number): Promise<boolean> {
+    const statuses = ['NOT_START', 'SUBMITTED', 'QUEUED', 'IN_PROGRESS', 'UNKNOWN'];
+    const pageSize = 100;
+    const results = await Promise.all(
+        statuses.map(async (status) => {
+            // rc.51 filters by task status here, but does not apply a user_id query parameter.
+            for (let page = 1; page <= 25; page++) {
+                const data = await call<{ total: number; items: { user_id: number }[] | null }>(
+                    'GET',
+                    '/api/task',
+                    undefined,
+                    { status, p: page, page_size: pageSize },
+                    { requireSuccess: true, cache: 'no-store', redirect: 'error' },
+                );
+                if (!Number.isSafeInteger(data?.total) || data.total < 0) {
+                    throw new Error('Invalid new-api task count');
+                }
+                if (data.total === 0) return false;
+                if (!Array.isArray(data.items) || data.items.some((task) => !Number.isSafeInteger(task.user_id))) {
+                    throw new Error('Invalid new-api task data');
+                }
+                if (data.items.some((task) => task.user_id === userId)) return true;
+                if (page * pageSize >= data.total) return false;
+            }
+            throw new Error('Cannot verify all unfinished new-api tasks');
+        }),
+    );
+    return results.some(Boolean);
+}
+
 // ============================================
 // B. Token 管理(必须 act as customer)
 // ============================================

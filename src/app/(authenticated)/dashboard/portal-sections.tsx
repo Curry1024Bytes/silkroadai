@@ -50,21 +50,32 @@ function MetricCell({
     );
 }
 
-export async function PortalBalance({ data, locale = 'zh' }: { data: Promise<BalanceData>; locale?: Locale }) {
+export async function PortalBalance({
+    data,
+    operating,
+    locale = 'zh',
+}: {
+    data: Promise<BalanceData> | null;
+    operating?: { availableCny: string; reservedCny: string } | null;
+    locale?: Locale;
+}) {
     const m = pickMessages(dashboardMessages, locale);
-    const NO_DATA = <span className="text-base font-medium text-portal-subtle">{m.cards.noData}</span>;
-    const { bal } = await data;
-    const balance = bal ? formatCny(bal.balanceCny, locale) : null;
-    const spent = bal ? formatCny(bal.spentCny, locale) : null;
+    const bal = (await data)?.bal;
+    const balanceCny = operating ? Number(operating.availableCny) : bal?.balanceCny;
+    const detailCny = operating ? Number(operating.reservedCny) : bal?.spentCny;
+    const balance = balanceCny !== undefined ? formatCny(balanceCny, locale) : null;
+    const detail = detailCny !== undefined ? formatCny(detailCny, locale) : null;
     return (
         <article className="relative overflow-hidden rounded-lg border border-portal-line bg-portal-panel p-6 shadow-portal lg:col-span-4 lg:min-h-[220px]">
             <div className="flex items-start justify-between gap-4">
                 <div>
-                    <p className="m-0 text-sm font-medium text-portal-muted">{m.cards.balance}</p>
+                    <p className="m-0 text-sm font-medium text-portal-muted">
+                        {operating ? m.cards.operatingBalance : m.cards.balance}
+                    </p>
                     <div className="mt-4">
-                        {bal ? (
+                        {balance ? (
                             <p className="m-0 font-display text-[38px] font-semibold leading-none text-portal-ink tabular-nums">
-                                <CompactValue value={balance!} prefix="¥" />
+                                <CompactValue value={balance} prefix="¥" />
                             </p>
                         ) : (
                             <p className="m-0 text-base font-medium text-portal-subtle">{m.cards.noData}</p>
@@ -79,17 +90,18 @@ export async function PortalBalance({ data, locale = 'zh' }: { data: Promise<Bal
 
             <div className="mt-8 flex items-end justify-between gap-4 border-t border-portal-line pt-4">
                 <div>
-                    <p className="m-0 text-xs text-portal-subtle">{m.cards.spent}</p>
+                    <p className="m-0 text-xs text-portal-subtle">{operating ? m.cards.reserved : m.cards.spent}</p>
                     <p className="m-0 mt-1 font-display text-lg font-semibold text-portal-ink tabular-nums">
-                        {spent ? <CompactValue value={spent} prefix="¥" /> : m.cards.noData}
+                        {detail ? <CompactValue value={detail} prefix="¥" /> : m.cards.noData}
                     </p>
-                    {spent?.compact && <p className="mt-1 text-xs text-portal-subtle">{spent.exact}</p>}
+                    {detail?.compact && <p className="mt-1 text-xs text-portal-subtle">{detail.exact}</p>}
                 </div>
                 <Link
-                    href="/pay"
+                    href={operating ? '/partner/wallet' : '/pay'}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-brand-accent no-underline transition-colors hover:text-brand-accent-strong"
                 >
-                    {m.portal.balanceTopUp} <ArrowUpRight size={14} aria-hidden="true" />
+                    {operating ? m.portal.operatingDetails : m.portal.balanceTopUp}{' '}
+                    <ArrowUpRight size={14} aria-hidden="true" />
                 </Link>
             </div>
         </article>

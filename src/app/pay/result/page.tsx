@@ -115,6 +115,14 @@ export default async function PayResultPage({
     const success = order.status === 'COMPLETED';
     const processing = order.status === 'PAID' || order.status === 'RECHARGING';
     const amount = `¥${Number(order.amount).toFixed(2)}`;
+    const backToWallet = order.orderType === 'partner_balance' || (funding && success);
+    const back = backToWallet
+        ? { href: '/partner/wallet', label: partner.backToWallet }
+        : funding
+          ? { href: '/become-partner', label: partner.backToFunding }
+          : success || processing
+            ? { href: '/balance', label: m.backToBalance }
+            : { href: '/', label: m.backHome };
 
     return (
         <main style={containerStyle}>
@@ -141,8 +149,8 @@ export default async function PayResultPage({
                           ? m.processingBody(amount)
                           : m.abnormalBody}
                 </p>
-                <Link href={funding ? '/become-partner' : success || processing ? '/balance' : '/'} style={buttonStyle}>
-                    {funding ? partner.backToFunding : success || processing ? m.backToBalance : m.backHome}
+                <Link href={back.href} style={buttonStyle}>
+                    {back.label}
                 </Link>
             </div>
         </main>

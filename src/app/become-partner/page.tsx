@@ -32,29 +32,21 @@ export default async function BecomePartnerPage() {
 
     const owned = await prisma.tenant.findUnique({
         where: { partner_owner_id: user.id },
-        select: { id: true, prepaid_balance_cny: true, status: true },
+        select: { id: true },
     });
-    const isOwner = !!owned && owned.id === user.tenant_id;
+    if (owned && owned.id === user.tenant_id) redirect('/partner/wallet');
     const isApplicant = !owned && isPartnerApplicant(user);
     const canApply = isApplicant && (await canCreatePartnerActivation(user.id));
     const applicantOrder = isApplicant ? await findOpenPartnerActivation(user.id) : null;
     let enabledTypes: string[] = [];
-    if ((canApply && !applicantOrder) || (isOwner && owned.status === 'active')) {
+    if (canApply && !applicantOrder) {
         enabledTypes = (await getEnabledPaymentTypes().catch(() => [])).filter(supportsPartnerFundingPayment);
-        if (canApply) {
-            const limits = await Promise.all(enabledTypes.map((type) => getMethodSingleLimit(type).catch(() => -1)));
-            enabledTypes = enabledTypes.filter((_, i) => limits[i] === 0 || limits[i] >= PARTNER_ACTIVATION_AMOUNT);
-        }
+        const limits = await Promise.all(enabledTypes.map((type) => getMethodSingleLimit(type).catch(() => -1)));
+        enabledTypes = enabledTypes.filter((_, i) => limits[i] === 0 || limits[i] >= PARTNER_ACTIVATION_AMOUNT);
     }
 
     const en = locale === 'en';
-    const heading = isOwner
-        ? en
-            ? 'Partner operating balance'
-            : '代理运营余额'
-        : en
-          ? 'Become a white-label partner'
-          : '开通白标代理';
+    const heading = en ? 'Become a white-label partner' : '开通白标代理';
     const linkClass = 'font-medium text-navy underline underline-offset-4';
     const offline = applicantOrder?.paymentType === PARTNER_OFFLINE_PAYMENT;
     const pending = applicantOrder?.status === 'PENDING';
@@ -74,17 +66,7 @@ export default async function BecomePartnerPage() {
             </Link>
             <h1 className="mt-5 text-2xl font-semibold">{heading}</h1>
             <p className="mt-2 break-all text-sm text-muted-ink">{user.email}</p>
-            {isOwner ? (
-                <div className="mt-6 space-y-5">
-                    <p className="text-2xl font-medium tabular-nums">¥{owned.prepaid_balance_cny.toFixed(4)}</p>
-                    <Link href="/partner/dashboard" className={linkClass}>
-                        {en ? 'Partner dashboard' : '进入代理后台'}
-                    </Link>
-                    {owned.status === 'active' && (
-                        <PayForm enabledPaymentTypes={enabledTypes} orderType="partner_balance" />
-                    )}
-                </div>
-            ) : canApply || applicantOrder ? (
+            {canApply || applicantOrder ? (
                 <div className="mt-6 space-y-5">
                     <p className="text-2xl font-medium tabular-nums">¥2,000.00</p>
                     <p className="text-sm text-muted-ink">

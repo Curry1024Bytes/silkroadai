@@ -37,6 +37,9 @@ export const payMessages = defineMessages(
             submitting: '正在跳转支付…',
         },
         partner: {
+            topUpHeading: '充值代理运营余额',
+            topUpUnavailable: '代理运营余额暂无法充值，请联系客服。',
+            backToWallet: '查看代理运营余额',
             offline: '线下付款',
             submitOffline: '提交线下付款申请',
             backToFunding: '返回代理开通与充值',
@@ -114,6 +117,9 @@ export const payMessages = defineMessages(
             submitting: 'Redirecting to payment…',
         },
         partner: {
+            topUpHeading: 'Top up your operating balance',
+            topUpUnavailable: 'Top-ups for this partner account are unavailable. Contact support.',
+            backToWallet: 'View partner operating balance',
             offline: 'Offline payment',
             submitOffline: 'Request offline payment',
             backToFunding: 'Back to partner funding',

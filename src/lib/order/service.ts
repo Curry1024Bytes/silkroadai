@@ -47,12 +47,19 @@ import { billingSourceIsPortal } from '@/lib/billing/billing-source';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { OrderError } from './errors';
 import { canCreatePartnerActivation } from './partner-activation-access';
-import { confirmPartnerFunding, executePartnerFunding, isPartnerApplicant, lockFundingUser } from './partner-funding';
+import {
+    confirmPartnerFunding,
+    creditLegacyPartnerOwnerRecharge,
+    executePartnerFunding,
+    isPartnerApplicant,
+    lockFundingUser,
+} from './partner-funding';
 import {
     isPartnerFundingOrder,
     PARTNER_ACTIVATION_AMOUNT,
     PARTNER_ACTIVATION_OPEN_STATUSES,
     PARTNER_OFFLINE_PAYMENT,
+    supportsPartnerFundingPayment,
     type PartnerOrderType,
 } from './partner-types';
 
@@ -127,7 +134,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const env = getEnv();
     const locale = input.locale ?? 'zh';
     const todayStart = getBizDayStartUTC();
-    const orderType = input.orderType ?? 'balance';
+    let orderType = input.orderType ?? 'balance';
     const activation = orderType === 'partner_activation';
     if (input.paymentType === PARTNER_OFFLINE_PAYMENT) {
         throw new OrderError('OFFLINE_ACTIVATION_MANUAL', '线下开通请联系微信客服', 400);
@@ -220,7 +227,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     }
     const portalUser = await prisma.user.findUnique({
         where: { id: input.user_id },
-        select: { id: true, email: true, nickname: true, status: true, tenant_id: true },
+        select: { id: true, email: true, nickname: true, status: true, tenant_id: true, role: true },
     });
     if (!portalUser) {
         throw new OrderError('USER_NOT_FOUND', message(locale, '用户不存在', 'User not found'), 404);
@@ -230,6 +237,18 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     }
     if (portalUser.status !== 'active') {
         throw new OrderError('USER_INACTIVE', message(locale, '用户账号已被禁用', 'User account is disabled'), 403);
+    }
+    if (orderType === 'balance' && portalUser.role === 'staff' && portalUser.tenant_id) {
+        const owned = await prisma.tenant.findUnique({
+            where: { partner_owner_id: portalUser.id },
+            select: { id: true },
+        });
+        if (owned?.id === portalUser.tenant_id) {
+            if (input.returnOrigin) throw new OrderError('PARTNER_FUNDING_HOST', '请在主站充值代理运营余额', 403);
+            if (!supportsPartnerFundingPayment(input.paymentType))
+                throw new OrderError('INVALID_PAYMENT_TYPE', '该支付方式不支持代理运营余额充值', 400);
+            orderType = 'partner_balance';
+        }
     }
     // 适配 Order schema 上仍存在的 W1 sub2apipay 旧字段(userEmail/userName/
     // userNotes 都是 String?,for admin orders UI 展示)。Portal 没有 username/
@@ -371,6 +390,12 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 
     // 将限额校验与订单创建放在同一个 serializable 事务中，防止并发突破限额
     const order = await prisma.$transaction(async (tx) => {
+        if (orderType === 'balance') {
+            const fresh = await lockFundingUser(tx, portalUser.id);
+            if (!fresh || fresh.status !== 'active') throw new OrderError('USER_INACTIVE', '用户账号已被禁用', 403);
+            if (fresh.role !== portalUser.role || fresh.tenant_id !== portalUser.tenant_id)
+                throw new OrderError('ACCOUNT_CHANGED', '账号身份已变更，请刷新后重新下单', 409);
+        }
         if (isPartnerFundingOrder(orderType)) {
             const fundingUser = await lockFundingUser(tx, portalUser.id);
             if (activation) {
@@ -885,6 +910,14 @@ export async function confirmPayment(input: {
     }
     if (isPartnerFundingOrder(order.orderType)) {
         try {
+            // A legacy balance order may already have been completed into the partner wallet.
+            if (
+                order.orderType === 'partner_balance' &&
+                !order.fundingProvider &&
+                order.status === ORDER_STATUS.COMPLETED &&
+                order.paymentTradeNo === input.tradeNo
+            )
+                return paidAmount.equals(order.payAmount ?? order.amount);
             if (!order.fundingProvider || input.providerName !== order.fundingProvider) return false;
             await confirmPartnerFunding({
                 orderId: order.id,
@@ -1279,6 +1312,8 @@ export async function executeRecharge(orderId: string): Promise<void> {
             where: { id: userId },
             select: {
                 id: true,
+                role: true,
+                tenant_id: true,
                 newapi_user_id: true,
                 // P4c-3: 决定走 ¥账本(portal)还是 add_quota(newapi,默认)。
                 billing_mode: true,
@@ -1300,6 +1335,13 @@ export async function executeRecharge(orderId: string): Promise<void> {
         if (!portalUser) {
             throw new Error(`portal user ${userId} not found`);
         }
+        if (
+            order.orderType === 'balance' &&
+            portalUser.role === 'staff' &&
+            portalUser.tenant_id &&
+            (await creditLegacyPartnerOwnerRecharge(order, userId))
+        )
+            return;
         if (portalUser.newapi_user_id == null) {
             throw new Error(
                 `portal user ${userId} has no newapi_user_id (provisionNewCustomer never ran or rolled back)`,

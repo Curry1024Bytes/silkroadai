@@ -250,6 +250,7 @@ model Tenant {
   partner_withdrawals        PartnerWithdrawal[]
   partner_domain_claim       PartnerDomainClaim?
   owner_relay_identity       PartnerOwnerRelayIdentity?
+  owner_balance_transfer     PartnerOwnerBalanceTransfer?
 
   @@map("tenants")
 }
@@ -337,6 +338,7 @@ model User {
   tenant_id String?  @db.Uuid
   tenant    Tenant?  @relation(fields: [tenant_id], references: [id])
   owned_partner_tenant Tenant? @relation("PartnerOwner")
+  partner_balance_transfer PartnerOwnerBalanceTransfer?
 
   // ── new-api 后端关联 ──
   // newapi_user.id 是 int(不是 UUID)
@@ -2059,6 +2061,25 @@ model PartnerModelPrice {
   @@unique([tenant_id, group_key, model, condition])
   @@index([tenant_id, model])
   @@map("partner_model_prices")
+}
+
+/// One transfer per owner. A committed debit intent is never replayed against new-api.
+model PartnerOwnerBalanceTransfer {
+  tenant_id                   String    @id @db.Uuid
+  owner_id                    String    @unique @db.Uuid
+  newapi_user_id              Int?      @unique
+  source_quota                BigInt?
+  amount_cny                  Decimal   @db.Decimal(24, 8)
+  operating_balance_after_cny Decimal?  @db.Decimal(24, 8)
+  status                      String
+  operator                    String
+  created_at                  DateTime  @default(now())
+  completed_at                DateTime?
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+  owner  User   @relation(fields: [owner_id], references: [id], onDelete: Restrict)
+
+  @@map("partner_owner_balance_transfers")
 }
 
 /// A charge attempt reserves wholesale funds until new-api billing is observed.

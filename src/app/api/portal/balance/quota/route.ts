@@ -9,7 +9,7 @@
  *
  * Response shape:
  *   { remain_cny, used_cny, remain_usd, used_usd, remain_quota, used_quota,
- *     source: 'portal'|'newapi', stale, cached_at_iso }
+ *     source: 'portal'|'newapi'|'partner', stale, cached_at_iso }
  *   (remain_quota/used_quota are 0 for portal — its new-api quota is the dumb gate, not a balance.)
  *
  * Rate-class: cheap. The cache is 60s TTL on Prisma row read, so a
@@ -24,6 +24,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/session';
 import { getCustomerBalance } from '@/lib/billing/customer-balance';
 import { REAL_USD_TO_CNY } from '@/lib/newapi/quota-units';
+import { getOwnedPartnerOperatingBalance, getPartnerOperatingSpend } from '@/lib/partner/operating-activity';
 
 export const runtime = 'nodejs';
 
@@ -34,8 +35,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     }
 
     try {
-        // P4c-3.5: portal 客户读 ¥账本(Account);newapi 照旧 getQuotaWithCache。
-        const bal = await getCustomerBalance(user.id);
+        const operating = await getOwnedPartnerOperatingBalance(user);
+        const bal =
+            operating && user.tenant_id
+                ? {
+                      balanceCny: Number(operating.availableCny),
+                      spentCny: await getPartnerOperatingSpend(user.tenant_id),
+                      quota: null,
+                      source: 'partner' as const,
+                      stale: false,
+                  }
+                : await getCustomerBalance(user.id);
         return NextResponse.json(
             {
                 // ¥ 统一口径(portal=Account.balance_cny;newapi=quotaToCny)。USD = ¥ / FX。
@@ -46,7 +56,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
                 // raw quota 仅 newapi 有意义;portal 的 new-api quota 是哑门开关,不暴露(0)。
                 remain_quota: bal.quota?.remain ?? 0,
                 used_quota: bal.quota?.used ?? 0,
-                source: bal.source, // 'portal' | 'newapi'
+                source: bal.source,
                 stale: bal.stale, // newapi:new-api 不可达 → true("数据稍滞后")
                 cached_at_iso: null,
             },

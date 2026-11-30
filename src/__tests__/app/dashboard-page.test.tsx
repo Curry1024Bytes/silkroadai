@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { Writable } from 'node:stream';
 import { renderToPipeableStream } from 'react-dom/server';
+import { Prisma } from '@prisma/client';
 
 const mockHeadersGet = vi.fn<(name: string) => string | null>();
 vi.mock('next/headers', () => ({
@@ -67,6 +68,7 @@ vi.mock('@/lib/newapi/client', () => ({
 }));
 
 const mockRechargeLogFindMany = vi.fn();
+const mockFindBalanceTenant = vi.fn();
 const mockVideoMetadata = vi.fn();
 const mockVideoTimings = vi.fn();
 const mockVideoTasks = vi.fn<(...args: unknown[]) => Promise<Map<string, unknown>>>(async () => new Map());
@@ -76,6 +78,7 @@ vi.mock('@/lib/customer-video-tasks', () => ({
 vi.mock('@/lib/db', () => ({
     prisma: {
         rechargeLog: { findMany: (...a: unknown[]) => mockRechargeLogFindMany(...a) },
+        tenant: { findUnique: (...a: unknown[]) => mockFindBalanceTenant(...a) },
         sdVideoTaskMetadata: { findMany: (...a: unknown[]) => mockVideoMetadata(...a) },
     },
 }));
@@ -229,6 +232,7 @@ beforeEach(() => {
     mockGetCustomerBalance.mockResolvedValue(newapiBal());
     mockGetUsageAggregate.mockResolvedValue(aggSnap());
     mockRechargeLogFindMany.mockResolvedValue([]);
+    mockFindBalanceTenant.mockResolvedValue(null);
     mockVideoMetadata.mockResolvedValue([]);
     mockVideoTimings.mockResolvedValue(new Map());
     setLogs([], []);
@@ -242,6 +246,31 @@ it('hides the referral promotion when the referral menu is hidden', async () => 
     expect(await renderPage()).toContain('href="/reseller"');
     mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: false, gpuMenuVisible: true });
     expect(await renderPage()).not.toContain('href="/reseller"');
+});
+
+it('shows an owner the available operating balance while retaining historical personal top-ups', async () => {
+    const tenantId = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    mockGetCurrentUser.mockResolvedValue({ ...SAMPLE_USER, tenant_id: tenantId, role: 'staff' });
+    mockFindBalanceTenant.mockResolvedValue({
+        partner_owner_id: PORTAL_USER_ID,
+        prepaid_balance_cny: new Prisma.Decimal('2003.18'),
+        partner_reserved_cny: new Prisma.Decimal('0.01'),
+        status: 'active',
+    });
+    mockRechargeLogFindMany.mockResolvedValue([
+        { id: 'legacy', order_id: null, amount: '3.18', source: 'payment', created_at: new Date('2026-11-29') },
+    ]);
+
+    const html = await renderPage();
+    expect(html).toContain('可用运营余额');
+    expect(html).toContain('2,003.17');
+    expect(html).toContain('历史个人充值');
+    expect(html).toContain('href="/partner/wallet"');
+    expect(html).toContain('运营余额提醒设置');
+    expect(mockGetCustomerBalance).not.toHaveBeenCalled();
+    expect(mockFindBalanceTenant).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: tenantId, partner_owner_id: PORTAL_USER_ID } }),
+    );
 });
 
 describe('dashboard video log metadata', () => {

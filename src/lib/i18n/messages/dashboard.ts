@@ -16,6 +16,9 @@ export const dashboardMessages = defineMessages(
             subtitle: '余额、用量和最近调用，一目了然。',
             topUp: '充值',
             balanceTopUp: '账户充值',
+            operatingTopUp: '充值运营余额',
+            operatingDetails: '查看明细',
+            personalHistory: '历史个人充值',
             latest: '最近',
             historyTail: '笔账户入账记录',
             firstBefore: '完成第一笔',
@@ -63,6 +66,8 @@ export const dashboardMessages = defineMessages(
         },
         cards: {
             balance: '当前余额',
+            operatingBalance: '可用运营余额',
+            reserved: '已预留',
             spent: '历史消费',
             requests: '请求次数',
             tokens: '统计 Tokens',
@@ -118,6 +123,9 @@ export const dashboardMessages = defineMessages(
         alert: {
             heading: '余额提醒设置',
             hint: '当余额低于阈值时,我们会向您的注册邮箱发送提醒(24 小时内最多一次)。填 0 关闭提醒。',
+            operatingHeading: '运营余额提醒设置',
+            operatingHint:
+                '当可用运营余额低于阈值时，我们会向你的注册邮箱发送提醒（24 小时内最多一次）。填 0 关闭提醒。',
             thresholdLabel: '阈值(CNY)',
             thresholdAria: '余额提醒阈值',
             saving: '保存中…',
@@ -136,6 +144,9 @@ export const dashboardMessages = defineMessages(
             subtitle: 'Balance, usage and recent requests at a glance.',
             topUp: 'Top up',
             balanceTopUp: 'Top up account',
+            operatingTopUp: 'Top up operating balance',
+            operatingDetails: 'View balance details',
+            personalHistory: 'Past personal top-ups',
             latest: 'Latest',
             historyTail: 'account credits',
             firstBefore: 'Make your first ',
@@ -183,6 +194,8 @@ export const dashboardMessages = defineMessages(
         },
         cards: {
             balance: 'Current balance',
+            operatingBalance: 'Available operating balance',
+            reserved: 'Reserved',
             spent: 'Total spend',
             requests: 'Requests',
             tokens: 'Tokens',
@@ -238,6 +251,9 @@ export const dashboardMessages = defineMessages(
         alert: {
             heading: 'Low-balance alert',
             hint: 'When your balance drops below the threshold we email your registered address (at most once per 24 hours). Enter 0 to turn alerts off.',
+            operatingHeading: 'Low operating balance alert',
+            operatingHint:
+                'When your available operating balance drops below the threshold, we email your registered address at most once every 24 hours. Enter 0 to turn alerts off.',
             thresholdLabel: 'Threshold (CNY)',
             thresholdAria: 'Low-balance alert threshold',
             saving: 'Saving…',

@@ -66,6 +66,7 @@ import { partnerForRequest, partnerModelResponse, partnerRelayError, partnerRela
 import { PartnerPricingError } from '@/lib/partner/errors';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
 import { getCustomerBalance, type CustomerBalance } from '@/lib/billing/customer-balance';
+import { getOwnedPartnerOperatingBalance, getPartnerOperatingSpend } from '@/lib/partner/operating-activity';
 import { REAL_USD_TO_CNY, quotaToCny } from '@/lib/newapi/quota-units';
 import { listEnabledChannelGroups } from '@/lib/channel-group';
 import { getTokenUsageWithCache } from '@/lib/newapi/token-usage';
@@ -3422,6 +3423,20 @@ async function handleClaudeCachedChat(
 
 const BALANCE_PATHS = new Set(['/dashboard/billing/subscription', '/dashboard/billing/usage', '/balance']);
 
+async function getApiAccountBalance(userId: string, user?: { tenant_id: string | null; role: string }) {
+    if (user?.tenant_id) {
+        const operating = await getOwnedPartnerOperatingBalance({ ...user, id: userId });
+        if (operating) {
+            return {
+                balanceCny: Number(operating.availableCny),
+                spentCny: await getPartnerOperatingSpend(user.tenant_id),
+                stale: false,
+            };
+        }
+    }
+    return getCustomerBalance(userId);
+}
+
 /**
  * GET /v1/key — key 自查端点(借鉴 OpenRouter `GET /api/v1/key`)。
  * 客户拿 sk- 编程自查:别名 / 状态 / 档次 / 账户余额 / 本 key 累计用量,不用登后台。
@@ -3455,14 +3470,14 @@ async function handleKeySelfInspect(req: NextRequest): Promise<NextResponse> {
             model_limits_enabled: true,
             model_limits: true,
             newapi_token_id: true,
-            user: { select: { newapi_user_id: true, tenant_id: true } },
+            user: { select: { newapi_user_id: true, tenant_id: true, role: true } },
         },
     });
     if (!token || token.status !== 'active') return billingError('Invalid token', 401);
 
-    let bal: CustomerBalance;
+    let bal: Pick<CustomerBalance, 'balanceCny' | 'spentCny' | 'stale'>;
     try {
-        bal = await getCustomerBalance(token.user_id);
+        bal = await getApiAccountBalance(token.user_id, token.user);
     } catch (err) {
         console.warn('[key-inspect] balance unavailable', {
             err: err instanceof Error ? err.message : String(err),
@@ -3557,13 +3572,13 @@ async function handleBalanceQuery(req: NextRequest, path: string): Promise<NextR
 
     const token = await prisma.newApiToken.findUnique({
         where: { newapi_token_value: stored },
-        select: { user_id: true, status: true },
+        select: { user_id: true, status: true, user: { select: { tenant_id: true, role: true } } },
     });
     if (!token || token.status !== 'active') return billingError('Invalid token', 401);
 
-    let bal: CustomerBalance;
+    let bal: Pick<CustomerBalance, 'balanceCny' | 'spentCny' | 'stale'>;
     try {
-        bal = await getCustomerBalance(token.user_id);
+        bal = await getApiAccountBalance(token.user_id, token.user);
     } catch {
         return billingError('balance temporarily unavailable', 503);
     }

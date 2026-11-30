@@ -25,11 +25,12 @@ import { Label } from '@/components/ui/Label';
 interface Props {
     /** Current threshold from the SSR pass. null/undefined defaults to 10. */
     initialThreshold: number;
+    operating?: boolean;
 }
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
-export function BalanceAlertForm({ initialThreshold }: Props) {
+export function BalanceAlertForm({ initialThreshold, operating = false }: Props) {
     const copy = useMessages(dashboardMessages);
     const [value, setValue] = useState<string>(String(initialThreshold));
     const [persisted, setPersisted] = useState<number>(initialThreshold);
@@ -76,12 +77,16 @@ export function BalanceAlertForm({ initialThreshold }: Props) {
             <div className="border-b border-portal-line px-5 py-4 sm:px-6">
                 <div className="flex items-center gap-2">
                     <BellRing size={17} className="text-portal-gold" strokeWidth={1.8} aria-hidden="true" />
-                    <h2 className="m-0 font-display text-base font-semibold text-portal-ink">{copy.alert.heading}</h2>
+                    <h2 className="m-0 font-display text-base font-semibold text-portal-ink">
+                        {operating ? copy.alert.operatingHeading : copy.alert.heading}
+                    </h2>
                 </div>
                 <p className="m-0 mt-1 text-xs text-portal-subtle">{copy.portal.protection}</p>
             </div>
             <div className="px-5 py-5 sm:px-6">
-                <p className="m-0 mb-5 text-sm leading-relaxed text-portal-muted">{copy.alert.hint}</p>
+                <p className="m-0 mb-5 text-sm leading-relaxed text-portal-muted">
+                    {operating ? copy.alert.operatingHint : copy.alert.hint}
+                </p>
                 <div className="flex items-end gap-2.5 flex-wrap">
                     <div>
                         <Label htmlFor="balance-alert-threshold">{copy.alert.thresholdLabel}</Label>

@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { Prisma } from '@prisma/client';
 import { LocaleProvider } from '@/lib/i18n/client';
+import { createOrderStatusAccessToken, ORDER_STATUS_ACCESS_QUERY_KEY } from '@/lib/order/status-access';
 
 const mockGetLocale = vi.fn<() => Promise<'zh' | 'en'>>(async () => 'en');
 vi.mock('@/lib/i18n/server', () => ({
@@ -45,12 +46,14 @@ vi.mock('@/lib/auth/session', () => ({
     getCurrentUser: (...args: unknown[]) => mockGetCurrentUser(...args),
 }));
 vi.mock('@/lib/payment/resolve-enabled-types', () => ({
-    getEnabledPaymentTypes: async () => ['alipay', 'wxpay'],
+    getEnabledPaymentTypes: async () => ['alipay', 'wxpay', 'stripe'],
 }));
 const mockOrderFindUnique = vi.fn();
+const mockFindTenant = vi.fn();
 vi.mock('@/lib/db', () => ({
     prisma: {
         order: { findUnique: (...args: unknown[]) => mockOrderFindUnique(...args) },
+        tenant: { findUnique: (...args: unknown[]) => mockFindTenant(...args) },
         systemConfig: { findUnique: async () => null },
     },
 }));
@@ -76,6 +79,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockGetLocale.mockResolvedValue('en');
     mockGetCurrentUser.mockResolvedValue(null);
+    mockFindTenant.mockResolvedValue(null);
 });
 
 describe('auth client islands in English', () => {
@@ -195,12 +199,58 @@ describe('pay flow in English', () => {
         expect(html).toContain('Top up your account');
     });
 
+    it('/pay — a white-label owner tops up the operating balance', async () => {
+        const tenantId = 'partner-tenant-id';
+        mockGetCurrentUser.mockResolvedValue({
+            id: 'owner',
+            email: 'owner@example.test',
+            tenant_id: tenantId,
+            role: 'staff',
+            first_recharge_bonus_granted: false,
+        });
+        mockFindTenant.mockResolvedValueOnce({
+            partner_owner_id: 'owner',
+            prepaid_balance_cny: new Prisma.Decimal('2003.18'),
+            partner_reserved_cny: new Prisma.Decimal(0),
+            status: 'active',
+        });
+        const html = renderToString(await PayPage({ searchParams: Promise.resolve({}) }));
+        expect(html).toContain('Top up your operating balance');
+        expect(html).toContain('Continue to payment');
+        expect(html).toContain('WeChat Pay');
+        expect(html).not.toContain('Stripe');
+        expect(html).not.toContain('First top-up bonus');
+        expect(mockFindTenant).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { id: tenantId, partner_owner_id: 'owner' } }),
+        );
+    });
+
     it('/pay/result — COMPLETED in English', async () => {
         mockOrderFindUnique.mockResolvedValue({ id: 'o1', status: 'COMPLETED', amount: new Prisma.Decimal('10.00') });
         const html = renderToString(await PayResultPage({ searchParams: Promise.resolve({ order_id: 'o1' }) }));
         expect(html).toContain('Payment successful');
         expect(html).toContain('¥10.00 has been credited');
         expect(html).toContain('Back to /balance');
+    });
+
+    it('/pay/result — a completed operating top-up links to the partner wallet', async () => {
+        mockOrderFindUnique.mockResolvedValue({
+            id: 'o1',
+            status: 'COMPLETED',
+            amount: new Prisma.Decimal('10.00'),
+            orderType: 'partner_balance',
+        });
+        const html = renderToString(
+            await PayResultPage({
+                searchParams: Promise.resolve({
+                    order_id: 'o1',
+                    [ORDER_STATUS_ACCESS_QUERY_KEY]: createOrderStatusAccessToken('o1', 'owner'),
+                }),
+            }),
+        );
+        expect(html).toContain('credited to your partner balance');
+        expect(html).toContain('href="/partner/wallet"');
+        expect(html).toContain('View partner operating balance');
     });
 
     it('/pay/result — missing order param in English', async () => {

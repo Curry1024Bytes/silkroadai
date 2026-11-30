@@ -4,6 +4,7 @@ import { ORDER_STATUS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { getNextBizDayStartUTC, toBizDateStr } from '@/lib/time/biz-day';
 import { partnerPageNumber } from './customers';
+import { isPartnerTenant } from './group';
 
 type FilterParams = Pick<URLSearchParams, 'get'>;
 
@@ -40,11 +41,14 @@ export function readPartnerActivityFilters(params: FilterParams) {
 const ZERO = new Prisma.Decimal(0);
 const UNCONFIRMED_WAIT_MS = 120_000;
 
-export async function getPartnerOperatingBalance(tenantId: string) {
-    const tenant = await prisma.tenant.findUniqueOrThrow({
-        where: { id: tenantId },
-        select: { prepaid_balance_cny: true, partner_reserved_cny: true, partner_owner_id: true, status: true },
-    });
+const balanceSelect = {
+    prepaid_balance_cny: true,
+    partner_reserved_cny: true,
+    partner_owner_id: true,
+    status: true,
+} as const;
+
+function operatingBalance(tenant: Prisma.TenantGetPayload<{ select: typeof balanceSelect }>) {
     return {
         balanceCny: tenant.prepaid_balance_cny.toString(),
         reservedCny: tenant.partner_reserved_cny.toString(),
@@ -57,11 +61,37 @@ export async function getPartnerOperatingBalance(tenantId: string) {
     };
 }
 
+export async function getPartnerOperatingBalance(tenantId: string) {
+    const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: balanceSelect });
+    return operatingBalance(tenant);
+}
+
+export async function getOwnedPartnerOperatingBalance(user: { id: string; tenant_id: string | null; role: string }) {
+    if (user.role !== 'staff' || !isPartnerTenant(user.tenant_id)) return null;
+    const tenant = await prisma.tenant.findUnique({
+        where: { id: user.tenant_id, partner_owner_id: user.id },
+        select: balanceSelect,
+    });
+    return tenant && operatingBalance(tenant);
+}
+
+/** Net spending funded by this operating balance, including self and customer calls. */
+export async function getPartnerOperatingSpend(tenantId: string): Promise<number> {
+    const { _sum } = await prisma.partnerRequestEvent.aggregate({
+        where: { request: { tenant_id: tenantId } },
+        _sum: { wholesale_cny: true },
+    });
+    return Number(_sum.wholesale_cny ?? 0);
+}
+
 export async function listPartnerFunding(tenantId: string, page: number, pageSize: number) {
-    const where = {
+    const where: Prisma.OrderWhereInput = {
         tenant_id: tenantId,
-        orderType: { in: ['partner_activation', 'partner_balance'] },
         status: ORDER_STATUS.COMPLETED,
+        OR: [
+            { orderType: { in: ['partner_activation', 'partner_balance'] } },
+            { orderType: 'balance', auditLogs: { some: { action: 'PARTNER_BALANCE_FUNDED' } } },
+        ],
     };
     const [rows, total] = await Promise.all([
         prisma.order.findMany({

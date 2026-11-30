@@ -22,7 +22,7 @@ export interface QuotaSnapshotJson {
     used_cny: number;
     remain_usd: number;
     used_usd: number;
-    source: 'live' | 'cache' | 'fallback';
+    source: 'portal' | 'newapi' | 'partner';
     cached_at_iso: string | null;
 }
 

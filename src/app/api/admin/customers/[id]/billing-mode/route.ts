@@ -49,8 +49,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     // IDOR 防护:目标客户必须属于本租户。
-    const user = await prisma.user.findFirst({ where: { id, ...tenantScope(admin) }, select: { id: true } });
+    const user = await prisma.user.findFirst({
+        where: { id, ...tenantScope(admin) },
+        select: { id: true, tenant_id: true, role: true },
+    });
     if (!user) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
+    if (user.role === 'staff' && user.tenant_id) {
+        const owner = await prisma.tenant.findUnique({
+            where: { id: user.tenant_id, partner_owner_id: user.id },
+            select: { id: true },
+        });
+        if (owner) return NextResponse.json({ error: '该账户使用代理运营余额' }, { status: 409 });
+    }
 
     let result;
     try {

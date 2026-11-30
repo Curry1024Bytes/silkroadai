@@ -70,6 +70,10 @@ async function creditPartnerFunding(
         data: { prepaid_balance_cny: { increment: order.amount } },
         select: { prepaid_balance_cny: true },
     });
+    await tx.user.updateMany({
+        where: { id: userId, balance_alert_last_sent_at: { not: null } },
+        data: { balance_alert_last_sent_at: null },
+    });
     await tx.auditLog.create({
         data: {
             orderId: order.id,
@@ -97,8 +101,24 @@ async function creditPartnerFunding(
     return tenantId;
 }
 
+/** A personal order already issued before activation remains payable after the buyer becomes an owner. */
+export async function creditLegacyPartnerOwnerRecharge(order: Order, userId: string): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+        const user = await lockFundingUser(tx, userId);
+        if (!user || user.role !== 'staff' || !user.tenant_id) return false;
+        const owned = await tx.tenant.findUnique({ where: { partner_owner_id: userId }, select: { id: true } });
+        if (owned?.id !== user.tenant_id) return false;
+        const updated = await tx.order.update({
+            where: { id: order.id, status: ORDER_STATUS.RECHARGING },
+            data: { orderType: 'partner_balance', tenant_id: owned.id },
+        });
+        await creditPartnerFunding(tx, updated, userId, user, 'system');
+        return true;
+    });
+}
+
 export async function executePartnerFunding(orderId: string): Promise<void> {
-    await prisma.$transaction(async (tx) => {
+    const owner = await prisma.$transaction(async (tx) => {
         const order = await tx.order.findUnique({ where: { id: orderId } });
         if (!order?.user_id || !isPartnerFundingOrder(order.orderType)) {
             throw new OrderError('INVALID_ORDER', '代理订单无效', 400);
@@ -122,11 +142,13 @@ export async function executePartnerFunding(orderId: string): Promise<void> {
         const user = await lockFundingUser(tx, order.user_id);
         if (!user) throw new OrderError('USER_INACTIVE', '申请人账户不可用', 409);
         await creditPartnerFunding(tx, order, order.user_id, user, 'system');
+        return order.orderType === 'partner_activation' ? order.user_id : undefined;
     });
+    if (owner) await consolidateAfterActivation(owner, 'system:activation');
 }
 
 export async function activatePartnerOffline(userId: string, operator: string) {
-    return prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
         // Legacy offline applications are locked in the same order as payment fulfillment.
         const [legacy] = await tx.$queryRaw<{ id: string }[]>`
             SELECT id FROM orders
@@ -189,6 +211,20 @@ export async function activatePartnerOffline(userId: string, operator: string) {
         const tenantId = await creditPartnerFunding(tx, order, userId, user, operator);
         return { tenantId, alreadyActivated: false };
     });
+    if (!result.alreadyActivated) await consolidateAfterActivation(userId, operator);
+    return result;
+}
+
+async function consolidateAfterActivation(userId: string, operator: string) {
+    try {
+        const { transferPartnerOwnerBalance } = await import('@/lib/partner/owner-balance-transfer');
+        await transferPartnerOwnerBalance(userId, operator);
+    } catch (error) {
+        console.warn('[partner-funding] owner balance consolidation pending', {
+            userId,
+            kind: error instanceof Error ? error.name : 'unknown',
+        });
+    }
 }
 
 /** Verified payments are recorded even when they arrive after local expiry or cancellation. */

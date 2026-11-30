@@ -46,6 +46,7 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
 
     afterAll(async () => {
         vi.unstubAllEnvs();
+        await prisma.partnerOwnerBalanceTransfer.deleteMany({ where: { owner_id: { in: ids } } });
         const orders = await prisma.order.findMany({ where: { user_id: { in: ids } }, select: { id: true } });
         await prisma.auditLog.deleteMany({ where: { orderId: { in: orders.map(({ id }) => id) } } });
         await prisma.order.deleteMany({ where: { user_id: { in: ids } } });

@@ -10,6 +10,7 @@ import { intlLocale } from '@/lib/i18n';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { getLocale, getMessages } from '@/lib/i18n/server';
 import { partnerPageNumber } from '@/lib/partner/customers';
+import { getPartnerOwnerBalanceTransfer } from '@/lib/partner/owner-balance-transfer';
 import {
     getPartnerOperatingBalance,
     listPartnerFunding,
@@ -58,6 +59,12 @@ export default async function PartnerWalletPage({
             },
         }),
     ]);
+    const isOwner = balance.ownerId === user.id;
+    const balanceTransfer = isOwner ? await getPartnerOwnerBalanceTransfer(tenantId, user.id) : null;
+    const balanceTransferStatus =
+        balanceTransfer?.status === 'completed' || balanceTransfer?.status === 'debited'
+            ? balanceTransfer.status
+            : 'debit_pending';
     const fmt = new Intl.DateTimeFormat(intlLocale(locale), {
         timeZone: BIZ_TZ_NAME,
         dateStyle: 'short',
@@ -72,8 +79,8 @@ export default async function PartnerWalletPage({
         <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-2xl font-bold text-portal-ink">{m.wallet.title}</h1>
-                {balance.active && balance.ownerId === user.id && (
-                    <Button href={new URL('/become-partner', getAppUrl()).toString()} size="sm">
+                {balance.active && isOwner && (
+                    <Button href={new URL('/pay', getAppUrl()).toString()} size="sm">
                         <Wallet size={16} aria-hidden="true" />
                         {m.wallet.fund}
                     </Button>
@@ -91,6 +98,24 @@ export default async function PartnerWalletPage({
                     </div>
                 ))}
             </dl>
+
+            {balanceTransfer && (balanceTransfer.status !== 'completed' || balanceTransfer.amount_cny.gt(0)) && (
+                <section className="rounded-lg border border-portal-line bg-portal-panel px-4 py-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2 className="text-sm font-medium text-portal-ink">{m.wallet.personalBalanceTransfer}</h2>
+                        <p className="text-sm font-semibold tabular-nums text-portal-ink">
+                            ¥
+                            {balanceTransfer.amount_cny.toFixed(
+                                Math.max(2, balanceTransfer.amount_cny.decimalPlaces()),
+                            )}
+                        </p>
+                    </div>
+                    <p className="mt-1 text-sm text-portal-muted">
+                        {m.wallet.balanceTransferStatus[balanceTransferStatus]}
+                        {balanceTransfer.completed_at && <> · {showDate(balanceTransfer.completed_at)}</>}
+                    </p>
+                </section>
+            )}
 
             {(unconfirmed.total > 0 || unconfirmedPage > 1) && (
                 <section className="space-y-3">

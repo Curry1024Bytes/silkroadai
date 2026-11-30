@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     getPartnerOperatingBalance,
     listPartnerActivity,
+    listPartnerFunding,
     listUnconfirmedPartnerRequests,
     readPartnerActivityFilters,
 } from '@/lib/partner/operating-activity';
@@ -13,12 +14,15 @@ const mocks = vi.hoisted(() => ({
     findRequests: vi.fn(),
     countRequests: vi.fn(),
     findTenant: vi.fn(),
+    findOrders: vi.fn(),
+    countOrders: vi.fn(),
     transaction: vi.fn((queries: Promise<unknown>[]) => Promise.all(queries)),
 }));
 
 vi.mock('@/lib/db', () => ({
     prisma: {
         tenant: { findUniqueOrThrow: mocks.findTenant },
+        order: { findMany: mocks.findOrders, count: mocks.countOrders },
         partnerRequestEvent: { findMany: mocks.findEvents, aggregate: mocks.aggregateEvents },
         partnerRequest: { findMany: mocks.findRequests, count: mocks.countRequests },
         $transaction: mocks.transaction,
@@ -97,6 +101,22 @@ describe('partner operating activity', () => {
             active: true,
         });
         expect(mocks.findTenant).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'partner-a' } }));
+    });
+
+    it('includes legacy recharge orders only when their operating credit was recorded', async () => {
+        mocks.findOrders.mockResolvedValue([]);
+        mocks.countOrders.mockResolvedValue(0);
+        await listPartnerFunding('partner-a', 1, 25);
+        const where = {
+            tenant_id: 'partner-a',
+            status: 'COMPLETED',
+            OR: [
+                { orderType: { in: ['partner_activation', 'partner_balance'] } },
+                { orderType: 'balance', auditLogs: { some: { action: 'PARTNER_BALANCE_FUNDED' } } },
+            ],
+        };
+        expect(mocks.findOrders).toHaveBeenCalledWith(expect.objectContaining({ where }));
+        expect(mocks.countOrders).toHaveBeenCalledWith({ where });
     });
 
     it('pages overdue requests missing an upstream ID or an initial charge for the selected tenant', async () => {

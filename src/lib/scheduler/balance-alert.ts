@@ -33,6 +33,7 @@ import { prisma } from '@/lib/db';
 import { getCustomerBalance } from '@/lib/billing/customer-balance';
 import { sendBalanceAlertEmail } from '@/lib/email/send';
 import { getAppUrl } from '@/lib/url/app-url';
+import { getOwnedPartnerOperatingBalance } from '@/lib/partner/operating-activity';
 
 const INTERVAL_MS = 60 * 60 * 1_000; // 1 hour
 const COOLDOWN_MS = 24 * 60 * 60 * 1_000; // 24 hours
@@ -86,6 +87,8 @@ export async function scanAndAlert(now: Date = new Date()): Promise<BalanceAlert
         select: {
             id: true,
             email: true,
+            tenant_id: true,
+            role: true,
             balance_alert_threshold_cny: true,
             balance_alert_last_sent_at: true,
         },
@@ -101,8 +104,8 @@ export async function scanAndAlert(now: Date = new Date()): Promise<BalanceAlert
         try {
             // P4c-3.5: portal 客户按 Account.balance_cny 判低余额 —— 否则读到哑门 quota(1e9 放行)
             // 会永远 > 阈值、永不提醒。newapi 照旧 getQuotaWithCache。
-            const bal = await getCustomerBalance(u.id);
-            const remainCny = bal.balanceCny;
+            const operating = await getOwnedPartnerOperatingBalance(u);
+            const remainCny = operating ? Number(operating.availableCny) : (await getCustomerBalance(u.id)).balanceCny;
             const threshold = u.balance_alert_threshold_cny ? Number(u.balance_alert_threshold_cny) : 0;
 
             if (remainCny > threshold) {

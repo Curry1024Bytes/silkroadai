@@ -40,6 +40,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { fetchResellerStatus, type ResellerStatusSnap } from '@/lib/reseller/fetch-status';
 import { ResellerPromoCard } from '@/components/reseller/ResellerPromoCard';
 import { getCustomerMenuSettings, isReferralProgramEnabled } from '@/lib/partner-programs';
+import { getOwnedPartnerOperatingBalance } from '@/lib/partner/operating-activity';
 import { parsePeriod } from './period';
 import { PeriodTabs } from './period-tabs';
 import { BalanceAlertForm } from './balance-alert-form';
@@ -74,12 +75,13 @@ export default async function DashboardPage({
     const params = (await searchParams) ?? {};
     const period = parsePeriod(params.period);
     const periodLabel = m.periods[period];
+    const ownerBalance = await getOwnedPartnerOperatingBalance(user);
 
     // Kick off 慢请求但【不 await】—— 壳只等下面的本地 DB;两个共享
     // promise 分别喂给多个 <Suspense> 区块(一次 fetch,多处消费),数据到
     // 了各区块独立流入。loader 永不 reject(resolve 带 error 标记的形状),
     // 一处失败不会炸掉共享它的其他 boundary。
-    const balanceData = loadBalanceData(user.id);
+    const balanceData = ownerBalance ? null : loadBalanceData(user.id);
     const usageData = loadUsageData({
         portalUserId: user.id,
         newapiUserId: user.newapi_user_id,
@@ -124,16 +126,20 @@ export default async function DashboardPage({
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                     <PeriodTabs active={period} />
-                    <Button href="/pay" size="md">
-                        <CreditCard size={17} strokeWidth={1.8} aria-hidden="true" />
-                        {m.portal.topUp}
-                    </Button>
+                    {ownerBalance?.active !== false && (
+                        <Button href="/pay" size="md">
+                            <CreditCard size={17} strokeWidth={1.8} aria-hidden="true" />
+                            {ownerBalance ? m.portal.operatingTopUp : m.portal.topUp}
+                        </Button>
+                    )}
                 </div>
             </div>
 
-            <Suspense fallback={null}>
-                <BalanceNotices locale={locale} data={balanceData} />
-            </Suspense>
+            {balanceData && (
+                <Suspense fallback={null}>
+                    <BalanceNotices locale={locale} data={balanceData} />
+                </Suspense>
+            )}
             <div className="grid gap-4 lg:grid-cols-12">
                 <Suspense
                     fallback={
@@ -142,7 +148,7 @@ export default async function DashboardPage({
                         </div>
                     }
                 >
-                    <PortalBalance locale={locale} data={balanceData} />
+                    <PortalBalance locale={locale} data={balanceData} operating={ownerBalance} />
                 </Suspense>
                 <Suspense
                     fallback={
@@ -159,97 +165,100 @@ export default async function DashboardPage({
             </Suspense>
             <div className="grid items-start gap-4 xl:grid-cols-2">
                 <BalanceAlertForm
+                    operating={!!ownerBalance}
                     initialThreshold={
                         user.balance_alert_threshold_cny != null ? Number(user.balance_alert_threshold_cny) : 10
                     }
                 />
 
-                <section className="overflow-hidden rounded-lg border border-portal-line bg-portal-panel shadow-portal">
-                    <div className="flex items-start justify-between gap-4 border-b border-portal-line px-5 py-4 sm:px-6">
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <ReceiptText
-                                    size={17}
-                                    className="text-portal-gold"
-                                    strokeWidth={1.8}
-                                    aria-hidden="true"
-                                />
-                                <h2 className="m-0 font-display text-base font-semibold text-portal-ink">
-                                    {m.recharge.heading}
-                                </h2>
+                {(!ownerBalance || history.length > 0) && (
+                    <section className="overflow-hidden rounded-lg border border-portal-line bg-portal-panel shadow-portal">
+                        <div className="flex items-start justify-between gap-4 border-b border-portal-line px-5 py-4 sm:px-6">
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <ReceiptText
+                                        size={17}
+                                        className="text-portal-gold"
+                                        strokeWidth={1.8}
+                                        aria-hidden="true"
+                                    />
+                                    <h2 className="m-0 font-display text-base font-semibold text-portal-ink">
+                                        {ownerBalance ? m.portal.personalHistory : m.recharge.heading}
+                                    </h2>
+                                </div>
+                                <p className="m-0 mt-1 text-xs text-portal-subtle">
+                                    {m.portal.latest} {HISTORY_LIMIT} {m.portal.historyTail}
+                                </p>
                             </div>
-                            <p className="m-0 mt-1 text-xs text-portal-subtle">
-                                {m.portal.latest} {HISTORY_LIMIT} {m.portal.historyTail}
-                            </p>
+                            <HistoryIcon
+                                size={17}
+                                className="mt-0.5 text-portal-subtle"
+                                strokeWidth={1.7}
+                                aria-hidden="true"
+                            />
                         </div>
-                        <HistoryIcon
-                            size={17}
-                            className="mt-0.5 text-portal-subtle"
-                            strokeWidth={1.7}
-                            aria-hidden="true"
-                        />
-                    </div>
 
-                    {history.length === 0 ? (
-                        <EmptyState
-                            title={m.recharge.emptyTitle}
-                            body={
-                                <>
-                                    {m.portal.firstBefore}
-                                    <code className="mx-1 font-mono text-xs">{m.portal.topUp}</code>
-                                    {m.portal.firstAfter}
-                                </>
-                            }
-                            className="min-h-[210px] py-8"
-                        />
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full border-collapse">
-                                <thead>
-                                    <tr className="bg-portal-soft text-portal-muted">
-                                        <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
-                                            {m.recharge.colAmount}
-                                        </th>
-                                        <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
-                                            {m.recharge.colType}
-                                        </th>
-                                        <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
-                                            {m.recharge.colOrder}
-                                        </th>
-                                        <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
-                                            {m.recharge.colTime}
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {history.map((row, idx) => {
-                                        const isLast = idx === history.length - 1;
-                                        const cell = `whitespace-nowrap px-5 py-3 text-sm text-portal-ink ${isLast ? '' : 'border-b border-portal-line'}`;
-                                        return (
-                                            <tr key={row.id} className="transition-colors hover:bg-portal-soft">
-                                                <td className={`${cell} font-semibold tabular-nums`}>
-                                                    ¥{Number(row.amount).toFixed(2)}
-                                                </td>
-                                                <td className={cell}>
-                                                    {(m.rechargeSources as Record<string, string>)[row.source] ??
-                                                        row.source}
-                                                </td>
-                                                <td className={`${cell} font-mono text-xs text-portal-muted`}>
-                                                    {row.order_id ? row.order_id.slice(0, 8) : '—'}
-                                                </td>
-                                                <td className={`${cell} text-portal-muted`}>
-                                                    {row.created_at.toLocaleString(intlLocale(locale), {
-                                                        timeZone: 'Asia/Shanghai',
-                                                    })}
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
-                </section>
+                        {history.length === 0 ? (
+                            <EmptyState
+                                title={m.recharge.emptyTitle}
+                                body={
+                                    <>
+                                        {m.portal.firstBefore}
+                                        <code className="mx-1 font-mono text-xs">{m.portal.topUp}</code>
+                                        {m.portal.firstAfter}
+                                    </>
+                                }
+                                className="min-h-[210px] py-8"
+                            />
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full border-collapse">
+                                    <thead>
+                                        <tr className="bg-portal-soft text-portal-muted">
+                                            <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
+                                                {m.recharge.colAmount}
+                                            </th>
+                                            <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
+                                                {m.recharge.colType}
+                                            </th>
+                                            <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
+                                                {m.recharge.colOrder}
+                                            </th>
+                                            <th className="border-b border-portal-line px-5 py-2.5 text-left text-xs font-semibold">
+                                                {m.recharge.colTime}
+                                            </th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {history.map((row, idx) => {
+                                            const isLast = idx === history.length - 1;
+                                            const cell = `whitespace-nowrap px-5 py-3 text-sm text-portal-ink ${isLast ? '' : 'border-b border-portal-line'}`;
+                                            return (
+                                                <tr key={row.id} className="transition-colors hover:bg-portal-soft">
+                                                    <td className={`${cell} font-semibold tabular-nums`}>
+                                                        ¥{Number(row.amount).toFixed(2)}
+                                                    </td>
+                                                    <td className={cell}>
+                                                        {(m.rechargeSources as Record<string, string>)[row.source] ??
+                                                            row.source}
+                                                    </td>
+                                                    <td className={`${cell} font-mono text-xs text-portal-muted`}>
+                                                        {row.order_id ? row.order_id.slice(0, 8) : '—'}
+                                                    </td>
+                                                    <td className={`${cell} text-portal-muted`}>
+                                                        {row.created_at.toLocaleString(intlLocale(locale), {
+                                                            timeZone: 'Asia/Shanghai',
+                                                        })}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </section>
+                )}
             </div>
 
             {referralSettled.status === 'fulfilled' &&
