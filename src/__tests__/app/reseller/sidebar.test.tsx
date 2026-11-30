@@ -93,4 +93,14 @@ describe('<Sidebar />', () => {
         expect(existing).toContain('href="/partner/dashboard"');
         expect(existing).not.toContain('href="/become-partner"');
     });
+
+    it('lets each menu visibility setting work independently for existing referral members', () => {
+        const gpuOnly = renderToString(<Sidebar referralMenuVisible={false} resellerStatus="active" />);
+        expect(gpuOnly).not.toContain('href="/reseller"');
+        expect(gpuOnly).toContain('href="/gpu"');
+
+        const referralOnly = renderToString(<Sidebar gpuMenuVisible={false} resellerStatus="active" />);
+        expect(referralOnly).toContain('href="/reseller"');
+        expect(referralOnly).not.toContain('href="/gpu"');
+    });
 });

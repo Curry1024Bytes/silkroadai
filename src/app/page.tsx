@@ -25,6 +25,7 @@ import { getLocale } from '@/lib/i18n/server';
 import { landingMessages, type LandingMessages } from '@/lib/i18n/messages/landing';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
+import { getCustomerMenuSettings } from '@/lib/partner-programs';
 import { getCurrentTenant } from '@/lib/tenant/resolve';
 
 // Inter is loaded globally via `next/font/google` in `src/app/layout.tsx`
@@ -55,10 +56,11 @@ export default async function LandingPage({
 }: {
     searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-    const [params, locale, tenant] = await Promise.all([
+    const [params, locale, tenant, { gpuMenuVisible }] = await Promise.all([
         searchParams ?? Promise.resolve<Record<string, string | string[] | undefined>>({}),
         getLocale(),
         getCurrentTenant(),
+        getCustomerMenuSettings(),
     ]);
     // Only the top-level page resolves the locale; every section below is a
     // sync component that receives `m` as a prop (see src/lib/i18n/README.md).
@@ -88,6 +90,7 @@ export default async function LandingPage({
             <Header
                 m={m}
                 showPartnerLink={tenant.id === PLATFORM_TENANT_ID && (await isPublicPartnerActivationEnabled())}
+                gpuMenuVisible={gpuMenuVisible}
             />
             <Hero m={m} />
             {promoActive ? <PromoBanner m={m} /> : null}
@@ -132,7 +135,15 @@ function Section({ children, style, id }: { children: React.ReactNode; style?: R
 /* Header                                                                */
 /* ──────────────────────────────────────────────────────────────────── */
 
-function Header({ m, showPartnerLink }: { m: LandingMessages; showPartnerLink: boolean }) {
+function Header({
+    m,
+    showPartnerLink,
+    gpuMenuVisible,
+}: {
+    m: LandingMessages;
+    showPartnerLink: boolean;
+    gpuMenuVisible: boolean;
+}) {
     return (
         <header
             style={{
@@ -180,20 +191,22 @@ function Header({ m, showPartnerLink }: { m: LandingMessages; showPartnerLink: b
                     >
                         {m.header.tools}
                     </a>
-                    <Link
-                        href="/gpu"
-                        style={{
-                            color: 'var(--color-brand-accent)',
-                            textDecoration: 'none',
-                            fontSize: 14,
-                            fontWeight: 500,
-                            padding: '8px 14px',
-                            border: '1px solid var(--color-brand-accent)',
-                            borderRadius: 6,
-                        }}
-                    >
-                        {m.header.gpu}
-                    </Link>
+                    {gpuMenuVisible && (
+                        <Link
+                            href="/gpu"
+                            style={{
+                                color: 'var(--color-brand-accent)',
+                                textDecoration: 'none',
+                                fontSize: 14,
+                                fontWeight: 500,
+                                padding: '8px 14px',
+                                border: '1px solid var(--color-brand-accent)',
+                                borderRadius: 6,
+                            }}
+                        >
+                            {m.header.gpu}
+                        </Link>
+                    )}
                     <Link
                         href="/dashboard"
                         style={{

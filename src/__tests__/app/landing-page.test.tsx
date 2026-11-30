@@ -22,8 +22,10 @@ vi.mock('next/font/google', () => ({
     Inter: () => ({ className: 'mock-inter', style: { fontFamily: 'Inter' } }),
 }));
 
+const mockGetCustomerMenuSettings = vi.fn();
 vi.mock('@/lib/partner-programs', () => ({
     getWhiteLabelOverride: async () => undefined,
+    getCustomerMenuSettings: () => mockGetCustomerMenuSettings(),
 }));
 
 // P6a: the landing header now uses the async <BrandLogo> (reads getCurrentTenant).
@@ -43,6 +45,7 @@ async function loadPage() {
 
 beforeEach(() => {
     vi.resetModules();
+    mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: true, gpuMenuVisible: true });
 });
 
 // W8 D1.5 (2026-05-21):W7 promo 永久替换为新 ¥-定价。原"promo ACTIVE / promo
@@ -155,6 +158,13 @@ describe('landing page — general rendering (post-permanent-pricing)', () => {
         // footer-only entry was too buried for a high-ASP product line.
         expect(html).toContain('GPU 租赁');
         expect(html).toMatch(/href="\/gpu"/);
+    });
+
+    it('hides the GPU rental shortcut when the GPU menu is hidden', async () => {
+        mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: true, gpuMenuVisible: false });
+        const Page = await loadPage();
+        const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+        expect(html).not.toContain('href="/gpu"');
     });
 
     it('does NOT render a header 登录 button — /dashboard CTA covers both states (W7 D4 PR-R Item A)', async () => {

@@ -92,8 +92,10 @@ vi.mock('@/lib/reseller/fetch-status', () => ({
     fetchResellerStatus: vi.fn(async () => ({ status: null, isReseller: false })),
 }));
 
+const mockGetCustomerMenuSettings = vi.fn();
 vi.mock('@/lib/partner-programs', () => ({
     isReferralProgramEnabled: vi.fn(async () => true),
+    getCustomerMenuSettings: () => mockGetCustomerMenuSettings(),
 }));
 
 // Stub the recharts chart — assert it receives the right stack keys.
@@ -217,6 +219,7 @@ function setLogs(
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: true, gpuMenuVisible: true });
     // dashboard 的日志明细走 logs-cache 的 30s 进程内缓存(2026-08-15)。
     // 缓存是模块级的,不清就会把上个用例的结果带进下个用例。
     __resetLogsCacheForTest();
@@ -233,6 +236,12 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+});
+
+it('hides the referral promotion when the referral menu is hidden', async () => {
+    expect(await renderPage()).toContain('href="/reseller"');
+    mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: false, gpuMenuVisible: true });
+    expect(await renderPage()).not.toContain('href="/reseller"');
 });
 
 describe('dashboard video log metadata', () => {

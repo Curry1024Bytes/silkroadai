@@ -36,10 +36,12 @@ vi.mock('@/lib/reseller/fetch-status', () => ({
 }));
 
 const mockIsReferralEnabled = vi.fn<() => Promise<boolean>>();
+const mockGetCustomerMenuSettings = vi.fn();
 const mockCanCreatePartnerActivation = vi.fn<() => Promise<boolean>>();
 const mockFindOpenPartnerActivation = vi.fn();
 vi.mock('@/lib/partner-programs', () => ({
     isReferralProgramEnabled: () => mockIsReferralEnabled(),
+    getCustomerMenuSettings: () => mockGetCustomerMenuSettings(),
 }));
 vi.mock('@/lib/order/partner-activation-access', () => ({
     canCreatePartnerActivation: () => mockCanCreatePartnerActivation(),
@@ -86,6 +88,7 @@ const UNVERIFIED_USER = { ...VERIFIED_USER, email_verified: false };
 beforeEach(() => {
     vi.clearAllMocks();
     mockIsReferralEnabled.mockResolvedValue(true);
+    mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: true, gpuMenuVisible: true });
     mockCanCreatePartnerActivation.mockResolvedValue(true);
     mockFindOpenPartnerActivation.mockResolvedValue(null);
     mockHeadersGet.mockImplementation((name: string) => {
@@ -181,6 +184,15 @@ describe('<AuthenticatedLayout />', () => {
         mockFindOpenPartnerActivation.mockResolvedValue({ id: 'open-order' });
         const html = renderToString(await AuthenticatedLayout({ children: <div /> }));
         expect(mockFindOpenPartnerActivation).toHaveBeenCalledWith(VERIFIED_USER.id);
+        expect(html).toContain('href="/become-partner"');
+    });
+
+    it('hides the selected customer menus while preserving access to white-label applications', async () => {
+        mockGetCurrentUser.mockResolvedValue(VERIFIED_USER);
+        mockGetCustomerMenuSettings.mockResolvedValue({ referralMenuVisible: false, gpuMenuVisible: false });
+        const html = renderToString(await AuthenticatedLayout({ children: <div /> }));
+        expect(html).not.toContain('href="/reseller"');
+        expect(html).not.toContain('href="/gpu"');
         expect(html).toContain('href="/become-partner"');
     });
 });

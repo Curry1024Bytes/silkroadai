@@ -2,17 +2,31 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
-import { getPartnerProgramSettings, REFERRAL_SETTING, WHITE_LABEL_SETTING } from '@/lib/partner-programs';
+import {
+    getPartnerProgramSettings,
+    GPU_MENU_SETTING,
+    REFERRAL_MENU_SETTING,
+    REFERRAL_SETTING,
+    WHITE_LABEL_SETTING,
+} from '@/lib/partner-programs';
 import { setSystemConfigs } from '@/lib/system-config';
+
+const settings = {
+    whiteLabelEnabled: { key: WHITE_LABEL_SETTING, label: '白标代理开通' },
+    referralEnabled: { key: REFERRAL_SETTING, label: '邀请赚佣金' },
+    referralMenuVisible: { key: REFERRAL_MENU_SETTING, label: '邀请赚佣金菜单' },
+    gpuMenuVisible: { key: GPU_MENU_SETTING, label: 'GPU 租赁菜单' },
+} as const;
+const fields = Object.keys(settings) as (keyof typeof settings)[];
 
 const updateSchema = z
     .strictObject({
         whiteLabelEnabled: z.boolean().optional(),
         referralEnabled: z.boolean().optional(),
+        referralMenuVisible: z.boolean().optional(),
+        gpuMenuVisible: z.boolean().optional(),
     })
-    .refine(
-        ({ whiteLabelEnabled, referralEnabled }) => whiteLabelEnabled !== undefined || referralEnabled !== undefined,
-    );
+    .refine((update) => fields.some((field) => update[field] !== undefined));
 
 export async function GET(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
@@ -34,19 +48,10 @@ export async function PUT(request: NextRequest) {
     const parsed = updateSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: '无效的代理模式设置' }, { status: 400 });
 
-    const { whiteLabelEnabled, referralEnabled } = parsed.data;
-    const configs = [];
-    if (whiteLabelEnabled !== undefined) {
-        configs.push({
-            key: WHITE_LABEL_SETTING,
-            value: String(whiteLabelEnabled),
-            group: 'partner',
-            label: '白标代理开通',
-        });
-    }
-    if (referralEnabled !== undefined) {
-        configs.push({ key: REFERRAL_SETTING, value: String(referralEnabled), group: 'partner', label: '邀请赚佣金' });
-    }
-    await setSystemConfigs(configs);
+    await setSystemConfigs(
+        fields
+            .filter((field) => parsed.data[field] !== undefined)
+            .map((field) => ({ ...settings[field], value: String(parsed.data[field]), group: 'partner' })),
+    );
     return NextResponse.json(await getPartnerProgramSettings());
 }

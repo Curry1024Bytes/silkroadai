@@ -39,7 +39,7 @@ import { CreditCard, History as HistoryIcon, ReceiptText } from 'lucide-react';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { fetchResellerStatus, type ResellerStatusSnap } from '@/lib/reseller/fetch-status';
 import { ResellerPromoCard } from '@/components/reseller/ResellerPromoCard';
-import { isReferralProgramEnabled } from '@/lib/partner-programs';
+import { getCustomerMenuSettings, isReferralProgramEnabled } from '@/lib/partner-programs';
 import { parsePeriod } from './period';
 import { PeriodTabs } from './period-tabs';
 import { BalanceAlertForm } from './balance-alert-form';
@@ -90,7 +90,7 @@ export default async function DashboardPage({
 
     // ── 快壳数据:本地 DB 一波并行(fetchResellerStatus 与 layout 同请求
     // React.cache 去重,通常零成本)。失败降级为区块空态,不拖垮整页。 ──
-    const [historySettled, resellerSettled, referralSettled] = await Promise.allSettled([
+    const [historySettled, resellerSettled, referralSettled, menuSettings] = await Promise.allSettled([
         prisma.rechargeLog.findMany({
             where: { user_id: user.id },
             orderBy: { created_at: 'desc' },
@@ -99,6 +99,7 @@ export default async function DashboardPage({
         }),
         fetchResellerStatus(user.id),
         isReferralProgramEnabled(),
+        getCustomerMenuSettings(),
     ]);
     const history = historySettled.status === 'fulfilled' ? historySettled.value : [];
     if (historySettled.status === 'rejected') {
@@ -251,9 +252,13 @@ export default async function DashboardPage({
                 </section>
             </div>
 
-            {referralSettled.status === 'fulfilled' && referralSettled.value && resellerSnap.status !== 'active' && (
-                <ResellerPromoCard sourceStatus={resellerSnap.status === null ? 'none' : resellerSnap.status} />
-            )}
+            {referralSettled.status === 'fulfilled' &&
+                referralSettled.value &&
+                menuSettings.status === 'fulfilled' &&
+                menuSettings.value.referralMenuVisible &&
+                resellerSnap.status !== 'active' && (
+                    <ResellerPromoCard sourceStatus={resellerSnap.status === null ? 'none' : resellerSnap.status} />
+                )}
         </section>
     );
 }

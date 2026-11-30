@@ -13,6 +13,8 @@ interface CustomerShellProps {
     userEmail: string;
     resellerStatus: SidebarProps['resellerStatus'];
     showReferralProgram?: boolean;
+    referralMenuVisible?: boolean;
+    gpuMenuVisible?: boolean;
     partnerMode?: boolean;
     notices: ReactNode;
     brandStyle?: CSSProperties;
@@ -26,6 +28,8 @@ export function CustomerShell({
     userEmail,
     resellerStatus,
     showReferralProgram,
+    referralMenuVisible,
+    gpuMenuVisible,
     partnerMode = false,
     notices,
     brandStyle,
@@ -108,6 +112,8 @@ export function CustomerShell({
                 <Sidebar
                     resellerStatus={resellerStatus}
                     showReferralProgram={showReferralProgram}
+                    referralMenuVisible={referralMenuVisible}
+                    gpuMenuVisible={gpuMenuVisible}
                     showPartnerApplication={!!partnerApplication}
                     partnerMode={partnerMode}
                     mobileOpen={mobileNavOpen}

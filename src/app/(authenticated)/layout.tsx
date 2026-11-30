@@ -42,7 +42,7 @@ import { landingMessages } from '@/lib/i18n/messages/landing';
 import { isPartnerApplicant } from '@/lib/order/partner-funding';
 import { canCreatePartnerActivation } from '@/lib/order/partner-activation-access';
 import { findOpenPartnerActivation } from '@/lib/order/open-partner-activation';
-import { isReferralProgramEnabled } from '@/lib/partner-programs';
+import { getCustomerMenuSettings, isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 
@@ -80,16 +80,18 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     const isPlatformTenant = tenant.id === PLATFORM_TENANT_ID;
     if (!isPlatformTenant && (user.tenant_id !== tenant.id || tenant.status !== 'active')) redirect('/login');
 
-    const [{ status: resellerStatus }, showReferralProgram, canOpenPartner, announcements] = await Promise.all([
-        fetchResellerStatus(user.id),
-        isReferralProgramEnabled(),
-        isPlatformTenant && isPartnerApplicant(user)
-            ? canCreatePartnerActivation(user.id).then(
-                  async (canApply) => canApply || !!(await findOpenPartnerActivation(user.id)),
-              )
-            : false,
-        getActiveAnnouncements(user.tenant_id ?? null),
-    ]);
+    const [{ status: resellerStatus }, showReferralProgram, menuSettings, canOpenPartner, announcements] =
+        await Promise.all([
+            fetchResellerStatus(user.id),
+            isReferralProgramEnabled(),
+            getCustomerMenuSettings(),
+            isPlatformTenant && isPartnerApplicant(user)
+                ? canCreatePartnerActivation(user.id).then(
+                      async (canApply) => canApply || !!(await findOpenPartnerActivation(user.id)),
+                  )
+                : false,
+            getActiveAnnouncements(user.tenant_id ?? null),
+        ]);
     const partnerMode = roleAtLeast(user.role, 'staff') && !!user.tenant_id && user.tenant_id !== PLATFORM_TENANT_ID;
 
     return (
@@ -98,6 +100,8 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
             userEmail={user.email}
             resellerStatus={resellerStatus}
             showReferralProgram={showReferralProgram}
+            referralMenuVisible={menuSettings.referralMenuVisible}
+            gpuMenuVisible={menuSettings.gpuMenuVisible}
             partnerMode={partnerMode}
             partnerApplication={
                 canOpenPartner ? (

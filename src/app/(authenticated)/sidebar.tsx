@@ -61,6 +61,8 @@ function resourceNav(m: CommonMessages): NavItem[] {
 export interface SidebarProps {
     resellerStatus?: 'active' | 'suspended' | 'banned' | null;
     showReferralProgram?: boolean;
+    referralMenuVisible?: boolean;
+    gpuMenuVisible?: boolean;
     showPartnerApplication?: boolean;
     partnerMode?: boolean;
     mobileOpen?: boolean;
@@ -203,6 +205,8 @@ function NavigationPanel({
 export function Sidebar({
     resellerStatus = null,
     showReferralProgram = true,
+    referralMenuVisible = true,
+    gpuMenuVisible = true,
     showPartnerApplication = false,
     partnerMode = false,
     mobileOpen = false,
@@ -216,7 +220,7 @@ export function Sidebar({
     if (showPartnerApplication && !partnerMode) {
         more.push({ href: '/become-partner', label: p.nav.console, icon: Store });
     }
-    if (showReferralProgram || resellerStatus) {
+    if (referralMenuVisible && (showReferralProgram || resellerStatus)) {
         more.push({
             href: '/reseller',
             label: m.nav.referralProgram,
@@ -225,12 +229,12 @@ export function Sidebar({
             status: resellerStatus ?? 'none',
         });
     }
-    more.push({ href: '/gpu', label: m.sidebar.gpu, icon: Cpu });
+    if (gpuMenuVisible) more.push({ href: '/gpu', label: m.sidebar.gpu, icon: Cpu });
     const groups: NavGroup[] = [
         { label: m.sidebar.groupWorkspace, items: workspaceNav(m) },
         { label: m.sidebar.groupResources, items: resourceNav(m) },
-        { label: m.sidebar.groupMore, items: more },
     ];
+    if (more.length > 0) groups.push({ label: m.sidebar.groupMore, items: more });
     if (partnerMode) {
         groups.push({ label: p.nav.console, items: partnerNav(p.nav) });
     }
