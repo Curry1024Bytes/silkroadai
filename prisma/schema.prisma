@@ -2260,7 +2260,7 @@ model ModelQualityConfig {
   id                    String   @id @default(uuid()) @db.Uuid
   group_id              String   @db.Uuid
   model_id              String   @db.Uuid
-  token_id              String   @db.Uuid
+  token_id              String?  @db.Uuid // legacy configured Key, kept for rollback/history
   protocol              String
   enabled               Boolean  @default(false)
   daily_budget_cny      Decimal  @db.Decimal(16, 6)
@@ -2268,7 +2268,8 @@ model ModelQualityConfig {
   created_at            DateTime @default(now())
   updated_at            DateTime @updatedAt
 
-  checks ModelQualityCheck[]
+  checks     ModelQualityCheck[]
+  round_keys ModelQualityRoundKey[]
 
   @@unique([group_id, model_id])
   @@map("model_quality_configs")
@@ -2304,4 +2305,29 @@ model ModelQualityCheck {
   @@index([state, scheduled_at])
   @@index([billed_at, last_reconcile_at])
   @@map("model_quality_checks")
+}
+
+// Each hourly round has its own short-lived native Key. Persist remote intent
+// before issuance so a restart can find and revoke it by its unique name.
+model ModelQualityRoundKey {
+  id                  String             @id @default(uuid()) @db.Uuid
+  config_id           String             @db.Uuid
+  config              ModelQualityConfig @relation(fields: [config_id], references: [id], onDelete: Restrict)
+  scheduled_at        DateTime
+  portal_user_id      String             @db.Uuid
+  newapi_user_id      Int
+  newapi_group        String
+  group_key           String
+  model_slug          String
+  token_name          String             @unique
+  quota               Int
+  expires_at          DateTime
+  create_attempted_at DateTime?
+  newapi_token_id     Int?               @unique
+  deleted_at          DateTime?
+  last_cleanup_at     DateTime?
+
+  @@unique([config_id, scheduled_at])
+  @@index([deleted_at, last_cleanup_at])
+  @@map("model_quality_round_keys")
 }

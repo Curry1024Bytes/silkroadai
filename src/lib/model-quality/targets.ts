@@ -1,11 +1,8 @@
 import 'server-only';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { ChannelGroupTopology } from '@/lib/channel-group-topology';
-import { nativeTokenBindingMatches } from '@/lib/customer-pricing/token-binding';
 import { prisma } from '@/lib/db';
 import { HIDDEN_MODELS } from '@/lib/models/categorize';
-import { getTokenForCustomer } from '@/lib/newapi/client';
-import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { qualityMonitorUserId, type QualityProtocol } from './types';
 
 export interface QualityTarget {
@@ -84,75 +81,42 @@ export async function qualityTarget(groupId: string, modelId: string): Promise<Q
     );
 }
 
-function monitorAccount(userId: string) {
-    return {
-        user_id: userId,
-        status: 'active' as const,
-        model_limits_enabled: true,
-        user: {
-            OR: [{ tenant_id: PLATFORM_TENANT_ID }, { tenant_id: null }],
-            status: 'active' as const,
-            billing_mode: 'newapi' as const,
-            newapi_user_id: { not: null },
-            newapi_access_token: { not: null },
-        },
-    };
-}
-
-export async function listQualityTokens(targets: QualityTarget[]) {
-    const userId = qualityMonitorUserId();
-    if (!userId) return [];
-    const tokens = await prisma.newApiToken.findMany({
-        where: monitorAccount(userId),
-        select: { id: true, key_alias: true, tier: true, model_limits: true },
-        orderBy: { created_at: 'desc' },
-    });
-    const groups = new Map(targets.map((target) => [target.groupKey, target.groupId]));
-    return tokens.flatMap(({ id, key_alias, tier, model_limits }) => {
-        const groupId = groups.get(tier);
-        return groupId ? [{ id, label: key_alias, groupId, modelSlugs: model_limits }] : [];
-    });
-}
-
-export async function loadQualityCredential(target: QualityTarget, tokenId: string) {
-    const userId = qualityMonitorUserId();
-    if (!userId) return null;
-    const token = await prisma.newApiToken.findFirst({
+/** An explicit owner is accepted for recovery only, through a persistent unresolved round. */
+export async function loadQualityMonitorAccount(portalUserId?: string) {
+    const id = portalUserId ?? qualityMonitorUserId();
+    if (!id) return null;
+    const user = await prisma.user.findFirst({
         where: {
-            ...monitorAccount(userId),
-            id: tokenId,
-            tier: target.groupKey,
-            model_limits: { has: target.modelSlug },
+            id,
+            OR: [{ tenant_id: PLATFORM_TENANT_ID }, { tenant_id: null }],
+            ...(portalUserId === undefined
+                ? {
+                      status: 'active',
+                      role: 'customer',
+                      billing_mode: 'newapi',
+                      newapi_username: { not: null },
+                      owned_partner_tenant: null,
+                  }
+                : {}),
         },
-        select: {
-            newapi_token_id: true,
-            newapi_token_value: true,
-            user: { select: { newapi_user_id: true, newapi_access_token: true } },
-        },
+        select: { id: true, newapi_user_id: true, newapi_access_token: true },
     });
-    if (!token?.newapi_token_value || token.user.newapi_user_id == null || !token.user.newapi_access_token) return null;
-    const live = await getTokenForCustomer(
-        { userId: token.user.newapi_user_id, accessToken: token.user.newapi_access_token },
-        token.newapi_token_id,
-        5_000,
-    );
     if (
-        live.id !== token.newapi_token_id ||
-        live.user_id !== token.user.newapi_user_id ||
-        live.status !== 1 ||
-        (live.expired_time !== -1 && live.expired_time * 1000 <= Date.now()) ||
-        !live.model_limits_enabled ||
-        !live.model_limits
-            .split(',')
-            .map((name) => name.trim())
-            .includes(target.modelSlug) ||
-        !nativeTokenBindingMatches(live, { group: target.newapiGroup, auto_groups: null, cross_group_retry: false })
+        !user ||
+        user.newapi_user_id == null ||
+        !Number.isSafeInteger(user.newapi_user_id) ||
+        user.newapi_user_id <= 0 ||
+        !user.newapi_access_token ||
+        /[\s]/.test(user.newapi_access_token)
     )
         return null;
 
-    return {
-        key: formatTokenForDisplay(token.newapi_token_value),
-        newapiUserId: token.user.newapi_user_id,
-        newapiTokenId: token.newapi_token_id,
-    };
+    if (portalUserId !== undefined) {
+        const previousLease = await prisma.modelQualityRoundKey.findFirst({
+            where: { portal_user_id: user.id, newapi_user_id: user.newapi_user_id, deleted_at: null },
+            select: { id: true },
+        });
+        if (!previousLease) return null;
+    }
+    return { portalUserId: user.id, auth: { accessToken: user.newapi_access_token, userId: user.newapi_user_id } };
 }

@@ -21,19 +21,16 @@ type Target = {
 };
 type Item = Target & {
     id: string;
-    tokenId: string;
     enabled: boolean;
     dailyBudgetCny: string;
     reservePerCheckCny: string;
     eligible: boolean;
     latestRun?: { state: keyof (typeof qualityMessages)['zh']['states']; scheduledAt: string } | null;
 };
-type ProbeToken = { id: string; label: string; groupId: string; modelSlugs: string[] };
-type DashboardData = { workerEnabled: boolean; items: Item[]; targets: Target[]; tokens: ProbeToken[] };
+type DashboardData = { workerEnabled: boolean; monitorAccountReady: boolean; items: Item[]; targets: Target[] };
 type Draft = {
     groupId: string;
     modelId: string;
-    tokenId: string;
     enabled: boolean;
     dailyBudgetCny: string;
     reservePerCheckCny: string;
@@ -43,17 +40,19 @@ const ENDPOINT = '/api/admin/model-quality';
 const EMPTY: Draft = {
     groupId: '',
     modelId: '',
-    tokenId: '',
     enabled: false,
     dailyBudgetCny: '',
     reservePerCheckCny: '',
 };
 const COPY = {
     zh: {
-        intro: '按客户分组与模型配置抽样。每小时的 00 分和 30 分为计划检测窗口。',
+        intro: '按客户分组与模型配置抽样。定时检测每小时整点开始。',
         workerOn: '检测执行已启用',
         workerOff: '检测执行已关闭',
         workerUser: '通过 MODEL_QUALITY_ENABLED 启用执行。MODEL_QUALITY_MONITOR_USER_ID 指定专用检测账号。',
+        accountReady: '专用检测账号已就绪',
+        accountUnavailable: '专用检测账号未就绪',
+        temporaryKey: '每轮自动创建一把仅用于所选分组和模型的临时 API Key，检测结束后自动删除。',
         customerView: '查看客户看板',
         editHeading: '编辑检测配置',
         createHeading: '添加检测配置',
@@ -62,36 +61,37 @@ const COPY = {
         chooseGroup: '选择分组',
         model: '模型',
         chooseModel: '选择模型',
-        token: '检测 API Key',
-        chooseToken: '选择该分组的专用 API Key',
-        noToken: '该分组和模型没有可用的专用 API Key。',
         budget: '每日预算（元）',
         reserve: '每项检测预留（元）',
         budgetHelp: '预算按分组和模型独立计算。每项检测提交前预留额度。',
-        schedule: '启用每半小时检测',
+        schedule: '启用每小时检测',
         scheduled: '定时检测已开启',
         paused: '定时检测已暂停',
         save: '保存配置',
         cancel: '取消编辑',
         saved: '检测配置已保存。',
-        saveFailed: '无法保存检测配置。请检查分组、模型、Key 和预算。',
+        saveFailed: '无法保存检测配置。请检查分组、模型和预算。',
         loadFailed: '暂时无法读取检测配置。',
         forbidden: '此操作需要超级管理员权限。',
         badBudget: '请填写大于零且不超过 100,000 元的金额，最多六位小数。每日预算至少覆盖两项检测。',
         empty: '暂无检测配置。',
         edit: '编辑',
         run: '检测一轮',
-        queued: '已加入本半小时的检测队列。',
-        duplicate: '本半小时已有检测记录。',
-        runFailed: '未能加入检测队列。请检查执行开关、检测配置和可用预算。',
-        ineligible: '当前配置不可用，请核对分组、模型和 Key。',
+        queued: '已加入本小时的检测队列。',
+        duplicate: '本小时已有检测记录。',
+        runFailed: '未能加入检测队列。请检查执行开关和检测配置。',
+        ineligible: '当前配置不可用，请核对检测账号、分组和模型。',
     },
     en: {
-        intro: 'Configure samples by customer group and model. Scheduled rounds start on the hour and half-hour.',
+        intro: 'Configure samples by customer group and model. Scheduled rounds start on the hour.',
         workerOn: 'Quality check execution is enabled',
         workerOff: 'Quality check execution is disabled',
         workerUser:
             'Use MODEL_QUALITY_ENABLED to enable execution and MODEL_QUALITY_MONITOR_USER_ID to select a dedicated account.',
+        accountReady: 'The dedicated monitoring account is ready',
+        accountUnavailable: 'The dedicated monitoring account is unavailable',
+        temporaryKey:
+            'Each round creates a temporary API key restricted to its group and model and deletes it when the round ends.',
         customerView: 'Open customer dashboard',
         editHeading: 'Edit check configuration',
         createHeading: 'Add check configuration',
@@ -100,19 +100,16 @@ const COPY = {
         chooseGroup: 'Select a group',
         model: 'Model',
         chooseModel: 'Select a model',
-        token: 'Probe API key',
-        chooseToken: 'Select a dedicated API key in this group',
-        noToken: 'There is no eligible dedicated API key for this group and model.',
         budget: 'Daily budget (CNY)',
         reserve: 'Reserve per check (CNY)',
         budgetHelp: 'Each group and model has its own budget. A check reserves funds before it is dispatched.',
-        schedule: 'Run every 30 minutes',
+        schedule: 'Run every hour',
         scheduled: 'Schedule enabled',
         paused: 'Schedule paused',
         save: 'Save configuration',
         cancel: 'Cancel editing',
         saved: 'Configuration saved.',
-        saveFailed: 'Unable to save the configuration. Check the group, model, key, and budget.',
+        saveFailed: 'Unable to save the configuration. Check the group, model, and budget.',
         loadFailed: 'Unable to load check configurations.',
         forbidden: 'This action requires superadmin access.',
         badBudget:
@@ -120,10 +117,10 @@ const COPY = {
         empty: 'No check configurations yet.',
         edit: 'Edit',
         run: 'Queue a round',
-        queued: 'A round was queued for this 30-minute slot.',
-        duplicate: 'This 30-minute slot already has a round.',
-        runFailed: 'Unable to queue a round. Check execution, configuration, and available budget.',
-        ineligible: 'This configuration is unavailable. Check the group, model, and key.',
+        queued: 'A round was queued for this hour.',
+        duplicate: 'This hour already has a round.',
+        runFailed: 'Unable to queue a round. Check execution and configuration.',
+        ineligible: 'This configuration is unavailable. Check the monitoring account, group, and model.',
     },
 };
 
@@ -157,11 +154,6 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const groups = new Map(data?.targets.map((target) => [target.groupId, target.groupLabel]));
     const models = data?.targets.filter((target) => target.groupId === draft.groupId) ?? [];
     const selectedModel = models.find((model) => model.modelId === draft.modelId);
-    const tokens =
-        data?.tokens.filter(
-            (token) =>
-                token.groupId === draft.groupId && selectedModel && token.modelSlugs.includes(selectedModel.modelSlug),
-        ) ?? [];
     const editing = data?.items.find((item) => item.id === editingId);
     const formatter = new Intl.DateTimeFormat(intlLocale(locale), {
         timeZone: 'Asia/Shanghai',
@@ -182,8 +174,8 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     function edit(item: Item) {
         setFeedback(undefined);
         setEditingId(item.id);
-        const { groupId, modelId, tokenId, enabled, dailyBudgetCny, reservePerCheckCny } = item;
-        setDraft({ groupId, modelId, tokenId, enabled, dailyBudgetCny, reservePerCheckCny });
+        const { groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny } = item;
+        setDraft({ groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny });
         document.getElementById('quality-config')?.focus();
     }
 
@@ -210,6 +202,11 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                 setFeedback({ text: t.forbidden, error: true });
                 return;
             }
+            if (response.status === 409 && (await response.json()).error === 'quality_monitor_account_unavailable') {
+                setFeedback({ text: t.accountUnavailable, error: true });
+                void mutate();
+                return;
+            }
             if (!response.ok) throw new Error('saveFailed');
             setFeedback({ text: t.saved });
             setEditingId(null);
@@ -232,10 +229,17 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                 setFeedback({ text: t.forbidden, error: true });
                 return;
             }
-            if (response.status === 409 && (await response.json()).error === 'quality_already_queued') {
-                setFeedback({ text: t.duplicate });
-                void mutate();
-                return;
+            if (response.status === 409) {
+                const { error: code } = await response.json();
+                if (code === 'quality_already_queued' || code === 'quality_monitor_account_unavailable') {
+                    setFeedback(
+                        code === 'quality_already_queued'
+                            ? { text: t.duplicate }
+                            : { text: t.accountUnavailable, error: true },
+                    );
+                    void mutate();
+                    return;
+                }
             }
             if (!response.ok) throw new Error('runFailed');
             setFeedback({ text: t.queued });
@@ -272,9 +276,15 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                     <section
                         className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 ${panel}`}
                     >
-                        <div>
+                        <div className="space-y-1">
                             <p className="font-semibold">{data.workerEnabled ? t.workerOn : t.workerOff}</p>
-                            <p className={`mt-1 text-sm ${muted}`}>{t.workerUser}</p>
+                            <p
+                                className={`text-sm ${data.monitorAccountReady ? muted : dark ? 'text-amber-200' : 'text-status-warning-text'}`}
+                            >
+                                {data.monitorAccountReady ? t.accountReady : t.accountUnavailable}
+                            </p>
+                            <p className={`text-sm ${muted}`}>{t.workerUser}</p>
+                            <p className={`text-sm ${muted}`}>{t.temporaryKey}</p>
                         </div>
                         <Button
                             variant="secondary"
@@ -297,7 +307,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                             {editingId ? t.editHeading : t.createHeading}
                         </h2>
                         <form className="mt-4 space-y-4" onSubmit={save}>
-                            <div className="grid gap-3 md:grid-cols-3">
+                            <div className="grid gap-3 md:grid-cols-2">
                                 <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
                                     {t.group}
                                     <select
@@ -310,7 +320,6 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                                 ...draft,
                                                 groupId: event.target.value,
                                                 modelId: '',
-                                                tokenId: '',
                                             })
                                         }
                                     >
@@ -332,9 +341,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                         value={draft.modelId}
                                         required
                                         disabled={Boolean(editingId) || !draft.groupId || busy !== null}
-                                        onChange={(event) =>
-                                            setDraft({ ...draft, modelId: event.target.value, tokenId: '' })
-                                        }
+                                        onChange={(event) => setDraft({ ...draft, modelId: event.target.value })}
                                     >
                                         <option value="">{t.chooseModel}</option>
                                         {editing && !selectedModel ? (
@@ -346,29 +353,6 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                             </option>
                                         ))}
                                     </select>
-                                </label>
-                                <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
-                                    {t.token}
-                                    <select
-                                        className={selectStyle}
-                                        value={draft.tokenId}
-                                        required
-                                        disabled={!draft.modelId || busy !== null}
-                                        onChange={(event) => setDraft({ ...draft, tokenId: event.target.value })}
-                                    >
-                                        <option value="">{t.chooseToken}</option>
-                                        {editing && !tokens.some(({ id }) => id === editing.tokenId) ? (
-                                            <option value={editing.tokenId}>{t.ineligible}</option>
-                                        ) : null}
-                                        {tokens.map((token) => (
-                                            <option key={token.id} value={token.id}>
-                                                {token.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    {draft.modelId && tokens.length === 0 ? (
-                                        <span className={`font-normal ${muted}`}>{t.noToken}</span>
-                                    ) : null}
                                 </label>
                                 <label className="flex flex-col gap-1.5 text-sm font-medium">
                                     {t.budget}
@@ -416,7 +400,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                 <Button
                                     type="submit"
                                     loading={busy === 'save'}
-                                    disabled={!draft.groupId || !draft.modelId || !draft.tokenId || busy !== null}
+                                    disabled={!draft.groupId || !draft.modelId || busy !== null}
                                 >
                                     {t.save}
                                 </Button>
@@ -487,7 +471,12 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                     <Button
                                         variant="secondary"
                                         className={outlineButton}
-                                        disabled={busy !== null || !data.workerEnabled || !item.eligible}
+                                        disabled={
+                                            busy !== null ||
+                                            !data.workerEnabled ||
+                                            !data.monitorAccountReady ||
+                                            !item.eligible
+                                        }
                                         loading={busy === item.id}
                                         onClick={() => void run(item.id)}
                                     >

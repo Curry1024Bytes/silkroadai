@@ -4,14 +4,7 @@ import { getCurrentUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { loadPartnerPriceDisplay, partnerCanSellModel, resolveDisplayTenant } from '@/lib/partner/display-pricing';
 import { listQualityTargets } from './targets';
-import {
-    QUALITY_HISTORY_MS,
-    QUALITY_WINDOW_MS,
-    qualityCheckKinds,
-    qualityWindow,
-    type QualityProtocol,
-    type QualityState,
-} from './types';
+import { QUALITY_HISTORY_MS, qualityCheckKinds, type QualityProtocol, type QualityState } from './types';
 
 export async function visibleQualityTargets(request: NextRequest) {
     const user = await getCurrentUser(request);
@@ -29,7 +22,7 @@ export function qualityTargetKey(groupId: string, modelId: string): string {
 }
 
 export function qualityHistoryStart(now = new Date()) {
-    return new Date(qualityWindow(now).getTime() - QUALITY_HISTORY_MS + QUALITY_WINDOW_MS);
+    return new Date(now.getTime() - QUALITY_HISTORY_MS);
 }
 
 type Check = { id: string; scheduled_at: Date; kind: string; state: string; duration_ms: number | null };
@@ -76,7 +69,7 @@ export async function listPublicQuality(request: NextRequest, now = new Date()) 
             model_id: true,
             protocol: true,
             checks: {
-                where: { scheduled_at: { gte: qualityHistoryStart(now), lte: qualityWindow(now) } },
+                where: { scheduled_at: { gte: qualityHistoryStart(now), lte: now } },
                 select: { id: true, scheduled_at: true, kind: true, state: true, duration_ms: true },
             },
         },

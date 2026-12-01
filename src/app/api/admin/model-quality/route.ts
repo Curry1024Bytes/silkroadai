@@ -3,12 +3,7 @@ import { z } from 'zod';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { prisma } from '@/lib/db';
-import {
-    loadQualityCredential,
-    listQualityTargets,
-    listQualityTokens,
-    qualityTarget,
-} from '@/lib/model-quality/targets';
+import { listQualityTargets, loadQualityMonitorAccount, qualityTarget } from '@/lib/model-quality/targets';
 import { qualityCheckKinds, qualityWindow, qualityWorkerEnabled } from '@/lib/model-quality/types';
 import { qualityTargetKey } from '@/lib/model-quality/public';
 
@@ -23,7 +18,6 @@ const configSchema = z
     .object({
         groupId: z.uuid(),
         modelId: z.uuid(),
-        tokenId: z.uuid(),
         enabled: z.boolean(),
         dailyBudgetCny: decimal,
         reservePerCheckCny: decimal,
@@ -43,8 +37,9 @@ function response(data: object, status = 200) {
 export async function GET(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     try {
-        const [targets, configs] = await Promise.all([
+        const [targets, account, configs] = await Promise.all([
             listQualityTargets(),
+            loadQualityMonitorAccount(),
             prisma.modelQualityConfig.findMany({
                 orderBy: { created_at: 'asc' },
                 include: {
@@ -56,10 +51,10 @@ export async function GET(request: NextRequest) {
                 },
             }),
         ]);
-        const tokens = await listQualityTokens(targets);
         const byKey = new Map(targets.map((target) => [qualityTargetKey(target.groupId, target.modelId), target]));
         return response({
             workerEnabled: qualityWorkerEnabled(),
+            monitorAccountReady: account !== null,
             items: configs.map((config) => {
                 const target = byKey.get(qualityTargetKey(config.group_id, config.model_id));
                 const latest = config.checks[0];
@@ -81,7 +76,6 @@ export async function GET(request: NextRequest) {
                     id: config.id,
                     groupId: config.group_id,
                     modelId: config.model_id,
-                    tokenId: config.token_id,
                     groupLabel: target?.groupLabel ?? config.group_id,
                     modelSlug: target?.modelSlug ?? config.model_id,
                     modelLabel: target?.modelLabel ?? config.model_id,
@@ -89,16 +83,7 @@ export async function GET(request: NextRequest) {
                     enabled: config.enabled,
                     dailyBudgetCny: config.daily_budget_cny.toString(),
                     reservePerCheckCny: config.reserve_per_check_cny.toString(),
-                    eligible: Boolean(
-                        target &&
-                        config.protocol === target.protocol &&
-                        tokens.some(
-                            (token) =>
-                                token.id === config.token_id &&
-                                token.groupId === config.group_id &&
-                                token.modelSlugs.includes(target.modelSlug),
-                        ),
-                    ),
+                    eligible: Boolean(target && account && config.protocol === target.protocol),
                     latestRun: latest ? { scheduledAt: latest.scheduled_at.toISOString(), state } : undefined,
                 };
             }),
@@ -110,7 +95,6 @@ export async function GET(request: NextRequest) {
                 modelLabel,
                 protocol,
             })),
-            tokens,
         });
     } catch {
         return response({ error: 'quality_unavailable' }, 503);
@@ -121,7 +105,7 @@ export async function PUT(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     const parsed = configSchema.safeParse(await requestBody(request));
     if (!parsed.success) return response({ error: 'invalid_input' }, 400);
-    const { groupId, modelId, tokenId, enabled, dailyBudgetCny, reservePerCheckCny } = parsed.data;
+    const { groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny } = parsed.data;
     const where = { group_id_model_id: { group_id: groupId, model_id: modelId } };
     try {
         const [target, existing] = await Promise.all([
@@ -131,7 +115,6 @@ export async function PUT(request: NextRequest) {
         const onlyPause =
             !enabled &&
             existing &&
-            existing.token_id === tokenId &&
             existing.daily_budget_cny.equals(dailyBudgetCny) &&
             existing.reserve_per_check_cny.equals(reservePerCheckCny);
         if (onlyPause) {
@@ -139,10 +122,9 @@ export async function PUT(request: NextRequest) {
             return response({ id: existing.id });
         }
         if (!target) return response({ error: 'quality_target_unavailable' }, 409);
-        if (!(await loadQualityCredential(target, tokenId)))
-            return response({ error: 'quality_token_unavailable' }, 409);
+        if (enabled && !(await loadQualityMonitorAccount()))
+            return response({ error: 'quality_monitor_account_unavailable' }, 409);
         const settings = {
-            token_id: tokenId,
             protocol: target.protocol,
             enabled,
             daily_budget_cny: dailyBudgetCny,
@@ -171,8 +153,8 @@ export async function POST(request: NextRequest) {
         const target = await qualityTarget(config.group_id, config.model_id);
         if (!target || target.protocol !== config.protocol)
             return response({ error: 'quality_target_unavailable' }, 409);
-        if (!(await loadQualityCredential(target, config.token_id)))
-            return response({ error: 'quality_token_unavailable' }, 409);
+        if (!(await loadQualityMonitorAccount()))
+            return response({ error: 'quality_monitor_account_unavailable' }, 409);
 
         const scheduled_at = qualityWindow();
         const { count } = await prisma.modelQualityCheck.createMany({

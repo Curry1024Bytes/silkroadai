@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { qualityHistoryStart, qualityTargetKey, visibleQualityTargets } from '@/lib/model-quality/public';
-import { qualityWindow } from '@/lib/model-quality/types';
 
 export const runtime = 'nodejs';
 
@@ -14,7 +13,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     try {
         const now = new Date();
         const check = await prisma.modelQualityCheck.findFirst({
-            where: { id: checkId, scheduled_at: { gte: qualityHistoryStart(now), lte: qualityWindow(now) } },
+            where: { id: checkId, scheduled_at: { gte: qualityHistoryStart(now), lte: now } },
             select: {
                 id: true,
                 scheduled_at: true,

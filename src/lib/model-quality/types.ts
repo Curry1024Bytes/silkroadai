@@ -4,8 +4,8 @@ export type QualityProtocol = 'responses' | 'messages';
 export type QualityCheckKind = 'reasoning' | 'animation' | 'tool';
 export type QualityState = 'queued' | 'running' | 'passed' | 'anomaly' | 'incomplete' | 'skipped';
 
-export const QUALITY_WINDOW_MS = 30 * 60_000;
-export const QUALITY_HISTORY_MS = 48 * QUALITY_WINDOW_MS;
+export const QUALITY_WINDOW_MS = 60 * 60_000;
+export const QUALITY_HISTORY_MS = 24 * QUALITY_WINDOW_MS;
 
 export function qualityWindow(now = new Date()): Date {
     return new Date(Math.floor(now.getTime() / QUALITY_WINDOW_MS) * QUALITY_WINDOW_MS);

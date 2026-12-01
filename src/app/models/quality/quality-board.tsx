@@ -10,8 +10,8 @@ import { type Locale, intlLocale, pickMessages } from '@/lib/i18n';
 import { qualityMessages } from './messages';
 
 const ENDPOINT = '/api/portal/model-quality';
-const SLOT_MS = 30 * 60 * 1000;
-const SLOT_COUNT = 48;
+const SLOT_MS = 60 * 60 * 1000;
+const SLOT_COUNT = 24;
 const KINDS = ['reasoning', 'animation', 'tool'] as const;
 const STATES = ['passed', 'anomaly', 'running', 'queued', 'incomplete', 'skipped', 'unknown'] as const;
 type Kind = (typeof KINDS)[number];
@@ -220,9 +220,16 @@ function QualityCard({
     select: (check: Check, title: string) => void;
 }) {
     const id = useId();
-    const bySlot = new Map(item.rounds.map((round) => [slotOf(round.scheduledAt), round]));
+    // Keep the exact round times in history, including older half-hour slots.
+    const recent = [...item.rounds].sort((left, right) => Date.parse(right.scheduledAt) - Date.parse(left.scheduledAt));
+    const bySlot = new Map<number, Round[]>();
+    for (const round of recent) {
+        const slot = slotOf(round.scheduledAt);
+        const rounds = bySlot.get(slot) ?? [];
+        rounds.unshift(round);
+        bySlot.set(slot, rounds);
+    }
     const slots = Array.from({ length: SLOT_COUNT }, (_, index) => currentSlot - (SLOT_COUNT - 1 - index) * SLOT_MS);
-    const recent = slots.flatMap((slot) => bySlot.get(slot) ?? []).reverse();
     const kinds = KINDS.filter(
         (kind) => kind === 'reasoning' || kind === (item.protocol === 'messages' ? 'tool' : 'animation'),
     );
@@ -265,31 +272,45 @@ function QualityCard({
                 <p className="mt-4 text-sm text-muted-ink">{copy.noRounds}</p>
             ) : (
                 <>
-                    <div aria-label={`${title} · ${copy.timeline}`} className="mt-5 hidden space-y-2 lg:block">
+                    <div
+                        role="group"
+                        aria-label={`${title} · ${copy.timeline}`}
+                        className="mt-5 hidden space-y-2 lg:block"
+                    >
                         {kinds.map((kind) => (
                             <div key={kind} className="grid grid-cols-[8.5rem_minmax(0,1fr)] items-center gap-3">
                                 <span className="text-sm font-semibold text-navy">{copy.kinds[kind]}</span>
-                                <div className="grid grid-cols-[repeat(48,minmax(0,1fr))] gap-0.5">
+                                <div className="grid grid-cols-[repeat(24,minmax(0,1fr))] gap-1">
                                     {slots.map((slot) => {
-                                        const check = bySlot
-                                            .get(slot)
-                                            ?.checks.find((candidate) => candidate.kind === kind);
-                                        const state = check?.state ?? 'unknown';
-                                        const { tone, mark } = CELL[state] ?? CELL.unknown;
-                                        const label = `${time.format(slot)} · ${copy.kinds[kind]} · ${copy.states[state]}`;
-                                        return check ? (
-                                            <button
-                                                key={slot}
-                                                type="button"
-                                                title={label}
-                                                aria-label={label}
-                                                className={`flex h-8 min-w-0 cursor-pointer items-center justify-center rounded text-[11px] font-bold hover:brightness-95 ${tone} ${FOCUS}`}
-                                                onClick={() => select(check, title)}
-                                            >
-                                                <span aria-hidden="true">{mark}</span>
-                                            </button>
+                                        const checks = (bySlot.get(slot) ?? []).flatMap((round) => {
+                                            const check = round.checks.find((candidate) => candidate.kind === kind);
+                                            return check ? [{ check, scheduledAt: round.scheduledAt }] : [];
+                                        });
+                                        return checks.length ? (
+                                            <div key={slot} className="flex min-w-0 gap-px">
+                                                {checks.map(({ check, scheduledAt }) => {
+                                                    const { tone, mark } = CELL[check.state] ?? CELL.unknown;
+                                                    const label = `${time.format(new Date(scheduledAt))} · ${copy.kinds[kind]} · ${copy.states[check.state]}`;
+                                                    return (
+                                                        <button
+                                                            key={check.id}
+                                                            type="button"
+                                                            title={label}
+                                                            aria-label={label}
+                                                            className={`flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-center rounded text-[11px] font-bold hover:brightness-95 ${tone} ${FOCUS}`}
+                                                            onClick={() => select(check, title)}
+                                                        >
+                                                            <span aria-hidden="true">{mark}</span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
                                         ) : (
-                                            <span key={slot} title={label} className={`h-8 rounded ${tone}`} />
+                                            <span
+                                                key={slot}
+                                                title={`${time.format(slot)} · ${copy.kinds[kind]} · ${copy.states.unknown}`}
+                                                className={`h-8 rounded ${CELL.unknown.tone}`}
+                                            />
                                         );
                                     })}
                                 </div>

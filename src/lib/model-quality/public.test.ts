@@ -69,7 +69,7 @@ describe('customer quality results', () => {
         ]);
         expect(report).toMatchObject({ passRate: 0, completed: 1, passed: 0 });
         expect(report.rounds.map((round) => round.state)).toEqual(['incomplete', 'anomaly']);
-        expect(qualityHistoryStart(new Date('2026-11-30T09:48:01Z')).toISOString()).toBe('2026-11-29T10:00:00.000Z');
+        expect(qualityHistoryStart(new Date('2026-11-30T09:48:01Z')).toISOString()).toBe('2026-11-29T09:48:01.000Z');
     });
 
     it('applies the current catalog/partner policy to both IDs and the index', async () => {
