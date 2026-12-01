@@ -8,7 +8,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 describe('model quality settings', () => {
-    it('shows temporary key management and disables manual runs while the monitoring account is unavailable', () => {
+    it('shows that configurations can be saved while execution is paused and disables manual runs', () => {
         const target = {
             groupId: 'group',
             groupLabel: 'Sample group',
@@ -22,7 +22,7 @@ describe('model quality settings', () => {
                 value={{
                     fallback: {
                         '/api/admin/model-quality': {
-                            workerEnabled: true,
+                            workerEnabled: false,
                             monitorAccountReady: false,
                             targets: [target],
                             items: [
@@ -31,7 +31,7 @@ describe('model quality settings', () => {
                                     id: 'config',
                                     enabled: true,
                                     intervalMinutes: 240,
-                                    eligible: false,
+                                    eligible: true,
                                 },
                             ],
                         },
@@ -43,6 +43,8 @@ describe('model quality settings', () => {
         );
 
         expect(html).toContain('The dedicated monitoring account is unavailable');
+        expect(html).toContain('You can save configurations while execution is off.');
+        expect(html).toContain('Scheduled, awaiting execution');
         expect(html).toContain('Each round creates a temporary API key');
         expect(html).not.toContain('Select a dedicated API key');
         expect(html).not.toContain('Daily budget');

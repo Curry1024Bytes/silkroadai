@@ -65,7 +65,9 @@ const COPY = {
         chooseModel: '选择模型',
         interval: '检测周期',
         schedule: '启用定时检测',
+        scheduleHint: '执行关闭期间可以先保存配置。开启执行并绑定专用检测账号后，才会开始检测。',
         scheduled: '定时检测已开启',
+        waiting: '已加入计划，等待检测就绪',
         paused: '定时检测已暂停',
         save: '保存配置',
         cancel: '取消编辑',
@@ -79,7 +81,7 @@ const COPY = {
         queued: '本周期的检测已排队。',
         duplicate: '本周期已有检测记录。',
         runFailed: '未能加入检测队列。请检查执行开关和检测配置。',
-        ineligible: '当前配置不可用，请核对检测账号、分组和模型。',
+        ineligible: '当前分组或模型不可用，请检查配置。',
     },
     en: {
         intro: 'Schedule samples by customer group and model.',
@@ -101,7 +103,10 @@ const COPY = {
         chooseModel: 'Select a model',
         interval: 'Check interval',
         schedule: 'Enable scheduled checks',
+        scheduleHint:
+            'You can save configurations while execution is off. Checks start once execution is enabled and the monitoring account is ready.',
         scheduled: 'Schedule enabled',
+        waiting: 'Scheduled, awaiting execution',
         paused: 'Schedule paused',
         save: 'Save configuration',
         cancel: 'Cancel editing',
@@ -115,7 +120,7 @@ const COPY = {
         queued: 'A round was queued for the current cycle.',
         duplicate: 'The current cycle already has a round.',
         runFailed: 'Unable to queue a round. Check execution and configuration.',
-        ineligible: 'This configuration is unavailable. Check the monitoring account, group, and model.',
+        ineligible: 'This group or model is unavailable. Check the configuration.',
     },
 };
 
@@ -158,6 +163,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const models = data?.targets.filter((target) => target.groupId === draft.groupId) ?? [];
     const selectedModel = models.find((model) => model.modelId === draft.modelId);
     const editing = data?.items.find((item) => item.id === editingId);
+    const canRun = data?.workerEnabled && data.monitorAccountReady;
     const formatter = new Intl.DateTimeFormat(intlLocale(locale), {
         timeZone: 'Asia/Shanghai',
         month: '2-digit',
@@ -368,11 +374,17 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                     type="checkbox"
                                     checked={draft.enabled}
                                     disabled={busy !== null}
+                                    aria-describedby={data.workerEnabled ? undefined : 'quality-schedule-hint'}
                                     onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
                                     className="size-4 accent-brand-accent"
                                 />
                                 {t.schedule}
                             </label>
+                            {!data.workerEnabled ? (
+                                <p id="quality-schedule-hint" className={`text-sm ${muted}`}>
+                                    {t.scheduleHint}
+                                </p>
+                            ) : null}
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     type="submit"
@@ -414,7 +426,8 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                         {item.groupLabel} · {item.modelLabel}
                                     </h3>
                                     <p className={`break-words text-sm ${muted}`}>
-                                        {item.modelSlug} · {item.protocol} · {item.enabled ? t.scheduled : t.paused}
+                                        {item.modelSlug} · {item.protocol} ·{' '}
+                                        {item.enabled ? (canRun ? t.scheduled : t.waiting) : t.paused}
                                     </p>
                                     <p className={`text-sm ${muted}`}>
                                         {t.interval} · {formatInterval(item.intervalMinutes, locale)}
@@ -448,12 +461,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                     <Button
                                         variant="secondary"
                                         className={outlineButton}
-                                        disabled={
-                                            busy !== null ||
-                                            !data.workerEnabled ||
-                                            !data.monitorAccountReady ||
-                                            !item.eligible
-                                        }
+                                        disabled={busy !== null || !canRun || !item.eligible}
                                         loading={busy === item.id}
                                         onClick={() => void run(item.id)}
                                     >

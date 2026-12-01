@@ -75,7 +75,7 @@ export async function GET(request: NextRequest) {
                     protocol: config.protocol,
                     enabled: config.enabled,
                     intervalMinutes: config.interval_minutes,
-                    eligible: Boolean(target && account && config.protocol === target.protocol),
+                    eligible: Boolean(target && config.protocol === target.protocol),
                     latestRun: latest ? { scheduledAt: latest.scheduled_at.toISOString(), state } : undefined,
                 };
             }),
@@ -110,7 +110,7 @@ export async function PUT(request: NextRequest) {
             return response({ id: existing.id });
         }
         if (!target) return response({ error: 'quality_target_unavailable' }, 409);
-        if (enabled && !(await loadQualityMonitorAccount()))
+        if (enabled && qualityWorkerEnabled() && !(await loadQualityMonitorAccount()))
             return response({ error: 'quality_monitor_account_unavailable' }, 409);
         const settings = {
             protocol: target.protocol,
