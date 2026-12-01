@@ -239,7 +239,8 @@ describe('partner SD特惠 fixed-second prices', () => {
     const privateExpression = `llmroute_partner_aigas::${sku}`;
 
     beforeEach(() => {
-        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
+        vi.stubEnv('PORTAL_SD_25_1080P_NOVIDEO_ENABLED', 'true');
         vi.stubEnv(
             'PARTNER_NATIVE_BILLING_ROUTES',
             JSON.stringify([{ groupKey: tier, model: sku, condition: '', billingGroup, channelIds: [98] }]),
@@ -365,9 +366,9 @@ describe('partner SD特惠 fixed-second prices', () => {
         await expect(
             savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.51 }]),
         ).rejects.toMatchObject({ status: 409 });
-        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
+        vi.stubEnv('PORTAL_SD_25_1080P_NOVIDEO_ENABLED', 'false');
         expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
-        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        vi.stubEnv('PORTAL_SD_25_1080P_NOVIDEO_ENABLED', 'true');
         for (const expression of [undefined, 'tier("base", u("tokens") * 1)', 'tier("base", u("seconds") * 0.78)']) {
             mocks.options.mockResolvedValue({
                 GroupRatio: { SD特惠: 1.6 },

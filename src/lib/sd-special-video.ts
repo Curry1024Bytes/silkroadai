@@ -131,7 +131,7 @@ export function sdSpecialSpecs(model: SdSpecialModel): [Resolution, VideoSpec][]
 
     return entries.flatMap(([resolution, spec]): [Resolution, VideoSpec][] => {
         if (resolution === '4k' || (resolution === '1080p' && model === 'sd-2-vip')) return [];
-        if (resolution === '1080p' && model === 'sd-2.5')
+        if (resolution === '1080p' && model === 'sd-2.5' && process.env.PORTAL_SD_25_1080P_NOVIDEO_ENABLED !== 'true')
             return [[resolution, { withVideo: fullHd, withoutVideo: fullHd }]];
         return [[resolution, spec]];
     });

@@ -7876,6 +7876,33 @@ describe('SD special unified video models', () => {
         expect(await result.json()).toEqual({ data: [{ id: 'kling-video' }] });
     });
 
+    it('routes 1080p by reference type while the SD expansion flag is off', async () => {
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
+        vi.stubEnv('PORTAL_SD_25_1080P_NOVIDEO_ENABLED', 'true');
+        try {
+            const body = { model: 'sd-2.5', resolution: '1080p', prompt: 'water', duration: 4 };
+            const video = 'https://example.com/ref.mp4';
+            const references = [{ type: 'video', role: 'reference', url: video }];
+            const imageReferences = [{ type: 'image', role: 'reference', url: 'https://example.com/ref.jpg' }];
+            const variants = [
+                [{}, {}, 'sd-2.5-1080P-novideo'],
+                [{ references: imageReferences }, { references: imageReferences }, 'sd-2.5-1080P-novideo'],
+                [{ references }, { references }, 'sd-2.5-1080P'],
+                [{ videos: [video] }, { references }, 'sd-2.5-1080P'],
+            ] as const;
+            for (const [incoming, outgoing, sku] of variants) {
+                mockFetch.mockResolvedValueOnce(Response.json({ id: 'task_1', model: sku }));
+                const result = await POST(makeReq('/videos', { body: { ...body, ...incoming } }), ctx('videos'));
+                expect(result.status).toBe(200);
+                expect(await result.json()).toEqual({ id: 'task_1', model: 'sd-2.5' });
+                expect(JSON.parse(mockFetch.mock.lastCall![1].body)).toEqual({ ...body, ...outgoing, model: sku });
+            }
+            expect(mockFetch).toHaveBeenCalledTimes(variants.length);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('forwards one expanded request and rejects unsupported reference video before contacting new-api', async () => {
         vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
         try {

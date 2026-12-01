@@ -61,7 +61,8 @@ function submitVideo(body: Record<string, unknown>, path = submit) {
 
 beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+    vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
+    vi.stubEnv('PORTAL_SD_25_1080P_NOVIDEO_ENABLED', 'true');
     vi.stubGlobal('fetch', mocks.fetch);
     mocks.identify.mockResolvedValue({ tokenId: 2, userId: 'customer', tierKey });
     mocks.user.mockResolvedValue({

@@ -3,6 +3,7 @@ import type { TierPricing } from '@/lib/models/machine-catalog';
 import {
     exposeSdSpecialTaskModel,
     getActiveSdSpecialModels,
+    isActiveSdSpecialSku,
     isSdSpecialLegacyModel,
     resolveSdSpecialVideoRequest,
     sdSpecialPrices,
@@ -12,6 +13,7 @@ import {
 } from '../sd-special-video';
 
 const flag = 'PORTAL_SD_EXPANDED_MODELS_ENABLED';
+const noVideoFlag = 'PORTAL_SD_25_1080P_NOVIDEO_ENABLED';
 const referenceVideo = [{ type: 'video', role: 'reference', url: 'https://example.com/reference.mp4' }];
 
 function secondsPrice(price: number): TierPricing {
@@ -34,6 +36,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe('SD特惠 model registry', () => {
     it('preserves the five original models and the shared 1080p route with the flag off', () => {
         vi.stubEnv(flag, undefined);
+        vi.stubEnv(noVideoFlag, undefined);
         expect(getActiveSdSpecialModels()).toEqual(['sd-2-mini', 'sd-2-fast', 'sd-2-vip', 'sd-2.5', 'sd-2.5-flash']);
         expect(resolveSdSpecialVideoRequest({ resolution: '1080p', duration: 8 }, 'sd-2.5')).toMatchObject({
             body: { model: 'sd-2.5-1080P' },
@@ -45,6 +48,31 @@ describe('SD特惠 model registry', () => {
         expect(sdSpecialPublicModelForSku('sd-2.5-官方版-480p')).toBe('sd-2.5-官方版');
         expect(sdSpecialPrices('sd-2.5', (sku) => (sku === 'sd-2.5-1080P' ? secondsPrice(1.2) : null))).toMatchObject({
             billing_details: { resolution_prices: { '1080p': 1.2 }, reference_video_prices: { '1080p': 1.2 } },
+        });
+    });
+
+    it('activates only the no-reference 1080p SKU and feeds both prices to the public catalog', () => {
+        vi.stubEnv(flag, 'false');
+        vi.stubEnv(noVideoFlag, 'false');
+        const modelsBefore = getActiveSdSpecialModels();
+        const specsBefore = modelsBefore.flatMap((model) =>
+            sdSpecialSpecs(model).flatMap(([, spec]) => [spec.withoutVideo[0], spec.withVideo?.[0]]),
+        );
+
+        vi.stubEnv(noVideoFlag, 'true');
+        expect(getActiveSdSpecialModels()).toEqual(modelsBefore);
+        const newSkus = getActiveSdSpecialModels()
+            .flatMap((model) =>
+                sdSpecialSpecs(model).flatMap(([, spec]) => [spec.withoutVideo[0], spec.withVideo?.[0]]),
+            )
+            .filter((sku) => !specsBefore.includes(sku));
+        expect(newSkus).toEqual(['sd-2.5-1080P-novideo']);
+        expect(isActiveSdSpecialSku('sd-2.5-1080P-novideo')).toBe(true);
+        expect(isActiveSdSpecialSku('sd-2.5-1080P')).toBe(true);
+
+        const prices: Record<string, number> = { 'sd-2.5-1080P': 1.2, 'sd-2.5-1080P-novideo': 0.96, 'sd-2.5-4k': 3.2 };
+        expect(sdSpecialPrices('sd-2.5', (sku) => (prices[sku] ? secondsPrice(prices[sku]) : null))).toMatchObject({
+            billing_details: { resolution_prices: { '1080p': 0.96 }, reference_video_prices: { '1080p': 1.2 } },
         });
     });
 
