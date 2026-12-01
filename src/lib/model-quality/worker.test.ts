@@ -54,7 +54,12 @@ vi.mock('./temporary-key', () => ({
     deleteRoundCredential: mocks.deleteCredential,
 }));
 
-import { enqueueQualityWindow, runModelQualityWorker } from './worker';
+import {
+    dispatchManualQualityRound,
+    enqueueManualQualityRound,
+    enqueueQualityWindow,
+    runModelQualityWorker,
+} from './worker';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 
 const now = new Date('2026-11-30T16:03:00Z');
@@ -158,26 +163,59 @@ describe('model quality worker dispatch and reconciliation', () => {
         expect(mocks.probe).not.toHaveBeenCalled();
     });
 
-    it('accepts a manual daily round after the Beijing-aligned start even when scheduling is paused', async () => {
+    it('enqueues a separate manual round after an automatic round, even with the daily schedule paused', async () => {
         const late = new Date('2026-12-01T08:45:00Z');
         mocks.liveConfig.mockResolvedValue({ ...config, interval_minutes: 1440 });
-        await expect(enqueueQualityWindow(config.id, late)).resolves.toEqual(window);
+        await expect(enqueueManualQualityRound(config.id, late)).resolves.toEqual(late);
+        expect(mocks.find).toHaveBeenNthCalledWith(1, {
+            where: { config_id: config.id, source: 'manual', state: { in: ['queued', 'running'] } },
+            select: { id: true },
+        });
         expect(mocks.enqueue).toHaveBeenCalledWith({
-            data: ['reasoning', 'animation'].map((kind) => ({ config_id: config.id, scheduled_at: window, kind })),
-            skipDuplicates: true,
+            data: ['reasoning', 'animation'].map((kind) => ({
+                config_id: config.id,
+                source: 'manual',
+                scheduled_at: late,
+                kind,
+            })),
         });
         mocks.enqueue.mockClear();
-        await expect(enqueueQualityWindow(config.id, late, true)).resolves.toBeNull();
+        await expect(enqueueQualityWindow(config.id, late)).resolves.toBeNull();
         expect(mocks.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('keeps a manual request at an automatic boundary in its own round and coalesces a second active request', async () => {
+        const manualTime = new Date(window.getTime() + 1);
+        await expect(enqueueManualQualityRound(config.id, window)).resolves.toEqual(manualTime);
+        mocks.find.mockResolvedValueOnce({ id: 'manual-check-active' });
+        await expect(enqueueManualQualityRound(config.id, window)).resolves.toBeNull();
+        expect(mocks.enqueue).toHaveBeenCalledOnce();
+    });
+
+    it('runs a manual check immediately past an automatic boundary using its own round Key', async () => {
+        const requestedAt = new Date('2026-11-30T16:59:58Z');
+        const afterRollover = new Date('2026-11-30T17:00:02Z');
+        vi.setSystemTime(afterRollover);
+        mocks.find.mockResolvedValueOnce({ ...task, source: 'manual', scheduled_at: requestedAt });
+        mocks.createRound.mockResolvedValue({ ...round, scheduled_at: requestedAt });
+        mocks.probe.mockResolvedValue({ state: 'incomplete', responseId: null, reason: 'request_interrupted' });
+
+        await dispatchManualQualityRound(config.id, requestedAt);
+
+        expect(mocks.findRound).toHaveBeenCalledWith({
+            where: { config_id_scheduled_at: { config_id: config.id, scheduled_at: requestedAt } },
+        });
+        expect(mocks.probe).toHaveBeenCalledOnce();
+        expect(mocks.configs).not.toHaveBeenCalled();
     });
 
     it('prevents duplicate or earlier buckets after an interval edit', async () => {
         const late = new Date('2026-12-01T08:45:00Z');
         mocks.liveConfig.mockResolvedValue({ ...config, enabled: true, interval_minutes: 1440 });
         mocks.find.mockResolvedValue({ id: 'current-or-newer' });
-        await expect(enqueueQualityWindow(config.id, late, true)).resolves.toBeNull();
+        await expect(enqueueQualityWindow(config.id, late)).resolves.toBeNull();
         expect(mocks.find).toHaveBeenCalledWith({
-            where: { config_id: config.id, scheduled_at: { gte: window } },
+            where: { config_id: config.id, source: 'automatic', scheduled_at: { gte: window } },
             select: { id: true },
         });
         expect(mocks.enqueue).not.toHaveBeenCalled();
@@ -194,6 +232,13 @@ describe('model quality worker dispatch and reconciliation', () => {
         mocks.liveConfig.mockResolvedValue(halfHour);
         mocks.findMany.mockResolvedValue([]);
         await runModelQualityWorker();
+        expect(mocks.configs).toHaveBeenCalledWith(
+            expect.objectContaining({
+                select: expect.objectContaining({
+                    checks: expect.objectContaining({ where: { source: 'automatic' } }),
+                }),
+            }),
+        );
         expect(mocks.enqueue).toHaveBeenCalledTimes(1);
         expect(mocks.enqueue).toHaveBeenCalledWith({
             data: ['reasoning', 'animation'].map((kind) => ({

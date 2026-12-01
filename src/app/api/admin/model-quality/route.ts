@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
@@ -18,7 +18,7 @@ import {
     saveQualityMonitorSettings,
 } from '@/lib/model-quality/settings';
 import { getTokenRevocationCustomerIdentity } from '@/lib/newapi/client';
-import { enqueueQualityWindow } from '@/lib/model-quality/worker';
+import { dispatchManualQualityRound, enqueueManualQualityRound } from '@/lib/model-quality/worker';
 import { qualityTargetKey } from '@/lib/model-quality/public';
 
 export const runtime = 'nodejs';
@@ -189,10 +189,17 @@ export async function POST(request: NextRequest) {
         if (!(await findQualityMonitorAccount(settings.accountId)))
             return response({ error: 'quality_monitor_account_unavailable' }, 409);
 
-        const scheduledAt = await enqueueQualityWindow(config.id);
-        return scheduledAt
-            ? response({ scheduledAt: scheduledAt.toISOString() }, 202)
-            : response({ error: 'quality_already_queued' }, 409);
+        const scheduledAt = await enqueueManualQualityRound(config.id);
+        if (!scheduledAt) return response({ error: 'quality_manual_in_progress' }, 409);
+
+        after(async () => {
+            try {
+                await dispatchManualQualityRound(config.id, scheduledAt);
+            } catch {
+                console.warn('[model-quality] manual round dispatch failed', { configId: config.id });
+            }
+        });
+        return response({ scheduledAt: scheduledAt.toISOString() }, 202);
     } catch {
         return response({ error: 'quality_unavailable' }, 503);
     }
