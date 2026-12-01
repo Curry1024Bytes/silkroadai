@@ -60,8 +60,10 @@ describe('partner onboarding page', () => {
         expect(getPartnerOnboarding).toHaveBeenCalledWith('tenant');
         expect(html).toContain('代理资格已开通');
         expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?准备站点和模型/);
-        expect(html).toContain('href="/partner/domain"');
-        expect(html).toContain('href="/partner/brand"');
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>域名绑定/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>品牌设置/);
+        expect(html).not.toContain('href="/partner/domain"');
+        expect(html).not.toContain('href="/partner/brand"');
         expect(html).toContain('等待平台配置可用模型、计费路由和批发价');
         expect(html).not.toContain('href="/partner/pricing"');
         expect(html).toMatch(/<button[^>]*disabled=""[^>]*>开放注册<\/button>/);

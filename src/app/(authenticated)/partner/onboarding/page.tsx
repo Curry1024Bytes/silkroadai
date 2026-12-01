@@ -8,7 +8,10 @@ import { getCurrentUser } from '@/lib/auth/session';
 import { getLocale } from '@/lib/i18n/server';
 import { getPartnerOnboarding } from '@/lib/partner/onboarding';
 import { getOwnedPartnerOperatingBalance } from '@/lib/partner/operating-activity';
+import { PartnerBrandForm } from '../brand/brand-form';
+import { PartnerDomainForm } from '../domain/domain-form';
 import { RegistrationControl } from './registration-control';
+import { SetupDisclosure } from './setup-disclosure';
 
 export const dynamic = 'force-dynamic';
 
@@ -133,22 +136,27 @@ function WorkflowStep({
 function SetupItem({
     title,
     detail,
-    action,
+    editor,
 }: {
     title: string;
     detail: ReactNode;
-    action?: { href: string; label: string };
+    editor?: { label: string; content: ReactNode };
 }) {
+    const heading = (
+        <div className="min-w-0 flex-1 basis-56">
+            <h3 className="text-sm font-medium text-portal-ink">{title}</h3>
+            <p className="mt-1 text-sm text-portal-muted">{detail}</p>
+        </div>
+    );
+
     return (
-        <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0">
-            <div className="min-w-0 flex-1 basis-56">
-                <h3 className="text-sm font-medium text-portal-ink">{title}</h3>
-                <p className="mt-1 text-sm text-portal-muted">{detail}</p>
-            </div>
-            {action && (
-                <Link href={action.href} className={actionClass}>
-                    {action.label}
-                </Link>
+        <li className="py-3 first:pt-0 last:pb-0">
+            {editor ? (
+                <SetupDisclosure label={editor.label} heading={heading}>
+                    {editor.content}
+                </SetupDisclosure>
+            ) : (
+                heading
             )}
         </li>
     );
@@ -220,12 +228,12 @@ export default async function PartnerOnboardingPage() {
                                     {domainStatus}
                                 </>
                             }
-                            action={{ href: '/partner/domain', label: t.editDomain }}
+                            editor={{ label: t.editDomain, content: <PartnerDomainForm embedded /> }}
                         />
                         <SetupItem
                             title={t.brand}
                             detail={state.brandConfigured ? t.brandReady : t.brandMissing}
-                            action={{ href: '/partner/brand', label: t.editBrand }}
+                            editor={{ label: t.editBrand, content: <PartnerBrandForm embedded /> }}
                         />
                         <SetupItem title={t.models} detail={state.modelsReady ? t.modelsReady : t.modelsMissing} />
                     </ul>
