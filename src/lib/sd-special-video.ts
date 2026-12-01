@@ -108,7 +108,12 @@ export function sdSpecialZone(model: string): SdSpecialZone | undefined {
 }
 
 export function isActiveSdSpecialModel(id: string): id is SdSpecialModel {
-    return isSdSpecialPublicModel(id) && (expandedModelsEnabled() || SD_SPECIAL_MODELS[id].zone === 'activity');
+    return (
+        isSdSpecialPublicModel(id) &&
+        (SD_SPECIAL_MODELS[id].zone === 'activity' ||
+            process.env.PORTAL_SD_OFFICIAL_AND_SPECIAL_ENABLED === 'true' ||
+            expandedModelsEnabled())
+    );
 }
 
 export function getActiveSdSpecialModels(): SdSpecialModel[] {
@@ -126,8 +131,8 @@ export function isSdSpecialLegacyModel(id: string): boolean {
 export function sdSpecialSpecs(model: SdSpecialModel): [Resolution, VideoSpec][] {
     const { zone, specs } = SD_SPECIAL_MODELS[model];
     const entries = Object.entries(specs) as [Resolution, VideoSpec][];
-    if (expandedModelsEnabled()) return entries;
-    if (zone !== 'activity') return [];
+    if (!isActiveSdSpecialModel(model)) return [];
+    if (zone !== 'activity' || expandedModelsEnabled()) return entries;
 
     return entries.flatMap(([resolution, spec]): [Resolution, VideoSpec][] => {
         if (resolution === '4k' || (resolution === '1080p' && model === 'sd-2-vip')) return [];

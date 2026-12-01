@@ -14,6 +14,7 @@ import {
 
 const flag = 'PORTAL_SD_EXPANDED_MODELS_ENABLED';
 const noVideoFlag = 'PORTAL_SD_25_1080P_NOVIDEO_ENABLED';
+const officialAndSpecialFlag = 'PORTAL_SD_OFFICIAL_AND_SPECIAL_ENABLED';
 const referenceVideo = [{ type: 'video', role: 'reference', url: 'https://example.com/reference.mp4' }];
 
 function secondsPrice(price: number): TierPricing {
@@ -37,6 +38,7 @@ describe('SD特惠 model registry', () => {
     it('preserves the five original models and the shared 1080p route with the flag off', () => {
         vi.stubEnv(flag, undefined);
         vi.stubEnv(noVideoFlag, undefined);
+        vi.stubEnv(officialAndSpecialFlag, undefined);
         expect(getActiveSdSpecialModels()).toEqual(['sd-2-mini', 'sd-2-fast', 'sd-2-vip', 'sd-2.5', 'sd-2.5-flash']);
         expect(resolveSdSpecialVideoRequest({ resolution: '1080p', duration: 8 }, 'sd-2.5')).toMatchObject({
             body: { model: 'sd-2.5-1080P' },
@@ -103,6 +105,45 @@ describe('SD特惠 model registry', () => {
         }
         expect(combinations).toBe(45);
         expect(allSkus.size).toBe(35);
+    });
+
+    it('releases the ten official and limited-time SKUs while keeping unavailable activity specs hidden', () => {
+        vi.stubEnv(flag, 'false');
+        vi.stubEnv(noVideoFlag, 'true');
+        vi.stubEnv(officialAndSpecialFlag, 'false');
+        const activityModels = getActiveSdSpecialModels();
+        const officialAndSpecialSkus = {
+            'sd-2.0-mini-官方版': ['sd-2.0-mini-官方版-480p', 'sd-2.0-mini-官方版-720p'],
+            'sd-2.0-fast-官方版': ['sd-2.0-fast-官方版-480p', 'sd-2.0-fast-官方版-720p'],
+            'sd-2.0-官方版': ['sd-2.0-官方版-480p', 'sd-2.0-官方版-720p'],
+            'sd-2.5-官方版': ['sd-2.5-官方版-480p', 'sd-2.5-官方版-720p'],
+            'sd-2.5-限时特价': ['sd-2.5-480P-限时特价', 'sd-2.5-720P-限时特价'],
+        } as const;
+
+        vi.stubEnv(officialAndSpecialFlag, 'true');
+        expect(getActiveSdSpecialModels()).toEqual([...activityModels, ...Object.keys(officialAndSpecialSkus)]);
+        for (const model of getActiveSdSpecialModels().filter((id) => !activityModels.includes(id))) {
+            expect(sdSpecialSpecs(model).map(([resolution]) => resolution)).toEqual(['480p', '720p']);
+        }
+        for (const [resolution, index] of [
+            ['480p', 0],
+            ['720p', 1],
+        ] as const) {
+            for (const model of Object.keys(officialAndSpecialSkus) as (keyof typeof officialAndSpecialSkus)[]) {
+                const sku = officialAndSpecialSkus[model][index];
+                expect(isActiveSdSpecialSku(sku)).toBe(true);
+                expect(resolveSdSpecialVideoRequest({ resolution, duration: 5 }, model)).toMatchObject({
+                    body: { model: sku },
+                });
+                expect(
+                    resolveSdSpecialVideoRequest({ resolution, duration: 5, references: referenceVideo }, model),
+                ).toMatchObject({ body: { model: sku } });
+            }
+        }
+        expect(isActiveSdSpecialSku('sd-2.5-1080P-novideo')).toBe(true);
+        for (const sku of ['sd-2-vip-1080', 'sd-2-vip-4k', 'sd-2.5-4k']) {
+            expect(isActiveSdSpecialSku(sku)).toBe(false);
+        }
     });
 
     it('separates 1080p requests, accepts 4K without video and excludes unsupported video prices', () => {
