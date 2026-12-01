@@ -137,7 +137,14 @@ W1 走 LiteLLM(15 模型),W2 D3 切 new-api,W3 补齐 Auth 与 OAuth,W4 充值�
 2. `GroupGroupRatio[用户分组][计费分组]`(Portal 的客户专属倍率写这里)
 3. `GroupRatio[计费分组]`(档次倍率)
 
-**GroupRatio 是该组的 ¥/$ 汇率直读**(2026-07-20 重锚)。per-model 基准与组无关:chat `ModelRatio = 官方$in ÷ 2`、`CompletionRatio = $out/$in`、`CacheRatio = $cache/$in`;图片视频 `ModelPrice = ¥零售 ÷ 1.2`。实扣 ¥/1M = 2 × MR × GR,quota 标尺 500k = ¥1。**2026-07-20 之前任何文档里的「GR = ¥×5 / ÷1.2」换算全部作废。**
+**quota 标尺：500,000 quota = ¥1**（2026-07-20 计价单位迁移完成）。per-model 基准与组无关:chat `ModelRatio = 官方$in ÷ 2`、`CompletionRatio = $out/$in`、`CacheRatio = $cache/$in`;图片视频 `ModelPrice = ¥零售 ÷ 1.2`。实扣 ¥/1M = 2 × MR × GR。**GroupRatio 直接是分组的人民币定价系数**。2026-07-20 之前任何文档里的「GR = ¥×5 / ÷1.2」或「USD_TO_CNY_RATE=7.2」换算全部作废。
+
+**Portal 换算**:
+
+- 充值：`cnyToQuota(cny) = cny × 500,000`
+- 显示：`quotaToCny(quota) = quota / 500,000`
+- 环境变量：`NEWAPI_QUOTA_PER_USD=500000`（历史命名）、`USD_TO_CNY_RATE=1`（恒为 1）
+- `REAL_USD_TO_CNY_RATE=7.2` 仅用于 OpenAI 兼容 billing 端点显示真实美元，**与 quota 计算无关**
 
 ⚠️ **分组倍率双键**:`GroupRatio` 与 `group_ratio_setting.group_ratio` 写进同一张内存表,new-api 每 60 秒按数据库原样重放全部 option 行、无排序,最后应用的那行生效。两行不一致时倍率会来回跳。**改整组 ¥ 率必须两键同写 + 重启**,单改一键必翻车(2026-07-26 default 组误翻倍 2× 多收、az-gpt ¥5,593 两次事故都是这个)。`planGroupRatioWrites` 现在总是用完整目标表写双键。
 
@@ -553,8 +560,9 @@ DATABASE_URL="postgresql://portal:devpass123@localhost:5433/silkroadai_portal_de
 NEWAPI_BASE_URL="http://localhost:3000"
 NEWAPI_ADMIN_TOKEN="<在当前 new-api 后台个人设置生成,密码管理器存档>"
 NEWAPI_ADMIN_USER_ID=1                            # root 通常是 1
-NEWAPI_QUOTA_PER_USD=500000                       # 1 USD = 500k quota(new-api 默认)
-USD_TO_CNY_RATE=7.2
+NEWAPI_QUOTA_PER_USD=500000                       # quota 单位，500,000 quota = ¥1
+USD_TO_CNY_RATE=1                                 # quota 换算因子（已迁移，恒为 1）
+REAL_USD_TO_CNY_RATE=7.2                          # 真实市场汇率（仅用于显示美元）
 
 PORTAL_JWT_SECRET="本地随便生成 64 字节 hex"
 ADMIN_TOKEN="本地随便生成 32 字节 hex"
