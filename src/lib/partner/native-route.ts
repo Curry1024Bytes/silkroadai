@@ -8,12 +8,15 @@ import {
     type NewApiChannel,
 } from '@/lib/newapi/client';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
+import { AIGAS_TASK_PLUGIN_KEY } from '@/lib/newapi/catalog-sync-advanced';
+import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 import { PartnerPricingError } from './errors';
 import { partnerOwnerUserGroup, partnerUserGroup } from './group';
 import type { PartnerModelPriceQuote } from './model-pricing';
 
 export const PARTNER_BILLING_GROUP = /^pp-[a-z0-9-]{1,61}$/;
 export const PARTNER_SEEDANCE_TASK_PATH = '/llmroute-partner-seedance/contents/generations/tasks';
+export const PARTNER_AIGAS_TASK_PLUGIN_KEY = 'llmroute_partner_aigas';
 const PARTNER_SEEDANCE_PLUGIN = 'llmroute_partner_seedance';
 const SEEDANCE_PLUGIN = 'llmroute_seedance';
 
@@ -58,7 +61,7 @@ function usesTaskPlugin(channel: NewApiChannel, key: string) {
     return (channel.type === 61 || channel.type === 65) && setting?.task_plugin_key === key;
 }
 
-function seedanceProvider(channel: NewApiChannel, model: string) {
+function videoProvider(channel: NewApiChannel, model: string) {
     const mapping = channelObject(channel.model_mapping);
     if (!mapping || typeof channel.base_url !== 'string') return null;
     const name = Object.hasOwn(mapping, model) ? mapping[model] : model;
@@ -114,12 +117,30 @@ export function partnerNativeRouteMatches(args: {
             csv(channel.group).includes(sourceGroup) &&
             csv(channel.models).includes(model),
     );
+    if (sourceGroup === SD_SPECIAL_GROUP && sdSpecialPublicModelForSku(model)) {
+        if (route.condition) return false;
+        const providers = new Set(
+            sources
+                .filter((channel) => usesTaskPlugin(channel, AIGAS_TASK_PLUGIN_KEY))
+                .map((channel) => videoProvider(channel, model)),
+        );
+        providers.delete(null);
+        return matches.every(
+            (channel) =>
+                !sourceChannelIds.includes(channel.id) &&
+                csv(channel.group).every(
+                    (group) => PARTNER_BILLING_GROUP.test(group) && !Object.hasOwn(usableGroups, group),
+                ) &&
+                usesTaskPlugin(channel, PARTNER_AIGAS_TASK_PLUGIN_KEY) &&
+                providers.has(videoProvider(channel, model)),
+        );
+    }
     if (!route.condition) return sources.length > 0;
 
     const providers = new Set(
         sources
             .filter((channel) => usesTaskPlugin(channel, SEEDANCE_PLUGIN))
-            .map((channel) => seedanceProvider(channel, model)),
+            .map((channel) => videoProvider(channel, model)),
     );
     providers.delete(null);
     return matches.every((channel) => {
@@ -131,7 +152,7 @@ export function partnerNativeRouteMatches(args: {
                 (group) => PARTNER_BILLING_GROUP.test(group) && !Object.hasOwn(usableGroups, group),
             ) &&
             usesTaskPlugin(channel, PARTNER_SEEDANCE_PLUGIN) &&
-            providers.has(seedanceProvider(channel, model))
+            providers.has(videoProvider(channel, model))
         );
     });
 }

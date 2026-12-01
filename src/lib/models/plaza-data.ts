@@ -11,6 +11,7 @@ import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { loadBrowserCatalog } from './catalog-browser';
 import { classifyModels, TYPE_BADGE } from './categorize';
 import type { PlazaViewer } from './plaza-types';
+import { isSdSpecialPublicModel, sdSpecialSpecs, sdSpecialZone } from '@/lib/sd-special-video';
 
 function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -46,6 +47,7 @@ const CAPABILITIES = new Set<ModelCapability>([
     'caching',
     'embeddings',
 ]);
+const SD_ZONE_LABELS = { activity: '活动区', official: '官方版', special: '限时特价' };
 
 /** Metadata is optional. A failure never substitutes a different pricing source. */
 async function readMetadata(viewer: PlazaViewer | null): Promise<unknown> {
@@ -119,11 +121,23 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                 description: text(upstreamVendor?.description),
             });
         }
-        const endpointTypes = Array.isArray(meta?.supported_endpoint_types)
-            ? meta.supported_endpoint_types.filter(
-                  (value): value is string => typeof value === 'string' && Object.hasOwn(endpoints, value),
+        const zone = sdSpecialZone(model.slug);
+        const example = isSdSpecialPublicModel(model.slug)
+            ? sdSpecialSpecs(model.slug).find(([resolution]) =>
+                  Object.values(model.pricesByTier).some((price) => {
+                      const details = price?.billing_details;
+                      return details?.mode === 'media' && details.resolution_prices[resolution] != null;
+                  }),
               )
-            : [];
+            : undefined;
+        if (zone) endpoints['openai-video'] ??= { path: '/v1/videos', method: 'POST' };
+        const endpointTypes = zone
+            ? ['openai-video']
+            : Array.isArray(meta?.supported_endpoint_types)
+              ? meta.supported_endpoint_types.filter(
+                    (value): value is string => typeof value === 'string' && Object.hasOwn(endpoints, value),
+                )
+              : [];
         const result: PricingModel = {
             id: index + 1,
             model_name: model.slug,
@@ -132,7 +146,7 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             vendor_icon: text(upstreamVendor?.icon),
             description: text(meta?.description),
             icon: text(meta?.icon),
-            tags: [TYPE_BADGE[entry.type], text(meta?.tags)].filter(Boolean).join(','),
+            tags: [TYPE_BADGE[entry.type], zone && SD_ZONE_LABELS[zone], text(meta?.tags)].filter(Boolean).join(','),
             enable_groups: Object.keys(model.pricesByTier),
             supported_endpoint_types: endpointTypes,
             portal: {
@@ -140,6 +154,13 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                 tiers: catalog.tiers,
                 pricesByTier: model.pricesByTier,
                 ...(model.breakdownByTier ? { breakdownByTier: model.breakdownByTier } : {}),
+                ...(zone
+                    ? {
+                          sdVideoRequest: example
+                              ? { resolution: example[0], duration: example[1].withoutVideo[1] }
+                              : null,
+                      }
+                    : {}),
             },
         };
         // These values come from actual model metadata, never seeded capability guesses.

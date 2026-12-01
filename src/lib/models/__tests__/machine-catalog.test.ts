@@ -34,6 +34,7 @@ vi.mock('@/lib/db', () => ({
 
 import {
     loadCatalogMeta,
+    loadPartnerMachineCatalog,
     hideSdSpecialInternalModels,
     resolveTierFromAuthHeader,
     resolveCatalogPricingContextFromAuthHeader,
@@ -317,6 +318,46 @@ describe('customer-specific catalog pricing', () => {
         });
         expect(mockMultipliers).not.toHaveBeenCalled();
         expect(mockGetOption).not.toHaveBeenCalled();
+    });
+
+    it('advertises only quoted SD specifications the partner key is allowed to call', async () => {
+        mockFindGroup
+            .mockResolvedValueOnce({ newapi_group: 'SD特惠' })
+            .mockResolvedValueOnce({ key: 'sd', newapi_group: 'SD特惠' });
+        mockFindManyCatalog.mockResolvedValue([]);
+        const quote = {
+            input_cny_per_1m: null,
+            output_cny_per_1m: null,
+            per_image_cny: null,
+            billing_details: {
+                version: 1,
+                mode: 'media',
+                unit: 'cny_per_second',
+                default_price: 0.62,
+                resolution_prices: {},
+            },
+        };
+        mockPartnerDisplay.mockResolvedValue({
+            models: {
+                prices: new Map([
+                    ['sd-2-mini-480-novideo\u0000sd', quote],
+                    ['sd-2-mini-480\u0000sd', quote],
+                ]),
+            },
+        });
+        const result = await loadPartnerMachineCatalog({
+            tenantId: 'partner-tenant',
+            tierKey: 'partner-sd',
+            allowedModels: new Set(['sd-2-mini-480-novideo', 'sd-2-mini-720-novideo']),
+        });
+        expect(result.data).toHaveLength(1);
+        expect(result.data[0]).toMatchObject({
+            id: 'sd-2-mini',
+            silkroadai: {
+                tier: 'sd',
+                pricing: { billing_details: { resolution_prices: { '480p': 0.62 }, reference_video_prices: {} } },
+            },
+        });
     });
 
     it('fails closed when the partner customer tier is not open to that partner', async () => {

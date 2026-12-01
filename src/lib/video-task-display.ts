@@ -31,7 +31,7 @@ export function safeVideoRequestSummary(value: unknown): VideoRequestSummary {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     const input = value as Record<string, unknown>;
     const result: VideoRequestSummary = {};
-    if (typeof input.resolution === 'string' && /^(480|720|1080)p$/.test(input.resolution))
+    if (typeof input.resolution === 'string' && /^(?:(480|720|1080)p|4k)$/.test(input.resolution))
         result.resolution = input.resolution;
     const ratio = input.ratio ?? input.aspect_ratio;
     if (typeof ratio === 'string' && ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9', 'adaptive'].includes(ratio))

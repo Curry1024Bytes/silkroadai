@@ -9,6 +9,12 @@ import { loadPartnerMachineCatalog } from '@/lib/models/machine-catalog';
 import { getOption, getTokenForCustomer, getUser, NewApiTokenSchema } from '@/lib/newapi/client';
 import { forwardHeaders, passthroughResponse } from '@/lib/proxy/forward';
 import { estimateTokens } from '@/lib/seedance/cn-billing';
+import {
+    isActiveSdSpecialModel,
+    resolveSdSpecialVideoRequest,
+    SD_SPECIAL_GROUP,
+    sdSpecialPublicModelForSku,
+} from '@/lib/sd-special-video';
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { resolvePartnerModelPrice, type PartnerModelPriceQuote } from './model-pricing';
@@ -171,6 +177,16 @@ function estimatedCny(
     body: Record<string, unknown>,
     plan: ReturnType<typeof partnerSeedancePlan>,
 ) {
+    if (quote.basis === 'fixed_video_second') {
+        if (
+            typeof body.duration !== 'number' ||
+            !Number.isSafeInteger(body.duration) ||
+            body.duration <= 0 ||
+            quote.nativeBaseRateCny === null
+        )
+            throw new PartnerPricingError('无法核对按秒视频的计费条件。', 400);
+        return body.duration * quote.nativeBaseRateCny * quote.wholesaleRatio;
+    }
     if (quote.basis === 'official_video_token') {
         if (!plan || quote.officialRateCny === null) throw new PartnerPricingError('无法核对视频计费条件。', 400);
         return (
@@ -291,6 +307,19 @@ export async function partnerRelayFetch(
     if (!quote) throw new PartnerPricingError('当前分组未开放此模型或价格条件。', 404);
     if (quote.basis === 'official_video_token' && !submittedTask)
         throw new PartnerPricingError('请使用视频生成接口。', 400);
+    if (quote.basis === 'fixed_video_second') {
+        if (!submittedTask || !/^\/v1\/(?:videos|video\/generations)\/?$/.test(path))
+            throw new PartnerPricingError('请使用视频生成接口。', 400);
+        const publicModel = sdSpecialPublicModelForSku(model);
+        if (tier.newapi_group !== SD_SPECIAL_GROUP || !publicModel || !isActiveSdSpecialModel(publicModel))
+            throw new PartnerPricingError('当前分组未开放此视频模型。', 404);
+        const resolved = resolveSdSpecialVideoRequest(body, publicModel);
+        if (resolved.error || resolved.body.model !== model)
+            throw new PartnerPricingError(resolved.error || '无法核对按秒视频的型号规格。', 400);
+    }
+    const estimateCny = estimatedCny(quote, body, plan);
+    if (!Number.isFinite(estimateCny) || estimateCny < 0)
+        throw new PartnerPricingError('请求的计费预估超出允许范围。', 400);
     const auth = owner ? await resolvePartnerOwnerRelayIdentity(tenant.id, partner.user.id) : personalAuth;
     if (!auth) throw new PartnerPricingError('代理调用身份不可用。', 503);
     const [remote, consumeLogging] = await Promise.all([getUser(auth.userId), getOption('LogConsumeEnabled', true)]);
@@ -312,9 +341,6 @@ export async function partnerRelayFetch(
         forOwner: owner,
     });
     const token = await getPartnerRelayToken(auth, billingGroup, model);
-    const estimateCny = estimatedCny(quote, body, plan);
-    if (!Number.isFinite(estimateCny) || estimateCny < 0)
-        throw new PartnerPricingError('请求的计费预估超出允许范围。', 400);
     const id = await reservePartnerRequest({
         tenantId: tenant.id,
         userId: partner.user.id,

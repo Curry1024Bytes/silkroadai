@@ -89,7 +89,7 @@ export async function recordPartnerUpstreamResponse(id: string, response: Respon
             .clone()
             .json()
             .catch(() => null);
-        const id = data?.task_id ?? data?.id ?? data?.data?.task_id;
+        const id = data?.task_id ?? data?.id ?? data?.data?.task_id ?? data?.data?.id;
         if (typeof id === 'string' && /^task_[A-Za-z0-9_-]{1,128}$/.test(id)) taskId = id;
     }
     return prisma.partnerRequest.updateMany({

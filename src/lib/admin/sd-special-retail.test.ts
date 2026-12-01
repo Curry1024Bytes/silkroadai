@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NewApiSyncSource } from './newapi-sync-source';
+import type { NewApiModelPricingConfig } from '@/lib/newapi/client';
+
+const { listSource, getPricing, patchPricing } = vi.hoisted(() => ({
+    listSource: vi.fn(),
+    getPricing: vi.fn(),
+    patchPricing: vi.fn(),
+}));
+
+vi.mock('./newapi-sync-source', () => ({ readNewApiSyncSource: listSource }));
+vi.mock('@/lib/newapi/client', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/newapi/client')>()),
+    getModelPricingConfigs: getPricing,
+    patchModelPricingConfigs: patchPricing,
+}));
+vi.mock('@/lib/newapi/quota-units', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/newapi/quota-units')>()),
+    USD_TO_CNY_RATE: 1,
+}));
+
+import { loadSdSpecialRetail, saveSdSpecialRetail } from './sd-special-retail';
+import { NewApiError } from '@/lib/newapi/client';
+
+const group = 'SD特惠';
+const sku = 'sd-2.5-720P';
+const otherSku = 'sd-2.5-4k';
+const plugin = 'aigas-seedance';
+const priceOption = 'billing_setting.plugin_billing_expr';
+const expression = (amount: number) => `tier("base", u("seconds") * ${amount})`;
+
+let source: NewApiSyncSource;
+let pricing: NewApiModelPricingConfig;
+beforeEach(() => {
+    vi.resetAllMocks();
+    source = {
+        channels: [{ id: 21, name: 'AIGAS', status: 1, groups: [group], models: [sku], taskPluginKey: plugin }],
+        groups: { [group]: group },
+        prices: { groupRatio: { [group]: 2 }, modelRatio: {}, completionRatio: {}, modelPrice: {} },
+    };
+    pricing = {
+        model_name: sku,
+        version: 'native-v1',
+        pricing: {
+            ModelPrice: 2,
+            [priceOption]: { [plugin]: expression(0.5), other: expression(0.6) },
+        },
+        plugin_variants: [
+            { plugin_key: plugin, usage_schema: { seconds: { type: 'number', unit: 'second' } }, compatible: true },
+        ],
+    };
+    listSource.mockImplementation(async () => source);
+    getPricing.mockImplementation(async (names: string[]) =>
+        names.map((name) => (name === sku ? pricing : { model_name: name, version: 'empty', pricing: {} })),
+    );
+});
+
+describe('SD retail prices from native new-api', () => {
+    it('reports a verified channel and price, with unprovisioned SKUs visible as unavailable', async () => {
+        const [active, missing] = await loadSdSpecialRetail(group, [sku, otherSku]);
+        expect(active).toMatchObject({ ready: true, price_cny_per_second: 1, coefficient: 0.5, channel_id: 21 });
+        expect(active.version).toEqual(expect.any(String));
+        expect(missing).toMatchObject({ ready: false, version: null, channel_id: null });
+    });
+
+    it('rejects other public groups, scheduled discounts and unsupported runtime schemas', async () => {
+        const original = source.channels[0];
+        source.channels[0] = { ...original, groups: [group, 'pp-demo'] };
+        await expect(loadSdSpecialRetail(group, [sku])).resolves.toMatchObject([{ ready: false, version: null }]);
+
+        source.channels[0] = original;
+        source.prices.scheduledDiscount = { [sku]: { enabled: true } };
+        await expect(loadSdSpecialRetail(group, [sku])).resolves.toMatchObject([{ ready: false, version: null }]);
+
+        source.prices.scheduledDiscount = undefined;
+        pricing.plugin_variants = undefined;
+        await expect(loadSdSpecialRetail(group, [sku])).resolves.toMatchObject([{ ready: false, version: null }]);
+    });
+
+    it('permits an initial price only if the active plugin declares the SKU and seconds', async () => {
+        pricing.pricing = {};
+        pricing.plugin_variants![0].compatible = false;
+        await expect(loadSdSpecialRetail(group, [sku])).resolves.toMatchObject([
+            { ready: true, price_cny_per_second: null, coefficient: null, version: expect.any(String) },
+        ]);
+    });
+
+    it('writes one full draft preserving other plugins and verifies it after an uncertain transport result', async () => {
+        const [before] = await loadSdSpecialRetail(group, [sku]);
+        patchPricing.mockImplementationOnce(async ([change]) => {
+            expect(change).toEqual({
+                model_name: sku,
+                expected_version: 'native-v1',
+                pricing: {
+                    ModelPrice: 2,
+                    [priceOption]: { [plugin]: expression(0.75), other: expression(0.6) },
+                },
+            });
+            pricing = { ...pricing, pricing: change.pricing, version: 'native-v2' };
+            throw new NewApiError(504, 'PATCH model pricing', null, 'Timeout');
+        });
+        const [after] = await saveSdSpecialRetail(group, [
+            { sku, expected_version: before.version!, price_cny_per_second: 1.5 },
+        ]);
+        expect(after).toMatchObject({ ready: true, price_cny_per_second: 1.5, coefficient: 0.75 });
+        expect(after.version).not.toBe(before.version);
+        expect(patchPricing).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails safely when a readback cannot verify the new draft or a routing version changed', async () => {
+        const [before] = await loadSdSpecialRetail(group, [sku]);
+        const change = { sku, expected_version: before.version!, price_cny_per_second: 1.5 };
+        patchPricing.mockResolvedValueOnce(undefined);
+        await expect(saveSdSpecialRetail(group, [change])).rejects.toMatchObject({ code: 'sd_retail_unconfirmed' });
+        expect(patchPricing).toHaveBeenCalledTimes(1);
+
+        source.prices.groupRatio = { [group]: 3 };
+        await expect(saveSdSpecialRetail(group, [change])).rejects.toMatchObject({ code: 'sd_retail_stale' });
+        expect(patchPricing).toHaveBeenCalledTimes(1);
+    });
+});

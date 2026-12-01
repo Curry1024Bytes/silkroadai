@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     groups: vi.fn(),
@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
     upsert: vi.fn(),
     options: vi.fn(),
     resync: vi.fn(),
+    live: vi.fn(),
+    channels: vi.fn(),
+    tenant: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => {
@@ -17,7 +20,7 @@ vi.mock('@/lib/db', () => {
         pricingCostRule: { findMany: async () => [] },
         partnerModelPrice: { findMany: mocks.prices, upsert: mocks.upsert },
         partnerRequest: { findFirst: async () => null },
-        tenant: { update: async () => undefined },
+        tenant: { update: async () => undefined, findUnique: mocks.tenant },
     };
     return { prisma: { ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) } };
 });
@@ -25,7 +28,11 @@ vi.mock('@/lib/admin/pricing-publish-lock', () => ({
     assertPricingCatalogWritable: async () => undefined,
     PricingPublishError: class extends Error {},
 }));
-vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
+vi.mock('@/lib/newapi/client', () => ({
+    getPricingPublishOptions: mocks.options,
+    getSaleRuleOptions: mocks.live,
+    listChannelsForCatalogSync: mocks.channels,
+}));
 vi.mock('@/lib/newapi/quota-units', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/newapi/quota-units')>()),
     USD_TO_CNY_RATE: 1,
@@ -34,10 +41,14 @@ vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resyn
 
 import {
     loadPartnerNativePriceCells,
+    loadPartnerModelQuotes,
+    listPartnerModelPrices,
+    partnerRateEditSchema,
     resolvePartnerModelPrice,
     savePartnerModelPriceChanges,
     savePartnerModelPrices,
 } from '@/lib/partner/model-pricing';
+import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 
 const tenantId = '11111111-2222-3333-4444-555555555555';
 const groupKey = 'sd-official';
@@ -72,6 +83,8 @@ beforeEach(() => {
     });
     mocks.prices.mockResolvedValue(rows);
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe('partner video prices', () => {
     it('inherits each side independently and prices Flash against the official condition', async () => {
@@ -198,5 +211,173 @@ describe('partner video prices', () => {
             }),
         );
         expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+});
+
+describe('partner SD特惠 fixed-second prices', () => {
+    const tier = 'sd-cheap';
+    const sku = 'sd-2.5-1080P-novideo';
+    const modelIdentity = { group_key: tier, model: sku, condition: '' };
+    const billingGroup = 'pp-sd25-1080-none';
+    const sourceChannel = {
+        id: 21,
+        status: 1,
+        type: 65,
+        group: 'SD特惠',
+        models: sku,
+        base_url: 'https://aigas.example.test',
+        model_mapping: '{}',
+        setting: '{"task_plugin_key":"aigas-seedance"}',
+    };
+    const billingChannel = {
+        ...sourceChannel,
+        id: 98,
+        group: billingGroup,
+        setting: '{"task_plugin_key":"llmroute_partner_aigas"}',
+    };
+    const publicExpression = `aigas-seedance::${sku}`;
+    const privateExpression = `llmroute_partner_aigas::${sku}`;
+
+    beforeEach(() => {
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        vi.stubEnv(
+            'PARTNER_NATIVE_BILLING_ROUTES',
+            JSON.stringify([{ groupKey: tier, model: sku, condition: '', billingGroup, channelIds: [98] }]),
+        );
+        mocks.groups.mockResolvedValue([
+            { key: tier, newapi_group: 'SD特惠', display_name: 'SD特惠', newapi_channel_ids: [21, 22] },
+        ]);
+        mocks.models.mockResolvedValue([
+            {
+                id: 'aigas-sd25-id',
+                slug: sku,
+                display_name: sku,
+                upstream_map: { [tier]: { upstream_model: sku, channel_id: 21 } },
+            },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { SD特惠: 1.6, [billingGroup]: 1 },
+            'billing_setting.plugin_billing_expr': {
+                [publicExpression]: 'tier("base", u("seconds") * 0.78)',
+                [privateExpression]: 'tier("base", u("seconds") * 1)',
+            },
+        });
+        mocks.live.mockResolvedValue({
+            GroupRatio: { SD特惠: 1.6, [billingGroup]: 1 },
+            UserUsableGroups: { SD特惠: 'SD特惠' },
+            GroupGroupRatio: {
+                [partnerUserGroup(tenantId)]: { [billingGroup]: 1.5 },
+                [partnerOwnerUserGroup(tenantId)]: { [billingGroup]: 1.2 },
+            },
+            'group_ratio_setting.group_special_usable_group': {
+                [partnerUserGroup(tenantId)]: { [`+:${billingGroup}`]: billingGroup },
+                [partnerOwnerUserGroup(tenantId)]: { [`+:${billingGroup}`]: billingGroup },
+            },
+        });
+        mocks.channels.mockResolvedValue([sourceChannel, billingChannel]);
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: false });
+        mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2, retail_ratio: 1.5 }]);
+    });
+
+    it('converts direct 元/秒 input with the native SKU expression and stages correct native ratios', async () => {
+        const edit = partnerRateEditSchema.parse({ ...modelIdentity, price_cny_per_second: 1.3 });
+        await savePartnerModelPrices(tenantId, 'wholesale', [edit]);
+        expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ update: { wholesale_ratio: 1.3, retail_ratio: 1.5, owner_ratio: null } }),
+        );
+        expect(mocks.resync).toHaveBeenCalledWith(tenantId);
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toMatchObject({
+            basis: 'fixed_video_second',
+            condition: '',
+            nativeBaseRateCny: 1,
+            nativeWholesaleGroupRatio: 1.2,
+            nativeRetailGroupRatio: 1.5,
+            publicGroupRatio: 1.6,
+            channelIds: [21],
+        });
+        expect(await loadPartnerNativePriceCells(tenantId)).toMatchObject([
+            { sourceGroup: 'SD特惠', sourceChannelIds: [21], owner: 1.2, retail: 1.5 },
+        ]);
+    });
+
+    it('publishes matching customer and self-use fixed-second quotes after native route verification', async () => {
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toMatchObject([
+            {
+                basis: 'fixed_video_second',
+                display_name: 'sd-2.5',
+                base_prices: [{ amount: 1, unit: 'second' }],
+                cells: [{ route_ready: true }],
+            },
+        ]);
+        const customer = await loadPartnerModelQuotes(tenantId);
+        const self = await loadPartnerModelQuotes(tenantId, { forOwner: true });
+        const key = `${sku}\u0000${tier}`;
+        expect(customer.prices.get(key)).toMatchObject({
+            billing_details: { mode: 'media', unit: 'cny_per_second', default_price: 1.5 },
+        });
+        expect(self.prices.get(key)).toMatchObject({
+            billing_details: { mode: 'media', unit: 'cny_per_second', default_price: 1.2 },
+        });
+    });
+
+    it('keeps partner prices when the public SKU expression and group multiplier change', async () => {
+        const quoteArgs = { tenantId, groupKey: tier, model: sku };
+        const before = await resolvePartnerModelPrice(quoteArgs);
+        const customer = await loadPartnerModelQuotes(tenantId);
+        const self = await loadPartnerModelQuotes(tenantId, { forOwner: true });
+        const live = await mocks.live();
+        mocks.live.mockResolvedValue({ ...live, GroupRatio: { SD特惠: 3, [billingGroup]: 1 } });
+        mocks.options.mockResolvedValue({
+            GroupRatio: { SD特惠: 3, [billingGroup]: 1 },
+            'billing_setting.plugin_billing_expr': {
+                [publicExpression]: 'tier("base", u("seconds") * 1.42)',
+                [privateExpression]: 'tier("base", u("seconds") * 1)',
+            },
+        });
+        const after = await resolvePartnerModelPrice(quoteArgs);
+        expect(after).toEqual({ ...before, publicGroupRatio: 3 });
+        expect(await loadPartnerModelQuotes(tenantId)).toEqual(customer);
+        expect(await loadPartnerModelQuotes(tenantId, { forOwner: true })).toEqual(self);
+    });
+
+    it('requires a private-only dedicated plugin channel for the same exact provider and model', async () => {
+        mocks.channels.mockResolvedValue([
+            sourceChannel,
+            { ...billingChannel, base_url: 'https://other.example.test' },
+        ]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        mocks.channels.mockResolvedValue([sourceChannel, { ...billingChannel, setting: '{}' }]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        mocks.channels.mockResolvedValue([sourceChannel, { ...billingChannel, setting: sourceChannel.setting }]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        mocks.channels.mockResolvedValue([sourceChannel, { ...billingChannel, group: `${billingGroup},SD特惠` }]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        mocks.channels.mockResolvedValue([
+            sourceChannel,
+            { ...billingChannel, model_mapping: JSON.stringify({ [sku]: 'other' }) },
+        ]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        mocks.channels.mockResolvedValue([sourceChannel, { ...billingChannel, id: 99 }]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+    });
+
+    it('guards customer margins and staged or unknown rate formulas', async () => {
+        await expect(
+            savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.51 }]),
+        ).rejects.toMatchObject({ status: 409 });
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        for (const expression of [undefined, 'tier("base", u("tokens") * 1)', 'tier("base", u("seconds") * 0.78)']) {
+            mocks.options.mockResolvedValue({
+                GroupRatio: { SD特惠: 1.6 },
+                ModelPrice: { [sku]: 0.78 },
+                'billing_setting.plugin_billing_expr': {
+                    [publicExpression]: 'tier("base", u("seconds") * 0.78)',
+                    ...(expression !== undefined && { [privateExpression]: expression }),
+                },
+            });
+            expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
+        }
     });
 });

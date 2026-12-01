@@ -12,22 +12,36 @@ import { flattenBase, roundPrice } from '@/lib/customer-pricing/math';
 import { prisma } from '@/lib/db';
 import { getPricingPublishOptions, getSaleRuleOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import type { TierPricing } from '@/lib/models/machine-catalog';
-import { catalogScheduledDiscount, syncDictionary } from '@/lib/newapi/catalog-sync-advanced';
+import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
+import { aigasSecondPrice, catalogScheduledDiscount, syncDictionary } from '@/lib/newapi/catalog-sync-advanced';
 import { arkOfficialPrice } from '@/lib/seedance/official-rates';
+import { isActiveSdSpecialSku, SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { ratioSchema } from './ratio';
 import type { PartnerModelPricingRow, PartnerPriceCell } from './model-pricing-types';
-import { loadProvisionedPartnerRoutes, partnerNativeRouteMatches, partnerRouteKey } from './native-route';
+import {
+    loadProvisionedPartnerRoutes,
+    PARTNER_AIGAS_TASK_PLUGIN_KEY,
+    partnerNativeRouteMatches,
+    partnerRouteKey,
+} from './native-route';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
 
-export const partnerRateEditSchema = z.object({
+const partnerRateEditIdentity = {
     group_key: z.string().min(1).max(80),
     model: z.string().min(1).max(180),
     condition: z.string().max(32),
-    ratio: ratioSchema.nullable(),
-});
+};
+
+export const partnerRateEditSchema = z.union([
+    z.strictObject({ ...partnerRateEditIdentity, ratio: ratioSchema.nullable() }),
+    z.strictObject({
+        ...partnerRateEditIdentity,
+        price_cny_per_second: z.number().finite().positive().nullable(),
+    }),
+]);
 
 export const partnerModelPricesSchema = z.strictObject({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
 
@@ -59,7 +73,7 @@ interface EligibleModel {
     model: string;
     displayName: string;
     channelIds: number[];
-    base: BasePrice;
+    base: BasePrice | { mode: 'video_second'; rateCny: number };
     basePrices: PartnerModelPricingRow['base_prices'];
     videoCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
@@ -100,12 +114,38 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                 !mapping ||
                 mapping.upstream_model !== model.slug ||
                 typeof mapping.channel_id !== 'number' ||
-                !group.newapi_channel_ids.includes(mapping.channel_id) ||
-                Object.keys(pluginExpressions).some((key) => key.endsWith(`::${model.slug}`))
+                !group.newapi_channel_ids.includes(mapping.channel_id)
             )
                 continue;
             try {
                 if (catalogScheduledDiscount(options['billing_setting.scheduled_discount'], model.slug)) continue;
+                const sdModel = sdSpecialPublicModelForSku(model.slug);
+                if (group.newapi_group === SD_SPECIAL_GROUP && sdModel) {
+                    if (
+                        !isActiveSdSpecialSku(model.slug) ||
+                        !positive(BASE_FX) ||
+                        aigasSecondPrice(pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`]) !== 1
+                    )
+                        continue;
+                    // Each private route substitutes its own group multiplier. A fixed coefficient
+                    // leaves partner prices independent of the public SKU's expression and multiplier.
+                    const rateCny = BASE_FX;
+                    priced.push({
+                        groupKey: group.key,
+                        groupName: group.display_name,
+                        billingGroup: group.newapi_group,
+                        publicRatio,
+                        model: model.slug,
+                        displayName: sdModel,
+                        channelIds: [mapping.channel_id],
+                        base: { mode: 'video_second', rateCny },
+                        basePrices: [{ key: 'second', label: '', unit: 'second', amount: rateCny }],
+                        videoCells: [],
+                        referenceSource: null,
+                    });
+                    continue;
+                }
+                if (Object.keys(pluginExpressions).some((key) => key.endsWith(`::${model.slug}`))) continue;
                 const base = readBasePrice(options, model.slug);
                 if (!base) continue;
                 const flat = flattenBase(base, BASE_FX);
@@ -307,6 +347,25 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     for (const model of models) {
         const key = groupModelKey(model.model, model.groupKey);
         if (!configured.has(key)) continue;
+        if (model.base.mode === 'video_second') {
+            const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
+            if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
+            prices.set(key, {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: null,
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_second',
+                    default_price: scalePricingAmount(model.base.rateCny, rates.charge),
+                    resolution_prices: {},
+                },
+            });
+            ratios.set(key, rates.charge);
+            openTiers.add(model.groupKey);
+            continue;
+        }
         const { input_cny_per_1m, output_cny_per_1m, per_image_cny, billing_details } = customerPrice(model.base, 1);
         if (billing_details?.mode === 'video_token') {
             const available = new Map(
@@ -380,7 +439,12 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
                 billing_group: model.billingGroup,
                 model: model.model,
                 display_name: model.displayName,
-                basis: model.videoCells.length ? 'official_video_token' : 'native',
+                basis:
+                    model.base.mode === 'video_second'
+                        ? 'fixed_video_second'
+                        : model.videoCells.length
+                          ? 'official_video_token'
+                          : 'native',
                 reference_source: model.referenceSource,
                 base_prices: model.videoCells.length ? [] : model.basePrices,
                 cells,
@@ -420,16 +484,25 @@ export async function savePartnerModelPriceChanges(tenantId: string, changes: Mo
                         seen.add(key);
                         edited.set(key, edit);
                         const model = eligible.get(groupModelKey(edit.group_key, edit.model));
+                        const amount = 'price_cny_per_second' in edit ? edit.price_cny_per_second : null;
+                        let ratio = 'ratio' in edit ? edit.ratio : null;
+                        if (amount != null) {
+                            if (model?.base.mode !== 'video_second')
+                                throw new PartnerPricingError('该模型的按秒计价基准无法核验。');
+                            const parsed = ratioSchema.safeParse(amount / model.base.rateCny);
+                            if (!parsed.success) throw new PartnerPricingError('按秒价格超出该型号的可设范围。');
+                            ratio = parsed.data;
+                        }
                         if (
                             (!model ||
                                 (edit.condition &&
                                     !model.videoCells.some((cell) => cell.condition === edit.condition))) &&
-                            edit.ratio != null
+                            ratio != null
                         )
                             throw new PartnerPricingError('该模型或计费条件未开放，或计费基准无法核验。');
                         if (model) affected.add(model);
                         const row = stored.get(key) ?? { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
-                        stored.set(key, { ...row, [`${side}_ratio`]: edit.ratio });
+                        stored.set(key, { ...row, [`${side}_ratio`]: ratio });
                     }
                 }
 
@@ -495,7 +568,7 @@ export interface PartnerModelPriceQuote {
     billingGroup: string;
     model: string;
     condition: string;
-    basis: 'native' | 'official_video_token';
+    basis: PartnerModelPricingRow['basis'];
     wholesaleRatio: number;
     retailRatio: number;
     nativeRetailGroupRatio: number;
@@ -539,7 +612,7 @@ export async function resolvePartnerModelPrice(args: {
         billingGroup: model.billingGroup,
         model: model.model,
         condition,
-        basis: video ? 'official_video_token' : 'native',
+        basis: model.base.mode === 'video_second' ? 'fixed_video_second' : video ? 'official_video_token' : 'native',
         wholesaleRatio,
         retailRatio,
         nativeRetailGroupRatio,
@@ -547,7 +620,7 @@ export async function resolvePartnerModelPrice(args: {
         publicGroupRatio: model.publicRatio,
         channelIds: model.channelIds,
         officialRateCny: video?.official ?? null,
-        nativeBaseRateCny: video?.native ?? null,
+        nativeBaseRateCny: model.base.mode === 'video_second' ? model.base.rateCny : (video?.native ?? null),
         basePrices: video ? [] : model.basePrices,
     };
 }

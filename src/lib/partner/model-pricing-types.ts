@@ -17,8 +17,8 @@ export interface PartnerModelPricingRow {
     billing_group: string;
     model: string;
     display_name: string;
-    basis: 'native' | 'official_video_token';
+    basis: 'native' | 'official_video_token' | 'fixed_video_second';
     reference_source: string | null;
-    base_prices: Array<{ key: string; label: string; amount: number; unit: 'million_tokens' | 'call' }>;
+    base_prices: Array<{ key: string; label: string; amount: number; unit: 'million_tokens' | 'call' | 'second' }>;
     cells: PartnerPriceCell[];
 }

@@ -175,16 +175,20 @@ interface CallOptions {
 }
 
 async function call<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
-    queryParams?: Record<string, string | number | undefined>,
+    queryParams?: Record<string, string | number | readonly string[] | undefined>,
     options: CallOptions = {},
 ): Promise<T> {
     const url = new URL(path, NEWAPI_BASE_URL);
     if (queryParams) {
         for (const [k, v] of Object.entries(queryParams)) {
-            if (v !== undefined) url.searchParams.set(k, String(v));
+            if (Array.isArray(v)) {
+                for (const value of v) url.searchParams.append(k, value);
+            } else if (v !== undefined) {
+                url.searchParams.set(k, String(v));
+            }
         }
     }
 
@@ -1408,6 +1412,99 @@ export async function putPricingPublishOption(key: PricingWritableOption, value:
     if (!(PRICING_WRITABLE_OPTIONS as readonly string[]).includes(key))
         throw new Error('Unsupported pricing publication option');
     await call<unknown>('PUT', '/api/option/', { key, value }, undefined, { timeoutMs: 10_000, requireSuccess: true });
+}
+
+const MODEL_PRICING_PATH = '/api/option/model_pricing';
+const modelPricingPluginVariantSchema = z.object({
+    plugin_key: z.string().min(1),
+    usage_schema: z.record(z.string(), z.unknown()),
+    compatible: z.boolean(),
+    stale: z.boolean().optional(),
+});
+const modelPricingSnapshotSchema = z.object({
+    entries: z.array(
+        z.object({
+            model_name: z.string().min(1),
+            version: z.string().min(1),
+            configured: z.record(z.string(), z.unknown()),
+            plugin_variants: z.array(modelPricingPluginVariantSchema).optional(),
+        }),
+    ),
+});
+const modelPricingPatchSchema = z.object({ updated_models: z.array(z.string().min(1)) });
+
+export interface NewApiModelPricingConfig {
+    model_name: string;
+    version: string;
+    pricing: Record<string, unknown>;
+    plugin_variants?: z.infer<typeof modelPricingPluginVariantSchema>[];
+}
+
+export interface NewApiModelPricingChange {
+    model_name: string;
+    expected_version: string;
+    pricing: Record<string, unknown>;
+}
+
+/** Read only the requested drafts. The effective price may contain inherited defaults. */
+export async function getModelPricingConfigs(models: readonly string[]): Promise<NewApiModelPricingConfig[]> {
+    if (!models.length) return [];
+    const names = [...new Set(models)];
+    if (names.some((name) => !name || name !== name.trim())) throw new Error('Invalid model pricing selection');
+    const data = await call<unknown>(
+        'GET',
+        MODEL_PRICING_PATH,
+        undefined,
+        { model: names },
+        {
+            timeoutMs: 10_000,
+            requireSuccess: true,
+            cache: 'no-store',
+            redirect: 'error',
+        },
+    );
+    const parsed = modelPricingSnapshotSchema.safeParse(data);
+    if (!parsed.success)
+        throw new NewApiError(502, `GET ${MODEL_PRICING_PATH}`, null, 'Invalid model pricing snapshot');
+    const byName = new Map(parsed.data.entries.map((row) => [row.model_name, row]));
+    if (parsed.data.entries.length !== names.length || names.some((name) => !byName.has(name)))
+        throw new NewApiError(502, `GET ${MODEL_PRICING_PATH}`, null, 'Unexpected models in pricing snapshot');
+    return names.map((name) => {
+        const entry = byName.get(name)!;
+        return {
+            model_name: name,
+            version: entry.version,
+            pricing: entry.configured,
+            ...(entry.plugin_variants ? { plugin_variants: entry.plugin_variants } : {}),
+        };
+    });
+}
+
+/** new-api replaces each complete draft and rejects stale versions atomically. */
+export async function patchModelPricingConfigs(changes: readonly NewApiModelPricingChange[]): Promise<void> {
+    if (!changes.length) return;
+    const data = await call<unknown>('PATCH', MODEL_PRICING_PATH, { changes }, undefined, {
+        timeoutMs: 10_000,
+        requireSuccess: true,
+        cache: 'no-store',
+        redirect: 'error',
+    });
+    const parsed = modelPricingPatchSchema.safeParse(data);
+    const confirmed = new Set(parsed.success ? parsed.data.updated_models : []);
+    if (
+        !parsed.success ||
+        parsed.data.updated_models.length !== changes.length ||
+        confirmed.size !== changes.length ||
+        changes.some(({ model_name }) => !confirmed.has(model_name))
+    )
+        throw new NewApiError(
+            502,
+            `PATCH ${MODEL_PRICING_PATH}`,
+            null,
+            'Unconfirmed model pricing update',
+            undefined,
+            true,
+        );
 }
 
 /** Sale-rule compiler inputs. Allowlisted so no secret option leaves this function. */

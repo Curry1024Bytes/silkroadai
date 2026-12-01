@@ -2,7 +2,7 @@ import 'server-only';
 
 import {
     SD_SPECIAL_GROUP,
-    SD_SPECIAL_MODELS,
+    getActiveSdSpecialModels,
     isSdSpecialLegacyModel,
     isSdSpecialPublicModel,
     sdSpecialPrices,
@@ -383,7 +383,7 @@ export async function loadBrowserCatalog(
         (model) => !isSdSpecialLegacyModel(model.slug) && !isSdSpecialPublicModel(model.slug),
     );
     if (sdTier) {
-        for (const slug of Object.keys(SD_SPECIAL_MODELS).filter(isSdSpecialPublicModel)) {
+        for (const slug of getActiveSdSpecialModels()) {
             const pricing = sdSpecialPrices(slug, (sku) => bySlug.get(sku)?.pricesByTier[sdTier]);
             if (pricing) publicModels.push({ slug, pricesByTier: { [sdTier]: pricing } });
         }

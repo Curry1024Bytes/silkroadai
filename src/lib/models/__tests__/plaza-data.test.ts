@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserCatalog } from '../catalog-browser-types';
+import { filterAndSortModels } from '@newapi/features/pricing/lib/filters';
 const loadCatalog = vi.fn();
 const fetchMock = vi.fn();
 vi.mock('../catalog-browser', () => ({ loadBrowserCatalog: (...args: unknown[]) => loadCatalog(...args) }));
@@ -72,6 +73,59 @@ describe('Portal plaza data boundary', () => {
         expect(data.data[0].portal?.pricesByTier.retail).toBeNull();
         expect(data.supported_endpoint).toEqual({});
         expect(data.data[0].supported_endpoint_types).toEqual([]);
+    });
+    it('adds SD 特惠 category tags and derives video examples from published specifications', () => {
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        try {
+            const sdCatalog: BrowserCatalog = {
+                tiers: [{ key: 'sd', label: 'SD特惠', isDefault: false }],
+                models: [
+                    ['sd-2.5', '4k'],
+                    ['sd-2.0-fast-官方版', '720p'],
+                    ['sd-2.5-限时特价', '480p'],
+                ].map(([slug, resolution]) => ({
+                    slug,
+                    pricesByTier: {
+                        sd: {
+                            input_cny_per_1m: null,
+                            output_cny_per_1m: null,
+                            per_image_cny: null,
+                            billing_details: {
+                                version: 1,
+                                mode: 'media',
+                                unit: 'cny_per_second',
+                                default_price: null,
+                                resolution_prices: { [resolution]: 1.2 },
+                            },
+                        },
+                    },
+                })),
+            };
+            const data = adaptPlazaCatalog(sdCatalog, null);
+            expect(data.supported_endpoint['openai-video']).toEqual({ path: '/v1/videos', method: 'POST' });
+            expect(data.data.map((item) => item.tags?.split(',').at(-1))).toEqual(['活动区', '官方版', '限时特价']);
+            expect(data.data.map((item) => item.portal?.sdVideoRequest)).toEqual([
+                { resolution: '4k', duration: 4 },
+                { resolution: '720p', duration: 5 },
+                { resolution: '480p', duration: 4 },
+            ]);
+            for (const item of data.data) {
+                expect(item.enable_groups).toEqual(['sd']);
+                expect(item.supported_endpoint_types).toEqual(['openai-video']);
+            }
+            const officials = filterAndSortModels(data.data, {
+                search: '',
+                vendor: 'all',
+                group: 'sd',
+                quotaType: 'all',
+                endpointType: 'all',
+                tag: '官方版',
+                sortBy: 'price-low',
+            });
+            expect(officials.map((item) => item.model_name)).toEqual(['sd-2.0-fast-官方版']);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
     it('uses the customer for catalog pricing and forwards identity only to optional descriptive metadata', async () => {
         const customer = { id: 'a', newapi_user_id: 12, newapi_access_token: 'test-token' };

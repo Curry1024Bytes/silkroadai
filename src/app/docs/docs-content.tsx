@@ -1,4 +1,4 @@
-import { SD_SPECIAL_MODELS, sdSpecialSpecs, type SdSpecialModel } from '@/lib/sd-special-video';
+import { getActiveSdSpecialModels, sdSpecialSpecs } from '@/lib/sd-special-video';
 
 /**
  * /docs — public quickstart for connecting various AI coding agents +
@@ -4963,6 +4963,7 @@ print(result.status, result.content.video_url if result.status == "succeeded" el
 /* ──────────────────────────────────────────────────────────────────── */
 
 function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
+    const models = getActiveSdSpecialModels();
     return (
         <section id="sd-special-video" className="mt-12 mb-10 scroll-mt-20">
             <div className="mb-4 border-b-2 border-brand-accent pb-3">
@@ -4996,15 +4997,16 @@ function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
                 必填 <code className="font-mono text-xs">model</code>、<code className="font-mono text-xs">prompt</code>
                 、 整数 <code className="font-mono text-xs">duration</code>（秒）及{' '}
-                <code className="font-mono text-xs">resolution</code>。 同一个模型可选择 480p 或 720p，只有 sd-2.5
-                还支持 1080p。实际像素尺寸以下载的成片为准。
+                <code className="font-mono text-xs">resolution</code>
+                。可选分辨率和对应时长见下表，实际像素尺寸以下载的成片为准。
             </p>
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
                 可选字段 <code className="font-mono text-xs">aspect_ratio</code>
-                （字符串）用于指定画幅。各型号在表列分辨率下均可选 <code className="font-mono text-xs">16:9</code>、
+                （字符串）用于指定画幅。常见画幅有 <code className="font-mono text-xs">16:9</code>、
                 <code className="font-mono text-xs">9:16</code>、<code className="font-mono text-xs">4:3</code>、
                 <code className="font-mono text-xs">3:4</code>、<code className="font-mono text-xs">1:1</code>、
-                <code className="font-mono text-xs">21:9</code>，有无参考视频均适用。下面的示例请求 480p 竖屏视频。
+                <code className="font-mono text-xs">21:9</code>，可选画幅以型号支持的范围为准。下面的示例请求 480p
+                竖屏视频。
             </p>
             <CodeBlock language="bash">
                 {`curl --fail-with-body -sS "${OPENAI_BASE}/videos" \\
@@ -5106,7 +5108,7 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
             </p>
             <details className="rounded-lg border border-brand-border bg-surface">
                 <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-navy">
-                    查看模型 ID 与时长范围（{Object.keys(SD_SPECIAL_MODELS).length} 个模型）
+                    查看模型 ID 与时长范围（{models.length} 个模型）
                 </summary>
                 <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-sm">
@@ -5120,7 +5122,7 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                             </tr>
                         </thead>
                         <tbody>
-                            {(Object.keys(SD_SPECIAL_MODELS) as SdSpecialModel[]).map((id) => {
+                            {models.map((id) => {
                                 const specs = sdSpecialSpecs(id);
                                 return (
                                     <tr key={id} className="border-t border-brand-border">
@@ -5132,11 +5134,15 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                                         </td>
                                         {(['withoutVideo', 'withVideo'] as const).map((mode) => (
                                             <td key={mode} className="px-4 py-2 text-ink">
-                                                {specs.map(([resolution, spec]) => (
-                                                    <div key={resolution}>
-                                                        {resolution} {spec[mode][1]}–{spec[mode][2]}
-                                                    </div>
-                                                ))}
+                                                {specs.map(([resolution, spec]) => {
+                                                    const variant = spec[mode];
+                                                    return (
+                                                        <div key={resolution}>
+                                                            {resolution}{' '}
+                                                            {variant ? `${variant[1]}–${variant[2]}` : '不支持'}
+                                                        </div>
+                                                    );
+                                                })}
                                             </td>
                                         ))}
                                     </tr>

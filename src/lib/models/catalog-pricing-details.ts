@@ -479,12 +479,20 @@ export function catalogDetailLines(
     const price = (value: number) => `¥${formatTieredPrice(value)} / ${unit}`;
     const lines = [
         ...(details.default_price === null ? [] : [`${en ? 'Default' : '默认'}：${price(details.default_price)}`]),
-        ...Object.entries(details.resolution_prices).map(
-            ([key, value]) =>
-                `${key}${details.reference_video_prices ? (en ? ' · without reference video' : ' · 无参考视频') : ''}：${price(value)}`,
-        ),
-        ...Object.entries(details.reference_video_prices ?? {}).map(
-            ([key, value]) => `${key}${en ? ' · with reference video' : ' · 有参考视频'}：${price(value)}`,
+        ...Object.entries(details.resolution_prices).map(([key, value]) => {
+            const withVideo = details.reference_video_prices?.[key];
+            const label =
+                !details.reference_video_prices || withVideo === value
+                    ? ''
+                    : en
+                      ? ' · without reference video'
+                      : ' · 无参考视频';
+            return `${key}${label}：${price(value)}`;
+        }),
+        ...Object.entries(details.reference_video_prices ?? {}).flatMap(([key, value]) =>
+            details.resolution_prices[key] === value
+                ? []
+                : [`${key}${en ? ' · with reference video' : ' · 有参考视频'}：${price(value)}`],
         ),
     ];
     if (details.scheduled_discount) lines.push(...catalogScheduledDiscountLines(details.scheduled_discount, en));

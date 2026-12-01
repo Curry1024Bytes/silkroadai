@@ -18,6 +18,17 @@ function draftRatio(draft: string | undefined, saved: number | null): number | n
 
 const formatCny = new Intl.NumberFormat('en', { maximumFractionDigits: 6 });
 
+function priceUnit(unit: PartnerModelPricingRow['base_prices'][number]['unit'], en: boolean): string {
+    if (unit === 'call') return en ? 'request' : '次';
+    if (unit === 'second') return en ? 'second' : '秒';
+    return en ? '1M tokens' : '百万 token';
+}
+
+function inputValue(ratio: number | null, secondBase: number | null): string {
+    if (ratio === null) return '';
+    return secondBase === null ? String(ratio) : String(Number((ratio * secondBase).toFixed(12)));
+}
+
 function PriceAmounts({
     row,
     conditionBase,
@@ -44,8 +55,7 @@ function PriceAmounts({
             <summary className="cursor-pointer">{en ? 'Amounts' : '实际单价'}</summary>
             {row.base_prices.map((price) => (
                 <div key={price.key} className="mt-1">
-                    {price.label} ¥{formatCny.format(price.amount * ratio)} /{' '}
-                    {price.unit === 'call' ? (en ? 'request' : '次') : tokenUnit}
+                    {price.label} ¥{formatCny.format(price.amount * ratio)} / {priceUnit(price.unit, en)}
                 </div>
             ))}
         </details>
@@ -104,10 +114,22 @@ export function PartnerModelPrices({
         rows.flatMap((row) =>
             row.cells.flatMap((cell) => {
                 const id = cellId(row.group_key, row.model, cell.condition);
-                const ratio = draftRatio(edited[id], cell[rateField]);
-                return ratio === cell[rateField]
-                    ? []
-                    : [{ group_key: row.group_key, model: row.model, condition: cell.condition, ratio }];
+                if (edited[id] === undefined) return [];
+                const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
+                const saved = cell[rateField];
+                const current = draftRatio(edited[id], null);
+                const ratio = current === null || secondBase === null ? current : current / secondBase;
+                if (ratio === saved || edited[id] === inputValue(saved, secondBase)) return [];
+                const identity = { group_key: row.group_key, model: row.model, condition: cell.condition };
+                return [
+                    {
+                        ratio,
+                        payload:
+                            secondBase === null
+                                ? { ...identity, ratio }
+                                : { ...identity, price_cny_per_second: current },
+                    },
+                ];
             }),
         );
     const changes = collectChanges(drafts, field);
@@ -128,8 +150,8 @@ export function PartnerModelPrices({
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    ...(changes.length > 0 && { prices: changes }),
-                    ...(ownerChanges.length > 0 && { owner_prices: ownerChanges }),
+                    ...(changes.length > 0 && { prices: changes.map((change) => change.payload) }),
+                    ...(ownerChanges.length > 0 && { owner_prices: ownerChanges.map((change) => change.payload) }),
                 }),
             });
             const result = await response.json();
@@ -145,8 +167,9 @@ export function PartnerModelPrices({
         }
     }
 
-    const primaryLabel = adminEdit ? (en ? 'Wholesale' : '批发率') : en ? 'Retail' : '零售率';
+    const primaryLabel = adminEdit ? (en ? 'Wholesale price' : '批发价') : en ? 'Retail price' : '零售价';
     const ownerLabel = en ? 'Self-use price' : '自用价';
+    const secondUnit = en ? 'CNY/s' : '元/秒';
 
     return (
         <section className="space-y-3">
@@ -204,7 +227,9 @@ export function PartnerModelPrices({
             )}
             {invalid && (
                 <p role="alert" className="text-sm text-red-600">
-                    {en ? 'Enter a multiplier above 0 and up to 100.' : '请输入大于 0 且不超过 100 的倍率。'}
+                    {en
+                        ? 'Enter a positive price up to 100 times the base price, or a multiplier in the same range.'
+                        : '请输入大于 0 且不超过基准价 100 倍的单价，或大于 0 且不超过 100 的倍率。'}
                 </p>
             )}
             {changeCount > 100 && (
@@ -216,7 +241,7 @@ export function PartnerModelPrices({
                 <p className="text-xs opacity-80">
                     {en
                         ? 'Self-use prices apply when the partner uses the model. Leave blank to inherit the model’s self-use price or the wholesale price.'
-                        : '自用价用于代理本人调用。留空时沿用整模型自用价，未设置整模型自用价则沿用批发率。'}
+                        : '自用价用于代理本人调用。留空时沿用整模型自用价，未设置整模型自用价则沿用批发价。'}
                 </p>
             )}
             {loading ? (
@@ -240,7 +265,13 @@ export function PartnerModelPrices({
                                     {en ? 'Price basis' : '计价基准'}
                                 </th>
                                 <th scope="col" className="p-3">
-                                    {side === 'retail' ? (en ? 'Wholesale' : '批发率') : en ? 'Retail' : '零售率'}
+                                    {side === 'retail'
+                                        ? en
+                                            ? 'Wholesale price'
+                                            : '批发价'
+                                        : en
+                                          ? 'Retail price'
+                                          : '零售价'}
                                 </th>
                                 <th scope="col" className="p-3">
                                     {primaryLabel}
@@ -253,6 +284,7 @@ export function PartnerModelPrices({
                         {visible.map((row) => {
                             const modelCell = row.cells[0];
                             const modelId = cellId(row.group_key, row.model, '');
+                            const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
                             const modelRatio = draftRatio(drafts[modelId], modelCell[field]);
                             const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
                             return (
@@ -265,7 +297,8 @@ export function PartnerModelPrices({
                                         const ratio = cell[field];
                                         const draft = drafts[id];
                                         const inherited = cell.condition ? modelRatio : null;
-                                        const priceRatio = draftRatio(draft, ratio) ?? inherited;
+                                        const priceRatio =
+                                            secondBase === null ? (draftRatio(draft, ratio) ?? inherited) : null;
                                         const ownerDraft = ownerDrafts[id];
                                         const ownerInherited = (cell.condition ? modelOwnerRatio : null) ?? priceRatio;
                                         const ownerPrice = adminEdit
@@ -317,6 +350,8 @@ export function PartnerModelPrices({
                                                         ) : (
                                                             '各条件官价'
                                                         )
+                                                    ) : secondBase !== null ? (
+                                                        `¥${formatCny.format(secondBase)} / ${priceUnit('second', en)}`
                                                     ) : (
                                                         <details>
                                                             <summary className="cursor-pointer">
@@ -325,37 +360,41 @@ export function PartnerModelPrices({
                                                             {row.base_prices.map((base) => (
                                                                 <div key={base.key} className="mt-1">
                                                                     {base.label} ¥{base.amount} /{' '}
-                                                                    {base.unit === 'call'
-                                                                        ? en
-                                                                            ? 'request'
-                                                                            : '次'
-                                                                        : en
-                                                                          ? '1M tokens'
-                                                                          : '百万 token'}
+                                                                    {priceUnit(base.unit, en)}
                                                                 </div>
                                                             ))}
                                                         </details>
                                                     )}
                                                 </td>
                                                 <td className="p-3">
-                                                    <div className="font-mono">{opposite ?? '—'}</div>
-                                                    <PriceAmounts
-                                                        row={row}
-                                                        conditionBase={cell.base_cny}
-                                                        ratio={opposite}
-                                                        en={en}
-                                                    />
+                                                    {secondBase === null ? (
+                                                        <>
+                                                            <div className="font-mono">{opposite ?? '—'}</div>
+                                                            <PriceAmounts
+                                                                row={row}
+                                                                conditionBase={cell.base_cny}
+                                                                ratio={opposite}
+                                                                en={en}
+                                                            />
+                                                        </>
+                                                    ) : (
+                                                        <div className="font-mono">
+                                                            {opposite === null
+                                                                ? '—'
+                                                                : `${inputValue(opposite, secondBase)} ${secondUnit}`}
+                                                        </div>
+                                                    )}
                                                 </td>
                                                 <td className="p-2">
                                                     <input
                                                         type="number"
                                                         step="any"
                                                         min="0"
-                                                        max="100"
-                                                        aria-label={`${primaryLabel} ${accessibleLabel}`}
+                                                        max={secondBase === null ? 100 : secondBase * 100}
+                                                        aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
                                                         className={`${inputClass} w-28 text-right font-mono disabled:opacity-50`}
                                                         disabled={!allowed || saving}
-                                                        value={draft ?? ratio?.toString() ?? ''}
+                                                        value={draft ?? inputValue(ratio, secondBase)}
                                                         placeholder={inherited?.toString() ?? '—'}
                                                         onChange={(event) => {
                                                             setDrafts((current) => ({
@@ -365,12 +404,18 @@ export function PartnerModelPrices({
                                                             setSaved(false);
                                                         }}
                                                     />
-                                                    <PriceAmounts
-                                                        row={row}
-                                                        conditionBase={cell.base_cny}
-                                                        ratio={priceRatio}
-                                                        en={en}
-                                                    />
+                                                    {secondBase === null ? (
+                                                        <PriceAmounts
+                                                            row={row}
+                                                            conditionBase={cell.base_cny}
+                                                            ratio={priceRatio}
+                                                            en={en}
+                                                        />
+                                                    ) : (
+                                                        <span className="mt-1 block text-xs opacity-80">
+                                                            {secondUnit}
+                                                        </span>
+                                                    )}
                                                 </td>
                                                 <td className="p-2">
                                                     {adminEdit ? (
@@ -378,12 +423,18 @@ export function PartnerModelPrices({
                                                             type="number"
                                                             step="any"
                                                             min="0"
-                                                            max="100"
-                                                            aria-label={`${ownerLabel} ${accessibleLabel}`}
+                                                            max={secondBase === null ? 100 : secondBase * 100}
+                                                            aria-label={`${ownerLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
                                                             className={`${inputClass} w-28 text-right font-mono disabled:opacity-50`}
                                                             disabled={saving}
-                                                            value={ownerDraft ?? cell.owner_ratio?.toString() ?? ''}
-                                                            placeholder={ownerInherited?.toString() ?? '—'}
+                                                            value={
+                                                                ownerDraft ?? inputValue(cell.owner_ratio, secondBase)
+                                                            }
+                                                            placeholder={
+                                                                secondBase === null
+                                                                    ? (ownerInherited?.toString() ?? '—')
+                                                                    : (draft ?? inputValue(ratio, secondBase)) || '—'
+                                                            }
                                                             onChange={(event) => {
                                                                 setOwnerDrafts((current) => ({
                                                                     ...current,
@@ -393,14 +444,28 @@ export function PartnerModelPrices({
                                                             }}
                                                         />
                                                     ) : (
-                                                        <div className="font-mono">{ownerPrice ?? '—'}</div>
+                                                        <div className="font-mono">
+                                                            {secondBase === null
+                                                                ? (ownerPrice ?? '—')
+                                                                : ownerPrice === null
+                                                                  ? '—'
+                                                                  : `${inputValue(ownerPrice, secondBase)} ${secondUnit}`}
+                                                        </div>
                                                     )}
-                                                    <PriceAmounts
-                                                        row={row}
-                                                        conditionBase={cell.base_cny}
-                                                        ratio={ownerPrice}
-                                                        en={en}
-                                                    />
+                                                    {secondBase === null ? (
+                                                        <PriceAmounts
+                                                            row={row}
+                                                            conditionBase={cell.base_cny}
+                                                            ratio={ownerPrice}
+                                                            en={en}
+                                                        />
+                                                    ) : (
+                                                        adminEdit && (
+                                                            <span className="mt-1 block text-xs opacity-80">
+                                                                {secondUnit}
+                                                            </span>
+                                                        )
+                                                    )}
                                                 </td>
                                             </tr>
                                         );

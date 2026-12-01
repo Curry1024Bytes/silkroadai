@@ -10,6 +10,7 @@ import '@newapi/i18n/config';
 import { ModelCard } from '@newapi/features/pricing/components/model-card';
 import { ModelPriceCell } from '@newapi/features/pricing/components/model-price-cell';
 import { ModelDetailsContent } from '@newapi/features/pricing/components/model-details';
+import { ModelDetailsApi } from '@newapi/features/pricing/components/model-details-api';
 import { PlazaCachedPrice, PlazaPriceDetails, PlazaPriceSummary } from '@/app/models/plaza-prices';
 import { formatPlazaTokenAmount, plazaQuote } from '@/lib/models/plaza-pricing';
 import type { TierPricing } from '@/lib/models/machine-catalog';
@@ -178,6 +179,41 @@ describe('model plaza exact Portal tariffs', () => {
         const html = renderToString(<PlazaPriceDetails model={value} />);
         for (const text of ['720p', '1080p', '¥1.5', '22:00', '08:00', '北京时间', label]) expect(html).toContain(text);
         expect(renderToString(<PlazaPriceSummary model={value} />)).toContain('常规价 · 720p');
+    });
+    it('renders 4K seconds and collapses equal SD reference tariffs in summaries and details', () => {
+        const video = model('sd-2.5', {
+            retail: {
+                ...regular,
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_second',
+                    default_price: null,
+                    resolution_prices: { '720p': 0.6, '4k': 1.2 },
+                    reference_video_prices: { '720p': 0.6 },
+                },
+            },
+        });
+        const detail = renderToString(<PlazaPriceDetails model={video} />);
+        expect(detail).toContain('720p：¥0.6 / 秒');
+        expect(detail).toContain('4k · 无参考视频：¥1.2 / 秒');
+        expect(plazaQuote(video)?.summary?.rates).toEqual([{ label: '价格', amount: 0.6 }]);
+    });
+    it('shows an SD video request with a priced resolution and the customer model ID', () => {
+        const video = model('sd-2.0-fast-官方版');
+        video.portal = { ...video.portal!, type: 'video', sdVideoRequest: { resolution: '720p', duration: 5 } };
+        video.supported_endpoint_types = ['openai-video'];
+        const html = renderToString(
+            <ModelDetailsApi
+                model={video}
+                endpointMap={{ 'openai-video': { path: '/v1/video/generations', method: 'POST' } }}
+            />,
+        );
+        expect(html).toContain('/v1/videos');
+        expect(html).toContain('sd-2.0-fast-官方版');
+        expect(html).toContain('&quot;resolution&quot;: &quot;720p&quot;');
+        expect(html).toContain('&quot;duration&quot;: 5');
+        expect(html).not.toContain('messages');
     });
     it('keeps image token components distinct from per-image prices', () => {
         const price: TierPricing = {

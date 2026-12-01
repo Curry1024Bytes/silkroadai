@@ -37,16 +37,18 @@ export function catalogPriceSummary(price: TierPricing | null, type: TypeName): 
     }
     if (details?.mode === 'media') {
         if (details.reference_video_prices) {
+            const comparableResolution = (value: string) => (value.toLowerCase() === '4k' ? '2160p' : value);
             const resolution = Object.keys({ ...details.resolution_prices, ...details.reference_video_prices }).sort(
-                (a, b) => a.localeCompare(b, 'en', { numeric: true }),
+                (a, b) => comparableResolution(a).localeCompare(comparableResolution(b), 'en', { numeric: true }),
             )[0];
             const without = details.resolution_prices[resolution];
             const withVideo = details.reference_video_prices[resolution];
+            const samePrice = without != null && without === withVideo;
             return {
                 unit: '元 / 秒',
                 rates: [
-                    ...(without == null ? [] : [{ label: '无参考视频', amount: without }]),
-                    ...(withVideo == null ? [] : [{ label: '有参考视频', amount: withVideo }]),
+                    ...(without == null ? [] : [{ label: samePrice ? '价格' : '无参考视频', amount: without }]),
+                    ...(withVideo == null || samePrice ? [] : [{ label: '有参考视频', amount: withVideo }]),
                 ],
                 condition: resolution,
                 note: '完整规格价格见详情',

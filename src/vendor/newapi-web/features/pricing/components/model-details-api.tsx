@@ -75,6 +75,7 @@ type SampleContext = {
   modelName: string
   endpointType: string
   endpointPath: string
+  sdVideoRequest?: NonNullable<PricingModel['portal']>['sdVideoRequest']
 }
 
 function buildChatSample(lang: Lang, ctx: SampleContext): string {
@@ -423,12 +424,67 @@ function buildSample(
   endpointType: string,
   ctx: SampleContext
 ): string {
+  if (endpointType === 'openai-video' && ctx.sdVideoRequest) {
+    return buildSdVideoSample(lang, ctx, ctx.sdVideoRequest)
+  }
   if (endpointType === 'anthropic') return buildAnthropicSample(lang, ctx)
   if (endpointType === 'gemini') return buildGeminiSample(lang, ctx)
   if (endpointType === 'embeddings' || endpointType === 'jina-rerank')
     return buildEmbeddingSample(lang, ctx)
   if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
   return buildChatSample(lang, ctx)
+}
+
+function buildSdVideoSample(
+  lang: Lang,
+  ctx: SampleContext,
+  spec: NonNullable<SampleContext['sdVideoRequest']>
+): string {
+  const url = `${ctx.baseUrl}${ctx.endpointPath}`
+  const body = JSON.stringify(
+    {
+      model: ctx.modelName,
+      prompt: 'A slow camera push toward a sunset on the coast.',
+      ...spec,
+    },
+    null,
+    2
+  )
+  if (lang === 'curl') {
+    return [
+      `curl --fail-with-body '${url}' \\`,
+      `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${body}'`,
+    ].join('\n')
+  }
+  if (lang === 'python') {
+    return [
+      'import os',
+      'import requests',
+      '',
+      'response = requests.post(',
+      `    "${url}",`,
+      `    headers={"Authorization": "Bearer " + os.environ["${ctx.apiKeyEnv}"]},`,
+      `    json=${body.replace(/\n/g, '\n    ')},`,
+      ')',
+      'response.raise_for_status()',
+      'print(response.json())',
+    ].join('\n')
+  }
+  return [
+    `const response = await fetch('${url}', {`,
+    "  method: 'POST',",
+    '  headers: {',
+    `    Authorization: \`Bearer \${process.env.${ctx.apiKeyEnv}}\`,`,
+    "    'Content-Type': 'application/json',",
+    '  },',
+    `  body: JSON.stringify(${body.replace(/\n/g, '\n  ')}),`,
+    '})',
+    '',
+    'if (!response.ok) throw new Error(await response.text())',
+    'console.log(await response.json())',
+  ].join('\n')
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +516,10 @@ function CodeSamplesSection(props: {
     return types
       .map((type) => {
         const info = props.endpointMap[type] || {}
-        let path = info.path || ''
+        let path =
+          type === 'openai-video' && props.model.portal?.sdVideoRequest !== undefined
+            ? '/v1/videos'
+            : info.path || ''
         if (path && path.includes('{model}')) {
           path = replaceModelInPath(path, props.model.model_name || '')
         }
@@ -481,6 +540,9 @@ function CodeSamplesSection(props: {
   if (endpoints.length === 0 || !activeEndpoint) {
     return null
   }
+  if (activeEndpoint.type === 'openai-video' && props.model.portal?.sdVideoRequest === null) {
+    return null
+  }
 
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
@@ -488,6 +550,7 @@ function CodeSamplesSection(props: {
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
+    sdVideoRequest: props.model.portal?.sdVideoRequest,
   })
 
   return (

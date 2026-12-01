@@ -7876,6 +7876,30 @@ describe('SD special unified video models', () => {
         expect(await result.json()).toEqual({ data: [{ id: 'kling-video' }] });
     });
 
+    it('forwards one expanded request and rejects unsupported reference video before contacting new-api', async () => {
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        try {
+            const body = { model: 'sd-2.5', resolution: '4K', prompt: 'water', duration: 5 };
+            const unsupported = await POST(
+                makeReq('/videos', { body: { ...body, references: [{ type: 'video' }] } }),
+                ctx('videos'),
+            );
+            expect(unsupported.status).toBe(400);
+            expect(mockFetch).not.toHaveBeenCalled();
+            mockFetch.mockResolvedValueOnce(Response.json({ id: 'task_1', model: 'sd-2.5-4k' }));
+            const result = await POST(makeReq('/videos', { body }), ctx('videos'));
+            expect(await result.json()).toEqual({ id: 'task_1', model: 'sd-2.5' });
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(mockFetch.mock.lastCall![1].body)).toEqual({
+                ...body,
+                model: 'sd-2.5-4k',
+                resolution: '4k',
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('preserves non-SD video requests and their response body', async () => {
         const body = { model: 'some-video-model', prompt: 'water', duration: 5 };
         mockFetch.mockResolvedValueOnce(Response.json({ id: 'task_1', model: body.model }));

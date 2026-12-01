@@ -102,6 +102,7 @@ import {
 } from '@/lib/seedance/cn-proxy';
 import {
     exposeSdSpecialTaskModel,
+    isActiveSdSpecialModel,
     isSdSpecialLegacyModel,
     isSdSpecialPublicModel,
     resolveSdSpecialVideoRequest,
@@ -4045,6 +4046,7 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
             return sdSpecialModelNotFound();
         }
         if (isSdSpecialPublicModel(model)) {
+            if (!isActiveSdSpecialModel(model)) return sdSpecialModelNotFound();
             const resolved = resolveSdSpecialVideoRequest(vbody, model);
             if (resolved.error) {
                 return NextResponse.json(
@@ -4113,7 +4115,11 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
         if (/^\/models\/[^/]+$/.test(path)) {
             const id = path.slice('/models/'.length);
             if (isSdSpecialLegacyModel(id)) return sdSpecialModelNotFound();
-            if (isSdSpecialPublicModel(id)) return handleModelsEnriched(req, search, cap, id);
+            if (isSdSpecialPublicModel(id)) {
+                return isActiveSdSpecialModel(id)
+                    ? handleModelsEnriched(req, search, cap, id)
+                    : sdSpecialModelNotFound();
+            }
         }
     }
 

@@ -16,7 +16,7 @@
  */
 import {
     SD_SPECIAL_GROUP,
-    SD_SPECIAL_MODELS,
+    getActiveSdSpecialModels,
     isSdSpecialLegacyModel,
     isSdSpecialPublicModel,
     sdSpecialPrices,
@@ -179,7 +179,7 @@ async function resolvePartnerCatalogContext(
             ...(partnerTier ? { newapi_group: partnerTier.newapi_group } : { key: partnerTierKey }),
             enabled: true,
         },
-        select: { key: true },
+        select: { key: true, newapi_group: true },
     });
     if (!platformTier || !display) throw new Error('catalog tier is unavailable');
     const suffix = `\u0000${platformTier.key}`;
@@ -190,7 +190,13 @@ async function resolvePartnerCatalogContext(
     );
     if (!modelPrices.size) throw new Error('partner tier is not open for this customer');
     const partnerModels = new Set(modelPrices.keys());
-    return { tier: platformTier.key, multiplierScale: 1, modelPrices, partnerModels };
+    return {
+        tier: platformTier.key,
+        multiplierScale: 1,
+        modelPrices,
+        partnerModels,
+        ...(platformTier.newapi_group === SD_SPECIAL_GROUP ? { sdSpecial: true } : {}),
+    };
 }
 
 /** The upstream authorizes the original key, and Portal supplies the sellable partner catalog. */
@@ -385,35 +391,33 @@ export function enrichModelList(
                 entry && typeof entry.id === 'string' ? [[entry.id, entry.silkroadai?.pricing] as const] : [],
             ),
         );
-        const publicModels = Object.keys(SD_SPECIAL_MODELS)
-            .filter(isSdSpecialPublicModel)
-            .flatMap((id) => {
-                const pricing = sdSpecialPrices(id, (sku) => {
-                    if (data.length !== 0) return listed.get(sku);
-                    // SD特惠 has previously returned an authenticated empty model list despite active routes.
-                    const allowed = context.sdSpecialFallbackSkus;
-                    if (allowed === undefined || (allowed !== null && !allowed.has(sku))) return null;
-                    const price = meta.get(sku)?.pricesByTier.get(tier);
-                    return (
-                        context.modelPrices?.get(sku) ??
-                        (price?.billing_details
-                            ? {
-                                  ...price,
-                                  billing_details: scaleCatalogBillingDetails(price.billing_details, multiplierScale),
-                              }
-                            : null)
-                    );
-                });
-                if (!pricing) return [];
-                const extra: SilkroadaiModelExtra = {
-                    vendor: 'ByteDance',
-                    type: 'video',
-                    vision: false,
-                    tier,
-                    pricing,
-                };
-                return [{ id, object: 'model', created: 0, owned_by: 'llmroute', silkroadai: extra }];
+        const publicModels = getActiveSdSpecialModels().flatMap((id) => {
+            const pricing = sdSpecialPrices(id, (sku) => {
+                if (data.length !== 0) return listed.get(sku);
+                // SD特惠 has previously returned an authenticated empty model list despite active routes.
+                const allowed = context.sdSpecialFallbackSkus;
+                if (allowed === undefined || (allowed !== null && !allowed.has(sku))) return null;
+                const price = meta.get(sku)?.pricesByTier.get(tier);
+                return (
+                    context.modelPrices?.get(sku) ??
+                    (price?.billing_details
+                        ? {
+                              ...price,
+                              billing_details: scaleCatalogBillingDetails(price.billing_details, multiplierScale),
+                          }
+                        : null)
+                );
             });
+            if (!pricing) return [];
+            const extra: SilkroadaiModelExtra = {
+                vendor: 'ByteDance',
+                type: 'video',
+                vision: false,
+                tier,
+                pricing,
+            };
+            return [{ id, object: 'model', created: 0, owned_by: 'llmroute', silkroadai: extra }];
+        });
         return { ...filtered, data: [...(filtered.data as unknown[]), ...publicModels] };
     }
     return filtered;

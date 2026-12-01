@@ -78,7 +78,7 @@ function componentExpression(expression: string): CatalogBillingDetails {
 export const AIGAS_TASK_PLUGIN_KEY = 'aigas-seedance';
 
 // Only import the fixed per-second expression used by the AIGAS task plugin.
-function aigasSecondPrice(expression: unknown): number {
+export function aigasSecondPrice(expression: unknown): number {
     const match =
         typeof expression === 'string' &&
         /^tier\(\s*"base"\s*,\s*u\(\s*"seconds"\s*\)\s*\*\s*((?:0|[1-9]\d*)(?:\.\d+)?)\s*\)$/.exec(expression.trim());

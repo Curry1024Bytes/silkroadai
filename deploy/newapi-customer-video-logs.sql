@@ -28,6 +28,7 @@ SELECT t.task_id, t.user_id AS owner_id,
 FROM public.tasks t
 WHERE t.platform = 'doubao'
    OR (t.platform = 'aigas-seedance' AND t."group" = 'SD特惠')
+   OR (t.platform = 'llmroute_partner_aigas' AND t."group" LIKE 'pp-%')
    OR (t.platform = 'llmroute_artsdance_flash'
        AND t.properties::jsonb ->> 'origin_model_name' = 'artsdance-2-5-flash-261101')
    OR t.platform IN ('llmroute_seedance', 'llmroute_partner_seedance');
