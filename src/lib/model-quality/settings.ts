@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db';
 import { setSystemConfig } from '@/lib/system-config';
 
 const CONFIG_KEY = 'MODEL_QUALITY_MONITOR_SETTINGS';
+const OWNER_KEY = 'MODEL_QUALITY_MONITOR_USER_ID';
 export const monitorSettingsSchema = z.object({ enabled: z.boolean(), accountId: z.uuid().nullable() });
 type MonitorSettings = z.infer<typeof monitorSettingsSchema>;
 
@@ -19,8 +20,13 @@ export async function readQualityMonitorSettings(): Promise<MonitorSettings> {
         }
         return { enabled: false, accountId: null };
     }
-    const account = z.uuid().safeParse(process.env.MODEL_QUALITY_MONITOR_USER_ID);
-    return { enabled: process.env.MODEL_QUALITY_ENABLED === 'true', accountId: account.success ? account.data : null };
+    return { enabled: process.env.MODEL_QUALITY_ENABLED === 'true', accountId: await readQualityMonitorOwnerId() };
+}
+
+export async function readQualityMonitorOwnerId(): Promise<string | null> {
+    const row = await prisma.systemConfig.findUnique({ where: { key: OWNER_KEY }, select: { value: true } });
+    const account = z.uuid().safeParse(row?.value ?? process.env[OWNER_KEY]);
+    return account.success ? account.data : null;
 }
 
 export function saveQualityMonitorSettings(settings: MonitorSettings): Promise<void> {

@@ -4,7 +4,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { ChannelGroupTopology } from '@/lib/channel-group-topology';
 import { prisma } from '@/lib/db';
 import { HIDDEN_MODELS } from '@/lib/models/categorize';
-import { readQualityMonitorSettings } from './settings';
+import { readQualityMonitorOwnerId, readQualityMonitorSettings } from './settings';
 import type { QualityProtocol } from './types';
 
 export interface QualityTarget {
@@ -86,7 +86,7 @@ export async function qualityTarget(groupId: string, modelId: string): Promise<Q
 const monitorAccountFilter = {
     OR: [{ tenant_id: PLATFORM_TENANT_ID }, { tenant_id: null }],
     status: 'active',
-    role: 'customer',
+    role: 'superadmin',
     billing_mode: 'newapi',
     newapi_username: { not: null },
     newapi_user_id: { gt: 0 },
@@ -109,19 +109,19 @@ function hasMonitorCredentials(user: MonitorCredentials): user is {
 }
 
 export async function listQualityMonitorAccounts() {
-    const users = await prisma.user.findMany({
-        where: monitorAccountFilter,
+    const id = await readQualityMonitorOwnerId();
+    if (!id) return [];
+    const user = await prisma.user.findFirst({
+        where: { ...monitorAccountFilter, id },
         select: { id: true, email: true, admin_alias: true, newapi_user_id: true, newapi_access_token: true },
-        orderBy: { email: 'asc' },
     });
-    return users.filter(hasMonitorCredentials).map(({ id, email, admin_alias }) => ({
-        id,
-        label: admin_alias ? `${admin_alias} (${email})` : email,
-    }));
+    if (!user || !hasMonitorCredentials(user)) return [];
+    const { email, admin_alias } = user;
+    return [{ id, label: admin_alias ? `${admin_alias} (${email})` : email }];
 }
 
 export async function findQualityMonitorAccount(id: string | null, recovery = false) {
-    if (!id) return null;
+    if (!id || (!recovery && id !== (await readQualityMonitorOwnerId()))) return null;
     const user = await prisma.user.findFirst({
         where: { ...(recovery ? { OR: monitorAccountFilter.OR } : monitorAccountFilter), id },
         select: { id: true, newapi_user_id: true, newapi_access_token: true },

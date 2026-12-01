@@ -41,10 +41,11 @@ vi.mock('@/lib/newapi/client', async (importOriginal) => ({
 }));
 vi.mock('@/lib/newapi/token-revocation', () => ({ inspectStoredCustomerToken: mocks.inspect }));
 vi.mock('./settings', () => ({
+    readQualityMonitorOwnerId: async () => mocks.configuredOwner(),
     readQualityMonitorSettings: async () => ({ accountId: mocks.configuredOwner() }),
 }));
 
-import { loadQualityMonitorAccount } from './targets';
+import { findQualityMonitorAccount, listQualityMonitorAccounts, loadQualityMonitorAccount } from './targets';
 import { deleteRoundCredential, getRoundCredential } from './temporary-key';
 
 const OWNER = 'a8d35cd5-5548-40dd-8cd1-49b431aec518';
@@ -119,6 +120,25 @@ beforeEach(() => {
 });
 
 describe('quality monitor account', () => {
+    it('lists only the designated superadmin and rejects a different account for execution', async () => {
+        mocks.user.mockResolvedValueOnce({
+            id: OWNER,
+            email: 'owner@example.com',
+            admin_alias: 'Platform owner',
+            newapi_user_id: NEWAPI_USER,
+            newapi_access_token: 'test-PAT',
+        });
+        await expect(listQualityMonitorAccounts()).resolves.toEqual([
+            { id: OWNER, label: 'Platform owner (owner@example.com)' },
+        ]);
+        expect(mocks.user).toHaveBeenCalledWith(
+            expect.objectContaining({ where: expect.objectContaining({ id: OWNER, role: 'superadmin' }) }),
+        );
+        mocks.user.mockClear();
+        await expect(findQualityMonitorAccount(ID)).resolves.toBeNull();
+        expect(mocks.user).not.toHaveBeenCalled();
+    });
+
     it('requires an unresolved persisted lease to use a previously configured owner', async () => {
         mocks.configuredOwner.mockReturnValue(null);
         await expect(loadQualityMonitorAccount()).resolves.toBeNull();
