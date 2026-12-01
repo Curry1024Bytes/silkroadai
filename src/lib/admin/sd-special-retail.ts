@@ -14,12 +14,13 @@ import {
 } from '@/lib/newapi/client';
 import { USD_TO_CNY_RATE } from '@/lib/newapi/quota-units';
 import { plainNumber } from '@/lib/pricing-rules/decimal';
-import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
+import { isActiveSdSpecialSku, SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 import { readNewApiSyncSource } from './newapi-sync-source';
 
 const PLUGIN_PRICE_OPTION = 'billing_setting.plugin_billing_expr';
 const PRICE_DECIMALS = 8;
 const COEFFICIENT_DECIMALS = 12;
+const SD_SKUS_AVAILABLE_FOR_PREPRICING = new Set(['sd-2-vip-1080', 'sd-2-vip-4k', 'sd-2.5-1080P-novideo', 'sd-2.5-4k']);
 
 export class SdSpecialRetailError extends Error {
     constructor(
@@ -101,6 +102,14 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
     const groupRatio = typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 ? ratio : null;
     const canConvert = Number.isFinite(USD_TO_CNY_RATE) && USD_TO_CNY_RATE > 0;
     const configBySku = new Map(configs.map((config) => [config.model_name, config]));
+    const stagingSources = source.channels.filter(
+        ({ status, groups, taskPluginKey, models }) =>
+            status === 1 &&
+            groups.length === 1 &&
+            groups[0] === group &&
+            taskPluginKey === AIGAS_TASK_PLUGIN_KEY &&
+            models.some(isActiveSdSpecialSku),
+    );
     return skus.map((sku) => {
         const config = configBySku.get(sku);
         if (!config) throw new SdSpecialRetailError('sd_retail_snapshot_missing', '无法完整核对 SD 秒价。', 502);
@@ -117,10 +126,15 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
         const unready = (reason: string): RetailState => ({ row: { ...row, reason }, config });
         const enabledRoutes = source.channels.filter(({ status, models }) => status === 1 && models.includes(sku));
         const groupRoutes = enabledRoutes.filter(({ groups }) => groups.includes(group));
-        if (!groupRoutes.length) return unready('此规格尚未接入 SD 特惠启用渠道。');
-        if (groupRoutes.length !== 1) return unready('此规格在 SD 特惠存在多个启用渠道。');
-        const channel = groupRoutes[0];
-        row.channel_id = channel.id;
+        if (groupRoutes.length > 1) return unready('此规格在 SD 特惠存在多个启用渠道。');
+        const staged =
+            enabledRoutes.length === 0 &&
+            SD_SKUS_AVAILABLE_FOR_PREPRICING.has(sku) &&
+            !isActiveSdSpecialSku(sku) &&
+            stagingSources.length === 1;
+        const channel = groupRoutes[0] ?? (staged ? stagingSources[0] : undefined);
+        if (!channel) return unready('此规格尚未接入 SD 特惠启用渠道。');
+        if (!staged) row.channel_id = channel.id;
         if (channel.taskPluginKey !== AIGAS_TASK_PLUGIN_KEY) return unready('无法确认此规格由 AIGAS 任务插件计费。');
         if (
             channel.groups.some((name) => name !== group) ||
@@ -145,6 +159,7 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
             return unready('此规格的计费规则无法识别为固定秒价。');
         }
         row.ready = true;
+        row.channel_id = channel.id;
         row.version = fingerprint([
             sku,
             group,
@@ -153,6 +168,7 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
             groupRatio,
             USD_TO_CNY_RATE,
             config.version,
+            staged,
         ]);
         return { row, config };
     });

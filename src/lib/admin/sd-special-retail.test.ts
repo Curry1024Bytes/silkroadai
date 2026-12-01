@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NewApiSyncSource } from './newapi-sync-source';
 import type { NewApiModelPricingConfig } from '@/lib/newapi/client';
 
@@ -33,6 +33,7 @@ let source: NewApiSyncSource;
 let pricing: NewApiModelPricingConfig;
 beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'false');
     source = {
         channels: [{ id: 21, name: 'AIGAS', status: 1, groups: [group], models: [sku], taskPluginKey: plugin }],
         groups: { [group]: group },
@@ -55,12 +56,109 @@ beforeEach(() => {
     );
 });
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe('SD retail prices from native new-api', () => {
     it('reports a verified channel and price, with unprovisioned SKUs visible as unavailable', async () => {
         const [active, missing] = await loadSdSpecialRetail(group, [sku, otherSku]);
         expect(active).toMatchObject({ ready: true, price_cny_per_second: 1, coefficient: 0.5, channel_id: 21 });
         expect(active.version).toEqual(expect.any(String));
         expect(missing).toMatchObject({ ready: false, version: null, channel_id: null });
+    });
+
+    it('stages a declared new SKU for pricing while leaving the channel model list untouched', async () => {
+        let unbound: NewApiModelPricingConfig = {
+            model_name: otherSku,
+            version: 'empty',
+            pricing: {},
+            plugin_variants: [
+                {
+                    plugin_key: plugin,
+                    usage_schema: { seconds: { type: 'number', unit: 'second' } },
+                    compatible: false,
+                },
+            ],
+        };
+        getPricing.mockImplementation(async (names: string[]) => names.map(() => unbound));
+        const [before] = await loadSdSpecialRetail(group, [otherSku]);
+        expect(before).toMatchObject({
+            ready: true,
+            price_cny_per_second: null,
+            channel_id: 21,
+            version: expect.any(String),
+        });
+        patchPricing.mockImplementationOnce(async ([change]) => {
+            expect(change).toEqual({
+                model_name: otherSku,
+                expected_version: 'empty',
+                pricing: { [priceOption]: { [plugin]: expression(1.25) } },
+            });
+            unbound = {
+                ...unbound,
+                pricing: change.pricing,
+                version: 'saved',
+                plugin_variants: unbound.plugin_variants!.map((entry) => ({ ...entry, compatible: true })),
+            };
+        });
+        const [after] = await saveSdSpecialRetail(group, [
+            { sku: otherSku, expected_version: before.version!, price_cny_per_second: 2.5 },
+        ]);
+        expect(after).toMatchObject({ ready: true, price_cny_per_second: 2.5, channel_id: 21 });
+        expect(source.channels[0].models).toEqual([sku]);
+    });
+
+    it('only stages the four agreed SKUs on one verified SD source while expansion is off', async () => {
+        const planned = ['sd-2-vip-1080', 'sd-2-vip-4k', 'sd-2.5-1080P-novideo', 'sd-2.5-4k'];
+        const variants = [
+            { plugin_key: plugin, usage_schema: { seconds: { type: 'number', unit: 'second' } }, compatible: false },
+        ];
+        getPricing.mockImplementation(async (names: string[]) =>
+            names.map((name) => ({ model_name: name, version: 'empty', pricing: {}, plugin_variants: variants })),
+        );
+        expect((await loadSdSpecialRetail(group, planned)).every((row) => row.ready && row.channel_id === 21)).toBe(
+            true,
+        );
+        expect((await loadSdSpecialRetail(group, ['sd-2.5-官方版-480p']))[0].ready).toBe(false);
+        const original = source.channels[0];
+        for (const channels of [
+            [{ ...original, status: 2 }],
+            [{ ...original, groups: ['other', group] }],
+            [{ ...original, models: ['unrelated'] }],
+            [{ ...original, taskPluginKey: 'llmroute_partner_aigas' }],
+            [original, { ...original, id: 22 }],
+            [original, { ...original, id: 22, groups: ['other'], models: [otherSku] }],
+        ]) {
+            source.channels = channels;
+            expect((await loadSdSpecialRetail(group, [otherSku]))[0].ready).toBe(false);
+        }
+        source.channels = [original];
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        expect((await loadSdSpecialRetail(group, [otherSku]))[0].ready).toBe(false);
+    });
+
+    it('rejects an edit if a staged SKU was attached to its channel after reading the draft', async () => {
+        getPricing.mockResolvedValue([
+            {
+                model_name: otherSku,
+                version: 'empty',
+                pricing: {},
+                plugin_variants: [
+                    {
+                        plugin_key: plugin,
+                        usage_schema: { seconds: { type: 'number', unit: 'second' } },
+                        compatible: false,
+                    },
+                ],
+            },
+        ]);
+        const [before] = await loadSdSpecialRetail(group, [otherSku]);
+        source.channels[0].models.push(otherSku);
+        await expect(
+            saveSdSpecialRetail(group, [
+                { sku: otherSku, expected_version: before.version!, price_cny_per_second: 2.5 },
+            ]),
+        ).rejects.toMatchObject({ code: 'sd_retail_stale' });
+        expect(patchPricing).not.toHaveBeenCalled();
     });
 
     it('rejects other public groups, scheduled discounts and unsupported runtime schemas', async () => {
