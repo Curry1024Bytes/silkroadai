@@ -385,6 +385,26 @@ describe('/docs page — SD特惠按秒视频', () => {
         for (const material of ['@image1', '@video1', '@audio1', 'first_frame', 'last_frame']) {
             expect(section, material).toContain(material);
         }
-        expect(section).toContain('同一模型 ID 可用于两种场景');
+        expect(section).toContain('参考视频选计费档');
+    });
+
+    it('documents the submission envelope and legacy fields without promising provider identifiers', () => {
+        for (const text of [
+            '提交响应示例',
+            'created_at',
+            'watermark',
+            '旧版请求字段',
+            'seconds',
+            'ratio',
+            'orientation',
+            'landscape',
+            'portrait',
+            'square',
+            'videos',
+            '非空时使用有参考视频档',
+            '会返回 HTTP 400',
+        ]) {
+            expect(section, text).toContain(text);
+        }
     });
 });

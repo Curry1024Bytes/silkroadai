@@ -113,4 +113,69 @@ describe('SD特惠 model registry', () => {
         expect(exposeSdSpecialTaskModel(task)).toBe(true);
         expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-限时特价' } });
     });
+
+    it('normalizes legacy supplier fields before selecting a billable SKU', () => {
+        vi.stubEnv(flag, 'true');
+        const image = 'https://example.com/image.jpg';
+        const video = 'https://example.com/video.mp4';
+        const audio = 'https://example.com/audio.mp3';
+        expect(
+            resolveSdSpecialVideoRequest(
+                {
+                    prompt: 'x',
+                    resolution: '720P',
+                    seconds: '4',
+                    ratio: '9:16',
+                    orientation: 'portrait',
+                    images: [image],
+                    videos: [video],
+                    audios: [audio],
+                    watermark: false,
+                },
+                'sd-2.5',
+            ),
+        ).toEqual({
+            body: {
+                prompt: 'x',
+                model: 'sd-2.5-720P',
+                resolution: '720p',
+                duration: 4,
+                aspect_ratio: '9:16',
+                references: [
+                    { type: 'image', role: 'reference', url: image },
+                    { type: 'video', role: 'reference', url: video },
+                    { type: 'audio', role: 'reference', url: audio },
+                ],
+                watermark: false,
+            },
+        });
+    });
+
+    it.each([
+        { seconds: '5' },
+        { seconds: '4.5' },
+        { ratio: '16:9', orientation: 'portrait' },
+        { orientation: 'auto' },
+        { references: referenceVideo, videos: [] },
+        { videos: [32] },
+        { size: '1280x720' },
+    ])('rejects conflicting or unsupported supplier fields %j', (rest) => {
+        expect(resolveSdSpecialVideoRequest({ duration: 4, resolution: '720p', ...rest }, 'sd-2.5')).toHaveProperty(
+            'error',
+        );
+    });
+
+    it('rejects legacy video references for a no-video SKU before making an upstream request', () => {
+        vi.stubEnv(flag, 'true');
+        expect(
+            resolveSdSpecialVideoRequest(
+                {
+                    duration: 4,
+                    resolution: '4k',
+                    videos: ['https://example.com/video.mp4'],
+                },
+                'sd-2.5',
+            ),
+        ).toEqual({ error: 'sd-2.5 at 4k does not support reference video' });
+    });
 });

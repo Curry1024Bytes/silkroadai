@@ -213,6 +213,50 @@ export function exposeSdSpecialTaskModel(body: unknown): boolean {
     return changed;
 }
 
+const legacyReferenceFields = [
+    ['images', 'image'],
+    ['videos', 'video'],
+    ['audios', 'audio'],
+] as const;
+
+const orientationRatios = new Map([
+    ['landscape', '16:9'],
+    ['portrait', '9:16'],
+    ['square', '1:1'],
+]);
+
+function normalizeSdSpecialReferences(references: unknown, legacy: readonly unknown[]) {
+    if (references != null) {
+        if (legacy.some((value) => value != null)) return { error: 'Use references or images/videos/audios' } as const;
+        if (
+            !Array.isArray(references) ||
+            references.some((item) => !item || typeof item !== 'object' || Array.isArray(item))
+        )
+            return { error: 'references must be an array of reference objects' } as const;
+        return { references };
+    }
+    const converted: { type: string; role: 'reference'; url: string }[] = [];
+    for (const [index, links] of legacy.entries()) {
+        if (links == null) continue;
+        const [field, type] = legacyReferenceFields[index];
+        if (!Array.isArray(links) || links.some((link) => typeof link !== 'string' || !link.trim()))
+            return { error: `${field} must be an array of non-empty URL strings` } as const;
+        for (const url of links) converted.push({ type, role: 'reference', url });
+    }
+    return { references: converted.length ? converted : undefined };
+}
+
+function normalizeSdSpecialAspectRatio(aspectRatio: unknown, ratio: unknown, orientation: unknown) {
+    const orientationRatio = typeof orientation === 'string' ? orientationRatios.get(orientation) : undefined;
+    if (orientation != null && orientationRatio === undefined)
+        return { error: 'orientation must be landscape, portrait, or square' } as const;
+    const values = [aspectRatio, ratio, orientationRatio].filter((value) => value != null);
+    if (values.some((value) => typeof value !== 'string' || !value.trim()))
+        return { error: 'aspect_ratio and ratio must be non-empty strings' } as const;
+    if (new Set(values).size > 1) return { error: 'aspect_ratio, ratio, and orientation must agree' } as const;
+    return { aspectRatio: values[0] as string | undefined };
+}
+
 export function resolveSdSpecialVideoRequest(body: Record<string, unknown>, model: SdSpecialModel) {
     const resolution = typeof body.resolution === 'string' ? body.resolution.toLowerCase() : '';
     const specs = sdSpecialSpecs(model);
@@ -220,25 +264,38 @@ export function resolveSdSpecialVideoRequest(body: Record<string, unknown>, mode
     const spec = specs.find(([key]) => key === resolution)?.[1];
     if (!spec) return { error: `${model} requires resolution: ${specs.map(([key]) => key).join(', ')}` } as const;
 
-    const references = body.references;
-    if (
-        references != null &&
-        (!Array.isArray(references) ||
-            references.some((item) => !item || typeof item !== 'object' || Array.isArray(item)))
-    ) {
-        return { error: 'references must be an array of reference objects' } as const;
-    }
-    const hasVideo = Array.isArray(references) && references.some((item) => item.type === 'video');
+    const { references, images, videos, audios, aspect_ratio, ratio, orientation, seconds, size, ...rest } = body;
+    if (size != null) return { error: 'SD特惠 uses named resolution values. Remove size.' } as const;
+    const assets = normalizeSdSpecialReferences(references, [images, videos, audios]);
+    if (assets.error) return { error: assets.error } as const;
+    const aspect = normalizeSdSpecialAspectRatio(aspect_ratio, ratio, orientation);
+    if (aspect.error) return { error: aspect.error } as const;
+
+    const hasVideo = assets.references?.some((item) => item.type === 'video');
     const variant = hasVideo ? spec.withVideo : spec.withoutVideo;
     if (!variant) return { error: `${model} at ${resolution} does not support reference video` } as const;
     const [sku, min, max] = variant;
-    const duration = body.duration;
+    const durationFromSeconds = typeof seconds === 'string' && /^[0-9]+$/.test(seconds) ? Number(seconds) : undefined;
+    if (seconds != null && !Number.isSafeInteger(durationFromSeconds))
+        return { error: 'seconds must be an integer string' } as const;
+    if (durationFromSeconds !== undefined && body.duration != null && durationFromSeconds !== body.duration)
+        return { error: 'duration and seconds must match' } as const;
+    const duration = body.duration ?? durationFromSeconds;
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < min || duration > max) {
         return {
             error: `duration must be an integer between ${min} and ${max} seconds for ${model} at ${resolution}`,
         } as const;
     }
-    return { body: { ...body, model: sku, resolution } } as const;
+    return {
+        body: {
+            ...rest,
+            model: sku,
+            resolution,
+            duration,
+            ...(assets.references === undefined ? {} : { references: assets.references }),
+            ...(aspect.aspectRatio === undefined ? {} : { aspect_ratio: aspect.aspectRatio }),
+        },
+    } as const;
 }
 
 /** Join prices only after each exact SKU has been scoped and priced for the viewer's group. */

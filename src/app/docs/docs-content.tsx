@@ -4995,18 +4995,17 @@ function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
 
             <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">1. 提交任务</h3>
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
-                必填 <code className="font-mono text-xs">model</code>、<code className="font-mono text-xs">prompt</code>
-                、 整数 <code className="font-mono text-xs">duration</code>（秒）及{' '}
-                <code className="font-mono text-xs">resolution</code>
-                。可选分辨率和对应时长见下表，实际像素尺寸以下载的成片为准。
+                传入 <code className="font-mono text-xs">model</code>（对客模型 ID）、
+                <code className="font-mono text-xs">prompt</code>（非空字符串）、
+                <code className="font-mono text-xs">duration</code>（整数秒数）和{' '}
+                <code className="font-mono text-xs">resolution</code>（输出分辨率，如{' '}
+                <code className="font-mono text-xs">480p</code>）。分辨率与时长范围见下表，像素尺寸以下载的成片为准。
             </p>
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
-                可选字段 <code className="font-mono text-xs">aspect_ratio</code>
-                （字符串）用于指定画幅。常见画幅有 <code className="font-mono text-xs">16:9</code>、
-                <code className="font-mono text-xs">9:16</code>、<code className="font-mono text-xs">4:3</code>、
-                <code className="font-mono text-xs">3:4</code>、<code className="font-mono text-xs">1:1</code>、
-                <code className="font-mono text-xs">21:9</code>，可选画幅以型号支持的范围为准。下面的示例请求 480p
-                竖屏视频。
+                可选字段 <code className="font-mono text-xs">aspect_ratio</code> 指定画幅，例如{' '}
+                <code className="font-mono text-xs">16:9</code> 或 <code className="font-mono text-xs">9:16</code>。
+                画幅范围取决于所选型号。支持水印设置的型号可以传布尔字段{' '}
+                <code className="font-mono text-xs">watermark</code>。下面的示例请求 480p 竖屏视频。
             </p>
             <CodeBlock language="bash">
                 {`curl --fail-with-body -sS "${OPENAI_BASE}/videos" \\
@@ -5014,6 +5013,40 @@ function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
   -H "Content-Type: application/json" \\
   -d '{"model":"sd-2-mini","prompt":"一片树叶随风落在水面，镜头缓慢推进","duration":5,"resolution":"480p","aspect_ratio":"9:16"}'`}
             </CodeBlock>
+
+            <p className="m-0 mt-3 text-sm leading-relaxed text-ink">提交响应示例</p>
+            <CodeBlock language="json">
+                {`{
+  "id": "task_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "object": "video",
+  "model": "sd-2-mini",
+  "status": "queued",
+  "created_at": 1785288000
+}`}
+            </CodeBlock>
+
+            <details className="my-4 rounded-lg border border-brand-border bg-surface">
+                <summary className="cursor-pointer px-4 py-2 text-sm font-medium text-navy">旧版请求字段</summary>
+                <ul className="m-0 space-y-1 px-8 pb-3 text-sm leading-relaxed text-ink">
+                    <li>
+                        <code>seconds</code> 接受整数字符串，例如 <code>&quot;5&quot;</code>。同时传{' '}
+                        <code>duration</code> 和 <code>seconds</code> 时，两个值须一致。
+                    </li>
+                    <li>
+                        <code>ratio</code> 是 <code>aspect_ratio</code> 的别名。<code>orientation</code> 可以填{' '}
+                        <code>landscape</code>（16:9）、<code>portrait</code>（9:16）或 <code>square</code>
+                        （1:1）。同时填写多个画幅字段时，须指定同一画幅。
+                    </li>
+                    <li>
+                        输出规格请用 <code>resolution</code>。传入像素尺寸字段 <code>size</code> 会返回 HTTP 400。
+                    </li>
+                    <li>
+                        旧客户端可以使用 <code>images</code>、<code>videos</code> 或 <code>audios</code>{' '}
+                        传入普通参考素材 URL 数组。旧版数组和 <code>references</code> 只能选一套。 <code>videos</code>{' '}
+                        非空时使用有参考视频档。
+                    </li>
+                </ul>
+            </details>
 
             <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">2. 查询状态与下载</h3>
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
@@ -5035,33 +5068,29 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
   -o result.mp4`}
             </CodeBlock>
             <p className="m-0 mt-3 text-sm leading-relaxed text-ink">
-                <strong className="text-navy">超时不要自动重发提交。</strong>有任务 ID 就继续查询原任务；没拿到 ID
+                <strong className="text-navy">超时不要自动重发提交。</strong>有任务 ID 就继续查询原任务。未拿到 ID
                 时，保留请求时间和请求 ID（若有），先查用量或联系客服确认。成片下载失败先排查原任务，不要重新生成。
             </p>
 
             <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">3. 添加参考素材</h3>
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
-                文生视频省略 <code className="font-mono text-xs">references</code>；有素材时传数组，每项填写{' '}
+                文生视频可以省略 <code className="font-mono text-xs">references</code>。添加参考素材时，每项填写{' '}
                 <code className="font-mono text-xs">type</code>、<code className="font-mono text-xs">role</code> 和{' '}
-                <code className="font-mono text-xs">url</code>。URL 须能从公网直接访问。不要同时传旧字段{' '}
-                <code className="font-mono text-xs">images</code>、<code className="font-mono text-xs">videos</code> 或{' '}
-                <code className="font-mono text-xs">audios</code>。
+                <code className="font-mono text-xs">url</code>。素材 URL 须可从公网直接访问。
             </p>
             <ul className="m-0 mb-3 space-y-1 pl-5 text-sm leading-relaxed text-ink">
                 <li>
-                    普通参考：type 为 image、video 或 audio，role 为 reference。提示词可用 @image1、@video1、@audio1
-                    指定素材。
+                    普通参考的 <code className="font-mono text-xs">type</code> 为 <code>image</code>、<code>video</code>{' '}
+                    或 <code>audio</code>，<code className="font-mono text-xs">role</code> 为 <code>reference</code>。
+                    提示词可用 @image1、@video1、@audio1 指定素材。
                 </li>
                 <li>
-                    首帧／首尾帧：type 为 image，role 为 first_frame 或
-                    last_frame。各最多一张；尾帧必须搭配首帧，不与普通参考图混用。
+                    支持首帧或首尾帧的型号可以传 <code>type: &quot;image&quot;</code>，<code>role</code> 为{' '}
+                    <code>first_frame</code> 或 <code>last_frame</code>。每种角色最多一张。尾帧需要同时提供首帧，
+                    帧参考和普通参考图只能选一种。
                 </li>
-                <li>
-                    <strong className="text-navy">
-                        平台根据 references 中是否有 type 为 video 的素材自动选择参考视频计费档。同一模型 ID
-                        可用于两种场景。
-                    </strong>
-                </li>
+                <li>素材类型、数量和大小以各型号支持范围为准。</li>
+                <li>平台根据是否提供参考视频选计费档。只提供图片、音频或没有素材的请求按无参考视频档处理。</li>
             </ul>
             <p className="m-0 mb-2 text-sm font-medium text-navy">参考图请求示例</p>
             <CodeBlock language="json">

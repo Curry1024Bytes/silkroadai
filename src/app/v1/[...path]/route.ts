@@ -4060,11 +4060,7 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
                 .clone()
                 .json()
                 .catch(() => null);
-            await recordSdSpecialVideoMetadata(
-                req.headers.get('authorization'),
-                { ...vbody, resolution: resolved.body.resolution },
-                task,
-            );
+            await recordSdSpecialVideoMetadata(req.headers.get('authorization'), { ...resolved.body, model }, task);
             if (!exposeSdSpecialTaskModel(task)) return result;
             const headers = new Headers(result.headers);
             headers.delete('content-length');
