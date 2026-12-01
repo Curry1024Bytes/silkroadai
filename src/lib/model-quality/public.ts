@@ -25,7 +25,18 @@ export function qualityHistoryStart(now = new Date()) {
     return new Date(now.getTime() - QUALITY_HISTORY_MS);
 }
 
-type Check = { id: string; scheduled_at: Date; kind: string; state: string; duration_ms: number | null };
+type Check = {
+    id: string;
+    scheduled_at: Date;
+    source: string;
+    kind: string;
+    state: string;
+    duration_ms: number | null;
+};
+
+function qualityRoundSource(source: string): 'automatic' | 'manual' {
+    return source === 'manual' ? 'manual' : 'automatic';
+}
 
 function summarizeRound(kinds: string[], checks: Check[]): QualityState {
     const states = kinds.map((kind) => checks.find((check) => check.kind === kind)?.state);
@@ -50,6 +61,7 @@ export function summarizeQualityChecks(protocol: QualityProtocol, history: Check
         .sort(([left], [right]) => left - right)
         .map(([window, rows]) => ({
             scheduledAt: new Date(window).toISOString(),
+            source: qualityRoundSource(rows[0].source),
             state: summarizeRound(kinds, rows),
             checks: rows
                 .filter((row) => kinds.some((kind) => kind === row.kind))
@@ -61,34 +73,67 @@ export function summarizeQualityChecks(protocol: QualityProtocol, history: Check
 }
 
 export async function listPublicQuality(request: NextRequest, now = new Date()) {
+    const history = { gte: qualityHistoryStart(now), lte: now };
     const configs = await prisma.modelQualityConfig.findMany({
-        where: { OR: [{ enabled: true }, { checks: { some: { scheduled_at: { gte: qualityHistoryStart(now) } } } }] },
+        where: { OR: [{ enabled: true }, { checks: { some: { scheduled_at: history } } }] },
         select: {
             id: true,
             group_id: true,
             model_id: true,
             protocol: true,
+            enabled: true,
+            interval_minutes: true,
             checks: {
-                where: { scheduled_at: { gte: qualityHistoryStart(now), lte: now } },
-                select: { id: true, scheduled_at: true, kind: true, state: true, duration_ms: true },
+                where: { scheduled_at: history },
+                select: { id: true, scheduled_at: true, source: true, kind: true, state: true, duration_ms: true },
             },
         },
         orderBy: { created_at: 'asc' },
     });
     if (!configs.length) return [];
     const visible = await visibleQualityTargets(request);
-    return configs.flatMap((config) => {
+    const publicConfigs = configs.flatMap((config) => {
         const target = visible.get(qualityTargetKey(config.group_id, config.model_id));
-        if (!target || config.protocol !== target.protocol) return [];
-        return [
-            {
-                id: config.id,
-                groupLabel: target.groupLabel,
-                modelSlug: target.modelSlug,
-                modelLabel: target.modelLabel,
-                protocol: target.protocol,
-                ...summarizeQualityChecks(target.protocol, config.checks),
-            },
-        ];
+        return target && config.protocol === target.protocol ? [{ config, target }] : [];
+    });
+    const artworkConfigIds = publicConfigs
+        .filter(({ target }) => target.protocol === 'responses')
+        .map(({ config }) => config.id);
+    const artworkConfigs = artworkConfigIds.length
+        ? await prisma.modelQualityConfig.findMany({
+              where: { id: { in: artworkConfigIds } },
+              select: {
+                  id: true,
+                  checks: {
+                      where: { scheduled_at: history, kind: 'animation', state: 'passed', frames: { isEmpty: false } },
+                      orderBy: { scheduled_at: 'desc' },
+                      take: 1,
+                      select: { id: true, scheduled_at: true, source: true },
+                  },
+              },
+          })
+        : [];
+    const artworks = new Map(artworkConfigs.map(({ id, checks }) => [id, checks[0]]));
+
+    return publicConfigs.map(({ config, target }) => {
+        const artwork = artworks.get(config.id);
+        return {
+            id: config.id,
+            groupId: target.groupId,
+            groupLabel: target.groupLabel,
+            modelSlug: target.modelSlug,
+            modelLabel: target.modelLabel,
+            protocol: target.protocol,
+            enabled: config.enabled,
+            intervalMinutes: config.interval_minutes,
+            latestArtwork: artwork
+                ? {
+                      checkId: artwork.id,
+                      scheduledAt: artwork.scheduled_at.toISOString(),
+                      source: qualityRoundSource(artwork.source),
+                  }
+                : null,
+            ...summarizeQualityChecks(target.protocol, config.checks),
+        };
     });
 }

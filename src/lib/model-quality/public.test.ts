@@ -59,6 +59,7 @@ describe('customer quality results', () => {
             kind,
             state,
             scheduled_at,
+            source: scheduled_at === earlier ? 'automatic' : 'manual',
             duration_ms: null,
         });
         const report = summarizeQualityChecks('messages', [
@@ -69,7 +70,63 @@ describe('customer quality results', () => {
         ]);
         expect(report).toMatchObject({ passRate: 0, completed: 1, passed: 0 });
         expect(report.rounds.map((round) => round.state)).toEqual(['incomplete', 'anomaly']);
+        expect(report.rounds.map((round) => round.source)).toEqual(['automatic', 'manual']);
         expect(qualityHistoryStart(new Date('2026-11-30T09:48:01Z')).toISOString()).toBe('2026-11-29T09:48:01.000Z');
+    });
+
+    it('exposes schedule metadata and the most recent visible artwork without projecting frame data', async () => {
+        const now = new Date('2026-12-01T10:30:00Z');
+        const scheduledAt = new Date('2026-12-01T10:25:00Z');
+        const claude = { ...target, modelId: 'claude-id', protocol: 'messages' };
+        const hidden = { ...target, modelId: 'hidden-id', modelSlug: 'private-model' };
+        dependencies.targets.mockResolvedValue([target, claude, hidden]);
+        dependencies.partnerDisplay.mockResolvedValue({ tenantId: 'partner' });
+        dependencies.canSell.mockImplementation((_partner, slug: string) => slug !== hidden.modelSlug);
+        const config = (id: string, model: typeof target | typeof claude) => ({
+            id,
+            group_id: model.groupId,
+            model_id: model.modelId,
+            protocol: model.protocol,
+            enabled: true,
+            interval_minutes: 120,
+            checks: [],
+        });
+        dependencies.configs
+            .mockResolvedValueOnce([config('gpt', target), config('claude', claude), config('hidden', hidden)])
+            .mockResolvedValueOnce([
+                { id: 'gpt', checks: [{ id: checkId, scheduled_at: scheduledAt, source: 'manual' }] },
+            ]);
+
+        const result = await listPublicQuality(request, now);
+
+        expect(result).toMatchObject([
+            {
+                id: 'gpt',
+                groupId: target.groupId,
+                enabled: true,
+                intervalMinutes: 120,
+                latestArtwork: { checkId, scheduledAt: scheduledAt.toISOString(), source: 'manual' },
+            },
+            { id: 'claude', latestArtwork: null },
+        ]);
+        expect(dependencies.configs).toHaveBeenCalledTimes(2);
+        expect(dependencies.configs).toHaveBeenNthCalledWith(2, {
+            where: { id: { in: ['gpt'] } },
+            select: {
+                id: true,
+                checks: {
+                    where: {
+                        scheduled_at: { gte: qualityHistoryStart(now), lte: now },
+                        kind: 'animation',
+                        state: 'passed',
+                        frames: { isEmpty: false },
+                    },
+                    orderBy: { scheduled_at: 'desc' },
+                    take: 1,
+                    select: { id: true, scheduled_at: true, source: true },
+                },
+            },
+        });
     });
 
     it('applies the current catalog/partner policy to both IDs and the index', async () => {
