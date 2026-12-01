@@ -40,7 +40,9 @@ vi.mock('@/lib/newapi/client', async (importOriginal) => ({
     deleteTokenForCustomerStrict: mocks.delete,
 }));
 vi.mock('@/lib/newapi/token-revocation', () => ({ inspectStoredCustomerToken: mocks.inspect }));
-vi.mock('./types', () => ({ qualityMonitorUserId: mocks.configuredOwner }));
+vi.mock('./settings', () => ({
+    readQualityMonitorSettings: async () => ({ accountId: mocks.configuredOwner() }),
+}));
 
 import { loadQualityMonitorAccount } from './targets';
 import { deleteRoundCredential, getRoundCredential } from './temporary-key';

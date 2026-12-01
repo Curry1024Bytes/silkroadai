@@ -20,17 +20,3 @@ export function qualityWindow(now = new Date(), intervalMinutes = DEFAULT_QUALIT
 export function qualityCheckKinds(protocol: QualityProtocol): QualityCheckKind[] {
     return ['reasoning', protocol === 'messages' ? 'tool' : 'animation'];
 }
-
-export function qualityMonitorUserId(): string | null {
-    const value = z.uuid().safeParse(process.env.MODEL_QUALITY_MONITOR_USER_ID);
-    return value.success ? value.data : null;
-}
-
-export function qualityWorkerEnabled(): boolean {
-    return (
-        process.env.MODEL_QUALITY_ENABLED === 'true' &&
-        process.env.PORTAL_SCHEDULERS !== 'off' &&
-        process.env.PORTAL_FLAVOR !== 'seedance-enterprise' &&
-        qualityMonitorUserId() !== null
-    );
-}

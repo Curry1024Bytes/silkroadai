@@ -1,9 +1,11 @@
 import 'server-only';
+import type { Prisma } from '@prisma/client';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { ChannelGroupTopology } from '@/lib/channel-group-topology';
 import { prisma } from '@/lib/db';
 import { HIDDEN_MODELS } from '@/lib/models/categorize';
-import { qualityMonitorUserId, type QualityProtocol } from './types';
+import { readQualityMonitorSettings } from './settings';
+import type { QualityProtocol } from './types';
 
 export interface QualityTarget {
     groupId: string;
@@ -81,42 +83,62 @@ export async function qualityTarget(groupId: string, modelId: string): Promise<Q
     );
 }
 
-/** An explicit owner is accepted for recovery only, through a persistent unresolved round. */
-export async function loadQualityMonitorAccount(portalUserId?: string) {
-    const id = portalUserId ?? qualityMonitorUserId();
+const monitorAccountFilter = {
+    OR: [{ tenant_id: PLATFORM_TENANT_ID }, { tenant_id: null }],
+    status: 'active',
+    role: 'customer',
+    billing_mode: 'newapi',
+    newapi_username: { not: null },
+    newapi_user_id: { gt: 0 },
+    newapi_access_token: { not: null },
+    owned_partner_tenant: null,
+} satisfies Prisma.UserWhereInput;
+
+type MonitorCredentials = { newapi_user_id: number | null; newapi_access_token: string | null };
+
+function hasMonitorCredentials(user: MonitorCredentials): user is {
+    newapi_user_id: number;
+    newapi_access_token: string;
+} {
+    return (
+        user.newapi_user_id !== null &&
+        Number.isSafeInteger(user.newapi_user_id) &&
+        user.newapi_user_id > 0 &&
+        Boolean(user.newapi_access_token && !/\s/.test(user.newapi_access_token))
+    );
+}
+
+export async function listQualityMonitorAccounts() {
+    const users = await prisma.user.findMany({
+        where: monitorAccountFilter,
+        select: { id: true, email: true, admin_alias: true, newapi_user_id: true, newapi_access_token: true },
+        orderBy: { email: 'asc' },
+    });
+    return users.filter(hasMonitorCredentials).map(({ id, email, admin_alias }) => ({
+        id,
+        label: admin_alias ? `${admin_alias} (${email})` : email,
+    }));
+}
+
+export async function findQualityMonitorAccount(id: string | null, recovery = false) {
     if (!id) return null;
     const user = await prisma.user.findFirst({
-        where: {
-            id,
-            OR: [{ tenant_id: PLATFORM_TENANT_ID }, { tenant_id: null }],
-            ...(portalUserId === undefined
-                ? {
-                      status: 'active',
-                      role: 'customer',
-                      billing_mode: 'newapi',
-                      newapi_username: { not: null },
-                      owned_partner_tenant: null,
-                  }
-                : {}),
-        },
+        where: { ...(recovery ? { OR: monitorAccountFilter.OR } : monitorAccountFilter), id },
         select: { id: true, newapi_user_id: true, newapi_access_token: true },
     });
-    if (
-        !user ||
-        user.newapi_user_id == null ||
-        !Number.isSafeInteger(user.newapi_user_id) ||
-        user.newapi_user_id <= 0 ||
-        !user.newapi_access_token ||
-        /[\s]/.test(user.newapi_access_token)
-    )
-        return null;
-
-    if (portalUserId !== undefined) {
-        const previousLease = await prisma.modelQualityRoundKey.findFirst({
+    if (!user || !hasMonitorCredentials(user)) return null;
+    if (recovery) {
+        const lease = await prisma.modelQualityRoundKey.findFirst({
             where: { portal_user_id: user.id, newapi_user_id: user.newapi_user_id, deleted_at: null },
             select: { id: true },
         });
-        if (!previousLease) return null;
+        if (!lease) return null;
     }
     return { portalUserId: user.id, auth: { accessToken: user.newapi_access_token, userId: user.newapi_user_id } };
+}
+
+/** An explicit owner is accepted for key recovery through a persistent unresolved round. */
+export async function loadQualityMonitorAccount(portalUserId?: string) {
+    if (portalUserId !== undefined) return findQualityMonitorAccount(portalUserId, true);
+    return findQualityMonitorAccount((await readQualityMonitorSettings()).accountId);
 }

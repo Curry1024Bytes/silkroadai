@@ -26,7 +26,14 @@ type Item = Target & {
     eligible: boolean;
     latestRun?: { state: keyof (typeof qualityMessages)['zh']['states']; scheduledAt: string } | null;
 };
-type DashboardData = { workerEnabled: boolean; monitorAccountReady: boolean; items: Item[]; targets: Target[] };
+type MonitoringDraft = { enabled: boolean; accountId: string | null };
+type DashboardData = {
+    workerEnabled: boolean;
+    monitorAccountReady: boolean;
+    monitoring: MonitoringDraft & { accounts: { id: string; label: string }[] };
+    items: Item[];
+    targets: Target[];
+};
 type Draft = {
     groupId: string;
     modelId: string;
@@ -49,11 +56,24 @@ const INTERVAL_FORMAT = {
 const COPY = {
     zh: {
         intro: '按客户分组与模型配置定时抽样。',
+        monitoring: '检测执行设置',
         workerOn: '检测执行已启用',
         workerOff: '检测执行已关闭',
-        workerUser: '通过 MODEL_QUALITY_ENABLED 启用执行。MODEL_QUALITY_MONITOR_USER_ID 指定专用检测账号。',
         accountReady: '专用检测账号已就绪',
         accountUnavailable: '专用检测账号未就绪',
+        monitorAccount: '专用检测账号',
+        chooseAccount: '选择检测账号',
+        unavailableAccount: '已绑定的账号不可用',
+        noAccounts: '当前没有符合条件的检测账号。',
+        accountRequired: '请先选择一个可用的检测账号。',
+        toggleMonitoring: '启用检测执行',
+        monitoringHint: '检测请求使用所选账号的余额，已开启定时检测的配置会按各自周期运行。',
+        saveMonitoring: '保存执行设置',
+        monitoringSaved: '执行设置已保存。',
+        monitoringSaveFailed: '暂时无法保存执行设置，请稍后重试。',
+        deploymentDisabled: '当前部署已关闭检测执行。你仍可保存账号绑定和暂停检测。',
+        confirmEnable: '启用后，多个计划可能调用真实模型，并从所选账号扣费。确定启用检测？',
+        confirmChangeAccount: '切换后，后续检测请求将从新账号扣费，可能有多个计划运行。确定切换账号？',
         temporaryKey: '每轮自动创建一把仅用于所选分组和模型的临时 API Key，检测结束后自动删除。',
         customerView: '查看客户看板',
         editHeading: '编辑检测配置',
@@ -85,12 +105,27 @@ const COPY = {
     },
     en: {
         intro: 'Schedule samples by customer group and model.',
+        monitoring: 'Monitoring settings',
         workerOn: 'Quality check execution is enabled',
         workerOff: 'Quality check execution is disabled',
-        workerUser:
-            'Use MODEL_QUALITY_ENABLED to enable execution and MODEL_QUALITY_MONITOR_USER_ID to select a dedicated account.',
         accountReady: 'The dedicated monitoring account is ready',
         accountUnavailable: 'The dedicated monitoring account is unavailable',
+        monitorAccount: 'Dedicated monitoring account',
+        chooseAccount: 'Choose a monitoring account',
+        unavailableAccount: 'The bound account is unavailable',
+        noAccounts: 'No eligible monitoring accounts are available.',
+        accountRequired: 'Choose an eligible monitoring account first.',
+        toggleMonitoring: 'Enable quality check execution',
+        monitoringHint: 'Checks use the selected account balance. Enabled schedules run at their configured intervals.',
+        saveMonitoring: 'Save monitoring settings',
+        monitoringSaved: 'Monitoring settings saved.',
+        monitoringSaveFailed: 'Unable to save monitoring settings. Try again shortly.',
+        deploymentDisabled:
+            'This deployment disables check execution. You can still save an account or pause monitoring.',
+        confirmEnable:
+            'Enabling monitoring can run multiple schedules and bill real model requests to the selected account. Enable monitoring?',
+        confirmChangeAccount:
+            'Future checks will bill the new account and multiple schedules may run. Change the monitoring account?',
         temporaryKey:
             'Each round creates a temporary API key restricted to its group and model and deletes it when the round ends.',
         customerView: 'Open customer dashboard',
@@ -139,7 +174,7 @@ async function readDashboard(url: string): Promise<DashboardData> {
     return response.json();
 }
 
-async function updateDashboard(method: 'PUT' | 'POST', payload: object) {
+async function updateDashboard(method: 'PUT' | 'POST' | 'PATCH', payload: object) {
     return fetch(ENDPOINT, {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -158,7 +193,16 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [draft, setDraft] = useState<Draft>(EMPTY);
     const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+    const [monitoringDraft, setMonitoringDraft] = useState<Partial<MonitoringDraft>>({});
+    const [monitoringFeedback, setMonitoringFeedback] = useState<{ text: string; error?: boolean }>();
     const [busy, setBusy] = useState<string | null>(null);
+    const monitoring = data?.monitoring;
+    const monitoringEnabled = monitoringDraft.enabled ?? monitoring?.enabled ?? false;
+    const monitoringAccountId =
+        monitoringDraft.accountId === undefined ? (monitoring?.accountId ?? null) : monitoringDraft.accountId;
+    const accountEligible = monitoring?.accounts.some((account) => account.id === monitoringAccountId);
+    const monitoringChanged =
+        monitoring && (monitoringEnabled !== monitoring.enabled || monitoringAccountId !== monitoring.accountId);
     const groups = new Map(data?.targets.map((target) => [target.groupId, target.groupLabel]));
     const models = data?.targets.filter((target) => target.groupId === draft.groupId) ?? [];
     const selectedModel = models.find((model) => model.modelId === draft.modelId);
@@ -186,6 +230,54 @@ export function QualitySettings({ locale }: { locale: Locale }) {
         const { groupId, modelId, enabled, intervalMinutes } = item;
         setDraft({ groupId, modelId, enabled, intervalMinutes });
         document.getElementById('quality-config')?.focus();
+    }
+
+    async function saveMonitoring(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!monitoring || busy || !monitoringChanged || (monitoringEnabled && !accountEligible)) return;
+        if (monitoringEnabled && (!monitoring.enabled || monitoringAccountId !== monitoring.accountId)) {
+            const message = monitoring.enabled ? t.confirmChangeAccount : t.confirmEnable;
+            if (!window.confirm(message)) return;
+        }
+        setBusy('monitoring');
+        setMonitoringFeedback(undefined);
+        try {
+            const settings = { enabled: monitoringEnabled, accountId: monitoringAccountId };
+            const response = await updateDashboard('PATCH', settings);
+            if (response.status === 401 || response.status === 403) {
+                setMonitoringFeedback({ text: t.forbidden, error: true });
+                return;
+            }
+            if (response.status === 409) {
+                const { error: code } = await response.json();
+                if (code === 'quality_worker_disabled' || code === 'quality_monitor_account_unavailable') {
+                    setMonitoringFeedback({
+                        text: code === 'quality_worker_disabled' ? t.deploymentDisabled : t.accountUnavailable,
+                        error: true,
+                    });
+                    void mutate();
+                    return;
+                }
+            }
+            if (!response.ok) throw new Error('monitoringSaveFailed');
+            await mutate(
+                (current) =>
+                    current && {
+                        ...current,
+                        monitoring: { ...current.monitoring, ...settings },
+                        workerEnabled: settings.enabled,
+                        monitorAccountReady: Boolean(accountEligible),
+                    },
+                { revalidate: false },
+            );
+            setMonitoringDraft({});
+            setMonitoringFeedback({ text: t.monitoringSaved });
+            void mutate();
+        } catch {
+            setMonitoringFeedback({ text: t.monitoringSaveFailed, error: true });
+        } finally {
+            setBusy(null);
+        }
     }
 
     async function save(event: FormEvent<HTMLFormElement>) {
@@ -268,30 +360,105 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                 <FormError severity="banner">{error.message === 'forbidden' ? t.forbidden : t.loadFailed}</FormError>
             ) : null}
             {!data && !error ? <p role="status">{m.loading}</p> : null}
-            {data ? (
+            {data && monitoring ? (
                 <>
-                    <section
-                        className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 ${panel}`}
-                    >
-                        <div className="space-y-1">
-                            <p className="font-semibold">{data.workerEnabled ? t.workerOn : t.workerOff}</p>
-                            <p
-                                className={`text-sm ${data.monitorAccountReady ? muted : dark ? 'text-amber-200' : 'text-status-warning-text'}`}
+                    <section className={`rounded-xl border p-4 sm:p-5 ${panel}`} aria-labelledby="quality-monitoring">
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                            <div className="space-y-1">
+                                <h2 id="quality-monitoring" className="font-semibold">
+                                    {t.monitoring}
+                                </h2>
+                                <p className={`text-sm ${muted}`}>{data.workerEnabled ? t.workerOn : t.workerOff}</p>
+                                <p
+                                    className={`text-sm ${data.monitorAccountReady ? muted : dark ? 'text-amber-200' : 'text-status-warning-text'}`}
+                                >
+                                    {data.monitorAccountReady ? t.accountReady : t.accountUnavailable}
+                                </p>
+                            </div>
+                            <Button
+                                variant="secondary"
+                                className={outlineButton}
+                                loading={isValidating}
+                                disabled={busy !== null}
+                                onClick={() => void mutate()}
                             >
-                                {data.monitorAccountReady ? t.accountReady : t.accountUnavailable}
-                            </p>
-                            <p className={`text-sm ${muted}`}>{t.workerUser}</p>
-                            <p className={`text-sm ${muted}`}>{t.temporaryKey}</p>
+                                {!isValidating ? <RefreshCw size={15} aria-hidden="true" /> : null}
+                                {m.refresh}
+                            </Button>
                         </div>
-                        <Button
-                            variant="secondary"
-                            className={outlineButton}
-                            loading={isValidating}
-                            onClick={() => void mutate()}
-                        >
-                            {!isValidating ? <RefreshCw size={15} aria-hidden="true" /> : null}
-                            {m.refresh}
-                        </Button>
+                        <form onSubmit={saveMonitoring} className="mt-4 space-y-3">
+                            <label className="flex min-w-0 max-w-xl flex-col gap-1.5 text-sm font-medium">
+                                {t.monitorAccount}
+                                <select
+                                    className={selectStyle}
+                                    value={monitoringAccountId ?? ''}
+                                    disabled={busy !== null}
+                                    aria-describedby="quality-monitoring-hint"
+                                    onChange={(event) => {
+                                        setMonitoringDraft({
+                                            ...monitoringDraft,
+                                            accountId: event.target.value || null,
+                                        });
+                                        setMonitoringFeedback(undefined);
+                                    }}
+                                >
+                                    <option value="">{t.chooseAccount}</option>
+                                    {monitoringAccountId && !accountEligible ? (
+                                        <option value={monitoringAccountId} disabled>
+                                            {t.unavailableAccount}
+                                        </option>
+                                    ) : null}
+                                    {monitoring.accounts.map((account) => (
+                                        <option key={account.id} value={account.id}>
+                                            {account.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            {monitoring.accounts.length === 0 ? (
+                                <p className={`text-sm ${muted}`}>{t.noAccounts}</p>
+                            ) : null}
+                            <label className="flex min-h-11 w-fit items-center gap-2 text-sm font-semibold">
+                                <input
+                                    type="checkbox"
+                                    checked={monitoringEnabled}
+                                    disabled={busy !== null}
+                                    aria-describedby="quality-monitoring-hint"
+                                    onChange={(event) => {
+                                        setMonitoringDraft({ ...monitoringDraft, enabled: event.target.checked });
+                                        setMonitoringFeedback(undefined);
+                                    }}
+                                    className="size-4 accent-brand-accent"
+                                />
+                                {t.toggleMonitoring}
+                            </label>
+                            <div id="quality-monitoring-hint" className={`space-y-1 text-sm ${muted}`}>
+                                <p>{t.monitoringHint}</p>
+                                <p>{t.temporaryKey}</p>
+                            </div>
+                            {monitoringEnabled && !accountEligible ? (
+                                <p className={`text-sm ${dark ? 'text-amber-200' : 'text-status-warning-text'}`}>
+                                    {t.accountRequired}
+                                </p>
+                            ) : null}
+                            {monitoringFeedback?.error ? (
+                                <FormError severity="banner">{monitoringFeedback.text}</FormError>
+                            ) : null}
+                            {monitoringFeedback && !monitoringFeedback.error ? (
+                                <p role="status" className={`text-sm ${muted}`}>
+                                    {monitoringFeedback.text}
+                                </p>
+                            ) : null}
+                            <Button
+                                type="submit"
+                                loading={busy === 'monitoring'}
+                                disabled={
+                                    !monitoringChanged || busy !== null || (monitoringEnabled && !accountEligible)
+                                }
+                            >
+                                {t.saveMonitoring}
+                            </Button>
+                        </form>
                     </section>
                     {feedback?.error ? <FormError severity="banner">{feedback.text}</FormError> : null}
                     {feedback && !feedback.error ? (

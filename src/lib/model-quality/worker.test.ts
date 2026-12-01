@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     target: vi.fn(),
     credential: vi.fn(),
     account: vi.fn(),
+    settings: vi.fn(),
     findRound: vi.fn(),
     findCleanup: vi.fn(),
     createRound: vi.fn(),
@@ -43,7 +44,11 @@ vi.mock('./protocol', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./protocol')>()),
     executeQualityProbe: mocks.probe,
 }));
-vi.mock('./targets', () => ({ qualityTarget: mocks.target, loadQualityMonitorAccount: mocks.account }));
+vi.mock('./targets', () => ({ qualityTarget: mocks.target, findQualityMonitorAccount: mocks.account }));
+vi.mock('./settings', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./settings')>()),
+    readQualityMonitorSettings: mocks.settings,
+}));
 vi.mock('./temporary-key', () => ({
     getRoundCredential: mocks.credential,
     deleteRoundCredential: mocks.deleteCredential,
@@ -108,6 +113,10 @@ beforeEach(() => {
     vi.stubEnv('MODEL_QUALITY_API_ORIGIN', 'http://127.0.0.1:3002');
     vi.stubEnv('PORTAL_SCHEDULERS', '');
     vi.stubEnv('PORTAL_FLAVOR', '');
+    mocks.settings.mockImplementation(async () => ({
+        enabled: process.env.MODEL_QUALITY_ENABLED === 'true',
+        accountId: monitorUserId,
+    }));
     mocks.update.mockResolvedValue({ count: 1 });
     mocks.configs.mockResolvedValue([]);
     mocks.findMany.mockImplementation(async (args) => (args.where.scheduled_at?.lte ? [task] : []));
@@ -290,6 +299,21 @@ describe('model quality worker dispatch and reconciliation', () => {
         expect(mocks.update).toHaveBeenCalledWith({
             where: { id: 'check-id', state: 'running', started_at: now },
             data: expect.objectContaining({ state: 'incomplete', reason: '临时 Key 未就绪' }),
+        });
+    });
+
+    it('does not send a billable probe if execution is paused while preparing the key', async () => {
+        mocks.credential.mockImplementation(async () => {
+            mocks.settings.mockResolvedValue({ enabled: false, accountId: monitorUserId });
+            return { key: 'sk-synthetic', newapiUserId: 123, newapiTokenId: 456 };
+        });
+
+        await runModelQualityWorker();
+
+        expect(mocks.probe).not.toHaveBeenCalled();
+        expect(mocks.update).toHaveBeenCalledWith({
+            where: { id: 'check-id', state: 'running', started_at: now },
+            data: { newapi_token_id: null },
         });
     });
 

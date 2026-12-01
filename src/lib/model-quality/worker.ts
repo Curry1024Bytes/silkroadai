@@ -6,14 +6,14 @@ import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { benchmarkFor, gradeBenchmark } from './benchmarks';
 import { executeQualityProbe, modelQualityOrigin, QUALITY_PROBE_TIMEOUT_MS } from './protocol';
-import { loadQualityMonitorAccount, qualityTarget, type QualityTarget } from './targets';
+import { findQualityMonitorAccount, qualityTarget, type QualityTarget } from './targets';
+import { qualityWorkerEnabled, readQualityMonitorSettings } from './settings';
 import { deleteRoundCredential, getRoundCredential } from './temporary-key';
 import {
     QUALITY_INTERVAL_MINUTES,
     qualityCheckKinds,
     qualityIntervalSchema,
     qualityWindow,
-    qualityWorkerEnabled,
     type QualityCheckKind,
 } from './types';
 
@@ -30,7 +30,7 @@ const CLEANUP_RETRY_MS = 60_000;
 const DISPATCH_BATCH_SIZE = 16;
 
 type QueuedCheck = ModelQualityCheck & { config: ModelQualityConfig };
-type MonitorAccount = NonNullable<Awaited<ReturnType<typeof loadQualityMonitorAccount>>>;
+type MonitorAccount = NonNullable<Awaited<ReturnType<typeof findQualityMonitorAccount>>>;
 type Decision = Pick<
     Prisma.ModelQualityCheckUncheckedUpdateManyInput,
     'state' | 'reason' | 'answer' | 'frames' | 'response_id'
@@ -202,11 +202,10 @@ async function runCheck(check: QueuedCheck, origin: string) {
         await skipQueued(check.id, '当前分组或模型已无法检测');
         return false;
     }
-    const account = await loadQualityMonitorAccount();
-    if (!account) {
-        await skipQueued(check.id, '巡检账号不可用');
-        return false;
-    }
+    const settings = await readQualityMonitorSettings();
+    if (!qualityWorkerEnabled(settings)) return false;
+    const account = await findQualityMonitorAccount(settings.accountId);
+    if (!account) return false;
 
     const startedAt = new Date();
     const round = await claim(check, target, account, kind, startedAt);
@@ -218,12 +217,7 @@ async function runCheck(check: QueuedCheck, origin: string) {
     try {
         const credential = await getRoundCredential(round);
         const dispatchDeadline = startedAt.getTime() + RUNNING_DEADLINE_MS - QUALITY_PROBE_TIMEOUT_MS;
-        if (
-            !credential ||
-            credential.newapiUserId !== round.newapi_user_id ||
-            Date.now() >= dispatchDeadline ||
-            !qualityWorkerEnabled()
-        ) {
+        if (!credential || credential.newapiUserId !== round.newapi_user_id || Date.now() >= dispatchDeadline) {
             return true;
         }
         const bound = await prisma.modelQualityCheck.updateMany({
@@ -231,6 +225,20 @@ async function runCheck(check: QueuedCheck, origin: string) {
             data: { newapi_token_id: credential.newapiTokenId },
         });
         if (!bound.count) return true;
+        const currentSettings = await readQualityMonitorSettings();
+        if (
+            !qualityWorkerEnabled(currentSettings) ||
+            currentSettings.accountId !== round.portal_user_id ||
+            Date.now() >= dispatchDeadline
+        ) {
+            // This check never reached inference, so it has no charge to reconcile.
+            await prisma.modelQualityCheck.updateMany({
+                where: { id: check.id, state: 'running', started_at: startedAt },
+                data: { newapi_token_id: null },
+            });
+            decision = { state: 'incomplete', reason: '检测已停止或执行超时' };
+            return true;
+        }
         decision = { state: 'incomplete', reason: '检测未取得可评分的结果' };
         const outcome = await executeQualityProbe(
             { origin, key: credential.key, protocol: target.protocol, kind, model: target.modelSlug, benchmark },
@@ -477,7 +485,8 @@ export async function runModelQualityWorker(now = new Date()): Promise<void> {
     if (busy) return;
     busy = true;
     try {
-        const enabled = qualityWorkerEnabled();
+        const settings = await readQualityMonitorSettings();
+        const enabled = qualityWorkerEnabled(settings);
         const origin = enabled ? modelQualityOrigin() : null;
         if (enabled) await skipExpiredWindows(now);
         else {
@@ -516,6 +525,7 @@ export async function runModelQualityWorker(now = new Date()): Promise<void> {
             lastPruneAt = now.getTime();
         }
         if (!origin) return;
+        if (!(await findQualityMonitorAccount(settings.accountId))) return;
         await enqueueCurrentWindows(now);
         const queued = await prisma.modelQualityCheck.findMany({
             where: {

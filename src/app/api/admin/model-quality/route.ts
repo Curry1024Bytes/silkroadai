@@ -3,8 +3,21 @@ import { z } from 'zod';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { prisma } from '@/lib/db';
-import { listQualityTargets, loadQualityMonitorAccount, qualityTarget } from '@/lib/model-quality/targets';
-import { qualityIntervalSchema, qualityWorkerEnabled } from '@/lib/model-quality/types';
+import {
+    findQualityMonitorAccount,
+    listQualityMonitorAccounts,
+    listQualityTargets,
+    qualityTarget,
+} from '@/lib/model-quality/targets';
+import { qualityIntervalSchema } from '@/lib/model-quality/types';
+import {
+    monitorSettingsSchema,
+    qualitySchedulersAvailable,
+    qualityWorkerEnabled,
+    readQualityMonitorSettings,
+    saveQualityMonitorSettings,
+} from '@/lib/model-quality/settings';
+import { getTokenRevocationCustomerIdentity } from '@/lib/newapi/client';
 import { enqueueQualityWindow } from '@/lib/model-quality/worker';
 import { qualityTargetKey } from '@/lib/model-quality/public';
 
@@ -30,9 +43,10 @@ function response(data: object, status = 200) {
 export async function GET(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     try {
-        const [targets, account, configs] = await Promise.all([
+        const [targets, settings, accounts, configs] = await Promise.all([
             listQualityTargets(),
-            loadQualityMonitorAccount(),
+            readQualityMonitorSettings(),
+            listQualityMonitorAccounts(),
             prisma.modelQualityConfig.findMany({
                 orderBy: { created_at: 'asc' },
                 include: {
@@ -46,8 +60,9 @@ export async function GET(request: NextRequest) {
         ]);
         const byKey = new Map(targets.map((target) => [qualityTargetKey(target.groupId, target.modelId), target]));
         return response({
-            workerEnabled: qualityWorkerEnabled(),
-            monitorAccountReady: account !== null,
+            workerEnabled: qualityWorkerEnabled(settings),
+            monitorAccountReady: accounts.some(({ id }) => id === settings.accountId),
+            monitoring: { ...settings, accounts },
             items: configs.map((config) => {
                 const target = byKey.get(qualityTargetKey(config.group_id, config.model_id));
                 const latest = config.checks[0];
@@ -93,6 +108,33 @@ export async function GET(request: NextRequest) {
     }
 }
 
+export async function PATCH(request: NextRequest) {
+    if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
+    const parsed = monitorSettingsSchema.safeParse(await requestBody(request));
+    if (!parsed.success) return response({ error: 'invalid_input' }, 400);
+    const settings = parsed.data;
+    try {
+        if (settings.enabled && !qualitySchedulersAvailable())
+            return response({ error: 'quality_worker_disabled' }, 409);
+        const current = await readQualityMonitorSettings();
+        if (settings.enabled || (settings.accountId && settings.accountId !== current.accountId)) {
+            const account = await findQualityMonitorAccount(settings.accountId);
+            if (!account) return response({ error: 'quality_monitor_account_unavailable' }, 409);
+            try {
+                const identity = await getTokenRevocationCustomerIdentity(account.auth);
+                if (identity.id !== account.auth.userId || identity.status !== 1)
+                    return response({ error: 'quality_monitor_account_unavailable' }, 409);
+            } catch {
+                return response({ error: 'quality_monitor_account_unavailable' }, 409);
+            }
+        }
+        await saveQualityMonitorSettings(settings);
+        return response({ success: true });
+    } catch {
+        return response({ error: 'quality_unavailable' }, 503);
+    }
+}
+
 export async function PUT(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     const parsed = configSchema.safeParse(await requestBody(request));
@@ -110,8 +152,11 @@ export async function PUT(request: NextRequest) {
             return response({ id: existing.id });
         }
         if (!target) return response({ error: 'quality_target_unavailable' }, 409);
-        if (enabled && qualityWorkerEnabled() && !(await loadQualityMonitorAccount()))
-            return response({ error: 'quality_monitor_account_unavailable' }, 409);
+        if (enabled) {
+            const settings = await readQualityMonitorSettings();
+            if (qualityWorkerEnabled(settings) && !(await findQualityMonitorAccount(settings.accountId)))
+                return response({ error: 'quality_monitor_account_unavailable' }, 409);
+        }
         const settings = {
             protocol: target.protocol,
             enabled,
@@ -133,14 +178,15 @@ export async function POST(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     const parsed = runSchema.safeParse(await requestBody(request));
     if (!parsed.success) return response({ error: 'invalid_input' }, 400);
-    if (!qualityWorkerEnabled()) return response({ error: 'quality_worker_disabled' }, 409);
     try {
+        const settings = await readQualityMonitorSettings();
+        if (!qualityWorkerEnabled(settings)) return response({ error: 'quality_worker_disabled' }, 409);
         const config = await prisma.modelQualityConfig.findUnique({ where: { id: parsed.data.configId } });
         if (!config) return response({ error: 'quality_config_not_found' }, 404);
         const target = await qualityTarget(config.group_id, config.model_id);
         if (!target || target.protocol !== config.protocol)
             return response({ error: 'quality_target_unavailable' }, 409);
-        if (!(await loadQualityMonitorAccount()))
+        if (!(await findQualityMonitorAccount(settings.accountId)))
             return response({ error: 'quality_monitor_account_unavailable' }, 409);
 
         const scheduledAt = await enqueueQualityWindow(config.id);

@@ -2,25 +2,39 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+    resolveAdmin: vi.fn(),
     findUnique: vi.fn(),
     upsert: vi.fn(),
     loadAccount: vi.fn(),
+    readSettings: vi.fn(),
+    saveSettings: vi.fn(),
+    identity: vi.fn(),
     findTarget: vi.fn(),
     enqueue: vi.fn(),
 }));
 
-vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: async () => ({ role: 'superadmin' }) }));
+vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: mocks.resolveAdmin }));
+vi.mock('@/lib/admin-auth', () => ({
+    unauthorizedResponse: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
+}));
+vi.mock('@/lib/model-quality/settings', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/model-quality/settings')>()),
+    readQualityMonitorSettings: mocks.readSettings,
+    saveQualityMonitorSettings: mocks.saveSettings,
+}));
 vi.mock('@/lib/model-quality/targets', () => ({
     listQualityTargets: vi.fn(),
-    loadQualityMonitorAccount: mocks.loadAccount,
+    listQualityMonitorAccounts: vi.fn(),
+    findQualityMonitorAccount: mocks.loadAccount,
     qualityTarget: mocks.findTarget,
 }));
+vi.mock('@/lib/newapi/client', () => ({ getTokenRevocationCustomerIdentity: mocks.identity }));
 vi.mock('@/lib/model-quality/worker', () => ({ enqueueQualityWindow: mocks.enqueue }));
 vi.mock('@/lib/db', () => ({
     prisma: { modelQualityConfig: { findUnique: mocks.findUnique, upsert: mocks.upsert } },
 }));
 
-import { POST, PUT } from './route';
+import { PATCH, POST, PUT } from './route';
 
 const configId = '1e262570-2abf-4cf6-8d59-f7bb391efe6f';
 const config = {
@@ -30,7 +44,7 @@ const config = {
     intervalMinutes: 60,
 };
 
-function request(method: 'PUT' | 'POST', data: object) {
+function request(method: 'PUT' | 'POST' | 'PATCH', data: object) {
     return new NextRequest('https://portal.test/api/admin/model-quality', {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -40,14 +54,15 @@ function request(method: 'PUT' | 'POST', data: object) {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubEnv('MODEL_QUALITY_ENABLED', 'false');
-    vi.stubEnv('MODEL_QUALITY_MONITOR_USER_ID', undefined);
-    vi.stubEnv('PORTAL_SCHEDULERS', 'off');
+    vi.stubEnv('PORTAL_SCHEDULERS', undefined);
     vi.stubEnv('PORTAL_FLAVOR', undefined);
+    mocks.resolveAdmin.mockResolvedValue({ role: 'superadmin' });
+    mocks.readSettings.mockResolvedValue({ enabled: false, accountId: null });
     mocks.findUnique.mockResolvedValue(null);
     mocks.findTarget.mockResolvedValue({ protocol: 'responses' });
     mocks.upsert.mockResolvedValue({ id: configId });
     mocks.loadAccount.mockResolvedValue(null);
+    mocks.identity.mockResolvedValue({ id: 42, status: 1 });
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -79,9 +94,7 @@ describe('saving model quality settings', () => {
     });
 
     it('requires a working monitoring account when execution is enabled', async () => {
-        vi.stubEnv('MODEL_QUALITY_ENABLED', 'true');
-        vi.stubEnv('MODEL_QUALITY_MONITOR_USER_ID', configId);
-        vi.stubEnv('PORTAL_SCHEDULERS', undefined);
+        mocks.readSettings.mockResolvedValue({ enabled: true, accountId: configId });
 
         const response = await PUT(request('PUT', config));
 
@@ -90,5 +103,56 @@ describe('saving model quality settings', () => {
         expect(mocks.loadAccount).toHaveBeenCalledOnce();
         expect(mocks.upsert).not.toHaveBeenCalled();
         expect(mocks.enqueue).not.toHaveBeenCalled();
+    });
+});
+
+describe('changing execution settings', () => {
+    it('checks the account identity and saves the switch without queuing a round', async () => {
+        const settings = { enabled: true, accountId: configId };
+        const auth = { accessToken: 'synthetic-placeholder', userId: 42 };
+        mocks.loadAccount.mockResolvedValue({ portalUserId: configId, auth });
+        const result = await PATCH(request('PATCH', settings));
+
+        expect(result.status).toBe(200);
+        expect(mocks.identity).toHaveBeenCalledWith(auth);
+        expect(mocks.saveSettings).toHaveBeenCalledWith(settings);
+        expect(mocks.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('allows pausing a previously selected account even when the account is unavailable', async () => {
+        mocks.readSettings.mockResolvedValue({ enabled: true, accountId: configId });
+        const settings = { enabled: false, accountId: configId };
+        const result = await PATCH(request('PATCH', settings));
+
+        expect(result.status).toBe(200);
+        expect(mocks.loadAccount).not.toHaveBeenCalled();
+        expect(mocks.saveSettings).toHaveBeenCalledWith(settings);
+    });
+
+    it('rejects enabling when the new-api identity does not match', async () => {
+        mocks.loadAccount.mockResolvedValue({ portalUserId: configId, auth: { userId: 42 } });
+        mocks.identity.mockResolvedValue({ id: 41, status: 1 });
+
+        const result = await PATCH(request('PATCH', { enabled: true, accountId: configId }));
+        expect(result.status).toBe(409);
+        expect(await result.json()).toEqual({ error: 'quality_monitor_account_unavailable' });
+        expect(mocks.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it('rejects enabling on a deployment with schedulers off', async () => {
+        vi.stubEnv('PORTAL_SCHEDULERS', 'off');
+
+        const result = await PATCH(request('PATCH', { enabled: true, accountId: configId }));
+        expect(result.status).toBe(409);
+        expect(await result.json()).toEqual({ error: 'quality_worker_disabled' });
+        expect(mocks.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it('requires superadmin permission to change monitoring settings', async () => {
+        mocks.resolveAdmin.mockResolvedValue(null);
+        const result = await PATCH(request('PATCH', { enabled: false, accountId: null }));
+        expect(result.status).toBe(401);
+        expect(mocks.resolveAdmin).toHaveBeenCalledWith(expect.any(NextRequest), 'superadmin');
+        expect(mocks.saveSettings).not.toHaveBeenCalled();
     });
 });
