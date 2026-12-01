@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { Prisma, type ModelQualityCheck, type ModelQualityConfig, type ModelQualityRoundKey } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
-import { cnyToQuota, quotaToCny } from '@/lib/newapi/quota-units';
+import { quotaToCny } from '@/lib/newapi/quota-units';
 import { benchmarkFor, gradeBenchmark } from './benchmarks';
 import { executeQualityProbe, modelQualityOrigin, QUALITY_PROBE_TIMEOUT_MS } from './protocol';
 import { loadQualityMonitorAccount, qualityTarget, type QualityTarget } from './targets';
 import { deleteRoundCredential, getRoundCredential } from './temporary-key';
 import {
-    QUALITY_WINDOW_MS,
+    QUALITY_INTERVAL_MINUTES,
     qualityCheckKinds,
+    qualityIntervalSchema,
     qualityWindow,
     qualityWorkerEnabled,
     type QualityCheckKind,
@@ -20,12 +21,13 @@ const POLL_MS = 15_000;
 const RECONCILE_DELAY_MS = 60_000;
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 const MAX_ANSWER_LENGTH = 65_536;
-const BEIJING_OFFSET_MS = 8 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const RUNNING_DEADLINE_MS = QUALITY_PROBE_TIMEOUT_MS + 2 * 60_000;
+const ROUND_KEY_LIFETIME_MS = 30 * 60_000;
 const LOG_LATENESS_SECONDS = 15;
 const LOG_PAGE_SIZE = 50;
 const CLEANUP_RETRY_MS = 60_000;
+const DISPATCH_BATCH_SIZE = 16;
 
 type QueuedCheck = ModelQualityCheck & { config: ModelQualityConfig };
 type MonitorAccount = NonNullable<Awaited<ReturnType<typeof loadQualityMonitorAccount>>>;
@@ -34,23 +36,73 @@ type Decision = Pick<
     'state' | 'reason' | 'answer' | 'frames' | 'response_id'
 >;
 
-function firstBeijingInstant(now: Date): Date {
-    return new Date(Math.floor((now.getTime() + BEIJING_OFFSET_MS) / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS);
-}
+/** Automatic and manual enqueue share the config lock so interval changes cannot reopen an earlier bucket. */
+export async function enqueueQualityWindow(
+    configId: string,
+    now = new Date(),
+    automatic = false,
+): Promise<Date | null> {
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${configId}::uuid FOR UPDATE`;
+        const config = await tx.modelQualityConfig.findUnique({ where: { id: configId } });
+        if (
+            !config ||
+            (automatic && !config.enabled) ||
+            !qualityIntervalSchema.safeParse(config.interval_minutes).success
+        )
+            return null;
+        if (config.protocol !== 'responses' && config.protocol !== 'messages') return null;
 
-async function enqueueCurrentWindow(window: Date) {
-    const configs = await prisma.modelQualityConfig.findMany({ where: { enabled: true } });
-    const data = configs.flatMap((config) => {
-        if (config.protocol !== 'responses' && config.protocol !== 'messages') return [];
-        return qualityCheckKinds(config.protocol).map((kind) => ({ config_id: config.id, scheduled_at: window, kind }));
+        const scheduled_at = qualityWindow(now, config.interval_minutes);
+        const alreadyQueued = await tx.modelQualityCheck.findFirst({
+            where: { config_id: configId, scheduled_at: { gte: scheduled_at } },
+            select: { id: true },
+        });
+        if (alreadyQueued) return null;
+
+        const result = await tx.modelQualityCheck.createMany({
+            data: qualityCheckKinds(config.protocol).map((kind) => ({ config_id: configId, scheduled_at, kind })),
+            skipDuplicates: true,
+        });
+        return result.count ? scheduled_at : null;
     });
-    if (data.length) await prisma.modelQualityCheck.createMany({ data, skipDuplicates: true });
 }
 
-async function skipQueued(checkId: string, reason: string) {
+async function enqueueCurrentWindows(now: Date) {
+    const configs = await prisma.modelQualityConfig.findMany({
+        where: { enabled: true },
+        select: {
+            id: true,
+            interval_minutes: true,
+            checks: { orderBy: { scheduled_at: 'desc' }, take: 1, select: { scheduled_at: true } },
+        },
+    });
+    for (const config of configs) {
+        const latest = config.checks[0]?.scheduled_at;
+        if (!latest || latest < qualityWindow(now, config.interval_minutes))
+            await enqueueQualityWindow(config.id, now, true);
+    }
+}
+
+function isCurrentWindow(check: QueuedCheck, now: Date): boolean {
+    const start = qualityWindow(now, check.config.interval_minutes).getTime();
+    // A previously accepted bucket can sit inside the new interval when the interval is lengthened.
+    return check.scheduled_at.getTime() >= start && check.scheduled_at <= now;
+}
+
+function canFinishRound(round: ModelQualityRoundKey | null, now: Date): boolean {
+    return (
+        !!round &&
+        !round.deleted_at &&
+        !round.last_cleanup_at &&
+        round.expires_at.getTime() - now.getTime() >= RUNNING_DEADLINE_MS
+    );
+}
+
+async function skipQueued(checkId: string, reason: string, now = new Date()) {
     await prisma.modelQualityCheck.updateMany({
         where: { id: checkId, state: 'queued' },
-        data: { state: 'skipped', reason, finished_at: new Date() },
+        data: { state: 'skipped', reason, finished_at: now },
     });
 }
 
@@ -62,22 +114,21 @@ async function claim(
     now: Date,
 ): Promise<ModelQualityRoundKey | null> {
     return prisma.$transaction(async (tx) => {
-        // A config lock serializes its budget and the send/cleanup boundaries of every round.
+        // A config lock serializes the send and cleanup boundaries of every round.
         await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${check.config_id}::uuid FOR UPDATE`;
         const config = await tx.modelQualityConfig.findUnique({ where: { id: check.config_id } });
         if (!config || config.updated_at.getTime() !== check.config.updated_at.getTime()) return null;
         const scope = { config_id: check.config_id, scheduled_at: check.scheduled_at };
         const round = await tx.modelQualityRoundKey.findUnique({ where: { config_id_scheduled_at: scope } });
+        if (!isCurrentWindow({ ...check, config }, now) && !canFinishRound(round, now)) return null;
         if (
             round &&
-            (round.portal_user_id !== account.portalUserId ||
+            (!canFinishRound(round, now) ||
+                round.portal_user_id !== account.portalUserId ||
                 round.newapi_user_id !== account.auth.userId ||
                 round.newapi_group !== target.newapiGroup ||
                 round.group_key !== target.groupKey ||
-                round.model_slug !== target.modelSlug ||
-                round.deleted_at ||
-                round.last_cleanup_at ||
-                round.expires_at <= now)
+                round.model_slug !== target.modelSlug)
         ) {
             await tx.modelQualityCheck.updateMany({
                 where: { id: check.id, state: 'queued' },
@@ -93,7 +144,7 @@ async function claim(
                     { state: 'running' },
                     {
                         scheduled_at: check.scheduled_at,
-                        reservation_cny: { gt: 0 },
+                        newapi_token_id: { not: null },
                         finished_at: { gte: tokenBusyUntil },
                     },
                 ],
@@ -101,35 +152,6 @@ async function claim(
             select: { id: true },
         });
         if (active) return null;
-
-        const today = firstBeijingInstant(now);
-        const totals = await tx.modelQualityCheck.aggregate({
-            where: {
-                config_id: check.config_id,
-                OR: [
-                    { started_at: { gte: today }, billed_at: { not: null } },
-                    { billed_at: null, reservation_cny: { gt: 0 } },
-                ],
-            },
-            _sum: { actual_cny: true, reservation_cny: true },
-        });
-        const budget = new Prisma.Decimal(totals._sum.actual_cny ?? 0).plus(totals._sum.reservation_cny ?? 0);
-        if (budget.plus(config.reserve_per_check_cny).greaterThan(config.daily_budget_cny)) {
-            await tx.modelQualityCheck.updateMany({
-                where: { id: check.id, state: 'queued' },
-                data: { state: 'skipped', reason: '当日检测额度不足', finished_at: now },
-            });
-            return null;
-        }
-
-        const quota = round?.quota ?? cnyToQuota(config.reserve_per_check_cny.mul(2).toNumber());
-        if (!Number.isInteger(quota) || quota <= 0 || quota > 2_147_483_647) {
-            await tx.modelQualityCheck.updateMany({
-                where: { id: check.id, state: 'queued' },
-                data: { state: 'skipped', reason: '本轮临时 Key 额度无效', finished_at: now },
-            });
-            return null;
-        }
 
         const benchmark = benchmarkFor(kind, check.scheduled_at);
         const result = await tx.modelQualityCheck.updateMany({
@@ -139,7 +161,6 @@ async function claim(
                 started_at: now,
                 prompt: benchmark.prompt,
                 expected: benchmark.expected,
-                reservation_cny: config.reserve_per_check_cny,
                 newapi_user_id: account.auth.userId,
                 newapi_group: target.newapiGroup,
             },
@@ -157,10 +178,9 @@ async function claim(
                 group_key: target.groupKey,
                 model_slug: target.modelSlug,
                 token_name: `quality-round-${id.replaceAll('-', '')}`,
-                quota,
-                expires_at: new Date(
-                    check.scheduled_at.getTime() + QUALITY_WINDOW_MS + RUNNING_DEADLINE_MS + RECONCILE_DELAY_MS,
-                ),
+                quota: null,
+                created_at: now,
+                expires_at: new Date(now.getTime() + ROUND_KEY_LIFETIME_MS),
             },
         });
     });
@@ -180,25 +200,23 @@ async function runCheck(check: QueuedCheck, origin: string) {
     const kind = check.kind as QualityCheckKind;
     if (!target || check.config.protocol !== target.protocol || !qualityCheckKinds(target.protocol).includes(kind)) {
         await skipQueued(check.id, '当前分组或模型已无法检测');
-        return;
+        return false;
     }
     const account = await loadQualityMonitorAccount();
     if (!account) {
         await skipQueued(check.id, '巡检账号不可用');
-        return;
+        return false;
     }
 
     const startedAt = new Date();
-    if (qualityWindow(startedAt).getTime() !== check.scheduled_at.getTime()) return;
     const round = await claim(check, target, account, kind, startedAt);
-    if (!round) return;
+    if (!round) return false;
 
     const benchmark = benchmarkFor(kind, check.scheduled_at);
     let decision: Decision = { state: 'incomplete', reason: '临时 Key 未就绪' };
     let responseId: string | null = null;
-    let mayHaveSent = false;
     try {
-        const credential = await getRoundCredential(round, round.quota);
+        const credential = await getRoundCredential(round);
         const dispatchDeadline = startedAt.getTime() + RUNNING_DEADLINE_MS - QUALITY_PROBE_TIMEOUT_MS;
         if (
             !credential ||
@@ -206,14 +224,13 @@ async function runCheck(check: QueuedCheck, origin: string) {
             Date.now() >= dispatchDeadline ||
             !qualityWorkerEnabled()
         ) {
-            return;
+            return true;
         }
         const bound = await prisma.modelQualityCheck.updateMany({
             where: { id: check.id, state: 'running', started_at: startedAt },
             data: { newapi_token_id: credential.newapiTokenId },
         });
-        if (!bound.count) return;
-        mayHaveSent = true;
+        if (!bound.count) return true;
         decision = { state: 'incomplete', reason: '检测未取得可评分的结果' };
         const outcome = await executeQualityProbe(
             { origin, key: credential.key, protocol: target.protocol, kind, model: target.modelSlug, benchmark },
@@ -251,10 +268,10 @@ async function runCheck(check: QueuedCheck, origin: string) {
                 response_id: responseId,
                 finished_at: finishedAt,
                 duration_ms: finishedAt.getTime() - startedAt.getTime(),
-                ...(!mayHaveSent && { reservation_cny: 0 }),
             },
         });
     }
+    return true;
 }
 
 function matchesProbe(log: NewApiUsageLog, check: ModelQualityCheck) {
@@ -352,7 +369,7 @@ async function reconcilePending(now: Date) {
         where: {
             billed_at: null,
             finished_at: { lt: before },
-            reservation_cny: { gt: 0 },
+            newapi_token_id: { not: null },
             OR: [{ last_reconcile_at: null }, { last_reconcile_at: { lt: before } }],
         },
         orderBy: [{ last_reconcile_at: { sort: 'asc', nulls: 'first' } }, { finished_at: 'asc' }],
@@ -423,6 +440,35 @@ async function cleanupRoundKeys(now: Date) {
     }
 }
 
+async function skipExpiredWindows(now: Date) {
+    // All supported intervals divide a Beijing day. Rows scheduled since the shortest interval boundary
+    // are always current, so expiry usually checks an empty result set.
+    const candidates = await prisma.modelQualityCheck.findMany({
+        where: {
+            state: 'queued',
+            scheduled_at: { lt: qualityWindow(now, QUALITY_INTERVAL_MINUTES[0]) },
+        },
+        include: { config: true },
+    });
+    for (const check of candidates) {
+        if (isCurrentWindow(check, now)) continue;
+        await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${check.config_id}::uuid FOR UPDATE`;
+            const config = await tx.modelQualityConfig.findUnique({ where: { id: check.config_id } });
+            if (!config || isCurrentWindow({ ...check, config }, now)) return;
+            const round = await tx.modelQualityRoundKey.findUnique({
+                where: { config_id_scheduled_at: { config_id: check.config_id, scheduled_at: check.scheduled_at } },
+            });
+            // Let the other check finish a round already underway across a bucket boundary.
+            if (canFinishRound(round, now)) return;
+            await tx.modelQualityCheck.updateMany({
+                where: { id: check.id, state: 'queued' },
+                data: { state: 'skipped', reason: '检测窗口已结束', finished_at: now },
+            });
+        });
+    }
+}
+
 let timer: ReturnType<typeof setInterval> | null = null;
 let busy = false;
 let lastPruneAt = 0;
@@ -433,11 +479,13 @@ export async function runModelQualityWorker(now = new Date()): Promise<void> {
     try {
         const enabled = qualityWorkerEnabled();
         const origin = enabled ? modelQualityOrigin() : null;
-        const window = qualityWindow(now);
-        await prisma.modelQualityCheck.updateMany({
-            where: { state: 'queued', ...(enabled && { scheduled_at: { lt: window } }) },
-            data: { state: 'skipped', reason: enabled ? '检测窗口已结束' : '质量检测已停止', finished_at: now },
-        });
+        if (enabled) await skipExpiredWindows(now);
+        else {
+            await prisma.modelQualityCheck.updateMany({
+                where: { state: 'queued' },
+                data: { state: 'skipped', reason: '质量检测已停止', finished_at: now },
+            });
+        }
         await prisma.modelQualityCheck.updateMany({
             where: {
                 state: 'running',
@@ -462,19 +510,26 @@ export async function runModelQualityWorker(now = new Date()): Promise<void> {
                 where: {
                     scheduled_at: { lt: new Date(now.getTime() - RETENTION_MS) },
                     state: { in: ['passed', 'anomaly', 'incomplete', 'skipped'] },
-                    reservation_cny: 0,
+                    OR: [{ billed_at: { not: null } }, { newapi_token_id: null, reservation_cny: 0 }],
                 },
             });
             lastPruneAt = now.getTime();
         }
         if (!origin) return;
-        await enqueueCurrentWindow(window);
-        const next = await prisma.modelQualityCheck.findFirst({
-            where: { scheduled_at: window, state: 'queued' },
+        await enqueueCurrentWindows(now);
+        const queued = await prisma.modelQualityCheck.findMany({
+            where: {
+                scheduled_at: { lte: now },
+                state: 'queued',
+                config: { checks: { none: { state: 'running' } } },
+            },
             orderBy: [{ scheduled_at: 'asc' }, { id: 'asc' }],
             include: { config: true },
+            take: DISPATCH_BATCH_SIZE,
         });
-        if (next) await runCheck(next, origin);
+        for (const check of queued) {
+            if (await runCheck(check, origin)) break;
+        }
     } finally {
         busy = false;
     }

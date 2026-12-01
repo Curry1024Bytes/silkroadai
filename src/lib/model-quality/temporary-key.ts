@@ -33,16 +33,16 @@ function isExactScope(value: string): boolean {
 }
 
 function isRoundLease(lease: Lease): boolean {
-    const life = lease.expires_at.getTime() - lease.scheduled_at.getTime();
+    const life = lease.expires_at.getTime() - lease.created_at.getTime();
     return (
         /^quality-round-[a-f0-9]{32}$/.test(lease.token_name) &&
         lease.token_name === 'quality-round-' + lease.id.replaceAll('-', '') &&
         positiveId(lease.newapi_user_id) &&
-        positiveId(lease.quota) &&
-        lease.quota <= 2_147_483_647 &&
+        (lease.quota === null || (positiveId(lease.quota) && lease.quota <= 2_147_483_647)) &&
         isExactScope(lease.model_slug) &&
         isExactScope(lease.newapi_group) &&
         lease.newapi_group !== 'auto' &&
+        lease.created_at >= lease.scheduled_at &&
         life > 0 &&
         life <= MAX_LIFETIME_MS
     );
@@ -61,7 +61,7 @@ function hasRoundScope(token: NewApiToken, lease: Lease, id: number): boolean {
         token.model_limits_enabled &&
         token.model_limits === lease.model_slug &&
         token.expired_time === expirySeconds(lease) &&
-        !token.unlimited_quota &&
+        token.unlimited_quota === (lease.quota === null) &&
         !token.allow_ips?.trim() &&
         nativeTokenBindingMatches(token, { group: lease.newapi_group, auto_groups: null, cross_group_retry: false })
     );
@@ -115,6 +115,7 @@ async function recordTokenId(lease: Lease, id: number): Promise<boolean> {
     const result = await prisma.modelQualityRoundKey.updateMany({
         where: {
             id: lease.id,
+            quota: lease.quota,
             create_attempted_at: { not: null },
             deleted_at: null,
             last_cleanup_at: lease.last_cleanup_at,
@@ -134,6 +135,7 @@ async function storeRefundIdentity(lease: Lease, id: number, secret: string): Pr
         const current = await tx.modelQualityRoundKey.updateMany({
             where: {
                 id: lease.id,
+                quota: lease.quota,
                 newapi_token_id: id,
                 deleted_at: null,
                 last_cleanup_at: null,
@@ -168,14 +170,13 @@ async function storeRefundIdentity(lease: Lease, id: number, secret: string): Pr
 
 export async function getRoundCredential(
     candidate: Lease,
-    quota: number,
 ): Promise<{ key: string; newapiUserId: number; newapiTokenId: number } | null> {
     try {
         const lease = await prisma.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
         if (
             !lease ||
             !isRoundLease(lease) ||
-            lease.quota !== quota ||
+            lease.quota !== candidate.quota ||
             lease.deleted_at ||
             lease.last_cleanup_at ||
             lease.scheduled_at.getTime() > Date.now() ||
@@ -195,6 +196,7 @@ export async function getRoundCredential(
             const attempt = await prisma.modelQualityRoundKey.updateMany({
                 where: {
                     id: lease.id,
+                    quota: lease.quota,
                     create_attempted_at: null,
                     deleted_at: null,
                     last_cleanup_at: null,
@@ -210,8 +212,8 @@ export async function getRoundCredential(
                     model_limits_enabled: true,
                     model_limits: lease.model_slug,
                     expired_time: expirySeconds(lease),
-                    unlimited_quota: false,
-                    remain_quota: lease.quota,
+                    unlimited_quota: lease.quota === null,
+                    remain_quota: lease.quota ?? 0,
                 });
             } catch {
                 // A lost acknowledgement may have created the token. Recover by owner and name.
@@ -225,9 +227,10 @@ export async function getRoundCredential(
         if (
             token.status !== 1 ||
             token.expired_time * 1000 <= Date.now() ||
-            token.remain_quota <= 0 ||
+            (lease.quota !== null && token.remain_quota <= 0) ||
             token.used_quota < 0 ||
-            token.remain_quota + token.used_quota !== lease.quota
+            // Native new-api accounts usage even for unlimited keys, which start with zero remain.
+            token.remain_quota + token.used_quota !== (lease.quota ?? 0)
         ) {
             return null;
         }
@@ -247,6 +250,7 @@ async function finalizeRevocation(lease: Lease, id: number | null): Promise<bool
         const changed = await tx.modelQualityRoundKey.updateMany({
             where: {
                 id: lease.id,
+                quota: lease.quota,
                 deleted_at: null,
                 create_attempted_at: lease.create_attempted_at,
                 last_cleanup_at: lease.last_cleanup_at,
@@ -265,7 +269,7 @@ async function finalizeRevocation(lease: Lease, id: number | null): Promise<bool
 export async function deleteRoundCredential(candidate: Lease): Promise<boolean> {
     try {
         const lease = await prisma.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
-        if (!lease || !isRoundLease(lease)) return false;
+        if (!lease || !isRoundLease(lease) || lease.quota !== candidate.quota) return false;
         if (lease.deleted_at) return true;
         if (lease.last_cleanup_at === null) return false;
         if (!lease.create_attempted_at) {

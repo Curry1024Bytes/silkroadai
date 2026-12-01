@@ -6,9 +6,9 @@ import useSWR from 'swr';
 import { ArrowUpRight, Play, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
-import { Input } from '@/components/ui/Input';
 import { FormError } from '@/components/ui/FormError';
 import { intlLocale, pickMessages, type Locale } from '@/lib/i18n';
+import { DEFAULT_QUALITY_INTERVAL_MINUTES, QUALITY_INTERVAL_MINUTES } from '@/lib/model-quality/types';
 import { qualityMessages } from '@/app/models/quality/messages';
 
 type Target = {
@@ -22,8 +22,7 @@ type Target = {
 type Item = Target & {
     id: string;
     enabled: boolean;
-    dailyBudgetCny: string;
-    reservePerCheckCny: string;
+    intervalMinutes: number;
     eligible: boolean;
     latestRun?: { state: keyof (typeof qualityMessages)['zh']['states']; scheduledAt: string } | null;
 };
@@ -32,8 +31,7 @@ type Draft = {
     groupId: string;
     modelId: string;
     enabled: boolean;
-    dailyBudgetCny: string;
-    reservePerCheckCny: string;
+    intervalMinutes: number;
 };
 
 const ENDPOINT = '/api/admin/model-quality';
@@ -41,12 +39,16 @@ const EMPTY: Draft = {
     groupId: '',
     modelId: '',
     enabled: false,
-    dailyBudgetCny: '',
-    reservePerCheckCny: '',
+    intervalMinutes: DEFAULT_QUALITY_INTERVAL_MINUTES,
 };
+const INTERVAL_FORMAT = {
+    minute: { divisor: 1, unit: 'minute' },
+    hour: { divisor: 60, unit: 'hour' },
+    day: { divisor: 1440, unit: 'day' },
+} as const;
 const COPY = {
     zh: {
-        intro: '按客户分组与模型配置抽样。定时检测每小时整点开始。',
+        intro: '按客户分组与模型配置定时抽样。',
         workerOn: '检测执行已启用',
         workerOff: '检测执行已关闭',
         workerUser: '通过 MODEL_QUALITY_ENABLED 启用执行。MODEL_QUALITY_MONITOR_USER_ID 指定专用检测账号。',
@@ -61,29 +63,26 @@ const COPY = {
         chooseGroup: '选择分组',
         model: '模型',
         chooseModel: '选择模型',
-        budget: '每日预算（元）',
-        reserve: '每项检测预留（元）',
-        budgetHelp: '预算按分组和模型独立计算。每项检测提交前预留额度。',
-        schedule: '启用每小时检测',
+        interval: '检测周期',
+        schedule: '启用定时检测',
         scheduled: '定时检测已开启',
         paused: '定时检测已暂停',
         save: '保存配置',
         cancel: '取消编辑',
         saved: '检测配置已保存。',
-        saveFailed: '无法保存检测配置。请检查分组、模型和预算。',
+        saveFailed: '无法保存检测配置。请检查分组、模型和检测周期。',
         loadFailed: '暂时无法读取检测配置。',
         forbidden: '此操作需要超级管理员权限。',
-        badBudget: '请填写大于零且不超过 100,000 元的金额，最多六位小数。每日预算至少覆盖两项检测。',
         empty: '暂无检测配置。',
         edit: '编辑',
         run: '检测一轮',
-        queued: '已加入本小时的检测队列。',
-        duplicate: '本小时已有检测记录。',
+        queued: '本周期的检测已排队。',
+        duplicate: '本周期已有检测记录。',
         runFailed: '未能加入检测队列。请检查执行开关和检测配置。',
         ineligible: '当前配置不可用，请核对检测账号、分组和模型。',
     },
     en: {
-        intro: 'Configure samples by customer group and model. Scheduled rounds start on the hour.',
+        intro: 'Schedule samples by customer group and model.',
         workerOn: 'Quality check execution is enabled',
         workerOff: 'Quality check execution is disabled',
         workerUser:
@@ -100,29 +99,33 @@ const COPY = {
         chooseGroup: 'Select a group',
         model: 'Model',
         chooseModel: 'Select a model',
-        budget: 'Daily budget (CNY)',
-        reserve: 'Reserve per check (CNY)',
-        budgetHelp: 'Each group and model has its own budget. A check reserves funds before it is dispatched.',
-        schedule: 'Run every hour',
+        interval: 'Check interval',
+        schedule: 'Enable scheduled checks',
         scheduled: 'Schedule enabled',
         paused: 'Schedule paused',
         save: 'Save configuration',
         cancel: 'Cancel editing',
         saved: 'Configuration saved.',
-        saveFailed: 'Unable to save the configuration. Check the group, model, and budget.',
+        saveFailed: 'Unable to save the configuration. Check the group, model, and interval.',
         loadFailed: 'Unable to load check configurations.',
         forbidden: 'This action requires superadmin access.',
-        badBudget:
-            'Enter positive amounts up to CNY 100,000 and six decimal places. The daily budget must cover two checks.',
         empty: 'No check configurations yet.',
         edit: 'Edit',
         run: 'Queue a round',
-        queued: 'A round was queued for this hour.',
-        duplicate: 'This hour already has a round.',
+        queued: 'A round was queued for the current cycle.',
+        duplicate: 'The current cycle already has a round.',
         runFailed: 'Unable to queue a round. Check execution and configuration.',
         ineligible: 'This configuration is unavailable. Check the monitoring account, group, and model.',
     },
 };
+
+function formatInterval(minutes: number, locale: Locale) {
+    const { divisor, unit } =
+        minutes === 1440 ? INTERVAL_FORMAT.day : minutes < 60 ? INTERVAL_FORMAT.minute : INTERVAL_FORMAT.hour;
+    return new Intl.NumberFormat(intlLocale(locale), { style: 'unit', unit, unitDisplay: 'long' }).format(
+        minutes / divisor,
+    );
+}
 
 async function readDashboard(url: string): Promise<DashboardData> {
     const response = await fetch(url, { cache: 'no-store' });
@@ -174,30 +177,18 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     function edit(item: Item) {
         setFeedback(undefined);
         setEditingId(item.id);
-        const { groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny } = item;
-        setDraft({ groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny });
+        const { groupId, modelId, enabled, intervalMinutes } = item;
+        setDraft({ groupId, modelId, enabled, intervalMinutes });
         document.getElementById('quality-config')?.focus();
     }
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (busy) return;
-        const dailyBudgetCny = Number(draft.dailyBudgetCny);
-        const reservePerCheckCny = Number(draft.reservePerCheckCny);
-        const validAmount = (value: number) =>
-            value >= 0.000001 && value <= 100_000 && Number(value.toFixed(6)) === value;
-        if (
-            !validAmount(dailyBudgetCny) ||
-            !validAmount(reservePerCheckCny) ||
-            2 * reservePerCheckCny > dailyBudgetCny
-        ) {
-            setFeedback({ text: t.badBudget, error: true });
-            return;
-        }
         setBusy('save');
         setFeedback(undefined);
         try {
-            const response = await updateDashboard('PUT', { ...draft, dailyBudgetCny, reservePerCheckCny });
+            const response = await updateDashboard('PUT', draft);
             if (response.status === 401 || response.status === 403) {
                 setFeedback({ text: t.forbidden, error: true });
                 return;
@@ -307,7 +298,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                             {editingId ? t.editHeading : t.createHeading}
                         </h2>
                         <form className="mt-4 space-y-4" onSubmit={save}>
-                            <div className="grid gap-3 md:grid-cols-2">
+                            <div className="grid gap-3 md:grid-cols-3">
                                 <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
                                     {t.group}
                                     <select
@@ -355,37 +346,23 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                     </select>
                                 </label>
                                 <label className="flex flex-col gap-1.5 text-sm font-medium">
-                                    {t.budget}
-                                    <Input
-                                        className={inputStyle}
-                                        type="number"
-                                        min="0.000001"
-                                        max="100000"
-                                        step="any"
-                                        value={draft.dailyBudgetCny}
-                                        required
-                                        disabled={busy !== null}
-                                        onChange={(event) => setDraft({ ...draft, dailyBudgetCny: event.target.value })}
-                                    />
-                                </label>
-                                <label className="flex flex-col gap-1.5 text-sm font-medium">
-                                    {t.reserve}
-                                    <Input
-                                        className={inputStyle}
-                                        type="number"
-                                        min="0.000001"
-                                        max="100000"
-                                        step="any"
-                                        value={draft.reservePerCheckCny}
-                                        required
+                                    {t.interval}
+                                    <select
+                                        className={selectStyle}
+                                        value={draft.intervalMinutes}
                                         disabled={busy !== null}
                                         onChange={(event) =>
-                                            setDraft({ ...draft, reservePerCheckCny: event.target.value })
+                                            setDraft({ ...draft, intervalMinutes: Number(event.target.value) })
                                         }
-                                    />
+                                    >
+                                        {QUALITY_INTERVAL_MINUTES.map((minutes) => (
+                                            <option key={minutes} value={minutes}>
+                                                {formatInterval(minutes, locale)}
+                                            </option>
+                                        ))}
+                                    </select>
                                 </label>
                             </div>
-                            <p className={`text-sm ${muted}`}>{t.budgetHelp}</p>
                             <label className="flex min-h-11 w-fit items-center gap-2 text-sm font-semibold">
                                 <input
                                     type="checkbox"
@@ -440,7 +417,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                         {item.modelSlug} · {item.protocol} · {item.enabled ? t.scheduled : t.paused}
                                     </p>
                                     <p className={`text-sm ${muted}`}>
-                                        {t.budget} ¥{item.dailyBudgetCny} · {t.reserve} ¥{item.reservePerCheckCny}
+                                        {t.interval} · {formatInterval(item.intervalMinutes, locale)}
                                     </p>
                                     {item.latestRun ? (
                                         <p className={`text-sm ${muted}`}>

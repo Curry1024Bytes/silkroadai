@@ -64,8 +64,8 @@ function token(extra = {}) {
         created_time: Math.floor(lease.scheduled_at.getTime() / 1000),
         accessed_time: 0,
         expired_time: Math.floor(lease.expires_at.getTime() / 1000),
-        remain_quota: QUOTA,
-        unlimited_quota: false,
+        remain_quota: lease.quota ?? 0,
+        unlimited_quota: lease.quota === null,
         model_limits_enabled: true,
         model_limits: lease.model_slug,
         used_quota: 0,
@@ -87,6 +87,7 @@ beforeEach(() => {
         model_slug: 'claude-opus-4-7',
         token_name: 'quality-round-e582de5c521446b08182bc93b1114288',
         quota: QUOTA,
+        created_at: new Date(Date.now() - 500),
         expires_at: new Date(Date.now() + 60 * 60_000),
         create_attempted_at: null,
         newapi_token_id: null,
@@ -96,6 +97,7 @@ beforeEach(() => {
     mocks.findUnique.mockImplementation(async () => ({ ...lease }));
     mocks.findFirst.mockResolvedValue({ id: ID });
     mocks.updateMany.mockImplementation(async ({ where, data }) => {
+        if (where.quota !== lease.quota) return { count: 0 };
         if (where.create_attempted_at === null && lease.create_attempted_at) return { count: 0 };
         if (where.last_cleanup_at !== lease.last_cleanup_at || lease.deleted_at) return { count: 0 };
         Object.assign(lease, data);
@@ -135,7 +137,7 @@ describe('temporary quality round keys', () => {
             expect(lease.create_attempted_at).toBeInstanceOf(Date);
             throw new Error('lost reply');
         });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toEqual({
+        await expect(getRoundCredential(lease)).resolves.toEqual({
             key: 'sk-' + KEY,
             newapiUserId: NEWAPI_USER,
             newapiTokenId: TOKEN,
@@ -156,25 +158,53 @@ describe('temporary quality round keys', () => {
             }),
         );
         mocks.get.mockResolvedValue(token({ remain_quota: 300, used_quota: 200 }));
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toMatchObject({ newapiTokenId: TOKEN });
+        await expect(getRoundCredential(lease)).resolves.toMatchObject({ newapiTokenId: TOKEN });
         expect(mocks.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates an unlimited key scoped to the account, concrete group and one model with an expiry', async () => {
+        lease.quota = null;
+        lease.scheduled_at = new Date(lease.created_at.getTime() - 8 * 60 * 60_000);
+        await expect(getRoundCredential(lease)).resolves.toMatchObject({
+            newapiUserId: NEWAPI_USER,
+            newapiTokenId: TOKEN,
+        });
+        expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: NEWAPI_USER }), {
+            name: lease.token_name,
+            group: lease.newapi_group,
+            model_limits_enabled: true,
+            model_limits: lease.model_slug,
+            expired_time: token().expired_time,
+            unlimited_quota: true,
+            remain_quota: 0,
+        });
+        mocks.get.mockResolvedValue(token({ remain_quota: -200, used_quota: 200 }));
+        await expect(getRoundCredential(lease)).resolves.toMatchObject({ newapiTokenId: TOKEN });
+        expect(mocks.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a key lease longer than two hours from its creation time', async () => {
+        lease.quota = null;
+        lease.expires_at = new Date(lease.created_at.getTime() + 2 * 60 * 60_000 + 1_000);
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
+        expect(mocks.create).not.toHaveBeenCalled();
     });
 
     it('allows only the atomic intent winner to send a create POST', async () => {
         mocks.list.mockReset().mockResolvedValue({ total: 0, items: [] });
-        await Promise.all([getRoundCredential(lease, QUOTA), getRoundCredential(lease, QUOTA)]);
+        await Promise.all([getRoundCredential(lease), getRoundCredential(lease)]);
         expect(mocks.create).toHaveBeenCalledTimes(1);
     });
 
     it('keeps looking instead of resending an ambiguous create or taking a pre-existing name', async () => {
         mocks.create.mockRejectedValue(new Error('timed out'));
         mocks.list.mockReset().mockResolvedValue({ total: 0, items: [] });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(mocks.create).toHaveBeenCalledTimes(1);
         lease.create_attempted_at = null;
         mocks.list.mockResolvedValue({ total: 1, items: [token()] });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(mocks.create).toHaveBeenCalledTimes(1);
         expect(mocks.key).not.toHaveBeenCalled();
     });
@@ -186,11 +216,11 @@ describe('temporary quality round keys', () => {
             .mockReset()
             .mockResolvedValueOnce({ total: 101, items: firstPage })
             .mockResolvedValueOnce({ total: 101, items: [token()] });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toMatchObject({ newapiTokenId: TOKEN });
+        await expect(getRoundCredential(lease)).resolves.toMatchObject({ newapiTokenId: TOKEN });
         expect(mocks.list).toHaveBeenCalledWith(expect.anything(), 2, 100);
         lease.newapi_token_id = null;
         mocks.list.mockReset().mockResolvedValue({ total: 2, items: [token(), token({ id: TOKEN + 1 })] });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(mocks.key).toHaveBeenCalledTimes(1);
     });
 
@@ -206,50 +236,71 @@ describe('temporary quality round keys', () => {
         { status: 2 },
     ])('rejects mismatched native token metadata %j', async (wrong) => {
         mocks.get.mockResolvedValue(token(wrong));
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(mocks.key).not.toHaveBeenCalled();
         expect(mocks.upsert).not.toHaveBeenCalled();
     });
 
     it('never mirrors a masked or malformed key', async () => {
         mocks.key.mockResolvedValue('abc***xyz');
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(lease.newapi_token_id).toBe(TOKEN);
         expect(mocks.upsert).not.toHaveBeenCalled();
     });
 
     it('does not issue when cleanup owns the lease, the reserved quota differs or the owner changed', async () => {
         lease.last_cleanup_at = new Date();
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         lease.last_cleanup_at = null;
-        await expect(getRoundCredential(lease, QUOTA + 1)).resolves.toBeNull();
+        await expect(getRoundCredential({ ...lease, quota: null })).resolves.toBeNull();
         mocks.identity.mockResolvedValue({ id: NEWAPI_USER + 1, status: 1 });
-        await expect(getRoundCredential(lease, QUOTA)).resolves.toBeNull();
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
         expect(mocks.create).not.toHaveBeenCalled();
     });
 
-    it('cleans up under the original owner after account rotation and requires scoped absence after DELETE', async () => {
+    it.each([QUOTA, null])(
+        'cleans up under the original owner and verifies absence for stored quota %s',
+        async (quota) => {
+            lease.quota = quota;
+            lease.newapi_token_id = TOKEN;
+            lease.create_attempted_at = new Date();
+            lease.last_cleanup_at = new Date();
+            mocks.configuredOwner.mockReturnValue(null);
+            mocks.delete.mockRejectedValue(new Error('lost delete reply'));
+            mocks.inspect.mockResolvedValue({ state: 'present' });
+            mocks.get.mockResolvedValue(
+                quota === null
+                    ? token({ remain_quota: -1000, used_quota: 1000 })
+                    : token({ remain_quota: 0, used_quota: quota, status: 4 }),
+            );
+            await expect(deleteRoundCredential(lease)).resolves.toBe(false);
+            expect(lease.deleted_at).toBeNull();
+            expect(mocks.deleteMany).not.toHaveBeenCalled();
+            mocks.inspect.mockResolvedValueOnce({ state: 'present' }).mockResolvedValueOnce({ state: 'missing' });
+            await expect(deleteRoundCredential(lease)).resolves.toBe(true);
+            expect(lease.deleted_at).toBeInstanceOf(Date);
+            expect(mocks.deleteMany).toHaveBeenCalledExactlyOnceWith({
+                where: {
+                    newapi_token_id: TOKEN,
+                    user_id: OWNER,
+                    key_alias: lease.token_name,
+                    tier: lease.group_key,
+                    status: 'disabled',
+                },
+            });
+        },
+    );
+
+    it('fails closed when readback says an unlimited round key is finite', async () => {
+        lease.quota = null;
+        mocks.get.mockResolvedValue(token({ unlimited_quota: false }));
+        await expect(getRoundCredential(lease)).resolves.toBeNull();
+        expect(mocks.key).not.toHaveBeenCalled();
         lease.newapi_token_id = TOKEN;
-        lease.create_attempted_at = new Date();
         lease.last_cleanup_at = new Date();
-        mocks.configuredOwner.mockReturnValue(null);
-        mocks.delete.mockRejectedValue(new Error('lost delete reply'));
         mocks.inspect.mockResolvedValue({ state: 'present' });
         await expect(deleteRoundCredential(lease)).resolves.toBe(false);
-        expect(lease.deleted_at).toBeNull();
-        expect(mocks.deleteMany).not.toHaveBeenCalled();
-        mocks.inspect.mockResolvedValueOnce({ state: 'present' }).mockResolvedValueOnce({ state: 'missing' });
-        await expect(deleteRoundCredential(lease)).resolves.toBe(true);
-        expect(lease.deleted_at).toBeInstanceOf(Date);
-        expect(mocks.deleteMany).toHaveBeenCalledExactlyOnceWith({
-            where: {
-                newapi_token_id: TOKEN,
-                user_id: OWNER,
-                key_alias: lease.token_name,
-                tier: lease.group_key,
-                status: 'disabled',
-            },
-        });
+        expect(mocks.delete).not.toHaveBeenCalled();
     });
 
     it('does not delete a different native key even when an ID was recorded', async () => {
@@ -269,7 +320,7 @@ describe('temporary quality round keys', () => {
         mocks.list.mockReset().mockResolvedValue({ total: 0, items: [] });
         await expect(deleteRoundCredential(lease)).resolves.toBe(false);
         expect(lease.deleted_at).toBeNull();
-        lease.expires_at = new Date(Date.now() - 500);
+        lease.expires_at = new Date(lease.created_at.getTime() + 100);
         await expect(deleteRoundCredential(lease)).resolves.toBe(true);
         expect(mocks.delete).not.toHaveBeenCalled();
     });

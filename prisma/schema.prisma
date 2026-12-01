@@ -2263,8 +2263,9 @@ model ModelQualityConfig {
   token_id              String?  @db.Uuid // legacy configured Key, kept for rollback/history
   protocol              String
   enabled               Boolean  @default(false)
-  daily_budget_cny      Decimal  @db.Decimal(16, 6)
-  reserve_per_check_cny Decimal  @db.Decimal(16, 6)
+  interval_minutes      Int      @default(60)
+  daily_budget_cny      Decimal  @default(2) @db.Decimal(16, 6) // compatibility with the previous release
+  reserve_per_check_cny Decimal  @default(1) @db.Decimal(16, 6) // compatibility with the previous release
   created_at            DateTime @default(now())
   updated_at            DateTime @updatedAt
 
@@ -2307,7 +2308,7 @@ model ModelQualityCheck {
   @@map("model_quality_checks")
 }
 
-// Each hourly round has its own short-lived native Key. Persist remote intent
+// Each round has its own short-lived native Key. Persist remote intent
 // before issuance so a restart can find and revoke it by its unique name.
 model ModelQualityRoundKey {
   id                  String             @id @default(uuid()) @db.Uuid
@@ -2320,7 +2321,8 @@ model ModelQualityRoundKey {
   group_key           String
   model_slug          String
   token_name          String             @unique
-  quota               Int
+  quota               Int? // legacy finite quota; null uses the dedicated account balance
+  created_at          DateTime           @default(now())
   expires_at          DateTime
   create_attempted_at DateTime?
   newapi_token_id     Int?               @unique

@@ -30,8 +30,7 @@ describe('model quality settings', () => {
                                     ...target,
                                     id: 'config',
                                     enabled: true,
-                                    dailyBudgetCny: '1',
-                                    reservePerCheckCny: '0.1',
+                                    intervalMinutes: 240,
                                     eligible: false,
                                 },
                             ],
@@ -46,6 +45,16 @@ describe('model quality settings', () => {
         expect(html).toContain('The dedicated monitoring account is unavailable');
         expect(html).toContain('Each round creates a temporary API key');
         expect(html).not.toContain('Select a dedicated API key');
+        expect(html).not.toContain('Daily budget');
+        expect(html).not.toContain('Reserve per check');
+        expect(html).toContain('Check interval · 4 hours');
+        expect(html).toContain('<option value="30">30 minutes</option>');
+        expect(html).toContain('<option value="60" selected="">1 hour</option>');
+        expect(html).toContain('<option value="120">2 hours</option>');
+        expect(html).toContain('<option value="240">4 hours</option>');
+        expect(html).toContain('<option value="360">6 hours</option>');
+        expect(html).toContain('<option value="720">12 hours</option>');
+        expect(html).toContain('<option value="1440">1 day</option>');
         expect(html.match(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Queue a round<\/button>/)).not.toBeNull();
     });
 });

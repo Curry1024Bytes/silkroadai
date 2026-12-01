@@ -4,25 +4,18 @@ import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { prisma } from '@/lib/db';
 import { listQualityTargets, loadQualityMonitorAccount, qualityTarget } from '@/lib/model-quality/targets';
-import { qualityCheckKinds, qualityWindow, qualityWorkerEnabled } from '@/lib/model-quality/types';
+import { qualityIntervalSchema, qualityWorkerEnabled } from '@/lib/model-quality/types';
+import { enqueueQualityWindow } from '@/lib/model-quality/worker';
 import { qualityTargetKey } from '@/lib/model-quality/public';
 
 export const runtime = 'nodejs';
 
-const decimal = z
-    .number()
-    .min(0.000001)
-    .max(100_000)
-    .refine((value) => Number(value.toFixed(6)) === value);
-const configSchema = z
-    .object({
-        groupId: z.uuid(),
-        modelId: z.uuid(),
-        enabled: z.boolean(),
-        dailyBudgetCny: decimal,
-        reservePerCheckCny: decimal,
-    })
-    .refine(({ dailyBudgetCny, reservePerCheckCny }) => dailyBudgetCny >= 2 * reservePerCheckCny);
+const configSchema = z.object({
+    groupId: z.uuid(),
+    modelId: z.uuid(),
+    enabled: z.boolean(),
+    intervalMinutes: qualityIntervalSchema,
+});
 const runSchema = z.object({ configId: z.uuid() });
 
 async function requestBody(request: NextRequest): Promise<unknown> {
@@ -81,8 +74,7 @@ export async function GET(request: NextRequest) {
                     modelLabel: target?.modelLabel ?? config.model_id,
                     protocol: config.protocol,
                     enabled: config.enabled,
-                    dailyBudgetCny: config.daily_budget_cny.toString(),
-                    reservePerCheckCny: config.reserve_per_check_cny.toString(),
+                    intervalMinutes: config.interval_minutes,
                     eligible: Boolean(target && account && config.protocol === target.protocol),
                     latestRun: latest ? { scheduledAt: latest.scheduled_at.toISOString(), state } : undefined,
                 };
@@ -105,18 +97,14 @@ export async function PUT(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     const parsed = configSchema.safeParse(await requestBody(request));
     if (!parsed.success) return response({ error: 'invalid_input' }, 400);
-    const { groupId, modelId, enabled, dailyBudgetCny, reservePerCheckCny } = parsed.data;
+    const { groupId, modelId, enabled, intervalMinutes } = parsed.data;
     const where = { group_id_model_id: { group_id: groupId, model_id: modelId } };
     try {
         const [target, existing] = await Promise.all([
             qualityTarget(groupId, modelId),
             prisma.modelQualityConfig.findUnique({ where }),
         ]);
-        const onlyPause =
-            !enabled &&
-            existing &&
-            existing.daily_budget_cny.equals(dailyBudgetCny) &&
-            existing.reserve_per_check_cny.equals(reservePerCheckCny);
+        const onlyPause = !enabled && existing && existing.interval_minutes === intervalMinutes;
         if (onlyPause) {
             await prisma.modelQualityConfig.update({ where, data: { enabled: false } });
             return response({ id: existing.id });
@@ -127,8 +115,7 @@ export async function PUT(request: NextRequest) {
         const settings = {
             protocol: target.protocol,
             enabled,
-            daily_budget_cny: dailyBudgetCny,
-            reserve_per_check_cny: reservePerCheckCny,
+            interval_minutes: intervalMinutes,
         };
         const config = await prisma.modelQualityConfig.upsert({
             where,
@@ -156,13 +143,9 @@ export async function POST(request: NextRequest) {
         if (!(await loadQualityMonitorAccount()))
             return response({ error: 'quality_monitor_account_unavailable' }, 409);
 
-        const scheduled_at = qualityWindow();
-        const { count } = await prisma.modelQualityCheck.createMany({
-            data: qualityCheckKinds(target.protocol).map((kind) => ({ config_id: config.id, scheduled_at, kind })),
-            skipDuplicates: true,
-        });
-        return count
-            ? response({ scheduledAt: scheduled_at.toISOString() }, 202)
+        const scheduledAt = await enqueueQualityWindow(config.id);
+        return scheduledAt
+            ? response({ scheduledAt: scheduledAt.toISOString() }, 202)
             : response({ error: 'quality_already_queued' }, 409);
     } catch {
         return response({ error: 'quality_unavailable' }, 503);
