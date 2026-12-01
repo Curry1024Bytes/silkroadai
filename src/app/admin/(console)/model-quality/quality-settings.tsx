@@ -99,7 +99,7 @@ const COPY = {
         edit: '编辑',
         run: '检测一轮',
         queued: '本周期的检测已排队。',
-        duplicate: '本周期已有检测记录。',
+        duplicate: '本周期已有检测记录。每个周期只检测一轮。',
         runFailed: '未能加入检测队列。请检查执行开关和检测配置。',
         ineligible: '当前分组或模型不可用，请检查配置。',
     },
@@ -153,7 +153,7 @@ const COPY = {
         edit: 'Edit',
         run: 'Queue a round',
         queued: 'A round was queued for the current cycle.',
-        duplicate: 'The current cycle already has a round.',
+        duplicate: 'The current cycle already has a round. Each cycle runs once.',
         runFailed: 'Unable to queue a round. Check execution and configuration.',
         ineligible: 'This group or model is unavailable. Check the configuration.',
     },
@@ -193,6 +193,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [draft, setDraft] = useState<Draft>(EMPTY);
     const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+    const [runFeedback, setRunFeedback] = useState<{ configId: string; text: string; error?: boolean }>();
     const [monitoringDraft, setMonitoringDraft] = useState<Partial<MonitoringDraft>>({});
     const [monitoringFeedback, setMonitoringFeedback] = useState<{ text: string; error?: boolean }>();
     const [busy, setBusy] = useState<string | null>(null);
@@ -311,30 +312,30 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     async function run(configId: string) {
         if (busy) return;
         setBusy(configId);
-        setFeedback(undefined);
+        setRunFeedback(undefined);
         try {
             const response = await updateDashboard('POST', { configId });
             if (response.status === 401 || response.status === 403) {
-                setFeedback({ text: t.forbidden, error: true });
+                setRunFeedback({ configId, text: t.forbidden, error: true });
                 return;
             }
             if (response.status === 409) {
                 const { error: code } = await response.json();
                 if (code === 'quality_already_queued' || code === 'quality_monitor_account_unavailable') {
-                    setFeedback(
+                    setRunFeedback(
                         code === 'quality_already_queued'
-                            ? { text: t.duplicate }
-                            : { text: t.accountUnavailable, error: true },
+                            ? { configId, text: t.duplicate }
+                            : { configId, text: t.accountUnavailable, error: true },
                     );
                     void mutate();
                     return;
                 }
             }
             if (!response.ok) throw new Error('runFailed');
-            setFeedback({ text: t.queued });
+            setRunFeedback({ configId, text: t.queued });
             void mutate();
         } catch {
-            setFeedback({ text: t.runFailed, error: true });
+            setRunFeedback({ configId, text: t.runFailed, error: true });
         } finally {
             setBusy(null);
         }
@@ -636,6 +637,18 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                         {t.run}
                                     </Button>
                                 </div>
+                                <p
+                                    role="status"
+                                    className={
+                                        runFeedback?.configId === item.id ? 'w-full break-words text-sm' : 'sr-only'
+                                    }
+                                >
+                                    {runFeedback?.configId === item.id ? (
+                                        <span className={runFeedback.error ? 'text-status-error-text' : muted}>
+                                            {runFeedback.text}
+                                        </span>
+                                    ) : null}
+                                </p>
                             </article>
                         ))}
                     </section>
