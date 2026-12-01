@@ -2281,6 +2281,7 @@ model ModelQualityCheck {
   config_id         String             @db.Uuid
   config            ModelQualityConfig @relation(fields: [config_id], references: [id], onDelete: Restrict)
   scheduled_at      DateTime
+  source            String             @default("automatic")
   kind              String
   state             String             @default("queued")
   prompt            String             @default("")

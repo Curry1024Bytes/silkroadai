@@ -11,8 +11,14 @@ const mocks = vi.hoisted(() => ({
     identity: vi.fn(),
     findTarget: vi.fn(),
     enqueue: vi.fn(),
+    dispatch: vi.fn(),
+    after: vi.fn<(callback: () => Promise<void>) => void>(),
 }));
 
+vi.mock('next/server', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('next/server')>()),
+    after: mocks.after,
+}));
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: mocks.resolveAdmin }));
 vi.mock('@/lib/admin-auth', () => ({
     unauthorizedResponse: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
@@ -29,7 +35,10 @@ vi.mock('@/lib/model-quality/targets', () => ({
     qualityTarget: mocks.findTarget,
 }));
 vi.mock('@/lib/newapi/client', () => ({ getTokenRevocationCustomerIdentity: mocks.identity }));
-vi.mock('@/lib/model-quality/worker', () => ({ enqueueQualityWindow: mocks.enqueue }));
+vi.mock('@/lib/model-quality/worker', () => ({
+    enqueueManualQualityRound: mocks.enqueue,
+    dispatchManualQualityRound: mocks.dispatch,
+}));
 vi.mock('@/lib/db', () => ({
     prisma: { modelQualityConfig: { findUnique: mocks.findUnique, upsert: mocks.upsert } },
 }));
@@ -63,6 +72,8 @@ beforeEach(() => {
     mocks.upsert.mockResolvedValue({ id: configId });
     mocks.loadAccount.mockResolvedValue(null);
     mocks.identity.mockResolvedValue({ id: 42, status: 1 });
+    mocks.enqueue.mockResolvedValue(null);
+    mocks.dispatch.mockResolvedValue(undefined);
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -91,6 +102,7 @@ describe('saving model quality settings', () => {
         expect(manualRun.status).toBe(409);
         expect(await manualRun.json()).toEqual({ error: 'quality_worker_disabled' });
         expect(mocks.enqueue).not.toHaveBeenCalled();
+        expect(mocks.after).not.toHaveBeenCalled();
     });
 
     it('requires a working monitoring account when execution is enabled', async () => {
@@ -103,6 +115,46 @@ describe('saving model quality settings', () => {
         expect(mocks.loadAccount).toHaveBeenCalledOnce();
         expect(mocks.upsert).not.toHaveBeenCalled();
         expect(mocks.enqueue).not.toHaveBeenCalled();
+    });
+});
+
+describe('starting a manual model quality round', () => {
+    beforeEach(() => {
+        mocks.readSettings.mockResolvedValue({ enabled: true, accountId: configId });
+        mocks.findUnique.mockResolvedValue({
+            id: configId,
+            group_id: config.groupId,
+            model_id: config.modelId,
+            protocol: 'responses',
+        });
+        mocks.loadAccount.mockResolvedValue({ portalUserId: configId, auth: { userId: 42 } });
+    });
+
+    it('accepts a durable manual round and starts its dispatch after responding', async () => {
+        const scheduledAt = new Date('2026-12-01T10:00:01.000Z');
+        mocks.enqueue.mockResolvedValue(scheduledAt);
+
+        const result = await POST(request('POST', { configId }));
+
+        expect(result.status).toBe(202);
+        expect(await result.json()).toEqual({ scheduledAt: scheduledAt.toISOString() });
+        expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(configId);
+        expect(mocks.after).toHaveBeenCalledOnce();
+        expect(mocks.dispatch).not.toHaveBeenCalled();
+
+        await mocks.after.mock.calls[0][0]();
+
+        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(configId, scheduledAt);
+    });
+
+    it('rejects another manual request while a manual round is active', async () => {
+        const result = await POST(request('POST', { configId }));
+
+        expect(result.status).toBe(409);
+        expect(await result.json()).toEqual({ error: 'quality_manual_in_progress' });
+        expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(configId);
+        expect(mocks.after).not.toHaveBeenCalled();
+        expect(mocks.dispatch).not.toHaveBeenCalled();
     });
 });
 

@@ -98,8 +98,8 @@ const COPY = {
         empty: '暂无检测配置。',
         edit: '编辑',
         run: '检测一轮',
-        queued: '本周期的检测已排队。',
-        duplicate: '本周期已有检测记录。每个周期只检测一轮。',
+        accepted: '手动检测已受理，正在排队或执行。',
+        inProgress: '已有手动检测在排队或执行。',
         runFailed: '未能加入检测队列。请检查执行开关和检测配置。',
         ineligible: '当前分组或模型不可用，请检查配置。',
     },
@@ -152,8 +152,8 @@ const COPY = {
         empty: 'No check configurations yet.',
         edit: 'Edit',
         run: 'Queue a round',
-        queued: 'A round was queued for the current cycle.',
-        duplicate: 'The current cycle already has a round. Each cycle runs once.',
+        accepted: 'Manual check accepted. It is queued or running.',
+        inProgress: 'A manual check is already queued or running.',
         runFailed: 'Unable to queue a round. Check execution and configuration.',
         ineligible: 'This group or model is unavailable. Check the configuration.',
     },
@@ -321,10 +321,10 @@ export function QualitySettings({ locale }: { locale: Locale }) {
             }
             if (response.status === 409) {
                 const { error: code } = await response.json();
-                if (code === 'quality_already_queued' || code === 'quality_monitor_account_unavailable') {
+                if (code === 'quality_manual_in_progress' || code === 'quality_monitor_account_unavailable') {
                     setRunFeedback(
-                        code === 'quality_already_queued'
-                            ? { configId, text: t.duplicate }
+                        code === 'quality_manual_in_progress'
+                            ? { configId, text: t.inProgress }
                             : { configId, text: t.accountUnavailable, error: true },
                     );
                     void mutate();
@@ -332,7 +332,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                 }
             }
             if (!response.ok) throw new Error('runFailed');
-            setRunFeedback({ configId, text: t.queued });
+            setRunFeedback({ configId, text: t.accepted });
             void mutate();
         } catch {
             setRunFeedback({ configId, text: t.runFailed, error: true });

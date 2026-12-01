@@ -36,26 +36,16 @@ type Decision = Pick<
     'state' | 'reason' | 'answer' | 'frames' | 'response_id'
 >;
 
-/** Automatic and manual enqueue share the config lock so interval changes cannot reopen an earlier bucket. */
-export async function enqueueQualityWindow(
-    configId: string,
-    now = new Date(),
-    automatic = false,
-): Promise<Date | null> {
+export async function enqueueQualityWindow(configId: string, now = new Date()): Promise<Date | null> {
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${configId}::uuid FOR UPDATE`;
         const config = await tx.modelQualityConfig.findUnique({ where: { id: configId } });
-        if (
-            !config ||
-            (automatic && !config.enabled) ||
-            !qualityIntervalSchema.safeParse(config.interval_minutes).success
-        )
-            return null;
+        if (!config?.enabled || !qualityIntervalSchema.safeParse(config.interval_minutes).success) return null;
         if (config.protocol !== 'responses' && config.protocol !== 'messages') return null;
 
         const scheduled_at = qualityWindow(now, config.interval_minutes);
         const alreadyQueued = await tx.modelQualityCheck.findFirst({
-            where: { config_id: configId, scheduled_at: { gte: scheduled_at } },
+            where: { config_id: configId, source: 'automatic', scheduled_at: { gte: scheduled_at } },
             select: { id: true },
         });
         if (alreadyQueued) return null;
@@ -68,19 +58,53 @@ export async function enqueueQualityWindow(
     });
 }
 
+export async function enqueueManualQualityRound(configId: string, now?: Date): Promise<Date | null> {
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${configId}::uuid FOR UPDATE`;
+        const config = await tx.modelQualityConfig.findUnique({ where: { id: configId } });
+        if (config?.protocol !== 'responses' && config?.protocol !== 'messages') return null;
+        const scope = { config_id: configId, source: 'manual' };
+        const active = await tx.modelQualityCheck.findFirst({
+            where: { ...scope, state: { in: ['queued', 'running'] } },
+            select: { id: true },
+        });
+        if (active) return null;
+
+        // Round Keys and checks share the timestamp. Keep manual stamps distinct from
+        // earlier manual rounds and from every possible automatic interval boundary.
+        const latest = await tx.modelQualityCheck.findFirst({
+            where: scope,
+            orderBy: { scheduled_at: 'desc' },
+            select: { scheduled_at: true },
+        });
+        let scheduledAt = new Date(Math.max((now ?? new Date()).getTime(), (latest?.scheduled_at.getTime() ?? 0) + 1));
+        if (scheduledAt.getTime() === qualityWindow(scheduledAt, QUALITY_INTERVAL_MINUTES[0]).getTime())
+            scheduledAt = new Date(scheduledAt.getTime() + 1);
+
+        await tx.modelQualityCheck.createMany({
+            data: qualityCheckKinds(config.protocol).map((kind) => ({ ...scope, scheduled_at: scheduledAt, kind })),
+        });
+        return scheduledAt;
+    });
+}
+
 async function enqueueCurrentWindows(now: Date) {
     const configs = await prisma.modelQualityConfig.findMany({
         where: { enabled: true },
         select: {
             id: true,
             interval_minutes: true,
-            checks: { orderBy: { scheduled_at: 'desc' }, take: 1, select: { scheduled_at: true } },
+            checks: {
+                where: { source: 'automatic' },
+                orderBy: { scheduled_at: 'desc' },
+                take: 1,
+                select: { scheduled_at: true },
+            },
         },
     });
     for (const config of configs) {
         const latest = config.checks[0]?.scheduled_at;
-        if (!latest || latest < qualityWindow(now, config.interval_minutes))
-            await enqueueQualityWindow(config.id, now, true);
+        if (!latest || latest < qualityWindow(now, config.interval_minutes)) await enqueueQualityWindow(config.id, now);
     }
 }
 
@@ -120,7 +144,8 @@ async function claim(
         if (!config || config.updated_at.getTime() !== check.config.updated_at.getTime()) return null;
         const scope = { config_id: check.config_id, scheduled_at: check.scheduled_at };
         const round = await tx.modelQualityRoundKey.findUnique({ where: { config_id_scheduled_at: scope } });
-        if (!isCurrentWindow({ ...check, config }, now) && !canFinishRound(round, now)) return null;
+        if (check.source !== 'manual' && !isCurrentWindow({ ...check, config }, now) && !canFinishRound(round, now))
+            return null;
         if (
             round &&
             (!canFinishRound(round, now) ||
@@ -448,12 +473,25 @@ async function cleanupRoundKeys(now: Date) {
     }
 }
 
+export async function dispatchManualQualityRound(configId: string, scheduledAt: Date): Promise<void> {
+    const origin = modelQualityOrigin();
+    if (!origin || scheduledAt.getTime() > Date.now()) return;
+    const check = await prisma.modelQualityCheck.findFirst({
+        where: { config_id: configId, scheduled_at: scheduledAt, source: 'manual', state: 'queued' },
+        include: { config: true },
+        orderBy: { id: 'asc' },
+    });
+    // The scheduler can race us or finish the second check. Both paths use the same claim lock.
+    if (check) await runCheck(check, origin);
+}
+
 async function skipExpiredWindows(now: Date) {
     // All supported intervals divide a Beijing day. Rows scheduled since the shortest interval boundary
     // are always current, so expiry usually checks an empty result set.
     const candidates = await prisma.modelQualityCheck.findMany({
         where: {
             state: 'queued',
+            source: 'automatic',
             scheduled_at: { lt: qualityWindow(now, QUALITY_INTERVAL_MINUTES[0]) },
         },
         include: { config: true },
