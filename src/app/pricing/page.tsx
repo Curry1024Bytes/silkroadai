@@ -31,10 +31,9 @@ import { FormError } from '@/components/ui/FormError';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { categorizeByVendor, HIDDEN_MODELS, VENDOR_META, VENDOR_ORDER, type VendorName } from '@/lib/models/categorize';
-import { getCurrentUser } from '@/lib/auth/session';
 import { getOption } from '@/lib/newapi/client';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
-import { loadPartnerPriceDisplay, resolveDisplayTenant, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
+import { getPricingViewer, loadPartnerPriceDisplay, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import {
     formatTieredPrice,
     isUniformPricingDetails,
@@ -65,13 +64,11 @@ export async function generateMetadata() {
     return { title: m.meta.title, description: m.meta.description };
 }
 
-async function getPricingViewer(): Promise<{ userId?: string; tenantId: string }> {
-    const h = await headers();
-    const user = await getCurrentUser(
-        new NextRequest('http://internal/pricing', { headers: { cookie: h.get('cookie') ?? '' } }),
+async function getPricingSheetViewer(): Promise<{ userId?: string; tenantId: string }> {
+    const { user, tenantId } = await getPricingViewer(
+        new NextRequest('http://internal/pricing', { headers: await headers() }),
     );
-    // 代理站点（按登录客户所属租户，否则按 Host）要按代理自己的零售率和开放分组显示。
-    return { userId: user?.id, tenantId: await resolveDisplayTenant(user?.tenant_id ?? null, h.get('host')) };
+    return { userId: user?.id, tenantId };
 }
 
 interface PriceCell {
@@ -271,7 +268,7 @@ export default async function PricingPage() {
     let sheet: Awaited<ReturnType<typeof loadPricingSheet>> | null = null;
     let fetchErr = false;
     try {
-        const viewer = await getPricingViewer();
+        const viewer = await getPricingSheetViewer();
         sheet = await loadPricingSheet(viewer.userId, await loadPartnerPriceDisplay(viewer.tenantId));
     } catch (err) {
         // 与 /models 同哲学:DB 抖动不炸公开页,渲染 chrome + 错误横幅。

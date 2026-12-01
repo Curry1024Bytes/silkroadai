@@ -15,7 +15,7 @@ import { HIDDEN_MODELS } from '@/lib/models/categorize';
 import type { BrowserCatalog, BrowserModelPricing } from '@/lib/models/catalog-browser-types';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
-import { partnerCanSellModel, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
+import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import {
     parseCatalogBillingDetails,
     sanitizeCatalogDisplayDetails,
@@ -152,6 +152,7 @@ export async function loadBrowserCatalog(
         partner = null,
     }: { includePriceBreakdown?: boolean; useNewApiGroupNames?: boolean; partner?: PartnerPriceDisplay | null } = {},
 ): Promise<BrowserCatalog> {
+    if (partner && partner.models.prices.size === 0) return { tiers: [], models: [] };
     // 代理站点按代理零售率显示，不套平台客户专属价。
     const officialQuotes =
         userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map<string, TierPricing>();
@@ -255,11 +256,21 @@ export async function loadBrowserCatalog(
     const visibleModels: BrowserModelPricing[] = [];
     for (const model of models) {
         if (HIDDEN_MODELS.has(model.slug)) continue;
-        const allMemberships = currentMemberships(model.upstream_map, topology);
-        const memberships = partner
-            ? allMemberships.filter((tier) => partnerCanSellModel(partner, model.slug, tier))
-            : allMemberships;
+        const memberships = currentMemberships(model.upstream_map, topology);
         if (memberships.length === 0) continue;
+        if (partner) {
+            const quotedTiers = memberships.flatMap((tier): Array<[string, TierPricing]> => {
+                const quote = partner.models.prices.get(`${model.slug}\u0000${tier}`);
+                if (!quote) return [];
+                const details = sanitizeCatalogDisplayDetails(model.slug, quote.billing_details ?? null);
+                if (details?.mode === 'video_token' && details.cells.length === 0) return [];
+                return [[tier, details ? { ...quote, billing_details: details } : quote]];
+            });
+            if (quotedTiers.length) {
+                visibleModels.push({ slug: model.slug, pricesByTier: Object.fromEntries(quotedTiers) });
+            }
+            continue;
+        }
         const latestPrices = new Map<string, (typeof model.prices)[number]>();
         for (const price of model.prices) {
             if (!latestPrices.has(price.tier)) latestPrices.set(price.tier, price);
@@ -267,11 +278,6 @@ export async function loadBrowserCatalog(
         const breakdownByTier: Record<string, PlazaPriceBreakdown> = {};
         const pricesByTier = Object.fromEntries(
             memberships.map((tier): [string, TierPricing | null] => {
-                const partnerQuote = partner?.models.prices.get(`${model.slug}\u0000${tier}`);
-                if (partnerQuote) {
-                    const details = sanitizeCatalogDisplayDetails(model.slug, partnerQuote.billing_details ?? null);
-                    return [tier, { ...partnerQuote, ...(details ? { billing_details: details } : {}) }];
-                }
                 const price = latestPrices.get(tier);
                 if (!price) return [tier, null];
                 const scale = scales.get(tier) ?? 1;
@@ -356,7 +362,7 @@ export async function loadBrowserCatalog(
                 }
                 const officialQuote = officialQuotes.get(`${model.slug}\u0000${tier}`);
                 if (officialQuote) pricing = { ...officialQuote, price_provenance: pricing.price_provenance };
-                else if (scale !== 1 && !partner) {
+                else if (scale !== 1) {
                     const standard = pricing.price_provenance?.verifiable ? pricing.price_provenance.discount : null;
                     pricing.customer_pricing = {
                         basis: 'public',
@@ -389,9 +395,10 @@ export async function loadBrowserCatalog(
         }
     }
 
+    const visibleTiers = partner ? new Set(publicModels.flatMap((model) => Object.keys(model.pricesByTier))) : null;
     return {
         tiers: groups
-            .filter((group) => !partner || partner.openTiers.has(group.key))
+            .filter((group) => !visibleTiers || visibleTiers.has(group.key))
             .map((group) => ({
                 key: group.key,
                 label: useNewApiGroupNames ? group.newapi_group : group.display_name,

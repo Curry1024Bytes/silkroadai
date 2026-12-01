@@ -4,6 +4,8 @@ import { BASE_FX, readBasePrice } from '@/lib/admin/pricing-simple-core';
 import { computeVideoQuote, videoQuoteCostConfig } from '@/lib/admin/pricing-video-quote';
 import { flattenBase } from '@/lib/customer-pricing/math';
 import { VIDEO_TOKEN_COMBOS } from '@/lib/admin/pricing-video-token-expression';
+import type { TierPricing } from '@/lib/models/machine-catalog';
+import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 
 const mockModels = vi.fn();
 const mockGroups = vi.fn();
@@ -62,6 +64,16 @@ const model = (slug: string, upstream_map: unknown, prices = [price('sale')]) =>
     enabled: true,
 });
 const route = (channel_id: number) => ({ channel_id, upstream_model: 'internal-provider-name' });
+
+function partnerDisplay(openTiers: string[], quotes: Array<[string, string, TierPricing]> = []): PartnerPriceDisplay {
+    const prices = new Map(quotes.map(([slug, tier, pricing]) => [`${slug}\u0000${tier}`, pricing]));
+    return {
+        tenantId: 'partner',
+        openTiers: new Set(openTiers),
+        openGroups: new Set(),
+        models: { openTiers: new Set(openTiers), prices, ratios: new Map(), configured: new Set(prices.keys()) },
+    };
+}
 
 function videoRuleFixture(groupRatio = 0.16) {
     const official = VIDEO_TOKEN_COMBOS.map((combo, index) => ({ ...combo, price: 31 + index * 3 }));
@@ -138,6 +150,37 @@ beforeEach(() => {
     mockGetPricingPublishOptions.mockReset().mockResolvedValue(null);
     mockCostRules.mockReset().mockResolvedValue([]);
     catalogFixture([]);
+});
+
+describe('loadBrowserCatalog partner quotes', () => {
+    it('hides all models and tiers until the partner has an effective retail price', async () => {
+        catalogFixture([model('claude-opus', { sale: route(1) })]);
+        expect(await loadBrowserCatalog('partner-customer', { partner: partnerDisplay(['sale']) })).toEqual({
+            models: [],
+            tiers: [],
+        });
+        expect(mockMultipliers).not.toHaveBeenCalled();
+    });
+
+    it('shows only matching model-tier quotes and hides tiers without a visible model', async () => {
+        catalogFixture([
+            model('claude-opus', { sale: route(1), premium: route(2) }, [price('sale'), price('premium')]),
+            model('claude-sonnet', { premium: route(2) }, [price('premium')]),
+        ]);
+        const quote = { input_cny_per_1m: 0, output_cny_per_1m: 12, per_image_cny: null };
+        const partner = partnerDisplay(
+            ['sale', 'premium'],
+            [
+                ['claude-opus', 'sale', quote],
+                ['removed-model', 'premium', quote],
+            ],
+        );
+        expect(await loadBrowserCatalog('partner-customer', { partner })).toEqual({
+            models: [{ slug: 'claude-opus', pricesByTier: { sale: quote } }],
+            tiers: [{ key: 'sale', label: 'Label sale', isDefault: true }],
+        });
+        expect(mockMultipliers).not.toHaveBeenCalled();
+    });
 });
 
 describe('loadBrowserCatalog memberships and retail prices', () => {
@@ -688,4 +731,41 @@ it('groups the SD special SKUs under one model and uses the group’s exact pric
         },
     });
     expect(catalog.tiers.find((tier) => tier.key === 'sd')?.label).toBe('SD特惠');
+});
+
+it('only folds priced SD special conditions into the partner model and hides an empty SD tier', async () => {
+    const unit = (amount: number) => ({
+        version: 1 as const,
+        mode: 'media' as const,
+        unit: 'cny_per_second' as const,
+        default_price: amount,
+        resolution_prices: {},
+    });
+    catalogFixture(
+        [
+            model('sd-2-mini-480', { sd: route(21) }, [{ ...price('sd'), billing_details: unit(0.1) }]),
+            model('sd-2-mini-480-novideo', { sd: route(21) }, [{ ...price('sd'), billing_details: unit(0.125) }]),
+            model('sd-2.5-720P-限时特价', { sd: route(21) }, [{ ...price('sd'), billing_details: unit(0.87) }]),
+        ],
+        [group('sale', 1), group('sd', 21, { newapi_group: 'SD特惠' })],
+    );
+    const quote = {
+        input_cny_per_1m: null,
+        output_cny_per_1m: null,
+        per_image_cny: null,
+        billing_details: unit(0.5),
+    };
+    const inactiveQuote: [string, string, TierPricing] = ['sd-2.5-720P-限时特价', 'sd', quote];
+    expect(await loadBrowserCatalog(undefined, { partner: partnerDisplay(['sd'], [inactiveQuote]) })).toEqual({
+        models: [],
+        tiers: [],
+    });
+    const partner = partnerDisplay(['sd'], [inactiveQuote, ['sd-2-mini-480-novideo', 'sd', quote]]);
+    const catalog = await loadBrowserCatalog(undefined, { partner });
+    expect(catalog.tiers.map((tier) => tier.key)).toEqual(['sd']);
+    expect(catalog.models.map((entry) => entry.slug)).toEqual(['sd-2-mini']);
+    expect(catalog.models[0].pricesByTier.sd?.billing_details).toMatchObject({
+        resolution_prices: { '480p': 0.5 },
+        reference_video_prices: {},
+    });
 });

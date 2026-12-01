@@ -97,6 +97,12 @@ describe('resolveTenantByHost', () => {
         expect(t.id).toBe(PLATFORM_TENANT_ID);
     });
 
+    it('strict domain lookup propagates a database error', async () => {
+        mockFindMany.mockRejectedValue(new Error('db down'));
+        await expect(resolveTenantByHost('flaky-host.example', true)).rejects.toThrow('db down');
+        expect(mockFindUnique).not.toHaveBeenCalled();
+    });
+
     it('even platform read down → in-memory platform fallback (never throws)', async () => {
         mockFindMany.mockRejectedValue(new Error('db down'));
         mockFindUnique.mockRejectedValue(new Error('db down'));

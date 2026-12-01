@@ -203,8 +203,8 @@ export async function loadPlazaData(
         partner,
     });
     return {
-        ...adaptPlazaCatalog(catalog, await readMetadata(viewer)),
-        portal_viewer_key: viewer?.id ?? 'anonymous',
+        ...adaptPlazaCatalog(catalog, catalog.models.length ? await readMetadata(viewer) : null),
+        portal_viewer_key: partner ? `${partner.tenantId}:${viewer?.id ?? 'anonymous'}` : (viewer?.id ?? 'anonymous'),
         portal_snapshot: Date.now(),
     };
 }

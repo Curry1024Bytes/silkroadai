@@ -1,13 +1,25 @@
 /** #558/#566 proxy failure scenarios with LLmRoute catalog and quote semantics. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+
+const PARTNER_TENANT_ID = 'partner-1';
+const partnerHost = 'partner.test';
 const fetchMock = vi.fn();
 const mockGetCurrentUser = vi.fn();
 const mockLoadPlazaData = vi.fn();
 const mockLoadCatalog = vi.fn();
+const mockResolveHost = vi.fn();
+const mockLoadPartnerQuotes = vi.fn();
+vi.mock('@/lib/tenant/resolve', () => ({ resolveTenantByHost: (...args: unknown[]) => mockResolveHost(...args) }));
+vi.mock('@/lib/partner/model-pricing', () => ({
+    loadPartnerModelQuotes: (...args: unknown[]) => mockLoadPartnerQuotes(...args),
+}));
 vi.mock('@/lib/auth/session', () => ({ getCurrentUser: (...args: unknown[]) => mockGetCurrentUser(...args) }));
 vi.mock('@/lib/models/plaza-data', () => ({ loadPlazaData: (...args: unknown[]) => mockLoadPlazaData(...args) }));
-vi.mock('@/lib/models/catalog-browser', () => ({ loadBrowserCatalog: () => mockLoadCatalog() }));
+vi.mock('@/lib/models/catalog-browser', () => ({
+    loadBrowserCatalog: (...args: unknown[]) => mockLoadCatalog(...args),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: { channelGroup: { findMany: async () => [{ key: 'retail', newapi_group: 'internal-group' }] } },
 }));
@@ -30,9 +42,9 @@ function detail(model = 'gpt-5.4') {
 function response(data: unknown) {
     return new Response(JSON.stringify(data), { status: 200 });
 }
-async function call(sub: string, search = '') {
+async function call(sub: string, search = '', host = 'portal.test') {
     const { GET } = await import('@/app/api/portal/models/[...path]/route');
-    return GET(new NextRequest(`http://portal.test/api/portal/models/${sub}${search}`), {
+    return GET(new NextRequest(`http://internal/api/portal/models/${sub}${search}`, { headers: { host } }), {
         params: Promise.resolve({ path: sub.split('/') }),
     });
 }
@@ -44,6 +56,13 @@ beforeEach(() => {
     mockLoadPlazaData.mockReset();
     mockLoadCatalog.mockReset();
     mockGetCurrentUser.mockResolvedValue(null);
+    mockResolveHost.mockReset().mockImplementation(async (host: string) => ({
+        id: host === partnerHost ? PARTNER_TENANT_ID : PLATFORM_TENANT_ID,
+    }));
+    mockLoadPartnerQuotes.mockReset().mockResolvedValue({
+        openTiers: new Set(),
+        prices: new Map(),
+    });
     mockLoadCatalog.mockResolvedValue(catalog);
     mockLoadPlazaData.mockResolvedValue({ success: true, data: [{ model_name: 'gpt-5.4' }] });
 });
@@ -62,8 +81,36 @@ describe('models proxy route', () => {
         const res = await call('pricing');
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual({ success: true, data: [{ model_name: 'gpt-5.4' }] });
-        expect(mockLoadPlazaData).toHaveBeenCalledWith(null);
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(null, null);
         expect(res.headers.get('cache-control')).toBe('private, no-store');
+    });
+    it('refreshes pricing on a white-label host using its empty partner price scope', async () => {
+        const empty = { success: true, data: [], portal_tiers: [] };
+        mockLoadPlazaData.mockImplementation(async (_viewer, partner) =>
+            partner ? empty : { success: true, data: ['platform'] },
+        );
+        const res = await call('pricing', '', partnerHost);
+        expect(await res.json()).toEqual(empty);
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(
+            null,
+            expect.objectContaining({ tenantId: PARTNER_TENANT_ID, openTiers: new Set() }),
+        );
+        expect(res.headers.get('cache-control')).toBe('private, no-store');
+    });
+    it('refuses to return platform prices if the domain lookup fails', async () => {
+        mockResolveHost.mockRejectedValueOnce(new Error('domain lookup failed'));
+        expect((await call('pricing', '', partnerHost)).status).toBe(503);
+        expect(mockLoadPlazaData).not.toHaveBeenCalled();
+    });
+    it('restricts performance lookups to models sold on the white-label host', async () => {
+        mockLoadCatalog.mockResolvedValue({ models: [], tiers: [] });
+        const summary = await call('perf-metrics/summary', '?recent_model=gpt-5.4', partnerHost);
+        expect((await summary.json()).data.models).toEqual([]);
+        expect((await call('perf-metrics', '?model=gpt-5.4', partnerHost)).status).toBe(404);
+        expect(mockLoadCatalog).toHaveBeenCalledWith(undefined, {
+            partner: expect.objectContaining({ tenantId: PARTNER_TENANT_ID }),
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
     });
     it('forwards the query string (repeated recent_model) for perf-metrics/summary', async () => {
         fetchMock.mockResolvedValueOnce(response({ success: true, data: { models: [], recent_success_series: {} } }));
@@ -116,7 +163,7 @@ describe('models proxy route — dedicated customer quotes', () => {
     const CUSTOMER = { id: 'customer-a', newapi_user_id: 816, newapi_access_token: 'cust-token' };
     it('anonymous pricing carries no customer identity', async () => {
         await call('pricing');
-        expect(mockLoadPlazaData).toHaveBeenCalledWith(null);
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(null, null);
     });
     it('passes each logged-in identity separately and never reuses customer prices for guests', async () => {
         mockGetCurrentUser

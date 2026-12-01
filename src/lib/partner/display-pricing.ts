@@ -1,5 +1,9 @@
 import 'server-only';
 
+import type { NextRequest } from 'next/server';
+import { getCurrentUser } from '@/lib/auth/session';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
+
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { isPartnerTenant } from '@/lib/partner/group';
@@ -32,13 +36,14 @@ export function partnerCanSellModel(display: PartnerPriceDisplay, model: string,
     return display.models.prices.has(`${model}\u0000${tier}`);
 }
 
-/** 当前请求应使用哪个站点的价格口径：登录客户所属租户，否则按 Host 解析。 */
+/** 白标域名决定站点报价，平台域名可按登录客户所属租户展示。 */
 export async function resolveDisplayTenant(userTenantId: string | null, host: string | null): Promise<string> {
-    if (userTenantId) return userTenantId;
-    try {
-        const { resolveTenantByHost } = await import('@/lib/tenant/resolve');
-        return (await resolveTenantByHost(host)).id;
-    } catch {
-        return PLATFORM_TENANT_ID;
-    }
+    const tenant = await resolveTenantByHost(host, true);
+    return isPartnerTenant(tenant.id) ? tenant.id : (userTenantId ?? PLATFORM_TENANT_ID);
+}
+
+export async function getPricingViewer(request: NextRequest) {
+    const user = await getCurrentUser(request);
+    const tenantId = await resolveDisplayTenant(user?.tenant_id ?? null, request.headers.get('host'));
+    return { user, tenantId };
 }

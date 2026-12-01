@@ -9,7 +9,8 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/lib/partner/model-pricing', () => ({
     loadPartnerModelQuotes: (...a: unknown[]) => mockModelQuotes(...a),
 }));
-vi.mock('@/lib/tenant/resolve', () => ({ resolveTenantByHost: async () => ({ id: 'platform' }) }));
+const mockResolveTenant = vi.fn();
+vi.mock('@/lib/tenant/resolve', () => ({ resolveTenantByHost: (...args: unknown[]) => mockResolveTenant(...args) }));
 
 import { loadPartnerPriceDisplay, partnerCanSellModel, resolveDisplayTenant } from '@/lib/partner/display-pricing';
 
@@ -18,6 +19,7 @@ const PLATFORM = '00000000-0000-0000-0000-000000000001';
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockResolveTenant.mockReset().mockResolvedValue({ id: PLATFORM });
     mockGroupFindMany.mockResolvedValue([
         { key: 'sd-official', newapi_group: 'SD官转' },
         { key: 'sd-cheap', newapi_group: 'SD特惠' },
@@ -50,8 +52,20 @@ describe('loadPartnerPriceDisplay', () => {
 });
 
 describe('resolveDisplayTenant', () => {
-    it('prefers the signed-in customer tenant, else resolves the host', async () => {
-        expect(await resolveDisplayTenant(TENANT, 'acme.com')).toBe(TENANT);
-        expect(await resolveDisplayTenant(null, 'acme.com')).toBe('platform');
+    it('uses the signed-in customer tenant on the platform host', async () => {
+        expect(await resolveDisplayTenant(TENANT, 'llmroute.club')).toBe(TENANT);
+        expect(await resolveDisplayTenant(null, 'llmroute.club')).toBe(PLATFORM);
+    });
+
+    it('prefers the white-label domain over a session from another tenant', async () => {
+        mockResolveTenant.mockResolvedValue({ id: TENANT });
+        expect(await resolveDisplayTenant(PLATFORM, 'acme.com')).toBe(TENANT);
+        expect(await resolveDisplayTenant(null, 'acme.com')).toBe(TENANT);
+        expect(mockResolveTenant).toHaveBeenCalledWith('acme.com', true);
+    });
+
+    it('propagates a failed domain lookup', async () => {
+        mockResolveTenant.mockRejectedValueOnce(new Error('db unavailable'));
+        await expect(resolveDisplayTenant(null, 'acme.com')).rejects.toThrow('db unavailable');
     });
 });

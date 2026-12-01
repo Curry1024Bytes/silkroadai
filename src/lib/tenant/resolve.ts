@@ -69,23 +69,28 @@ export function normalizeHost(host: string | null | undefined): string {
         .replace(/\.$/, ''); // 剥 FQDN 尾点
 }
 
+const findTenantsByDomain = cache((domain: string) =>
+    prisma.tenant.findMany({
+        where: { OR: [{ domains: { has: domain } }, { primary_domain: domain }] },
+        take: 2,
+    }),
+);
+
 /**
- * 按 Host 解析租户。匹配 `Tenant.domains`(数组含)或 `primary_domain`;无匹配 → 平台主体。
- * 每请求按 host 缓存一次 DB。
+ * 按 Host 解析租户。匹配 domains 或 primary_domain，无匹配时使用平台主体。
+ * 报价等需区分未绑定域名与查询失败的调用方可关闭数据库错误兜底。
  */
-export const resolveTenantByHost = cache(async (host: string | null): Promise<Tenant> => {
-    const h = normalizeHost(host);
-    if (!h) return getPlatformTenant();
+export const resolveTenantByHost = cache(async (host: string | null, strict = false): Promise<Tenant> => {
+    const domain = normalizeHost(host);
+    if (!domain) return getPlatformTenant();
     let matches: Tenant[];
     try {
-        matches = await prisma.tenant.findMany({
-            where: { OR: [{ domains: { has: h } }, { primary_domain: h }] },
-            take: 2,
-        });
-    } catch {
+        matches = await findTenantsByDomain(domain);
+    } catch (error) {
+        if (strict) throw error;
         return getPlatformTenant();
     }
-    if (matches.length > 1) throw new Error(`Ambiguous tenant domain: ${h}`);
+    if (matches.length > 1) throw new Error(`Ambiguous tenant domain: ${domain}`);
     return matches[0] ?? (await getPlatformTenant());
 });
 

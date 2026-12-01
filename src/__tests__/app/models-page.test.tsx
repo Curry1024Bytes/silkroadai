@@ -6,11 +6,16 @@ const mockLoadPlazaRuntime = vi.fn();
 const mockLoadPlazaData = vi.fn();
 const mockHeaders = vi.fn();
 const mockCurrentUser = vi.fn();
+const mockLoadPartnerPriceDisplay = vi.fn();
+const mockResolveDisplayTenant = vi.fn();
 vi.mock('@/app/models/runtime', () => ({ loadPlazaRuntime: (...args: unknown[]) => mockLoadPlazaRuntime(...args) }));
 vi.mock('@/lib/models/plaza-data', () => ({ loadPlazaData: (...args: unknown[]) => mockLoadPlazaData(...args) }));
-vi.mock('@/lib/partner/display-pricing', () => ({
-    loadPartnerPriceDisplay: async () => null,
-    resolveDisplayTenant: async (tenantId: string | null) => tenantId ?? 'platform',
+vi.mock('@/lib/partner/display-pricing', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/partner/display-pricing')>()),
+    loadPartnerPriceDisplay: (...args: unknown[]) => mockLoadPartnerPriceDisplay(...args),
+}));
+vi.mock('@/lib/tenant/resolve', () => ({
+    resolveTenantByHost: (...args: unknown[]) => mockResolveDisplayTenant(...args),
 }));
 vi.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 vi.mock('@/lib/auth/session', () => ({ getCurrentUser: (...args: unknown[]) => mockCurrentUser(...args) }));
@@ -33,6 +38,7 @@ vi.mock('@/app/models/plaza-loader', () => ({
 import ModelsPage, { generateMetadata } from '@/app/models/page';
 import WorkspaceModelsPage from '@/app/(authenticated)/workspace/models/page';
 import { DEFAULT_PLAZA_RUNTIME } from '@newapi/lib/plaza-runtime';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -40,6 +46,8 @@ beforeEach(() => {
     mockLoadPlazaData.mockResolvedValue({ data: [{ model_name: 'gpt-5.5' }], portal_snapshot: 1 });
     mockHeaders.mockResolvedValue(new Headers());
     mockCurrentUser.mockResolvedValue(null);
+    mockLoadPartnerPriceDisplay.mockReset().mockResolvedValue(null);
+    mockResolveDisplayTenant.mockReset().mockResolvedValue({ id: PLATFORM_TENANT_ID });
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -80,6 +88,18 @@ describe('/models page shell', () => {
         expect(mockLoadPlazaData).toHaveBeenLastCalledWith(user, null);
         await ModelsPage();
         expect(mockLoadPlazaData).toHaveBeenLastCalledWith(null, null);
+    });
+    it('passes the real white-label Host and its empty price scope to the initial render', async () => {
+        const partner = { tenantId: 'partner-1', openTiers: new Set() };
+        mockHeaders.mockResolvedValueOnce(new Headers({ host: 'partner.test', cookie: 'session=test' }));
+        mockResolveDisplayTenant.mockResolvedValueOnce({ id: partner.tenantId });
+        mockLoadPartnerPriceDisplay.mockResolvedValueOnce(partner);
+        mockLoadPlazaData.mockResolvedValueOnce({ data: [], portal_tiers: [] });
+        const html = renderToString(await ModelsPage());
+        expect(mockCurrentUser.mock.calls[0][0].headers.get('host')).toBe('partner.test');
+        expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(partner.tenantId);
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(null, partner);
+        expect(html).not.toContain('gpt-5.5');
     });
     it('does not mount an old public quote after the dedicated price loader fails', async () => {
         mockLoadPlazaData.mockRejectedValueOnce(new Error('Cannot verify dedicated customer price'));

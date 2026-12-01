@@ -1,6 +1,6 @@
 /** Model plaza: Portal-authored tariffs and allowlisted, read-only performance metadata. */
 import { NextRequest, NextResponse } from 'next/server';
-import { getCurrentUser } from '@/lib/auth/session';
+import { getPricingViewer, loadPartnerPriceDisplay, resolveDisplayTenant } from '@/lib/partner/display-pricing';
 import { loadPlazaData } from '@/lib/models/plaza-data';
 import { loadBrowserCatalog } from '@/lib/models/catalog-browser';
 import {
@@ -46,8 +46,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
     if (sub === 'pricing') {
         try {
             // Identity and dedicated-price failures must not silently become anonymous prices.
-            const user = await getCurrentUser(req);
-            return NextResponse.json(await loadPlazaData(user), { headers: { 'Cache-Control': 'private, no-store' } });
+            const { user, tenantId } = await getPricingViewer(req);
+            const data = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId));
+            return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
         } catch {
             return NextResponse.json(
                 { success: false, message: '当前无法获取模型清单与价格，请稍后重试。' },
@@ -62,7 +63,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
     if (!/^\d+$/.test(hours) || Number(hours) < 1 || Number(hours) > 168)
         return NextResponse.json({ success: false, message: 'invalid hours' }, { status: 400 });
     try {
-        const catalog = await loadBrowserCatalog();
+        const tenantId = await resolveDisplayTenant(null, req.headers.get('host'));
+        const catalog = await loadBrowserCatalog(undefined, { partner: await loadPartnerPriceDisplay(tenantId) });
         const visible = new Map(catalog.models.map((model) => [model.slug, model]));
         const url = new URL(`/api/${sub}`, process.env.NEWAPI_BASE_URL || 'http://localhost:3000');
         url.searchParams.set('hours', hours);
