@@ -254,12 +254,17 @@ export function PartnerModelPrices({
         }
     }
 
-    const primaryLabel = adminEdit ? (en ? 'Wholesale price' : '批发价') : en ? 'Retail price' : '零售价';
+    const wholesaleLabel = en ? 'Wholesale price' : '批发价';
+    const retailLabel = en ? 'Retail price' : '零售价';
+    const primaryLabel = adminEdit ? wholesaleLabel : retailLabel;
     const ownerLabel = en ? 'Self-use price' : '自用价';
     const secondUnit = en ? 'CNY/s' : '元/秒';
     const purchaseLabel = en ? 'Purchase price' : '采购价';
     const platformLabel = en ? 'Platform retail price' : '主站售价';
     const partnerLabel = en ? 'Partner wholesale price' : '代理批发价';
+    const partnerCustomerLabel = en ? 'Partner customer price' : '代理客户售价';
+    const oppositeLabel = adminEdit ? partnerCustomerLabel : wholesaleLabel;
+    const oppositeUnset = adminEdit ? (en ? 'Not set by partner' : '代理未设置') : '—';
 
     function renderModelPrices(groupRows: PartnerModelPricingRow[], name: string) {
         return (
@@ -287,13 +292,7 @@ export function PartnerModelPrices({
                                 </>
                             )}
                             <th scope="col" className="p-3">
-                                {side === 'retail'
-                                    ? en
-                                        ? 'Wholesale price'
-                                        : '批发价'
-                                    : en
-                                      ? 'Retail price'
-                                      : '零售价'}
+                                {oppositeLabel}
                             </th>
                             <th scope="col" className="p-3">
                                 {primaryLabel}
@@ -425,7 +424,7 @@ export function PartnerModelPrices({
                                             <td className="p-3">
                                                 {secondBase === null ? (
                                                     <>
-                                                        <div className="font-mono">{opposite ?? '—'}</div>
+                                                        <div className="font-mono">{opposite ?? oppositeUnset}</div>
                                                         <PriceAmounts
                                                             row={row}
                                                             conditionBase={cell.base_cny}
@@ -436,7 +435,7 @@ export function PartnerModelPrices({
                                                 ) : (
                                                     <div className="font-mono">
                                                         {opposite === null
-                                                            ? '—'
+                                                            ? oppositeUnset
                                                             : `${inputValue(opposite, secondBase)} ${secondUnit}`}
                                                     </div>
                                                 )}
