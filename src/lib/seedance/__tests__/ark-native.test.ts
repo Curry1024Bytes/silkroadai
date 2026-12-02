@@ -150,7 +150,9 @@ describe('rewriteUpstreamModel', () => {
         });
         for (const [upstream, client] of [
             ['artsdance-2-5-pro-260801', 'doubao-seedance-2-5-260628'],
+            ['artsdance-2-5-pro-261101', 'doubao-seedance-2-5-260628'],
             ['artsdance-2-0-pro-260801', 'doubao-seedance-2-0-260128'],
+            ['artsdance-2-0-pro-261101', 'doubao-seedance-2-0-260128'],
             ['artsdance-2-0-fast-260801', 'doubao-seedance-2-0-fast-260128'],
         ]) {
             expect(JSON.parse(rewriteUpstreamModel(JSON.stringify({ model: upstream }))!).model).toBe(client);
