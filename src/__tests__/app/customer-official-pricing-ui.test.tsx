@@ -348,9 +348,19 @@ describe('unfinished customer-price publications', () => {
             <OfficialPricingRecoveryNotice
                 view={{
                     version: 'v1',
-                    tiers: [],
+                    tiers: [
+                        {
+                            key: 'sd-special',
+                            public_group: 'SD特惠',
+                            display_name: '按秒计费',
+                            public_ratio: 0.1,
+                            legacy_multiplier: null,
+                            models: [],
+                            binding_status: null,
+                        },
+                    ],
                     rules: [],
-                    pending_changes: [{ id: 'change-a', tier_key: 'SD官转', status: 'failed' }],
+                    pending_changes: [{ id: 'change-a', tier_key: 'sd-special', status: 'failed' }],
                 }}
                 isDark={false}
                 locale="zh"
@@ -363,7 +373,7 @@ describe('unfinished customer-price publications', () => {
         expect(html).toContain('尚未提交时');
         expect(html).toContain('核验并恢复');
         expect(html).toContain('change-a');
-        expect(html).toContain('SD官转');
+        expect(html).toMatch(/SD特惠<span[^>]*>按秒计费<\/span>/);
     });
 
     it('disables another recovery while a publication operation is running', () => {
@@ -510,6 +520,7 @@ describe('read-only legacy pricing records', () => {
                 tier={{
                     key: 'sd',
                     display_name: 'SD官转',
+                    newapi_group: 'SD官转',
                     public_multiplier: 1,
                     effective_multiplier: 0.8,
                     purchase_rate: 0.65,

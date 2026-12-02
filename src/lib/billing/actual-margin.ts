@@ -58,6 +58,8 @@ export interface MarginChannel extends MarginTotals {
     id: number;
     name: string;
     group: string;
+    groupName?: string;
+    groupDescription?: string;
 }
 export interface MarginModel extends MarginTotals {
     model: string;
@@ -80,7 +82,10 @@ export interface MarginChargeDetail {
 type ModelLabels = {
     activeModels: ActiveMarginModel[];
     modelKey?: (name: string, group: string) => string;
-    groupLabel?: (name: string, channel: number) => string;
+    groupPresentation?: (
+        group: string,
+        channel: number,
+    ) => Pick<MarginChannel, 'group' | 'groupName' | 'groupDescription'>;
 };
 
 type Reference = [ReferenceKind, string];
@@ -272,7 +277,7 @@ export function buildActualMargin(
     const active = new Map(labels.activeModels.map((model) => [model.model, model.name]));
     const models = new Map<
         string,
-        { totals: Bucket; channels: Map<string, { totals: Bucket; id: number; name: string; group: string }> }
+        { totals: Bucket; channels: Map<string, Omit<MarginChannel, keyof MarginTotals> & { totals: Bucket }> }
     >();
     for (const model of active.keys()) models.set(model, { totals: empty(), channels: new Map() });
     const summary = empty();
@@ -307,7 +312,8 @@ export function buildActualMargin(
             model = { totals: empty(), channels: new Map() };
             models.set(modelKey, model);
         }
-        const group = labels.groupLabel?.(charge.group, charge.channel) ?? charge.group;
+        const presentation = labels.groupPresentation?.(charge.group, charge.channel) ?? { group: charge.group };
+        const { group } = presentation;
         if (onCharge) {
             onCharge(modelKey, charge.channel, group, {
                 id: charge.id,
@@ -321,7 +327,12 @@ export function buildActualMargin(
         const channelKey = JSON.stringify([charge.channel, group]);
         let channel = model.channels.get(channelKey);
         if (!channel) {
-            channel = { totals: empty(), id: charge.channel, name: charge.channelName, group };
+            channel = {
+                totals: empty(),
+                id: charge.channel,
+                name: charge.channelName,
+                ...presentation,
+            };
             model.channels.set(channelKey, channel);
         }
         add(summary, charge, cost);
@@ -337,7 +348,7 @@ export function buildActualMargin(
                 name: active.get(model) ?? model,
                 ...totals(row.totals),
                 channels: [...row.channels.values()]
-                    .map(({ id, name, group, totals: bucket }) => ({ id, name, group, ...totals(bucket) }))
+                    .map(({ totals: bucket, ...channel }) => ({ ...channel, ...totals(bucket) }))
                     .sort(marginRanking),
             }))
             .sort(marginRanking),

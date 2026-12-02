@@ -63,6 +63,23 @@ export async function GET(request: NextRequest) {
             readQualityBoardVisibility(),
         ]);
         const byKey = new Map(targets.map((target) => [qualityTargetKey(target.groupId, target.modelId), target]));
+        const unresolvedGroups = [
+            ...new Set(
+                configs
+                    .filter((config) => !byKey.has(qualityTargetKey(config.group_id, config.model_id)))
+                    .map((config) => config.group_id),
+            ),
+        ];
+        const groupLabels = new Map(
+            unresolvedGroups.length
+                ? (
+                      await prisma.channelGroup.findMany({
+                          where: { id: { in: unresolvedGroups } },
+                          select: { id: true, display_name: true, newapi_group: true },
+                      })
+                  ).map((group) => [group.id, group])
+                : [],
+        );
         return response({
             workerEnabled: qualityWorkerEnabled(settings),
             monitorAccountReady: accounts.some(({ id }) => id === settings.accountId),
@@ -70,6 +87,7 @@ export async function GET(request: NextRequest) {
             publicVisible,
             items: configs.map((config) => {
                 const target = byKey.get(qualityTargetKey(config.group_id, config.model_id));
+                const group = groupLabels.get(config.group_id);
                 const latest = config.checks[0];
                 const states = config.checks
                     .filter((row) => row.scheduled_at.getTime() === latest?.scheduled_at.getTime())
@@ -89,7 +107,8 @@ export async function GET(request: NextRequest) {
                     id: config.id,
                     groupId: config.group_id,
                     modelId: config.model_id,
-                    groupLabel: target?.groupLabel ?? config.group_id,
+                    groupLabel: target?.groupLabel ?? group?.display_name ?? config.group_id,
+                    newapiGroup: target?.newapiGroup ?? group?.newapi_group,
                     modelSlug: target?.modelSlug ?? config.model_id,
                     modelLabel: target?.modelLabel ?? config.model_id,
                     protocol: config.protocol,
@@ -99,9 +118,10 @@ export async function GET(request: NextRequest) {
                     latestRun: latest ? { scheduledAt: latest.scheduled_at.toISOString(), state } : undefined,
                 };
             }),
-            targets: targets.map(({ groupId, groupLabel, modelId, modelSlug, modelLabel, protocol }) => ({
+            targets: targets.map(({ groupId, groupLabel, newapiGroup, modelId, modelSlug, modelLabel, protocol }) => ({
                 groupId,
                 groupLabel,
+                newapiGroup,
                 modelId,
                 modelSlug,
                 modelLabel,

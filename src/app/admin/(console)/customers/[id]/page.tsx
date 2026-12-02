@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import PayPageLayout from '@/components/PayPageLayout';
 import { resolveLocale, type Locale } from '@/lib/locale';
 import { RateOverridesPanel } from './rate-overrides-panel';
@@ -26,16 +27,22 @@ interface CustomerDetail {
     newapi_username: string | null;
     billing_mode: 'newapi' | 'portal'; // P4c-4: which billing source this customer is on
 }
+interface CustomerBillingGroup {
+    name: string;
+    description: string;
+}
 interface KeyRow {
     id: string;
     key_alias: string;
     tier: string;
+    billing_group?: CustomerBillingGroup | null;
     status: 'active' | 'disabled' | 'expired';
     created_at: string;
 }
 interface ModelRow {
     model_slug: string;
     tier: string;
+    billing_group?: CustomerBillingGroup | null;
     calls: number;
     cost_cny: number;
 }
@@ -989,7 +996,12 @@ function DetailContent() {
                                                 >
                                                     {k.key_alias}
                                                 </td>
-                                                <td className={`px-4 py-3 ${muted}`}>{k.tier}</td>
+                                                <td className={`px-4 py-3 ${muted}`}>
+                                                    <BillingGroupLabel
+                                                        name={k.billing_group?.name ?? k.tier}
+                                                        description={k.billing_group?.description}
+                                                    />
+                                                </td>
                                                 <td className={`px-4 py-3 ${muted}`}>{k.status}</td>
                                                 <td className={`px-4 py-3 ${muted}`}>{fmtDate(k.created_at)}</td>
                                             </tr>
@@ -1283,7 +1295,12 @@ function DetailContent() {
                                                 >
                                                     {m.model_slug}
                                                 </td>
-                                                <td className={`px-4 py-3 ${muted}`}>{m.tier}</td>
+                                                <td className={`px-4 py-3 ${muted}`}>
+                                                    <BillingGroupLabel
+                                                        name={m.billing_group?.name ?? m.tier}
+                                                        description={m.billing_group?.description}
+                                                    />
+                                                </td>
                                                 <td
                                                     className={`px-4 py-3 text-right ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
                                                 >

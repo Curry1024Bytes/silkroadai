@@ -3,6 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import ModelPublishDialog from '@/components/admin/ModelPublishDialog';
 import type { ModelPublishPreview, ModelPublishSelection } from '@/lib/admin/model-publish';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
@@ -36,7 +37,7 @@ interface CatalogModel {
 }
 
 interface RoutingLabels {
-    tiers: Record<string, Record<string, { display_name: string }>>;
+    tiers: Record<string, Record<string, { display_name: string; newapi_group: string }>>;
     channels: Record<string, { name: string | null }>;
 }
 
@@ -195,35 +196,28 @@ function getTexts(locale: Locale) {
 
 // ── Helpers ──
 
-/** Human-readable one-line summary of upstream_map with tier/channel labels. */
-function summarizeUpstreamMap(
+function upstreamMappings(
     map: Record<string, UpstreamEntry>,
     tenantId: string | null,
     labels: RoutingLabels,
     locale: Locale,
-): string {
-    const entries = Object.entries(map ?? {});
-    if (entries.length === 0) return '';
-    return entries
-        .map(([route, entry]) => {
-            const tier = labels.tiers[tenantId ?? PLATFORM_TENANT_ID]?.[route];
-            const channel = labels.channels[String(entry.channel_id)];
-            const tierName = tier?.display_name?.trim() || route;
-            const tierText =
-                tierName === route ? route : locale === 'en' ? `${tierName} (${route})` : `${tierName}（${route}）`;
-            const channelText = channel?.name?.trim()
-                ? locale === 'en'
-                    ? `${channel.name.trim()} (#${entry.channel_id})`
-                    : `${channel.name.trim()}（#${entry.channel_id}）`
-                : locale === 'en'
-                  ? `Channel #${entry.channel_id}`
-                  : `渠道 #${entry.channel_id}`;
-            if (locale === 'en') {
-                return `Tier: ${tierText} · Channel: ${channelText} · Upstream model: ${entry.upstream_model}`;
-            }
-            return `档次：${tierText} · 渠道：${channelText} · 上游模型：${entry.upstream_model}`;
-        })
-        .join('  ·  ');
+) {
+    return Object.entries(map ?? {}).map(([route, entry]) => {
+        const tier = labels.tiers[tenantId ?? PLATFORM_TENANT_ID]?.[route];
+        const channelName = labels.channels[String(entry.channel_id)]?.name?.trim();
+        const channelLabel = locale === 'en' ? 'Channel' : '渠道';
+        const channel = channelName ? `${channelName} (#${entry.channel_id})` : `#${entry.channel_id}`;
+        return (
+            <div key={route}>
+                <BillingGroupLabel name={tier?.newapi_group || route} description={tier?.display_name} />
+                <div className="mt-1 break-words font-mono">
+                    {locale === 'en'
+                        ? `${channelLabel}: ${channel} · Upstream model: ${entry.upstream_model}`
+                        : `${channelLabel}：${channel} · 上游模型：${entry.upstream_model}`}
+                </div>
+            </div>
+        );
+    });
 }
 
 const emptyForm: ModelFormData = {
@@ -776,7 +770,7 @@ function ModelsContent() {
                         </thead>
                         <tbody>
                             {models.map((model) => {
-                                const upstreamSummary = summarizeUpstreamMap(
+                                const mappings = upstreamMappings(
                                     model.upstream_map,
                                     model.tenant_id,
                                     routingLabels,
@@ -813,9 +807,11 @@ function ModelsContent() {
                                             </span>
                                         </td>
                                         <td
-                                            className={`px-4 py-3 font-mono text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                                            className={`px-4 py-3 text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
                                         >
-                                            {upstreamSummary || (
+                                            {mappings.length ? (
+                                                <div className="space-y-2">{mappings}</div>
+                                            ) : (
                                                 <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>
                                                     {t.none}
                                                 </span>

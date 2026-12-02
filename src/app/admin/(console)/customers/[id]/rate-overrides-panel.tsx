@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 interface RateTier {
     key: string;
     display_name: string;
+    newapi_group: string;
     public_multiplier: number | null;
     effective_multiplier: number | null;
     /** Recorded buy rate (¥ per official $1); a dedicated rate below it loses money. Null = not recorded. */
@@ -80,6 +81,8 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
 
     const tierByKey = useMemo(() => new Map(tiers.map((tier) => [tier.key, tier])), [tiers]);
     const selected = tierByKey.get(selectedTier);
+    const selectedName = selected?.newapi_group ?? selectedTier;
+    const selectedDescription = selected?.display_name !== selectedName && selected?.display_name;
     const activeOverride = overrides.find((override) => override.tier_key === selectedTier);
     const managedTier = !!selected?.sale_rules_managed;
     const draft = Number(multiplier);
@@ -148,8 +151,8 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
             confirmBelowCost &&
             !window.confirm(
                 zh
-                    ? `倍率 ${value} 低于「${selected?.display_name ?? selectedTier}」的进货率 ${cost}。\n\n按这个价格，该客户在这一档的每次调用都会亏损。确定要保存吗？`
-                    : `Rate ${value} is below the buy rate ${cost} of “${selected?.display_name ?? selectedTier}”.\n\nEvery request from this customer in this tier will lose money. Save anyway?`,
+                    ? `倍率 ${value} 低于「${selectedName}」的进货率 ${cost}。\n\n按这个价格，该客户在这一档的每次调用都会亏损。确定要保存吗？`
+                    : `Rate ${value} is below the buy rate ${cost} of “${selectedName}”.\n\nEvery request from this customer in this tier will lose money. Save anyway?`,
             )
         )
             return;
@@ -209,8 +212,8 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
         if (readOnly) return;
         if (!activeOverride || !selectedTier || activeKeyCount === 0) return;
         const confirmation = zh
-            ? `确认将该客户现有的 ${activeKeyCount} 把活跃 API Key 迁移到“${selected?.display_name ?? selectedTier}”吗？\n\nKey 值不会变化，但请求路由和实际计费将立即按该档次生效。`
-            : `Move all ${activeKeyCount} active API keys to “${selected?.display_name ?? selectedTier}”?\n\nKey values will not change, but routing and actual billing will apply this tier immediately.`;
+            ? `确认将该客户现有的 ${activeKeyCount} 把活跃 API Key 迁移到“${selectedName}”吗？\n\nKey 值不会变化，但请求路由和实际计费将立即按该档次生效。`
+            : `Move all ${activeKeyCount} active API keys to “${selectedName}”?\n\nKey values will not change, but routing and actual billing will apply this tier immediately.`;
         if (!window.confirm(confirmation)) return;
 
         setMigrating(true);
@@ -288,10 +291,13 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
                             >
                                 {tiers.map((tier) => (
                                     <option key={tier.key} value={tier.key}>
-                                        {tier.display_name}
+                                        {tier.newapi_group}
                                     </option>
                                 ))}
                             </select>
+                            {selectedDescription && (
+                                <span className={`mt-1 block text-xs ${muted}`}>{selectedDescription}</span>
+                            )}
                         </label>
                         <LegacyRateSnapshot tier={selected} override={activeOverride} isDark={isDark} locale={locale} />
                     </div>
@@ -310,10 +316,13 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
                                 >
                                     {tiers.map((tier) => (
                                         <option key={tier.key} value={tier.key}>
-                                            {tier.display_name}
+                                            {tier.newapi_group}
                                         </option>
                                     ))}
                                 </select>
+                                {selectedDescription && (
+                                    <span className={`mt-1 block text-xs ${muted}`}>{selectedDescription}</span>
+                                )}
                             </label>
                             <label className="block">
                                 <span className={`mb-1 block text-xs ${muted}`}>

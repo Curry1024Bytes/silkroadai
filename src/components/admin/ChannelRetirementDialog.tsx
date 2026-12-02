@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { Locale } from '@/lib/locale';
 import type {
     ChannelGroupRetirementPreview,
@@ -29,10 +30,20 @@ const previewSchema = z
                 was_enabled: z.boolean(),
                 will_disable: z.boolean(),
                 remaining_tiers: z.array(z.string()),
+                remaining_groups: z
+                    .array(z.object({ key: z.string(), name: z.string(), description: z.string().optional() }))
+                    .optional(),
             }),
         ),
         existing_keys: keyCounts,
-        default_candidates: z.array(z.object({ id: z.string(), key: z.string(), display_name: z.string() })),
+        default_candidates: z.array(
+            z.object({
+                id: z.string(),
+                key: z.string(),
+                display_name: z.string(),
+                newapi_group: z.string().optional(),
+            }),
+        ),
         replacement_default_id: z.string().nullable(),
         upstream: z.object({ status: z.enum(['missing', 'present', 'unknown']), message: z.string() }),
         issues: z.array(z.object({ code: z.string(), message: z.string() })),
@@ -69,10 +80,12 @@ const resultSchema = z.object({
     archive_only: z.boolean().optional(),
     group_key: z.string(),
     group_name: z.string(),
+    newapi_group: z.string().optional(),
     updated_models: z.number().int().nonnegative(),
     disabled_models: z.number().int().nonnegative(),
     existing_keys: keyCounts,
     replacement_default_name: z.string().nullable(),
+    replacement_default_newapi_group: z.string().optional(),
     revoked_keys: z.number().int().nonnegative(),
     already_absent_keys: z.number().int().nonnegative(),
 });
@@ -459,18 +472,20 @@ export function createChannelRetirementSession(targetOrId: ChannelRetirementTarg
 }
 
 export function channelRetirementSuccessText(result: ChannelGroupRetirementResult, en: boolean): string {
+    const groupName = result.newapi_group ?? result.group_name;
+    const replacementName = result.replacement_default_newapi_group ?? result.replacement_default_name;
     if (result.archive_only)
         return en
-            ? `Archived ${result.already_absent_keys ?? 0} inactive keys for “${result.group_name}”. No key deletion requests were sent to new-api. History and customer balances are retained.`
-            : `已归档「${result.group_name}」的 ${result.already_absent_keys ?? 0} 个失效 Key。未向 new-api 发送 Key 删除请求，历史记录保留，客户余额不变。`;
-    const replacement = result.replacement_default_name
+            ? `Archived ${result.already_absent_keys ?? 0} inactive keys for “${groupName}”. No key deletion requests were sent to new-api. History and customer balances are retained.`
+            : `已归档「${groupName}」的 ${result.already_absent_keys ?? 0} 个失效 Key。未向 new-api 发送 Key 删除请求，历史记录保留，客户余额不变。`;
+    const replacement = replacementName
         ? en
-            ? ` Default tier: ${result.replacement_default_name}.`
-            : `默认档次已改为「${result.replacement_default_name}」。`
+            ? ` Default tier: ${replacementName}.`
+            : `默认档次已改为「${replacementName}」。`
         : '';
     return en
-        ? `Completed cleanup for “${result.group_name}”: ${result.revoked_keys ?? 0} keys revoked now, ${result.already_absent_keys ?? 0} already inactive or absent, ${result.updated_models} model mappings removed, and ${result.disabled_models} models unlisted. History and customer balances are retained.${replacement}`
-        : `已完成「${result.group_name}」分组清理：本次撤销 ${result.revoked_keys ?? 0} 个 Key，另有 ${result.already_absent_keys ?? 0} 个原已失效或不存在；清理 ${result.updated_models} 个模型的本档关联，下架 ${result.disabled_models} 个没有其他档次关联的模型。历史记录保留，客户余额不变。${replacement}`;
+        ? `Completed cleanup for “${groupName}”: ${result.revoked_keys ?? 0} keys revoked now, ${result.already_absent_keys ?? 0} already inactive or absent, ${result.updated_models} model mappings removed, and ${result.disabled_models} models unlisted. History and customer balances are retained.${replacement}`
+        : `已完成「${groupName}」分组清理：本次撤销 ${result.revoked_keys ?? 0} 个 Key，另有 ${result.already_absent_keys ?? 0} 个原已失效或不存在；清理 ${result.updated_models} 个模型的本档关联，下架 ${result.disabled_models} 个没有其他档次关联的模型。历史记录保留，客户余额不变。${replacement}`;
 }
 
 export function ChannelRetirementPreviewDetails({
@@ -492,21 +507,22 @@ export function ChannelRetirementPreviewDetails({
     const disabledCount = preview.models.filter((model) => model.will_disable).length;
     const archiveOnly = preview.revocation?.archive_only === true;
     const resolution = preview.group_resolution;
+    const replacement = preview.default_candidates.find((candidate) => candidate.id === preview.replacement_default_id);
     return (
         <div className="space-y-4">
             <div className={`rounded-lg p-3 text-sm ${isDark ? 'bg-slate-900/60' : 'bg-slate-50'}`}>
-                <p className="break-words font-semibold">{preview.group.display_name}</p>
-                <p className={`mt-1 break-words ${muted}`}>
-                    {archiveOnly ? (
-                        en ? (
-                            'Original group not recovered; only verified inactive keys will be archived.'
-                        ) : (
-                            '未恢复原分组名称；仅归档已经核实失效的 Key。'
-                        )
-                    ) : (
-                        <>new-api group: {preview.group.newapi_group}</>
-                    )}
-                </p>
+                <BillingGroupLabel
+                    name={preview.group.newapi_group ?? preview.group.display_name}
+                    description={preview.group.display_name}
+                    className="font-semibold"
+                />
+                {archiveOnly && (
+                    <p className={`mt-1 break-words ${muted}`}>
+                        {en
+                            ? 'Original group not recovered; only verified inactive keys will be archived.'
+                            : '未恢复原分组名称；仅归档已经核实失效的 Key。'}
+                    </p>
+                )}
                 {resolution && (
                     <div className={`mt-2 space-y-1 leading-6 ${muted}`}>
                         <p className="font-medium">
@@ -584,23 +600,20 @@ export function ChannelRetirementPreviewDetails({
                                 <option value="">{en ? 'Choose an enabled tier' : '请选择一个启用档次'}</option>
                                 {preview.default_candidates.map((candidate) => (
                                     <option key={candidate.id} value={candidate.id}>
-                                        {candidate.display_name}
+                                        {candidate.newapi_group ?? candidate.display_name}
                                     </option>
                                 ))}
                             </select>
                         </label>
                     ) : (
-                        preview.replacement_default_id && (
-                            <p className={`text-sm leading-6 ${muted}`}>
+                        replacement && (
+                            <div className={`text-sm leading-6 ${muted}`}>
                                 {en ? 'Default tier will change to: ' : '默认档次将自动改为：'}
-                                <span className="font-medium">
-                                    {
-                                        preview.default_candidates.find(
-                                            (candidate) => candidate.id === preview.replacement_default_id,
-                                        )?.display_name
-                                    }
-                                </span>
-                            </p>
+                                <BillingGroupLabel
+                                    name={replacement.newapi_group ?? replacement.display_name}
+                                    description={replacement.display_name}
+                                />
+                            </div>
                         )
                     )}
                 </div>
@@ -632,10 +645,18 @@ export function ChannelRetirementPreviewDetails({
                                     <p className="font-medium">{model.display_name}</p>
                                     <p className={`break-all text-xs ${muted}`}>{model.slug}</p>
                                     {model.remaining_tiers.length > 0 && (
-                                        <p className={`mt-1 text-xs ${muted}`}>
+                                        <div className={`mt-1 flex flex-wrap gap-2 text-xs ${muted}`}>
                                             {en ? 'Retained tiers: ' : '保留档次：'}
-                                            {model.remaining_tiers.join('、')}
-                                        </p>
+                                            {model.remaining_groups
+                                                ? model.remaining_groups.map((group) => (
+                                                      <BillingGroupLabel
+                                                          key={group.key}
+                                                          name={group.name}
+                                                          description={group.description}
+                                                      />
+                                                  ))
+                                                : model.remaining_tiers.join('、')}
+                                        </div>
                                     )}
                                 </div>
                                 <span
@@ -816,9 +837,8 @@ export function ChannelRetirementJobProgress({
                           : 'border-slate-200 bg-slate-50'
                 }`}
             >
-                <p className="break-words font-semibold">
-                    {job.group_name} · {channelRetirementJobStatus(job, en)}
-                </p>
+                <BillingGroupLabel name={job.newapi_group ?? job.group_name} description={job.group_name} />
+                <p>{channelRetirementJobStatus(job, en)}</p>
                 <p className="mt-1">{job.message}</p>
                 <p className={`mt-2 break-all text-xs ${muted}`}>
                     {en ? 'Saved task: ' : '已保存任务：'}
@@ -934,7 +954,9 @@ export function ChannelRetirementJobProgress({
                 </ul>
             )}
             {finished && job.result && (
-                <p className="text-sm leading-6">{channelRetirementSuccessText(job.result, en)}</p>
+                <p className="text-sm leading-6">
+                    {channelRetirementSuccessText({ ...job.result, newapi_group: job.newapi_group ?? undefined }, en)}
+                </p>
             )}
             {!finished && (
                 <p className={`text-sm leading-6 ${muted}`}>
@@ -1313,9 +1335,11 @@ export function ChannelRetirementTasksDialog({
                                 <div key={job.id} className={rowClass}>
                                     <div className="flex flex-wrap items-center justify-between gap-3">
                                         <div className="min-w-0 flex-1 text-sm">
-                                            <p className="break-words font-medium">
-                                                {job.group_name} · {channelRetirementJobStatus(job, en)}
-                                            </p>
+                                            <BillingGroupLabel
+                                                name={job.newapi_group ?? job.group_name}
+                                                description={job.group_name}
+                                            />
+                                            <p>{channelRetirementJobStatus(job, en)}</p>
                                             <p className={`mt-1 ${muted}`}>
                                                 {en ? 'Keys confirmed: ' : 'Key 已确认：'}
                                                 {job.summary.confirmed} / {job.summary.total} ·{' '}

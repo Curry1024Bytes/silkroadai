@@ -739,7 +739,7 @@ describe('retirement impact and confirmation content', () => {
         'shows the recovered group and its source without an editable override (dark=%s)',
         (isDark) => {
             const history = render(orphanPreview('CCMax（外接）'), isDark);
-            expect(history).toContain('new-api group: CCMax（外接）');
+            expect(history).toMatch(/>CCMax（外接）<span[^>]*>GPT 特惠<\/span>/);
             expect(history).toContain('识别来源：历史分组记录');
             expect(history).toContain('已从历史记录恢复');
             expect(history).not.toContain('<input');

@@ -4,6 +4,7 @@ export interface NewApiSyncItem {
     kind: 'group' | 'model' | 'price';
     change: 'create' | 'update' | 'publish' | 'unpublish';
     title: string;
+    group_description?: string;
     before: string[];
     after: string[];
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import PricingReferencePicker, { type PricingReferenceSelection } from '@/components/admin/PricingReferencePicker';
 import CatalogTieredPriceDetails from '@/components/admin/CatalogTieredPriceDetails';
 import { pricingNumberFromInput, pricingNumberInput } from '@/components/admin/pricing-number-input';
@@ -261,6 +262,7 @@ function buttonCls(kind: 'primary' | 'plain', isDark: boolean) {
 
 function PreviewBox({
     preview,
+    tiers,
     en,
     isDark,
     busy,
@@ -268,6 +270,7 @@ function PreviewBox({
     onCancel,
 }: {
     preview: SimplePreview;
+    tiers: SimpleTier[];
     en: boolean;
     isDark: boolean;
     busy: boolean;
@@ -276,6 +279,7 @@ function PreviewBox({
 }) {
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     const changed = preview.rows.filter((row) => amountsLabel(row.before, en) !== amountsLabel(row.after, en));
+    const tiersByKey = new Map(tiers.map((tier) => [tier.key, tier]));
     return (
         <div
             className={`mt-3 rounded-lg border p-3 text-sm ${isDark ? 'border-amber-700 bg-amber-950/20' : 'border-amber-200 bg-amber-50'}`}
@@ -303,14 +307,22 @@ function PreviewBox({
                         </tr>
                     </thead>
                     <tbody>
-                        {changed.map((row) => (
-                            <tr key={`${row.model_id}:${row.tier}`}>
-                                <td className="py-1">{row.display_name}</td>
-                                <td className="py-1">{row.tier}</td>
-                                <td className="py-1 text-right">{amountsLabel(row.before, en)}</td>
-                                <td className="py-1 text-right font-medium">{amountsLabel(row.after, en)}</td>
-                            </tr>
-                        ))}
+                        {changed.map((row) => {
+                            const tier = tiersByKey.get(row.tier);
+                            return (
+                                <tr key={`${row.model_id}:${row.tier}`}>
+                                    <td className="py-1">{row.display_name}</td>
+                                    <td className="py-1">
+                                        <BillingGroupLabel
+                                            name={tier?.newapi_group ?? row.tier}
+                                            description={tier?.display_name}
+                                        />
+                                    </td>
+                                    <td className="py-1 text-right">{amountsLabel(row.before, en)}</td>
+                                    <td className="py-1 text-right font-medium">{amountsLabel(row.after, en)}</td>
+                                </tr>
+                            );
+                        })}
                     </tbody>
                 </table>
             )}
@@ -386,14 +398,15 @@ function PurchaseRateEditor({
         <div
             className={`mt-3 space-y-3 rounded-lg border p-3 text-sm ${isDark ? 'border-slate-600 bg-slate-900/40' : 'border-slate-200 bg-slate-50'}`}
         >
-            <p className="font-medium">
-                {en ? `Buy rate · ${tier.display_name}` : `进货率 · ${tier.display_name}`}
-                <span className={`ml-2 text-xs font-normal ${muted}`}>
+            <div>
+                <p className="font-medium">{en ? 'Buy rate' : '进货率'}</p>
+                <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
+                <p className={`mt-1 text-xs ${muted}`}>
                     {en
                         ? '¥ we pay the upstream per official $1. Used for margins only; never changes billing.'
                         : '上游每 1 美元官方价我们付多少元。只用于算利润和核对上游，不影响扣费。多个上游填最贵的。'}
-                </span>
-            </p>
+                </p>
+            </div>
             <div className="flex flex-wrap items-end gap-3">
                 <Field
                     label={en ? 'Buy rate (¥/$1)' : '进货率(¥/$1)'}
@@ -530,10 +543,13 @@ function TiersPanel({ view, en, isDark, onSaved, onError, onReload }: PanelProps
                                 className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
                             >
                                 <td className="py-2">
-                                    <div className="font-medium">{tier.display_name}</div>
+                                    <BillingGroupLabel
+                                        name={tier.newapi_group}
+                                        description={tier.display_name}
+                                        className="font-medium"
+                                    />
                                     <div className={`text-xs ${muted}`}>
-                                        {tier.key} · new-api {tier.newapi_group} · {tier.model_count}{' '}
-                                        {en ? 'models' : '个模型'}
+                                        {tier.model_count} {en ? 'models' : '个模型'}
                                     </div>
                                 </td>
                                 <td className="py-2 text-right">
@@ -568,7 +584,9 @@ function TiersPanel({ view, en, isDark, onSaved, onError, onReload }: PanelProps
                                     ) : (
                                         <div className="flex justify-end gap-2">
                                             <input
-                                                aria-label={`${tier.key} ratio`}
+                                                aria-label={
+                                                    en ? `${tier.newapi_group} ratio` : `${tier.newapi_group} 售价率`
+                                                }
                                                 inputMode="decimal"
                                                 className={inputCls(isDark)}
                                                 value={drafts[tier.id] ?? ''}
@@ -610,6 +628,7 @@ function TiersPanel({ view, en, isDark, onSaved, onError, onReload }: PanelProps
             {preview && (
                 <PreviewBox
                     preview={preview.data}
+                    tiers={view.tiers}
                     en={en}
                     isDark={isDark}
                     busy={busy}
@@ -728,6 +747,7 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
     const [query, setQuery] = useState('');
     const [selected, setSelected] = useState<string | null>(null);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+    const groupNames = new Map(view.tiers.map((tier) => [tier.key, tier.newapi_group]));
     const models = view.upstream_models.filter((model) => {
         const q = query.trim().toLowerCase();
         return (
@@ -791,7 +811,10 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                                     </span>
                                 </div>
                                 <div className="truncate text-xs opacity-70">
-                                    {model.name} · {[...new Set(model.used_by.map((use) => use.tier))].join(' / ')}
+                                    {model.name} ·{' '}
+                                    {[
+                                        ...new Set(model.used_by.map((use) => groupNames.get(use.tier) ?? use.tier)),
+                                    ].join(' / ')}
                                 </div>
                             </button>
                         </li>
@@ -963,7 +986,12 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
                 <h3 className="text-base font-semibold">{model.name}</h3>
                 <p className={`text-xs ${muted}`}>
                     {en ? 'Used by' : '使用它的模型'}:{' '}
-                    {model.used_by.map((use) => `${use.display_name}(${use.tier})`).join('、')}
+                    {model.used_by
+                        .map(
+                            (use) =>
+                                `${use.display_name}（${ratios.find((tier) => tier.key === use.tier)?.newapi_group ?? use.tier}）`,
+                        )
+                        .join('、')}
                 </p>
                 {model.error && <p className="mt-1 text-xs text-red-500">{model.error}</p>}
                 {model.notes.map((note) => (
@@ -1145,7 +1173,7 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
             {ratios.length > 0 && (
                 <p className={`text-xs ${muted}`}>
                     {en ? 'Tier ratios' : '所在档次倍率'}:{' '}
-                    {ratios.map((tier) => `${tier.key} ×${tier.ratio ?? '?'}`).join('、')}
+                    {ratios.map((tier) => `${tier.newapi_group} ×${tier.ratio ?? '?'}`).join('、')}
                 </p>
             )}
             <button
@@ -1159,6 +1187,7 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
             {preview && (
                 <PreviewBox
                     preview={preview.data}
+                    tiers={view.tiers}
                     en={en}
                     isDark={isDark}
                     busy={busy}
@@ -1223,6 +1252,7 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
     const [busy, setBusy] = useState(false);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     const ratio = quote.group_ratio;
+    const groupNames = new Map(view.tiers.map((tier) => [tier.key, tier.newapi_group]));
     const live = useMemo(
         () =>
             new Map(
@@ -1295,12 +1325,15 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
                 <h3 className="text-base font-semibold">{model.name}</h3>
                 <p className={`text-xs ${muted}`}>
                     {en ? 'Used by' : '使用它的模型'}:{' '}
-                    {model.used_by.map((use) => `${use.display_name}(${use.tier})`).join('、')}
+                    {model.used_by
+                        .map((use) => `${use.display_name}（${groupNames.get(use.tier) ?? use.tier}）`)
+                        .join('、')}
                 </p>
+                <BillingGroupLabel name={quote.newapi_group} description={quote.tier_name} className="mt-1" />
                 <p className={`mt-1 text-xs ${muted}`}>
                     {en
-                        ? `Video billed per 1M upstream tokens. Tier ${quote.tier_name} (new-api group ${quote.newapi_group}), ratio ${ratio ?? '?'}.`
-                        : `视频按上游 token 计费。档次「${quote.tier_name}」(new-api 分组 ${quote.newapi_group})，倍率 ${ratio ?? '?'}。`}
+                        ? `Video billed per 1M upstream tokens. Group ratio ${ratio ?? '?'}.`
+                        : `视频按每百万上游 token 计费，分组倍率 ${ratio ?? '?'}。`}
                 </p>
                 {model.error && <p className="mt-1 text-xs text-red-500">{model.error}</p>}
                 {quote.notes.map((note) => (
@@ -1606,7 +1639,7 @@ function OverviewPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                             <th className="py-2 text-left">{en ? 'Model' : '模型'}</th>
                             {view.tiers.map((tier) => (
                                 <th key={tier.id} className="py-2 text-right">
-                                    {tier.display_name}
+                                    <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
                                     <div className="font-normal">×{tier.ratio ?? '?'}</div>
                                 </th>
                             ))}
@@ -1877,8 +1910,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                     >
                         {view.tiers.map((row) => (
                             <option key={row.id} value={row.key}>
-                                {row.display_name}({en ? 'sell' : '售'} {row.ratio ?? '?'} / {en ? 'buy' : '进'}{' '}
-                                {row.purchase_rate ?? '?'})
+                                {row.newapi_group}
                             </option>
                         ))}
                     </select>

@@ -3,6 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { resolveLocale, type Locale } from '@/lib/locale';
 import ChannelReplacementDialog from '@/components/admin/ChannelReplacementDialog';
 import ChannelRetirementDialog, {
@@ -56,8 +57,7 @@ function getTexts(locale: Locale) {
               noGroups: 'No channel groups found',
               noGroupsHint: 'Click "+ New Tier" to register a customer-selectable tier.',
               colKey: 'Tier key',
-              colName: 'Display Name',
-              colNewapiGroup: 'new-api group',
+              colName: 'Group name',
               colTierLevel: 'Sort',
               colDefault: 'Default',
               colEnabled: 'Enabled',
@@ -101,8 +101,7 @@ function getTexts(locale: Locale) {
               noGroups: '暂无渠道分组',
               noGroupsHint: '点击「+ 新建档次」注册一个客户可选的档次。',
               colKey: '档次 key',
-              colName: '显示名',
-              colNewapiGroup: 'new-api group',
+              colName: '分组名称',
               colTierLevel: '排序',
               colDefault: '默认',
               colEnabled: '启用',
@@ -525,7 +524,6 @@ function ChannelGroupsContent() {
                             >
                                 {!mirrored && <th className="px-4 py-3 text-left font-medium">{t.colKey}</th>}
                                 <th className="px-4 py-3 text-left font-medium">{t.colName}</th>
-                                <th className="px-4 py-3 text-left font-medium">{t.colNewapiGroup}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colTierLevel}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colDefault}</th>
                                 <th className="px-4 py-3 text-center font-medium">
@@ -563,7 +561,10 @@ function ChannelGroupsContent() {
                                         <td
                                             className={`px-4 py-3 font-medium ${isDark ? 'text-slate-100' : 'text-slate-900'}`}
                                         >
-                                            <div>{group.display_name}</div>
+                                            <BillingGroupLabel
+                                                name={group.newapi_group}
+                                                description={group.display_name}
+                                            />
                                             {!mirrored && group.description && (
                                                 <div
                                                     className={`text-xs font-normal ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
@@ -571,11 +572,6 @@ function ChannelGroupsContent() {
                                                     {group.description}
                                                 </div>
                                             )}
-                                        </td>
-                                        <td
-                                            className={`px-4 py-3 font-mono text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
-                                        >
-                                            {group.newapi_group}
                                         </td>
                                         <td
                                             className={`px-4 py-3 text-center ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
@@ -599,7 +595,7 @@ function ChannelGroupsContent() {
                                             <button
                                                 type="button"
                                                 disabled={mirrored}
-                                                aria-label={`${group.display_name} ${mirrored ? (locale === 'en' ? 'user selectable' : '用户可选') : t.colEnabled}`}
+                                                aria-label={`${group.newapi_group} ${mirrored ? (locale === 'en' ? 'user selectable' : '用户可选') : t.colEnabled}`}
                                                 onClick={() => handleToggleEnabled(group)}
                                                 className={[
                                                     'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',

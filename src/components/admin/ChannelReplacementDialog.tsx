@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { Locale } from '@/lib/locale';
 import type { ChannelReplacementOptions, ChannelReplacementPreview } from '@/lib/admin/channel-replacement-types';
 
@@ -127,8 +128,10 @@ export default function ChannelReplacementDialog({
                 {options && (
                     <>
                         <div className={`rounded-lg p-3 text-sm ${isDark ? 'bg-slate-900/60' : 'bg-slate-50'}`}>
-                            <p className="font-medium">{options.group.display_name}</p>
-                            <p className={`mt-1 ${muted}`}>new-api group: {options.group.newapi_group}</p>
+                            <BillingGroupLabel
+                                name={options.group.newapi_group}
+                                description={options.group.display_name}
+                            />
                         </div>
                         <fieldset disabled={!!busy} className="grid gap-4 sm:grid-cols-2 disabled:opacity-70">
                             <label className="text-sm font-medium">

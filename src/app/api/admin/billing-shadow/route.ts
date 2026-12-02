@@ -126,14 +126,41 @@ export async function GET(request: NextRequest) {
         name: tenantById.get(t.tenant_id)?.brand_name ?? null,
     }));
 
+    // The report aggregates across tenants by stored tier key. Only attach an
+    // unambiguous label when every tenant represented on that row agrees.
+    const tierKeys = [...new Set(grouped.map((row) => row.tier))];
+    const groups = tierKeys.length
+        ? await prisma.channelGroup.findMany({
+              where: { ...tenantScope(admin), key: { in: tierKeys } },
+              select: { tenant_id: true, key: true, newapi_group: true, display_name: true },
+          })
+        : [];
+    const groupByTenantTier = new Map(
+        groups.map((group) => [JSON.stringify([group.tenant_id ?? PLATFORM_TENANT_ID, group.key]), group]),
+    );
+    const labelsByModel = new Map<string, Set<string>>();
+    for (const row of grouped) {
+        const key = JSON.stringify([row.model_slug, row.tier]);
+        const group = groupByTenantTier.get(JSON.stringify([row.tenant_id ?? PLATFORM_TENANT_ID, row.tier]));
+        const labels = labelsByModel.get(key) ?? new Set<string>();
+        labels.add(JSON.stringify([group?.newapi_group ?? row.tier, group?.display_name ?? null]));
+        labelsByModel.set(key, labels);
+    }
+    function addGroupLabel<T extends { model_slug: string; tier: string }>(row: T) {
+        const labels = labelsByModel.get(JSON.stringify([row.model_slug, row.tier]));
+        if (labels?.size !== 1) return row;
+        const [groupName, groupDescription] = JSON.parse([...labels][0]) as [string, string | null];
+        return groupName === row.tier && groupDescription === null ? row : { ...row, groupName, groupDescription };
+    }
+
     return NextResponse.json({
         period,
         rangeStart: start ? start.toISOString() : null,
         marginYellowThreshold: MARGIN_YELLOW_THRESHOLD,
         summary: report.summary,
-        byModel: report.byModel,
+        byModel: report.byModel.map(addGroupLabel),
         byCustomer,
         byTenant,
-        costMissing: report.costMissing,
+        costMissing: report.costMissing.map(addGroupLabel),
     });
 }

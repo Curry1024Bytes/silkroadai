@@ -444,7 +444,7 @@ function planVideoQuote(
         throw new SimplePricingError('pricing_video_token_invalid', '该模型不是按分辨率和参考视频计价，请刷新。');
     const ratio = groupRatioOf(options, group.newapi_group);
     if (ratio === null)
-        throw new SimplePricingError('pricing_no_ratio', `档次「${group.display_name}」在 new-api 没有分组倍率。`);
+        throw new SimplePricingError('pricing_no_ratio', `new-api 分组「${group.newapi_group}」没有分组倍率。`);
     const cells = quoteOrError(input, ratio, name);
     let writes: OptionWrite[];
     try {

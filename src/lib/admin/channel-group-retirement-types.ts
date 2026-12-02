@@ -19,9 +19,10 @@ export interface ChannelGroupRetirementPreview {
         was_enabled: boolean;
         will_disable: boolean;
         remaining_tiers: string[];
+        remaining_groups?: { key: string; name: string; description?: string }[];
     }[];
     existing_keys: { active: number; total: number };
-    default_candidates: { id: string; key: string; display_name: string }[];
+    default_candidates: { id: string; key: string; display_name: string; newapi_group?: string }[];
     replacement_default_id: string | null;
     upstream: ChannelGroupRetirementUpstream;
     issues: { code: string; message: string }[];
@@ -45,10 +46,12 @@ export interface ChannelGroupRetirementResult {
     archive_only?: boolean;
     group_key: string;
     group_name: string;
+    newapi_group?: string;
     updated_models: number;
     disabled_models: number;
     existing_keys: { active: number; total: number };
     replacement_default_name: string | null;
+    replacement_default_newapi_group?: string;
     revoked_keys?: number;
     already_absent_keys?: number;
 }

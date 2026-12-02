@@ -99,10 +99,13 @@ export function canonicalSync(value: unknown): string {
 }
 const equal = (a: unknown, b: unknown) => canonicalSync(a) === canonicalSync(b);
 const operationId = (kind: string, ...values: string[]) => `${kind}:${values.map(encodeURIComponent).join(':')}`;
-const mapLines = (map: UpstreamMapLike) =>
+const mapLines = (map: UpstreamMapLike, groups: ReadonlyMap<string, SyncGroup>) =>
     Object.entries(map)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([tier, entry]) => `${tier} · #${entry.channel_id} · ${entry.upstream_model}`);
+        .map(
+            ([tier, entry]) =>
+                `${groups.get(tier)?.newapi_group ?? tier} · #${entry.channel_id} · ${entry.upstream_model}`,
+        );
 const priceLines = (price: PriceValues | null): string[] => {
     if (price?.billing_details) {
         const details = price.billing_details;
@@ -214,8 +217,9 @@ function item(
     change: NewApiSyncItem['change'],
     before: string[],
     after: string[],
+    groupDescription?: string,
 ): NewApiSyncItem {
-    return { id: operationId(kind, key), kind, change, title, before, after };
+    return { id: operationId(kind, key), kind, change, title, before, after, group_description: groupDescription };
 }
 
 type PriceStatus =
@@ -317,10 +321,11 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             const row = item(
                 'group',
                 key,
-                next.display_name,
+                name,
                 'create',
                 ['尚无档次'],
                 [...channelLines(ids), groupStatus(true)],
+                next.display_name,
             );
             plan.groups.push({ item: row, current, next });
             plan.items.push(row);
@@ -329,13 +334,11 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             continue;
         }
         if (current.enabled && ids.length && !usable(name))
-            plan.warnings.push(
-                `new-api 分组「${name}」已不在用户可选分组中，档次「${current.display_name}」仍按渠道同步，请确认是否继续售卖。`,
-            );
+            plan.warnings.push(`new-api 分组「${name}」已不在用户可选分组中，但仍按渠道同步，请确认是否继续售卖。`);
         let enabled = current.enabled;
         if (!ids.length) {
             if (current.enabled && current.is_default) {
-                plan.blocked ??= `默认档次「${current.display_name}」在 new-api 已没有可用渠道，请先在 new-api 恢复渠道，或在渠道分组中更换默认档次。`;
+                plan.blocked ??= `默认分组「${name}」在 new-api 已没有可用渠道，请先在 new-api 恢复渠道，或在渠道分组中更换默认档次。`;
                 nextGroups.push(current);
                 continue;
             }
@@ -350,10 +353,11 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         const row = item(
             'group',
             current.key,
-            current.display_name,
+            name,
             'update',
             [...channelLines(current.newapi_channel_ids), groupStatus(current.enabled)],
             [...channelLines(ids), groupStatus(enabled)],
+            current.display_name,
         );
         plan.groups.push({ item: row, current, next });
         plan.items.push(row);
@@ -526,13 +530,15 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 plan.unchanged.prices++;
                 continue;
             }
+            const group = byKey.get(tier)!;
             const row = item(
                 'price',
                 `${slug}\u0000${tier}`,
-                `${next.display_name} · ${byKey.get(tier)!.display_name}`,
+                `${next.display_name} · ${group.newapi_group}`,
                 status.current ? 'update' : 'create',
                 priceLines(status.current),
                 priceLines(status.next),
+                group.display_name === group.newapi_group ? undefined : group.display_name,
             );
             priceChanges.push({
                 item: row,
@@ -543,7 +549,8 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 mapping: map[tier],
             });
         }
-        const lines = (value: UpstreamMapLike) => (Object.keys(value).length ? mapLines(value) : ['没有渠道映射']);
+        const lines = (value: UpstreamMapLike) =>
+            Object.keys(value).length ? mapLines(value, byKey) : ['没有渠道映射'];
         const change: NewApiSyncItem['change'] | null = !current
             ? 'create'
             : enabled !== current.enabled

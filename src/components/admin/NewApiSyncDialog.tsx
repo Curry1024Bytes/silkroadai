@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { Locale } from '@/lib/locale';
 import type {
     NewApiSyncItem,
@@ -96,7 +97,11 @@ export function NewApiSyncChangeList({ items, en, isDark }: { items: NewApiSyncI
                             >
                                 {kinds[item.kind]} · {changes[item.change]}
                             </span>
-                            <span className="break-words">{item.title}</span>
+                            <BillingGroupLabel
+                                name={item.title}
+                                description={item.group_description}
+                                className="break-words"
+                            />
                         </p>
                         <div className={`mt-2 grid gap-2 sm:grid-cols-2 ${muted}`}>
                             <div className="break-words">

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type {
     BoardPublication,
     BoardRule,
@@ -210,6 +211,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
         );
 
     const managedTiers = board.tiers.filter((tier) => tier.managed);
+    const tiersByKey = new Map(board.tiers.map((tier) => [tier.key, tier]));
     const blocks = board.plan.diagnostics.filter((item) => item.level === 'block');
     const warns = board.plan.diagnostics.filter((item) => item.level === 'warn');
     const label = (item: { newapiGroup?: string; customer_email: string | null; message: string }) =>
@@ -261,8 +263,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                 <table className="w-full text-left text-sm">
                     <thead className={`text-xs ${muted}`}>
                         <tr>
-                            <th className="py-1 pr-3">档次</th>
-                            <th className="py-1 pr-3">new-api 分组</th>
+                            <th className="py-1 pr-3">分组</th>
                             <th className="py-1 pr-3">当前倍率</th>
                             <th className="py-1 pr-3">统一售卖倍率</th>
                             <th className="py-1 pr-3">发布后</th>
@@ -276,10 +277,9 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                                 className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
                             >
                                 <td className="py-2 pr-3">
-                                    {tier.display_name}
-                                    {!tier.enabled && <span className={`ml-1 text-xs ${muted}`}>（已停用）</span>}
+                                    <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
+                                    {!tier.enabled && <span className={`text-xs ${muted}`}>已停用</span>}
                                 </td>
-                                <td className="py-2 pr-3 font-mono text-xs">{tier.newapi_group}</td>
                                 <td className="py-2 pr-3">{ratioText(tier.live_ratio)}</td>
                                 <td className="py-2 pr-3">
                                     {tier.managed ? tier.unified_sale_ratio : <span className={muted}>未纳管</span>}
@@ -299,6 +299,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                                     {tier.managed ? (
                                         <span className="flex items-center gap-2">
                                             <input
+                                                aria-label={`${tier.newapi_group} 统一售卖倍率`}
                                                 value={unified[tier.key] ?? ''}
                                                 placeholder={tier.unified_sale_ratio ?? ''}
                                                 disabled={busy}
@@ -385,47 +386,55 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                             </tr>
                         </thead>
                         <tbody>
-                            {board.rules.map((rule) => (
-                                <tr
-                                    key={rule.id}
-                                    className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
-                                >
-                                    <td className="py-2 pr-3 text-xs">{KIND_LABEL[rule.kind] ?? rule.kind}</td>
-                                    <td className="py-2 pr-3">
-                                        {rule.tier_key}
-                                        {rule.model_name ? ` / ${rule.model_name}` : ''}
-                                    </td>
-                                    <td className="py-2 pr-3 text-xs">{rule.customer_email ?? '—'}</td>
-                                    <td className="py-2 pr-3">{discountToPercent(rule.discount)}%</td>
-                                    <td className="py-2 pr-3 text-xs">
-                                        {formatTime(rule.effective_from)} 至 {formatTime(rule.effective_to)}
-                                    </td>
-                                    <td className="py-2 pr-3 text-xs">{STATE_LABEL[rule.state]}</td>
-                                    <td className="py-2 pr-3">
-                                        <span className="flex gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={busy}
-                                                className={buttonCls('plain', isDark)}
-                                                onClick={() => {
-                                                    setPending(null);
-                                                    setEditing(rule);
-                                                }}
-                                            >
-                                                修改
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={busy}
-                                                className={buttonCls('plain', isDark)}
-                                                onClick={() => void previewDelete(rule)}
-                                            >
-                                                删除
-                                            </button>
-                                        </span>
-                                    </td>
-                                </tr>
-                            ))}
+                            {board.rules.map((rule) => {
+                                const tier = tiersByKey.get(rule.tier_key);
+                                return (
+                                    <tr
+                                        key={rule.id}
+                                        className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
+                                    >
+                                        <td className="py-2 pr-3 text-xs">{KIND_LABEL[rule.kind] ?? rule.kind}</td>
+                                        <td className="py-2 pr-3">
+                                            <BillingGroupLabel
+                                                name={tier?.newapi_group ?? rule.tier_key}
+                                                description={tier?.display_name}
+                                            />
+                                            {rule.model_name && (
+                                                <span className="block text-xs">{rule.model_name}</span>
+                                            )}
+                                        </td>
+                                        <td className="py-2 pr-3 text-xs">{rule.customer_email ?? '—'}</td>
+                                        <td className="py-2 pr-3">{discountToPercent(rule.discount)}%</td>
+                                        <td className="py-2 pr-3 text-xs">
+                                            {formatTime(rule.effective_from)} 至 {formatTime(rule.effective_to)}
+                                        </td>
+                                        <td className="py-2 pr-3 text-xs">{STATE_LABEL[rule.state]}</td>
+                                        <td className="py-2 pr-3">
+                                            <span className="flex gap-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    className={buttonCls('plain', isDark)}
+                                                    onClick={() => {
+                                                        setPending(null);
+                                                        setEditing(rule);
+                                                    }}
+                                                >
+                                                    修改
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    className={buttonCls('plain', isDark)}
+                                                    onClick={() => void previewDelete(rule)}
+                                                >
+                                                    删除
+                                                </button>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
                         </tbody>
                     </table>
                 )}

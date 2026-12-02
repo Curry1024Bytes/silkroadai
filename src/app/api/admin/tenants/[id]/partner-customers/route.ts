@@ -37,20 +37,39 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const denied = await guard(request, id);
     if (denied) return denied;
 
-    const users = await prisma.user.findMany({
-        where: { tenant_id: id, newapi_user_id: { not: null } },
-        orderBy: { created_at: 'asc' },
-        take: MAX_LIST,
-        select: { id: true, email: true, newapi_user_id: true },
-    });
+    const [users, groups] = await Promise.all([
+        prisma.user.findMany({
+            where: { tenant_id: id, newapi_user_id: { not: null } },
+            orderBy: { created_at: 'asc' },
+            take: MAX_LIST,
+            select: { id: true, email: true, newapi_user_id: true },
+        }),
+        prisma.channelGroup.findMany({
+            where: { tenant_id: PLATFORM_TENANT_ID, upstream_present: true },
+            select: { newapi_group: true, display_name: true },
+        }),
+    ]);
+    const descriptions = new Map(groups.map((group) => [group.newapi_group, group.display_name]));
     const partnerGroup = partnerUserGroup(id);
-    const customers: Array<{ id: string; email: string; group: string | null; assigned: boolean }> = [];
+    const customers: Array<{
+        id: string;
+        email: string;
+        group: string | null;
+        group_description: string | null;
+        assigned: boolean;
+    }> = [];
     // new-api 共享给全站，逐个查，避免并发打满。
     for (const user of users) {
         const group = await getUser(user.newapi_user_id!)
             .then((remote) => remote.group ?? '')
             .catch(() => null);
-        customers.push({ id: user.id, email: user.email, group, assigned: group === partnerGroup });
+        customers.push({
+            id: user.id,
+            email: user.email,
+            group,
+            group_description: descriptions.get(group ?? '') ?? null,
+            assigned: group === partnerGroup,
+        });
     }
     return NextResponse.json({ partner_group: partnerGroup, customers, truncated: users.length === MAX_LIST });
 }

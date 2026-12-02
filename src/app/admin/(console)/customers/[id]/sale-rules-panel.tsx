@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FactorSource } from '@/lib/pricing-rules/compile';
 import type { BoardRule, CustomerSaleRules, PresentedImpact } from '@/lib/pricing-rules/board';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import {
     buttonCls,
     callApi,
@@ -110,6 +111,7 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
             </div>
         );
     const managed = data.tiers.filter((tier) => tier.managed);
+    const tiersByKey = new Map(data.tiers.map((tier) => [tier.key, tier]));
     return (
         <div>
             <div className="mb-2 text-sm font-semibold">售卖折扣</div>
@@ -152,7 +154,9 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                                     key={tier.key}
                                     className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
                                 >
-                                    <td className="py-2 pr-3">{tier.display_name}</td>
+                                    <td className="py-2 pr-3">
+                                        <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
+                                    </td>
                                     <td className="py-2 pr-3">{ratioText(tier.group_ratio)}</td>
                                     <td className="py-2 pr-3">{ratioText(tier.effective_ratio)}</td>
                                     <td className="py-2 pr-3">{ratioText(tier.compiled_ratio)}</td>
@@ -192,41 +196,48 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                 </div>
                 {data.rules.length > 0 && (
                     <ul className="space-y-2">
-                        {data.rules.map((rule) => (
-                            <li key={rule.id} className="flex flex-wrap items-center gap-2 text-xs">
-                                <span>
-                                    {KIND_LABEL[rule.kind] ?? rule.kind} · {rule.tier_key}
-                                    {rule.model_name ? ` / ${rule.model_name}` : ''} · 按{' '}
-                                    {discountToPercent(rule.discount)}% 收费 · {formatTime(rule.effective_from)} 至{' '}
-                                    {formatTime(rule.effective_to)} · {STATE_LABEL[rule.state]}
-                                </span>
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className={buttonCls('plain', isDark)}
-                                    onClick={() => {
-                                        setPending(null);
-                                        setEditing(rule);
-                                    }}
-                                >
-                                    修改
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className={buttonCls('plain', isDark)}
-                                    onClick={() =>
-                                        void preview({
-                                            op: 'delete',
-                                            id: rule.id,
-                                            expected_updated_at: rule.updated_at,
-                                        })
-                                    }
-                                >
-                                    删除
-                                </button>
-                            </li>
-                        ))}
+                        {data.rules.map((rule) => {
+                            const tier = tiersByKey.get(rule.tier_key);
+                            return (
+                                <li key={rule.id} className="flex flex-wrap items-center gap-2 text-xs">
+                                    <BillingGroupLabel
+                                        name={tier?.newapi_group ?? rule.tier_key}
+                                        description={tier?.display_name}
+                                    />
+                                    <span>
+                                        {KIND_LABEL[rule.kind] ?? rule.kind}
+                                        {rule.model_name ? ` / ${rule.model_name}` : ''} · 按{' '}
+                                        {discountToPercent(rule.discount)}% 收费 · {formatTime(rule.effective_from)} 至{' '}
+                                        {formatTime(rule.effective_to)} · {STATE_LABEL[rule.state]}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        className={buttonCls('plain', isDark)}
+                                        onClick={() => {
+                                            setPending(null);
+                                            setEditing(rule);
+                                        }}
+                                    >
+                                        修改
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        className={buttonCls('plain', isDark)}
+                                        onClick={() =>
+                                            void preview({
+                                                op: 'delete',
+                                                id: rule.id,
+                                                expected_updated_at: rule.updated_at,
+                                            })
+                                        }
+                                    >
+                                        删除
+                                    </button>
+                                </li>
+                            );
+                        })}
                     </ul>
                 )}
                 {editing && (

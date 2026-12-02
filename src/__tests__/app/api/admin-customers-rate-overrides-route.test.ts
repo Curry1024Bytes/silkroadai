@@ -67,7 +67,7 @@ beforeEach(() => {
             purchase_rate: '0.13',
         },
     ]);
-    mockGroupFindFirst.mockResolvedValue({ display_name: 'GPT-Pro20x（企业级）', purchase_rate: '0.13' });
+    mockGroupFindFirst.mockResolvedValue({ newapi_group: 'GPT-Pro20x(企业级)', purchase_rate: '0.13' });
     mockGetGroupRatios.mockResolvedValue({ 'GPT-Pro20x(企业级)': 0.2 });
     mockNewApiTokenCount.mockResolvedValue(2);
     mockList.mockResolvedValue([
@@ -131,6 +131,7 @@ describe('admin customer rate overrides', () => {
             {
                 key: 'gpt-pro20x',
                 display_name: 'GPT-Pro20x（企业级）',
+                newapi_group: 'GPT-Pro20x(企业级)',
                 public_multiplier: 0.2,
                 purchase_rate: 0.13,
                 sale_rules_managed: false,
@@ -149,6 +150,7 @@ describe('admin customer rate overrides', () => {
             {
                 key: 'gpt-pro20x',
                 display_name: 'GPT-Pro20x（企业级）',
+                newapi_group: 'GPT-Pro20x(企业级)',
                 public_multiplier: 0.2,
                 purchase_rate: 0.13,
                 sale_rules_managed: false,
@@ -201,6 +203,7 @@ describe('admin customer rate overrides', () => {
         expect(refused.status).toBe(409);
         const body = await refused.json();
         expect(body).toMatchObject({ code: 'below_cost', purchase_rate: 0.13, multiplier: 0.12 });
+        expect(body.error).toContain('GPT-Pro20x(企业级)');
         expect(body.error).toContain('进货率 0.13');
         expect(mockSave).not.toHaveBeenCalled();
         // The lookup stays inside the customer's tenant and enabled tiers.
@@ -222,7 +225,7 @@ describe('admin customer rate overrides', () => {
         expect((await PUT(req('PUT', { tier_key: 'gpt-pro20x', multiplier: 0.13 }), { params: params() })).status).toBe(
             200,
         );
-        mockGroupFindFirst.mockResolvedValue({ display_name: 'SD官转', purchase_rate: null });
+        mockGroupFindFirst.mockResolvedValue({ newapi_group: 'SD官转', purchase_rate: null });
         expect((await PUT(req('PUT', { tier_key: 'gpt-pro20x', multiplier: 0.9 }), { params: params() })).status).toBe(
             200,
         );

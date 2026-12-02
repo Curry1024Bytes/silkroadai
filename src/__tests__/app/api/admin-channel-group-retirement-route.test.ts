@@ -296,6 +296,7 @@ describe('atomic catalogue cleanup inside completed retirement jobs', () => {
                 was_enabled: true,
                 will_disable: false,
                 remaining_tiers: ['keep-tier'],
+                remaining_groups: [{ key: 'keep-tier', name: 'Keep upstream', description: 'Keep tier' }],
             }),
             expect.objectContaining({ id: 'm2', was_enabled: true, will_disable: true, remaining_tiers: [] }),
             expect.objectContaining({ id: 'm3', was_enabled: false, will_disable: false, remaining_tiers: [] }),
@@ -349,7 +350,11 @@ describe('atomic catalogue cleanup inside completed retirement jobs', () => {
         expect(plan.canApply).toBe(true);
         const response = await apply(plan);
         expect(response.status).toBe(200);
-        expect((await response.json()).result.replacement_default_name).toBe('Keep tier');
+        expect((await response.json()).result).toMatchObject({
+            newapi_group: 'Old upstream',
+            replacement_default_name: 'Keep tier',
+            replacement_default_newapi_group: 'Keep upstream',
+        });
         expect(state.groups[0].is_default).toBe(true);
         expect(writes.indexOf('group.delete')).toBeLessThan(writes.indexOf('group.update'));
     });

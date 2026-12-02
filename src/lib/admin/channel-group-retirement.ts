@@ -147,6 +147,7 @@ export async function buildChannelGroupRetirement(
             });
         }
     }
+    const remainingByKey = new Map(remaining.map((row) => [row.key, row]));
     const preview: ChannelGroupRetirementPreview = {
         group: {
             id: group.id,
@@ -163,9 +164,20 @@ export async function buildChannelGroupRetirement(
             was_enabled: row.enabled,
             will_disable: row.enabled && !row.nextEnabled,
             remaining_tiers: Object.keys(row.nextMap).sort(),
+            remaining_groups: Object.keys(row.nextMap)
+                .sort()
+                .map((key) => {
+                    const group = remainingByKey.get(key);
+                    return { key, name: group?.newapi_group ?? key, description: group?.display_name };
+                }),
         })),
         existing_keys: { active: keys.filter((row) => row.status === 'active').length, total: keys.length },
-        default_candidates: defaultCandidates.map(({ id, key, display_name }) => ({ id, key, display_name })),
+        default_candidates: defaultCandidates.map(({ id, key, display_name, newapi_group }) => ({
+            id,
+            key,
+            display_name,
+            newapi_group,
+        })),
         replacement_default_id: replacementDefaultId,
         upstream: source.upstream,
         issues,
@@ -296,6 +308,7 @@ export async function commitChannelGroupRetirement(
         where: { id: plan.group.id, tenant_id: tenantId, updated_at: plan.group.updated_at },
     });
     let replacementName: string | null = null;
+    let replacementGroup: string | undefined;
     if (plan.group.is_default && plan.preview.replacement_default_id) {
         await tx.channelGroup.updateMany({
             where: { tenant_id: tenantId, is_default: true, enabled: true },
@@ -306,13 +319,16 @@ export async function commitChannelGroupRetirement(
             data: { is_default: true },
         });
         replacementName = replacement.display_name;
+        replacementGroup = replacement.newapi_group;
     }
     return {
         group_key: plan.group.key,
         group_name: plan.group.display_name,
+        newapi_group: plan.group.newapi_group,
         updated_models: plan.updates.length,
         disabled_models: plan.preview.models.filter((row) => row.will_disable).length,
         existing_keys: plan.preview.existing_keys,
         replacement_default_name: replacementName,
+        ...(replacementGroup ? { replacement_default_newapi_group: replacementGroup } : {}),
     };
 }

@@ -3,6 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { PartnerModelPrices } from '@/components/partner/PartnerModelPrices';
 import { resolveLocale, type Locale } from '@/lib/locale';
 
@@ -133,6 +134,7 @@ interface PartnerCustomer {
     id: string;
     email: string;
     group: string | null;
+    group_description?: string | null;
     assigned: boolean;
 }
 
@@ -721,13 +723,15 @@ function TenantsContent() {
                                         return (
                                             <li key={c.id}>
                                                 <span className="font-mono">{c.email}</span>
-                                                <span className="ml-2">
-                                                    {c.assigned
-                                                        ? '✓ 已归组'
-                                                        : c.group === null
-                                                          ? '查询 new-api 失败'
-                                                          : `当前分组 ${c.group || '（空）'}`}
-                                                </span>
+                                                {c.group === null ? (
+                                                    <span className="ml-2">查询 new-api 失败</span>
+                                                ) : (
+                                                    <BillingGroupLabel
+                                                        name={c.group || '（空）'}
+                                                        description={c.assigned ? '✓ 已归组' : c.group_description}
+                                                        className="ml-2 inline-block align-top"
+                                                    />
+                                                )}
                                                 {result && result.problems.length > 0 && (
                                                     <span className="ml-2 text-red-500">
                                                         {result.problems.join('；')}

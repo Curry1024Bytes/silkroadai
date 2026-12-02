@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
-import { tenantScope } from '@/lib/admin/tenant-scope';
+import { PLATFORM_TENANT_ID, tenantScope } from '@/lib/admin/tenant-scope';
 import { quotaToCny } from '@/lib/newapi/client';
 import { getQuotaWithCache } from '@/lib/newapi/quota-cache';
 import { billingSourceIsPortal } from '@/lib/billing/billing-source';
@@ -116,6 +116,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         }),
     ]);
 
+    const tierKeys = [...new Set([...keys.map((key) => key.tier), ...usageByModel.map((row) => row.tier)])];
+    const tenantId = user.tenant_id ?? PLATFORM_TENANT_ID;
+    const groupLabels = tierKeys.length
+        ? await prisma.channelGroup.findMany({
+              where: { key: { in: tierKeys }, tenant_id: { in: [...new Set([tenantId, PLATFORM_TENANT_ID])] } },
+              select: { tenant_id: true, key: true, newapi_group: true, display_name: true },
+          })
+        : [];
+    const tenantGroups = new Map(
+        groupLabels.filter((group) => group.tenant_id === tenantId).map((group) => [group.key, group]),
+    );
+    const platformGroups = new Map(
+        groupLabels.filter((group) => group.tenant_id === PLATFORM_TENANT_ID).map((group) => [group.key, group]),
+    );
+    function describeGroup(group: (typeof groupLabels)[number] | undefined) {
+        return group ? { name: group.newapi_group, description: group.display_name } : null;
+    }
+
     const canSetPartner =
         admin.role === 'superadmin' &&
         isPartnerApplicant(user) &&
@@ -155,6 +173,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             id: k.id,
             key_alias: k.key_alias,
             tier: k.tier,
+            billing_group: describeGroup(platformGroups.get(k.tier) ?? tenantGroups.get(k.tier)),
             status: k.status,
             created_at: k.created_at,
         })),
@@ -162,6 +181,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             .map((g) => ({
                 model_slug: g.model_slug,
                 tier: g.tier,
+                billing_group: describeGroup(tenantGroups.get(g.tier) ?? platformGroups.get(g.tier)),
                 calls: g._count._all,
                 cost_cny: Number(g._sum.cost_cny ?? 0),
             }))

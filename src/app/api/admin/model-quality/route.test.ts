@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
     resolveAdmin: vi.fn(),
     findUnique: vi.fn(),
     findMany: vi.fn(),
+    findGroups: vi.fn(),
     findSystemConfig: vi.fn(),
     upsertSystemConfig: vi.fn(),
     listTargets: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('@/lib/model-quality/worker', () => ({
 vi.mock('@/lib/db', () => ({
     prisma: {
         modelQualityConfig: { findUnique: mocks.findUnique, findMany: mocks.findMany, upsert: mocks.upsert },
+        channelGroup: { findMany: mocks.findGroups },
         systemConfig: { findUnique: mocks.findSystemConfig, upsert: mocks.upsertSystemConfig },
     },
 }));
@@ -77,6 +79,7 @@ beforeEach(() => {
     mocks.readSettings.mockResolvedValue({ enabled: false, accountId: null });
     mocks.findUnique.mockResolvedValue(null);
     mocks.findMany.mockResolvedValue([]);
+    mocks.findGroups.mockResolvedValue([]);
     mocks.findSystemConfig.mockResolvedValue(null);
     mocks.upsertSystemConfig.mockResolvedValue({});
     mocks.listTargets.mockResolvedValue([]);
@@ -90,6 +93,27 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it('keeps the actual group name for an existing group whose saved check is now ineligible', async () => {
+    mocks.findMany.mockResolvedValue([
+        {
+            id: configId,
+            group_id: config.groupId,
+            model_id: config.modelId,
+            protocol: 'responses',
+            enabled: true,
+            interval_minutes: 60,
+            checks: [],
+        },
+    ]);
+    mocks.findGroups.mockResolvedValue([{ id: config.groupId, newapi_group: 'SD特惠', display_name: '按秒计费' }]);
+
+    const result = await GET(new NextRequest('https://portal.test/api/admin/model-quality'));
+
+    expect(await result.json()).toMatchObject({
+        items: [{ groupId: config.groupId, newapiGroup: 'SD特惠', groupLabel: '按秒计费', eligible: false }],
+    });
+});
 
 describe('saving model quality settings', () => {
     it('saves a scheduled configuration without a monitoring account while execution is paused', async () => {

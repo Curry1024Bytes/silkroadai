@@ -2,6 +2,7 @@
 
 import { Fragment, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { ActualMarginReport, MarginChargeDetail, MarginTotals } from '@/lib/billing/actual-margin';
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
@@ -535,7 +536,11 @@ function Dashboard() {
                                                                 }
                                                             >
                                                                 <td className="px-6 py-3 text-left">
-                                                                    <div className="font-medium">{channel.group}</div>
+                                                                    <BillingGroupLabel
+                                                                        name={channel.groupName ?? channel.group}
+                                                                        description={channel.groupDescription}
+                                                                        className="block font-medium"
+                                                                    />
                                                                     <div className={'text-xs ' + muted}>
                                                                         #{channel.id} {channel.name}
                                                                     </div>

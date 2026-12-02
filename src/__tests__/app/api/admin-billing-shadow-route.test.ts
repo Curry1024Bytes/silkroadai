@@ -6,6 +6,7 @@ const mockGroupBy = vi.fn();
 const mockModelFindMany = vi.fn();
 const mockUserFindMany = vi.fn();
 const mockTenantFindMany = vi.fn();
+const mockChannelGroupFindMany = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a) }));
 vi.mock('@/lib/admin-auth', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/lib/db', () => ({
         catalogModel: { findMany: (...a: unknown[]) => mockModelFindMany(...a) },
         user: { findMany: (...a: unknown[]) => mockUserFindMany(...a) },
         tenant: { findMany: (...a: unknown[]) => mockTenantFindMany(...a) },
+        channelGroup: { findMany: (...a: unknown[]) => mockChannelGroupFindMany(...a) },
     },
 }));
 
@@ -32,6 +34,7 @@ function req(url = 'https://x/api/admin/billing-shadow') {
 // gpt: matched, ¥100 retail, 2M tok, has cost price ¥30/1M → cost 60, margin 40 (40%).
 // nocost: matched, ¥30 retail, no cost price → cost-missing.
 function wire() {
+    mockChannelGroupFindMany.mockResolvedValue([]);
     mockGroupBy.mockResolvedValue([
         {
             user_id: 'u1',
@@ -135,6 +138,24 @@ describe('GET /api/admin/billing-shadow (P4b-v2 margin)', () => {
         const body = await (await GET(req())).json();
         expect(body.byCustomer[0]).toMatchObject({ user_id: 'u1', email: 'a@b.com', retailCny: 100 });
         expect(body.byTenant[0]).toMatchObject({ tenant_id: 't1', name: 'Platform', retailCny: 100 });
+    });
+
+    it('looks up the stored tier against the tenant of each model usage row', async () => {
+        mockChannelGroupFindMany.mockResolvedValue([
+            { tenant_id: 't1', key: 'pool', newapi_group: 'Group A', display_name: 'Description A' },
+            { tenant_id: 't2', key: 'pool', newapi_group: 'Group B', display_name: 'Description B' },
+        ]);
+        const body = await (await GET(req())).json();
+        expect(body.byModel[0]).toMatchObject({
+            tier: 'pool',
+            groupName: 'Group A',
+            groupDescription: 'Description A',
+        });
+        expect(body.costMissing[0]).toMatchObject({
+            tier: 'pool',
+            groupName: 'Group B',
+            groupDescription: 'Description B',
+        });
     });
 
     it('tenantScope: superadmin unfiltered; partner scopes BOTH usage + catalog queries', async () => {

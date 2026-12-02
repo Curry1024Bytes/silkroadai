@@ -10,6 +10,7 @@ import type {
     OfficialPricingView,
 } from '@/lib/customer-pricing/types';
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { buttonCls, errorText, inputCls, Notice } from '@/components/admin/sale-rules-ui';
 
 interface Props {
@@ -381,23 +382,28 @@ export function OfficialPricingRecoveryNotice({
                     ? 'Verify the saved publication before editing prices. Recovery checks whether it committed and restores the previous settings if it did not.'
                     : '请先核验保存的发布记录，再修改价格。恢复会检查发布是否已提交；尚未提交时，恢复到发布前的配置。'}
             </p>
-            {view.pending_changes.map((change) => (
-                <div key={change.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span>
-                        {view.tiers.find((tier) => tier.key === change.tier_key)?.display_name ?? change.tier_key}
-                        {' · '}
-                        <code>{change.id}</code>
-                    </span>
-                    <button
-                        type="button"
-                        className={buttonCls('plain', isDark)}
-                        disabled={busy}
-                        onClick={() => onRecover(change.id)}
-                    >
-                        {busy ? (en ? 'Recovering…' : '核验恢复中…') : en ? 'Verify and recover' : '核验并恢复'}
-                    </button>
-                </div>
-            ))}
+            {view.pending_changes.map((change) => {
+                const tier = view.tiers.find((item) => item.key === change.tier_key);
+                return (
+                    <div key={change.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="flex flex-wrap items-start gap-2">
+                            <BillingGroupLabel
+                                name={tier?.public_group ?? change.tier_key}
+                                description={tier?.display_name}
+                            />
+                            <code>{change.id}</code>
+                        </span>
+                        <button
+                            type="button"
+                            className={buttonCls('plain', isDark)}
+                            disabled={busy}
+                            onClick={() => onRecover(change.id)}
+                        >
+                            {busy ? (en ? 'Recovering…' : '核验恢复中…') : en ? 'Verify and recover' : '核验并恢复'}
+                        </button>
+                    </div>
+                );
+            })}
         </div>
     );
 }
@@ -643,10 +649,13 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                 >
                                     {view.tiers.map((tier) => (
                                         <option key={tier.key} value={tier.key}>
-                                            {tier.display_name}
+                                            {tier.public_group}
                                         </option>
                                     ))}
                                 </select>
+                                {selectedTier?.display_name !== selectedTier?.public_group && (
+                                    <span className={`block ${muted}`}>{selectedTier?.display_name}</span>
+                                )}
                             </label>
                             <label className="space-y-1 text-xs">
                                 <span>{en ? 'Apply to' : '适用范围'}</span>
@@ -926,16 +935,21 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                                 key={rule.id}
                                                 className="flex flex-wrap items-center justify-between gap-2 text-xs"
                                             >
-                                                <span>
-                                                    {tier?.display_name ?? rule.tier_key} ·{' '}
-                                                    {rule.model_id
-                                                        ? model?.display_name || model?.model_name || rule.model_id
-                                                        : en
-                                                          ? 'Entire group'
-                                                          : '整个分组'}
-                                                    {' · '}
-                                                    {en ? 'Official price' : '官方价'} ×{' '}
-                                                    <strong>{ratio(rule.official_multiplier)}</strong>
+                                                <span className="flex flex-wrap items-start gap-2">
+                                                    <BillingGroupLabel
+                                                        name={tier?.public_group ?? rule.tier_key}
+                                                        description={tier?.display_name}
+                                                    />
+                                                    <span>
+                                                        {rule.model_id
+                                                            ? model?.display_name || model?.model_name || rule.model_id
+                                                            : en
+                                                              ? 'Entire group'
+                                                              : '整个分组'}
+                                                        {' · '}
+                                                        {en ? 'Official price' : '官方价'} ×{' '}
+                                                        <strong>{ratio(rule.official_multiplier)}</strong>
+                                                    </span>
                                                 </span>
                                                 <button
                                                     type="button"

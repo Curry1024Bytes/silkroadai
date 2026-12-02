@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from 'react';
 import { Save, Search } from 'lucide-react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type {
     PartnerAdminGroupComparison,
     PartnerAdminModelComparison,
@@ -427,12 +428,7 @@ export function PartnerModelPrices({
                                     return (
                                         <tr key={key} className="border-b border-portal-line last:border-0">
                                             <th scope="row" className="p-3 font-medium">
-                                                {name}
-                                                {description !== name && (
-                                                    <span className="block text-xs font-normal opacity-70">
-                                                        {description}
-                                                    </span>
-                                                )}
+                                                <BillingGroupLabel name={name} description={description} />
                                             </th>
                                             {adminEdit && (
                                                 <>
@@ -633,7 +629,11 @@ export function PartnerModelPrices({
                                                         <span className="block font-mono text-xs opacity-70">
                                                             {row.model}
                                                         </span>
-                                                        <span className="block text-xs opacity-70">{groupName}</span>
+                                                        <BillingGroupLabel
+                                                            name={groupName}
+                                                            description={row.group_name}
+                                                            className="block text-xs opacity-85"
+                                                        />
                                                     </th>
                                                 )}
                                                 <td className="p-3">

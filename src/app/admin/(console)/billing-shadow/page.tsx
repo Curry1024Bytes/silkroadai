@@ -3,6 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { resolveLocale, type Locale } from '@/lib/locale';
 
 // ── Types (mirror /api/admin/billing-shadow, P4b-v2 零售/成本/毛利) ──
@@ -17,9 +18,13 @@ interface MarginMoney {
     marginRate: number | null;
     costCoverage: number | null;
 }
-interface ModelRow extends MarginMoney {
+interface ModelGroup {
     model_slug: string;
     tier: string;
+    groupName?: string;
+    groupDescription?: string | null;
+}
+interface ModelRow extends MarginMoney, ModelGroup {
     hasCost: boolean;
 }
 interface CustomerRow extends MarginMoney {
@@ -31,9 +36,7 @@ interface TenantRow extends MarginMoney {
     slug: string | null;
     name: string | null;
 }
-interface CostMissingRow {
-    model_slug: string;
-    tier: string;
+interface CostMissingRow extends ModelGroup {
     retailCny: number;
     records: number;
 }
@@ -233,8 +236,13 @@ export function ShadowReport({ data, t, isDark }: { data: ShadowData; t: Texts; 
                                 key={`${u.model_slug}-${u.tier}`}
                                 className={`rounded-lg border px-2 py-1 text-xs ${isDark ? 'border-amber-800 bg-amber-950/30 text-amber-300' : 'border-amber-200 bg-amber-50 text-amber-700'}`}
                             >
-                                <span className="font-mono">{u.model_slug}</span> · {u.tier} · {fmt(u.retailCny)} ·{' '}
-                                {u.records} {t.calls}
+                                <span className="font-mono">{u.model_slug}</span> · {fmt(u.retailCny)} · {u.records}{' '}
+                                {t.calls}
+                                <BillingGroupLabel
+                                    name={u.groupName ?? u.tier}
+                                    description={u.groupDescription}
+                                    className="mt-1 block"
+                                />
                             </span>
                         ))}
                     </div>
@@ -264,7 +272,12 @@ export function ShadowReport({ data, t, isDark }: { data: ShadowData; t: Texts; 
                                 return (
                                     <tr key={`${m.model_slug}-${m.tier}`} className={`border-b ${rowBorder}`}>
                                         <td className={`px-4 py-3 font-mono text-xs ${okCls}`}>{m.model_slug}</td>
-                                        <td className={`px-4 py-3 ${mutedCls}`}>{m.tier}</td>
+                                        <td className={`px-4 py-3 ${mutedCls}`}>
+                                            <BillingGroupLabel
+                                                name={m.groupName ?? m.tier}
+                                                description={m.groupDescription}
+                                            />
+                                        </td>
                                         <td
                                             className={`px-4 py-3 text-right ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
                                         >

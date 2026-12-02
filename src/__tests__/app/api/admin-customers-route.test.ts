@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 // P6b-2: tenant-scoped customer management. gate = admin (partner admins use it); tenantScope
 // confines partner admins to their own tenant; detail is IDOR-safe via findFirst+scope.
@@ -13,6 +14,7 @@ const mockUsageGroupBy = vi.fn();
 const mockTokenFindMany = vi.fn();
 const mockRechargeFindMany = vi.fn();
 const mockAccountFindUnique = vi.fn();
+const mockChannelGroupFindMany = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({
     resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a),
@@ -33,6 +35,7 @@ vi.mock('@/lib/db', () => ({
         newApiToken: { findMany: (...a: unknown[]) => mockTokenFindMany(...a) },
         rechargeLog: { findMany: (...a: unknown[]) => mockRechargeFindMany(...a) },
         account: { findUnique: (...a: unknown[]) => mockAccountFindUnique(...a) },
+        channelGroup: { findMany: (...a: unknown[]) => mockChannelGroupFindMany(...a) },
     },
 }));
 // quotaToCny is server-only via client.ts — mock with the real formula (500k/USD, ¥7.2).
@@ -67,6 +70,7 @@ beforeEach(() => {
     mockTokenFindMany.mockResolvedValue([]);
     mockRechargeFindMany.mockResolvedValue([]);
     mockAccountFindUnique.mockResolvedValue(null); // P4c-1: no ledger Account by default
+    mockChannelGroupFindMany.mockResolvedValue([]);
     // default: live refetch unavailable → route falls back to cache columns (pre-change behavior)
     mockGetQuotaWithCache.mockRejectedValue(new Error('no upstream in test'));
 });
@@ -243,6 +247,54 @@ describe('GET /api/admin/customers/[id] (detail — IDOR-safe)', () => {
         expect(body.ledger).toEqual({ balance_cny: 0, entries: [] });
         // flip-guardrail: BILLING_SOURCE unset in test env → false (UI grays the「迁移到 portal」钮).
         expect(body.billing_source_portal).toBe(false);
+    });
+
+    it('resolves historical group labels within the customer and shared platform topology', async () => {
+        mockResolveAdmin.mockResolvedValue(PARTNER_ADMIN);
+        mockUserFindFirst.mockResolvedValue({
+            id: 'u1',
+            email: 'a@x.com',
+            tenant_id: 'tenant-7',
+        });
+        mockTokenFindMany.mockResolvedValue([
+            { tier: 'sd-current' },
+            { tier: 'old-key-group' },
+            { tier: 'missing-group' },
+        ]);
+        mockUsageGroupBy.mockResolvedValue([
+            { model_slug: 'seedance', tier: 'sd-current', _count: { _all: 1 }, _sum: { cost_cny: '0.5' } },
+            { model_slug: 'historical', tier: 'old-key-group', _count: { _all: 1 }, _sum: { cost_cny: '0.5' } },
+        ]);
+        mockChannelGroupFindMany.mockResolvedValue([
+            {
+                tenant_id: PLATFORM_TENANT_ID,
+                key: 'sd-current',
+                newapi_group: 'SD特惠',
+                display_name: '按秒计费',
+            },
+            {
+                tenant_id: 'tenant-7',
+                key: 'old-key-group',
+                newapi_group: '历史分组',
+                display_name: '旧渠道',
+            },
+        ]);
+
+        const response = await DETAIL(detailReq('u1'), detailParams('u1'));
+        expect(response.status).toBe(200);
+        expect(mockChannelGroupFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    tenant_id: { in: ['tenant-7', PLATFORM_TENANT_ID] },
+                    key: { in: ['sd-current', 'old-key-group', 'missing-group'] },
+                },
+            }),
+        );
+        const { keys, usage_by_model: usage } = await response.json();
+        const current = { tier: 'sd-current', billing_group: { name: 'SD特惠', description: '按秒计费' } };
+        const old = { tier: 'old-key-group', billing_group: { name: '历史分组', description: '旧渠道' } };
+        expect(keys).toMatchObject([current, old, { tier: 'missing-group', billing_group: null }]);
+        expect(usage).toMatchObject([current, old]);
     });
 
     it('P4c-1: maps ledger balance + recent entries when an Account exists', async () => {

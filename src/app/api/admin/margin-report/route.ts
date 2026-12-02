@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { buildActualMargin, type MarginChargeDetail } from '@/lib/billing/actual-margin';
 import { loadMarginEvents, MarginSourceError } from '@/lib/billing/margin-source';
 import { prisma } from '@/lib/db';
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
                 select: { slug: true, display_name: true, upstream_map: true },
             }),
             prisma.channelGroup.findMany({
-                select: { key: true, newapi_group: true, display_name: true, enabled: true },
+                select: { key: true, newapi_group: true, display_name: true, enabled: true, tenant_id: true },
             }),
             prisma.customerModelBillingGroup.findMany({
                 select: { internal_group: true, public_group: true, replica_channel_ids: true },
@@ -53,6 +54,11 @@ export async function GET(request: NextRequest) {
             end,
         );
         const groupNames = new Map(groupRows.map((group) => [group.newapi_group, group.display_name]));
+        const platformDescriptions = new Map(
+            groupRows
+                .filter((group) => group.tenant_id === PLATFORM_TENANT_ID || group.tenant_id === null)
+                .map((group) => [group.newapi_group, group.display_name]),
+        );
         const groupsByKey = new Map(
             groupRows.filter((group) => group.enabled).map((group) => [group.key, group.newapi_group]),
         );
@@ -118,10 +124,20 @@ export async function GET(request: NextRequest) {
                 activeModels: [...activeModels].map(([model, name]) => ({ model, name })),
                 modelKey: (model, group) =>
                     group === SD_SPECIAL_GROUP ? (sdSpecialPublicModelForSku(model) ?? model) : model,
-                groupLabel: (group, channel) => {
+                groupPresentation: (group, channel) => {
                     const actualGroup = replicaGroups.get(JSON.stringify([group, channel])) ?? group;
+                    const description = platformDescriptions.get(actualGroup);
                     const display = groupNames.get(actualGroup) ?? actualGroup;
-                    return actualGroup === group ? display : display + ' · 客户专属';
+                    return {
+                        group: actualGroup === group ? display : `${display} · 客户专属`,
+                        groupName: actualGroup,
+                        groupDescription: [
+                            description === actualGroup ? null : description,
+                            actualGroup !== group && '客户专属',
+                        ]
+                            .filter(Boolean)
+                            .join(' · '),
+                    };
                 },
             },
             detail

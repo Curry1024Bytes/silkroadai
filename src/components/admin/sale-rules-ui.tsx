@@ -281,7 +281,7 @@ export function RuleForm({
     onPreview,
     onCancel,
 }: {
-    tiers: Array<{ key: string; display_name: string }>;
+    tiers: Array<{ key: string; newapi_group: string }>;
     models: BoardModel[];
     customerId: string | null;
     initial: BoardRule | null;
@@ -342,7 +342,7 @@ export function RuleForm({
                     >
                         {tiers.map((item) => (
                             <option key={item.key} value={item.key}>
-                                {item.display_name}
+                                {item.newapi_group}
                             </option>
                         ))}
                     </select>,

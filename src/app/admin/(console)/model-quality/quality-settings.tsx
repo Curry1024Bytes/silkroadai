@@ -5,6 +5,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { ArrowUpRight, Play, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { intlLocale, pickMessages, type Locale } from '@/lib/i18n';
@@ -14,6 +15,7 @@ import { qualityMessages } from '@/app/models/quality/messages';
 type Target = {
     groupId: string;
     groupLabel: string;
+    newapiGroup?: string;
     modelId: string;
     modelSlug: string;
     modelLabel: string;
@@ -218,7 +220,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const accountEligible = monitoring?.accounts.some((account) => account.id === monitoringAccountId);
     const monitoringChanged =
         monitoring && (monitoringEnabled !== monitoring.enabled || monitoringAccountId !== monitoring.accountId);
-    const groups = new Map(data?.targets.map((target) => [target.groupId, target.groupLabel]));
+    const groups = new Map(data?.targets.map((target) => [target.groupId, target.newapiGroup ?? target.groupLabel]));
     const models = data?.targets.filter((target) => target.groupId === draft.groupId) ?? [];
     const selectedModel = models.find((model) => model.modelId === draft.modelId);
     const editing = data?.items.find((item) => item.id === editingId);
@@ -548,7 +550,9 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                     >
                                         <option value="">{t.chooseGroup}</option>
                                         {editing && !groups.has(editing.groupId) ? (
-                                            <option value={editing.groupId}>{editing.groupLabel}</option>
+                                            <option value={editing.groupId}>
+                                                {editing.newapiGroup ?? editing.groupLabel}
+                                            </option>
                                         ) : null}
                                         {Array.from(groups, ([id, label]) => (
                                             <option key={id} value={id}>
@@ -648,9 +652,12 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                                 className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border p-4 ${panel}`}
                             >
                                 <div className="min-w-0 space-y-1">
-                                    <h3 className="break-words font-semibold">
-                                        {item.groupLabel} · {item.modelLabel}
-                                    </h3>
+                                    <h3 className="break-words font-semibold">{item.modelLabel}</h3>
+                                    <BillingGroupLabel
+                                        name={item.newapiGroup ?? item.groupLabel}
+                                        description={item.groupLabel}
+                                        className="text-sm"
+                                    />
                                     <p className={`break-words text-sm ${muted}`}>
                                         {item.modelSlug} · {item.protocol} ·{' '}
                                         {item.enabled ? (canRun ? t.scheduled : t.waiting) : t.paused}

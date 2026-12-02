@@ -167,7 +167,7 @@ describe('buildNewApiSyncPlan prices', () => {
             tier: TIER,
             current: null,
             next: { input_cny_per_1m: ready(), output_cny_per_1m: rounded(ready() * 4), per_image_cny: null },
-            item: { kind: 'price', change: 'create' },
+            item: { kind: 'price', change: 'create', title: `GPT 5.4 · ${GROUP}`, group_description: '特惠' },
         });
         expect(plan.summary).toMatchObject({ prices_updated: 1, models_published: 0, models_unpublished: 0 });
         expect(plan.blocked).toBeNull();
