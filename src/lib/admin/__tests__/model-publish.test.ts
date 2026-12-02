@@ -93,19 +93,49 @@ describe('buildModelPublishPlan', () => {
         expect(plan.channels[0].changes[0]).toMatchObject({ status: 'unnecessary', reason: 'same_mapping' });
     });
 
-    it('blocks replacing a live explicit mapping with a Portal self mapping', () => {
+    it('keeps the provider mapping for a catalog model already registered under the same name', () => {
+        const slug = 'doubao-seedance-2-0-260128';
+        const upstream = 'artsdance-2-0-pro-260801';
         const plan = buildModelPublishPlan({
-            models: [model({ upstream_map: { cheap: { channel_id: 10, upstream_model: 'portal-gpt' } } })],
+            models: [model({ slug, upstream_map: { cheap: { channel_id: 10, upstream_model: slug } } })],
             groups,
-            channels: [channel(10, { models: 'portal-gpt', model_mapping: { 'portal-gpt': 'artsdance-model' } })],
+            channels: [channel(10, { models: slug, model_mapping: { [slug]: upstream } })],
         });
         expect(plan.blocked).toBe(false);
         expect(plan.channels[0].changes[0]).toEqual({
-            slug: 'portal-gpt',
+            slug,
+            status: 'unnecessary',
+            reason: 'existing_channel_mapping',
+            from: upstream,
+            to: upstream,
+        });
+    });
+
+    it.each([
+        { models: 'portal-gpt', model_mapping: { 'portal-gpt': 'artsdance-model', 'artsdance-model': 'portal-gpt' } },
+        { models: '', model_mapping: { 'portal-gpt': 'artsdance-model' } },
+    ])('blocks an invalid or unlisted mapping for a same-name catalog entry (%j)', (overrides) => {
+        const plan = buildModelPublishPlan({
+            models: [model({ upstream_map: { cheap: { channel_id: 10, upstream_model: 'portal-gpt' } } })],
+            groups,
+            channels: [channel(10, overrides)],
+        });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'blocked', reason: 'mapping_conflict' });
+    });
+
+    it('blocks replacing an existing provider mapping with a different explicit target', () => {
+        const plan = buildModelPublishPlan({
+            models: [model()],
+            groups,
+            channels: [
+                channel(10, { models: 'portal-gpt,vendor-gpt', model_mapping: { 'portal-gpt': 'artsdance-model' } }),
+            ],
+        });
+        expect(plan.channels[0].changes[0]).toMatchObject({
             status: 'blocked',
             reason: 'mapping_conflict',
             from: 'artsdance-model',
-            to: 'portal-gpt',
+            to: 'vendor-gpt',
         });
     });
 

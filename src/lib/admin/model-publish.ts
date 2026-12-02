@@ -55,7 +55,7 @@ export type ModelPublishDecision = {
     to: string;
 } & (
     | { status: 'eligible'; reason: 'new_model' }
-    | { status: 'unnecessary'; reason: 'same_mapping' | 'same_name' }
+    | { status: 'unnecessary'; reason: 'same_mapping' | 'same_name' | 'existing_channel_mapping' }
     | {
           status: 'blocked';
           reason: 'mapping_conflict' | 'unverified_upstream' | 'would_replace_direct_route' | 'channel_group_mismatch';
@@ -325,6 +325,11 @@ export function buildModelPublishPlan(input: ModelPublishInput): ModelPublishPla
             const listed = models.has(slug);
             const from = current ?? (listed ? slug : null);
             const item = { slug, from, to };
+            // A same-name catalog entry uses the name registered in new-api.
+            // The channel can already remap that name for its provider.
+            if (listed && slug === to && current !== undefined && current !== slug && resolveUpstream(slug) !== null) {
+                return { ...item, to: current, status: 'unnecessary', reason: 'existing_channel_mapping' };
+            }
             if (current !== undefined && (current !== to || (listed && resolveUpstream(slug) !== to)))
                 return { ...item, status: 'blocked', reason: 'mapping_conflict' };
             if (listed && current === to) return { ...item, status: 'unnecessary', reason: 'same_mapping' };

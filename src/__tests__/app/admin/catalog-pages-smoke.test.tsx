@@ -71,9 +71,9 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
                         {
                             slug: 'same-model',
                             status: 'unnecessary',
-                            reason: 'same_name',
-                            from: null,
-                            to: 'same-model',
+                            reason: 'existing_channel_mapping',
+                            from: 'existing-target',
+                            to: 'existing-target',
                         },
                         {
                             slug: 'conflict-model',
@@ -106,6 +106,8 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
         expect(html).toContain('old-target');
         expect(html).toContain('new-target');
         expect(html).toContain('当前映射与目标冲突');
+        expect(html).toContain('无需同步');
+        expect(html).toContain('模型已登记，沿用渠道转发映射');
         expect(html).toContain('已选 0 条');
         expect(html).not.toContain('checked=""');
         const checkboxes = html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? [];
