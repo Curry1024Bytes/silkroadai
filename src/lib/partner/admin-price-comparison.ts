@@ -17,6 +17,7 @@ export type PartnerAdminPriceAmount = PartnerModelPricingRow['base_prices'][numb
 export interface PartnerAdminGroupComparison {
     group_key: string;
     group_name: string;
+    billing_group: string;
     purchase_ratio: number | null;
     platform_ratio: number | null;
     purchase_second_range?: [min: number, max: number];
@@ -202,6 +203,7 @@ export async function loadPartnerAdminPriceComparison(admin: AdminPrincipal, pri
         return {
             group_key: group.key,
             group_name: group.display_name,
+            billing_group: group.newapi_group,
             purchase_ratio: special || perCondition ? null : readPurchaseRatio(group),
             platform_ratio: special || perCondition ? null : readPlatformRatio(group.newapi_group, options),
             ...(special && {

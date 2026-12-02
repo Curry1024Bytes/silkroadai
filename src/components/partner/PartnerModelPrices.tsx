@@ -174,6 +174,12 @@ export function PartnerModelPrices({
     const groups = new Map(
         [...(group_comparisons ?? []), ...groupDefaults, ...rows].map((row) => [row.group_key, row.group_name]),
     );
+    const groupNames = new Map(groups);
+    if (adminEdit) {
+        for (const row of rows) groupNames.set(row.group_key, row.billing_group);
+        for (const comparison of group_comparisons ?? [])
+            groupNames.set(comparison.group_key, comparison.billing_group);
+    }
     const groupOverview = adminEdit ? groups : new Map(groupDefaults.map((row) => [row.group_key, row.group_name]));
     const groupsWithRows = new Set(rows.map((row) => row.group_key));
     const groupsWithWholesale = new Set(
@@ -274,9 +280,9 @@ export function PartnerModelPrices({
                         className={inputClass}
                     >
                         <option value="">{en ? 'All tiers' : '全部档次'}</option>
-                        {[...groups].map(([key, label]) => (
+                        {[...groupNames].map(([key, name]) => (
                             <option key={key} value={key}>
-                                {label}
+                                {name}
                             </option>
                         ))}
                     </select>
@@ -377,7 +383,8 @@ export function PartnerModelPrices({
                                 </tr>
                             </thead>
                             <tbody>
-                                {[...groupOverview].map(([key, name]) => {
+                                {[...groupOverview].map(([key, description]) => {
+                                    const name = groupNames.get(key) ?? description;
                                     const rates = defaultsByGroup.get(key);
                                     const comparison = comparisonsByGroup.get(key);
                                     const wholesale = rates?.wholesale_ratio ?? null;
@@ -421,6 +428,11 @@ export function PartnerModelPrices({
                                         <tr key={key} className="border-b border-portal-line last:border-0">
                                             <th scope="row" className="p-3 font-medium">
                                                 {name}
+                                                {description !== name && (
+                                                    <span className="block text-xs font-normal opacity-70">
+                                                        {description}
+                                                    </span>
+                                                )}
                                             </th>
                                             {adminEdit && (
                                                 <>
@@ -565,6 +577,7 @@ export function PartnerModelPrices({
                             </tr>
                         </thead>
                         {visible.map((row) => {
+                            const groupName = groupNames.get(row.group_key) ?? row.group_name;
                             const modelCell = row.cells[0];
                             const modelId = cellId(row.group_key, row.model, '');
                             const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
@@ -596,7 +609,7 @@ export function PartnerModelPrices({
                                             ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
                                             : cell.effective_owner_ratio;
                                         const comparison = comparisonsByCell.get(id);
-                                        const accessibleLabel = `${row.display_name} ${row.group_name} ${cell.label}`;
+                                        const accessibleLabel = `${row.display_name} ${groupName} ${cell.label}`;
                                         const opposite =
                                             side === 'retail'
                                                 ? cell.effective_wholesale_ratio
@@ -620,9 +633,7 @@ export function PartnerModelPrices({
                                                         <span className="block font-mono text-xs opacity-70">
                                                             {row.model}
                                                         </span>
-                                                        <span className="block text-xs opacity-70">
-                                                            {row.group_name}
-                                                        </span>
+                                                        <span className="block text-xs opacity-70">{groupName}</span>
                                                     </th>
                                                 )}
                                                 <td className="p-3">

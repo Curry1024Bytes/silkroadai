@@ -75,8 +75,20 @@ describe('partner admin price comparison', () => {
         ]);
         const { group_comparisons, model_comparisons } = await loadPartnerAdminPriceComparison(admin, [model]);
         expect(group_comparisons).toEqual([
-            { group_key: 'text', group_name: '文本', purchase_ratio: 0.1, platform_ratio: 0.15 },
-            { group_key: 'empty', group_name: '未开放代理', purchase_ratio: null, platform_ratio: null },
+            {
+                group_key: 'text',
+                group_name: '文本',
+                billing_group: 'text-native',
+                purchase_ratio: 0.1,
+                platform_ratio: 0.15,
+            },
+            {
+                group_key: 'empty',
+                group_name: '未开放代理',
+                billing_group: 'empty',
+                purchase_ratio: null,
+                platform_ratio: null,
+            },
         ]);
         expect(model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
         expect(model_comparisons[0].cells[0].platform_prices[0].amount).toBeCloseTo(1.2 * BASE_FX);
@@ -113,7 +125,7 @@ describe('partner admin price comparison', () => {
     });
 
     it('shows verified active SD per-second ranges even without a partner edit row', async () => {
-        mocks.groups.mockResolvedValue([{ ...tier, key: 'sd', display_name: 'SD 特惠', newapi_group: 'SD特惠' }]);
+        mocks.groups.mockResolvedValue([{ ...tier, key: 'sd', display_name: '按秒计费', newapi_group: 'SD特惠' }]);
         mocks.sdPrices.mockResolvedValue([
             { sku: 'sd-2-mini-480', ready: true, purchase: 0.75, retail: 1.1 },
             { sku: 'sd-2-mini-720', ready: true, purchase: 0.9, retail: 1.4 },
@@ -124,7 +136,8 @@ describe('partner admin price comparison', () => {
         expect(result.group_comparisons).toEqual([
             {
                 group_key: 'sd',
-                group_name: 'SD 特惠',
+                group_name: '按秒计费',
+                billing_group: 'SD特惠',
                 purchase_ratio: null,
                 platform_ratio: null,
                 purchase_second_range: [0.75, 0.9],
