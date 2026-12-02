@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
-import { Save, Search } from 'lucide-react';
+import { Fragment, useEffect, useId, useState } from 'react';
+import { ChevronDown, Save, Search } from 'lucide-react';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type {
     PartnerAdminGroupComparison,
@@ -129,12 +129,13 @@ export function PartnerModelPrices({
     const [groupOwnerDrafts, setGroupOwnerDrafts] = useState<Record<string, string>>({});
     const [group, setGroup] = useState('');
     const [search, setSearch] = useState('');
+    const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
     const groupHelpId = useId();
-    const modelTableId = useId();
+    const disclosureId = useId();
     const field = side === 'retail' ? 'retail_ratio' : 'wholesale_ratio';
     const failure = en ? 'Unable to load prices.' : '价格加载失败。';
     const inputClass = `rounded-lg border px-3 py-2 text-sm ${dark ? 'border-slate-600 bg-slate-700 text-white' : 'border-portal-line bg-portal-canvas text-portal-ink'}`;
@@ -162,16 +163,6 @@ export function PartnerModelPrices({
             row.cells.map((cell) => [cellId(row.group_key, row.model, cell.condition), cell] as const),
         ),
     );
-    const groupsWithPurchase = new Set(
-        model_comparisons
-            ?.filter((row) => row.cells.some((cell) => cell.purchase_prices.length))
-            .map((row) => row.group_key),
-    );
-    const groupsWithPlatform = new Set(
-        model_comparisons
-            ?.filter((row) => row.cells.some((cell) => cell.platform_prices.length))
-            .map((row) => row.group_key),
-    );
     const groups = new Map(
         [...(group_comparisons ?? []), ...groupDefaults, ...rows].map((row) => [row.group_key, row.group_name]),
     );
@@ -181,18 +172,20 @@ export function PartnerModelPrices({
         for (const comparison of group_comparisons ?? [])
             groupNames.set(comparison.group_key, comparison.billing_group);
     }
-    const groupOverview = adminEdit ? groups : new Map(groupDefaults.map((row) => [row.group_key, row.group_name]));
-    const groupsWithRows = new Set(rows.map((row) => row.group_key));
     const groupsWithWholesale = new Set(
         rows
             .filter((row) => row.supports_group_default && row.cells[0].effective_wholesale_ratio !== null)
             .map((row) => row.group_key),
     );
     const query = search.trim().toLowerCase();
-    const visible = rows.filter(
-        (row) =>
-            (!group || row.group_key === group) && `${row.model} ${row.display_name}`.toLowerCase().includes(query),
-    );
+    const rowsByGroup = new Map<string, PartnerModelPricingRow[]>();
+    for (const row of rows) {
+        if (query && !`${row.model} ${row.display_name}`.toLowerCase().includes(query)) continue;
+        const matches = rowsByGroup.get(row.group_key) ?? [];
+        matches.push(row);
+        rowsByGroup.set(row.group_key, matches);
+    }
+    const groupOverview = [...groups].filter(([key]) => (!group || key === group) && (!query || rowsByGroup.has(key)));
     const collectChanges = (edited: Record<string, string>, rateField: EditableRatio) =>
         rows.flatMap((row) =>
             row.cells.flatMap((cell) => {
@@ -267,6 +260,282 @@ export function PartnerModelPrices({
     const purchaseLabel = en ? 'Purchase price' : '采购价';
     const platformLabel = en ? 'Platform retail price' : '主站售价';
     const partnerLabel = en ? 'Partner wholesale price' : '代理批发价';
+
+    function renderModelPrices(groupRows: PartnerModelPricingRow[], name: string) {
+        return (
+            <div className="w-0 min-w-full overflow-x-auto rounded-lg border border-portal-line">
+                <table className="min-w-full text-sm" aria-label={en ? `${name} model pricing` : `${name} 单模型定价`}>
+                    <thead className="border-b border-portal-line text-left">
+                        <tr>
+                            <th scope="col" className="p-3">
+                                {en ? 'Model / tier' : '模型 / 档次'}
+                            </th>
+                            <th scope="col" className="p-3">
+                                {en ? 'Condition' : '计费条件'}
+                            </th>
+                            <th scope="col" className="p-3">
+                                {en ? 'Price basis' : '计价基准'}
+                            </th>
+                            {adminEdit && (
+                                <>
+                                    <th scope="col" className="p-3">
+                                        {purchaseLabel}
+                                    </th>
+                                    <th scope="col" className="p-3">
+                                        {platformLabel}
+                                    </th>
+                                </>
+                            )}
+                            <th scope="col" className="p-3">
+                                {side === 'retail'
+                                    ? en
+                                        ? 'Wholesale price'
+                                        : '批发价'
+                                    : en
+                                      ? 'Retail price'
+                                      : '零售价'}
+                            </th>
+                            <th scope="col" className="p-3">
+                                {primaryLabel}
+                            </th>
+                            <th scope="col" className="p-3">
+                                {ownerLabel}
+                            </th>
+                        </tr>
+                    </thead>
+                    {groupRows.map((row) => {
+                        const groupName = groupNames.get(row.group_key) ?? row.group_name;
+                        const spec = row.sd_special_spec;
+                        const specLabel = spec
+                            ? `${spec.resolution} · ${
+                                  {
+                                      any: en ? 'With or without a reference video' : '支持有或无参考视频',
+                                      with: en ? 'With a reference video' : '有参考视频',
+                                      without: en ? 'Without a reference video' : '无参考视频',
+                                  }[spec.reference]
+                              }`
+                            : null;
+                        const modelCell = row.cells[0];
+                        const modelId = cellId(row.group_key, row.model, '');
+                        const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
+                        const groupRate = row.supports_group_default ? defaultsByGroup.get(row.group_key) : null;
+                        const groupRatio = groupRate ? draftRatio(groupDrafts[row.group_key], groupRate[field]) : null;
+                        const groupOwnerRatio = groupRate
+                            ? draftRatio(groupOwnerDrafts[row.group_key], groupRate.owner_ratio)
+                            : null;
+                        const modelRatio = draftRatio(drafts[modelId], modelCell[field]) ?? groupRatio;
+                        const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
+                        return (
+                            <tbody
+                                key={cellId(row.group_key, row.model, '')}
+                                className="border-b border-portal-line last:border-0"
+                            >
+                                {row.cells.map((cell, index) => {
+                                    const id = cellId(row.group_key, row.model, cell.condition);
+                                    const ratio = cell[field];
+                                    const draft = drafts[id];
+                                    const inherited = cell.condition ? modelRatio : groupRatio;
+                                    const priceRatio =
+                                        secondBase === null ? (draftRatio(draft, ratio) ?? inherited) : null;
+                                    const ownerDraft = ownerDrafts[id];
+                                    const ownerInherited =
+                                        (cell.condition ? modelOwnerRatio : groupOwnerRatio) ?? priceRatio;
+                                    const ownerPrice = adminEdit
+                                        ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
+                                        : cell.effective_owner_ratio;
+                                    const comparison = comparisonsByCell.get(id);
+                                    const conditionLabel = specLabel ?? cell.label;
+                                    const accessibleLabel = `${row.display_name} ${groupName} ${conditionLabel}`;
+                                    const opposite =
+                                        side === 'retail'
+                                            ? cell.effective_wholesale_ratio
+                                            : cell.effective_retail_ratio;
+                                    const allowed =
+                                        side === 'wholesale' ||
+                                        cell.effective_wholesale_ratio !== null ||
+                                        (cell.condition === '' &&
+                                            row.cells.some((variant) => variant.effective_wholesale_ratio !== null));
+                                    return (
+                                        <tr key={id} className="align-top">
+                                            {index === 0 && (
+                                                <th
+                                                    rowSpan={row.cells.length}
+                                                    scope="rowgroup"
+                                                    className="p-3 text-left font-medium"
+                                                >
+                                                    <span className="block">{row.display_name}</span>
+                                                    <span className="block font-mono text-xs opacity-70">
+                                                        {row.model}
+                                                    </span>
+                                                    <BillingGroupLabel
+                                                        name={groupName}
+                                                        description={row.group_name}
+                                                        className="block text-xs opacity-85"
+                                                    />
+                                                </th>
+                                            )}
+                                            <td className="p-3">
+                                                {conditionLabel}
+                                                {cell.route_ready === false && (
+                                                    <span className="block text-xs text-amber-600 dark:text-amber-400">
+                                                        {en ? 'Billing route pending' : '计费渠道待配置'}
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td className="p-3 text-xs">
+                                                {cell.base_cny !== null ? (
+                                                    `${en ? 'Official' : '官价'} ¥${cell.base_cny} / ${en ? '1M tokens' : '百万 token'}`
+                                                ) : row.basis === 'official_video_token' ? (
+                                                    en ? (
+                                                        'Official by condition'
+                                                    ) : (
+                                                        '各条件官价'
+                                                    )
+                                                ) : secondBase !== null ? (
+                                                    `¥${formatCny.format(secondBase)} / ${priceUnit('second', en)}`
+                                                ) : (
+                                                    <details>
+                                                        <summary className="cursor-pointer">
+                                                            {en ? 'Base pricing' : '基础价格'}
+                                                        </summary>
+                                                        {row.base_prices.map((base) => (
+                                                            <div key={base.key} className="mt-1">
+                                                                {base.label} ¥{base.amount} / {priceUnit(base.unit, en)}
+                                                            </div>
+                                                        ))}
+                                                    </details>
+                                                )}
+                                            </td>
+                                            {adminEdit && (
+                                                <>
+                                                    <td className="p-3 text-xs">
+                                                        <ComparisonAmounts
+                                                            amounts={comparison?.purchase_prices}
+                                                            en={en}
+                                                        />
+                                                    </td>
+                                                    <td className="p-3 text-xs">
+                                                        <ComparisonAmounts
+                                                            amounts={comparison?.platform_prices}
+                                                            en={en}
+                                                        />
+                                                    </td>
+                                                </>
+                                            )}
+                                            <td className="p-3">
+                                                {secondBase === null ? (
+                                                    <>
+                                                        <div className="font-mono">{opposite ?? '—'}</div>
+                                                        <PriceAmounts
+                                                            row={row}
+                                                            conditionBase={cell.base_cny}
+                                                            ratio={opposite}
+                                                            en={en}
+                                                        />
+                                                    </>
+                                                ) : (
+                                                    <div className="font-mono">
+                                                        {opposite === null
+                                                            ? '—'
+                                                            : `${inputValue(opposite, secondBase)} ${secondUnit}`}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td className="p-2">
+                                                <input
+                                                    type="number"
+                                                    step="any"
+                                                    min="0"
+                                                    max={secondBase === null ? 100 : secondBase * 100}
+                                                    aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
+                                                    className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                    disabled={!allowed || saving}
+                                                    value={draft ?? inputValue(ratio, secondBase)}
+                                                    placeholder={inherited?.toString() ?? '—'}
+                                                    onChange={(event) => {
+                                                        setDrafts((current) => ({
+                                                            ...current,
+                                                            [id]: event.target.value,
+                                                        }));
+                                                        setSaved(false);
+                                                    }}
+                                                />
+                                                {groupRate &&
+                                                    draftRatio(draft, ratio) === null &&
+                                                    inherited !== null && (
+                                                        <span className="mt-1 block whitespace-nowrap text-xs">
+                                                            {en ? 'Group default' : '继承分组'}
+                                                        </span>
+                                                    )}
+                                                {secondBase === null ? (
+                                                    <PriceAmounts
+                                                        row={row}
+                                                        conditionBase={cell.base_cny}
+                                                        ratio={priceRatio}
+                                                        en={en}
+                                                    />
+                                                ) : (
+                                                    <span className="mt-1 block text-xs opacity-80">{secondUnit}</span>
+                                                )}
+                                            </td>
+                                            <td className="p-2">
+                                                {adminEdit ? (
+                                                    <input
+                                                        type="number"
+                                                        step="any"
+                                                        min="0"
+                                                        max={secondBase === null ? 100 : secondBase * 100}
+                                                        aria-label={`${ownerLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
+                                                        className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                        disabled={saving}
+                                                        value={ownerDraft ?? inputValue(cell.owner_ratio, secondBase)}
+                                                        placeholder={
+                                                            secondBase === null
+                                                                ? (ownerInherited?.toString() ?? '—')
+                                                                : (draft ?? inputValue(ratio, secondBase)) || '—'
+                                                        }
+                                                        onChange={(event) => {
+                                                            setOwnerDrafts((current) => ({
+                                                                ...current,
+                                                                [id]: event.target.value,
+                                                            }));
+                                                            setSaved(false);
+                                                        }}
+                                                    />
+                                                ) : (
+                                                    <div className="font-mono">
+                                                        {secondBase === null
+                                                            ? (ownerPrice ?? '—')
+                                                            : ownerPrice === null
+                                                              ? '—'
+                                                              : `${inputValue(ownerPrice, secondBase)} ${secondUnit}`}
+                                                    </div>
+                                                )}
+                                                {secondBase === null ? (
+                                                    <PriceAmounts
+                                                        row={row}
+                                                        conditionBase={cell.base_cny}
+                                                        ratio={ownerPrice}
+                                                        en={en}
+                                                    />
+                                                ) : (
+                                                    adminEdit && (
+                                                        <span className="mt-1 block text-xs opacity-80">
+                                                            {secondUnit}
+                                                        </span>
+                                                    )
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        );
+                    })}
+                </table>
+            </div>
+        );
+    }
 
     return (
         <section className="space-y-3">
@@ -343,7 +612,7 @@ export function PartnerModelPrices({
                         : '暂时无法读取采购价和主站售价。'}
                 </p>
             )}
-            {groupOverview.size > 0 && (
+            {groupOverview.length > 0 && (
                 <section className="space-y-2">
                     <h3 className="text-sm font-semibold">{en ? 'Group pricing' : '分组定价'}</h3>
                     {groupDefaults.length > 0 && (
@@ -384,26 +653,18 @@ export function PartnerModelPrices({
                                 </tr>
                             </thead>
                             <tbody>
-                                {[...groupOverview].map(([key, description]) => {
+                                {groupOverview.map(([key, description]) => {
                                     const name = groupNames.get(key) ?? description;
                                     const rates = defaultsByGroup.get(key);
                                     const comparison = comparisonsByGroup.get(key);
+                                    const groupRows = rowsByGroup.get(key) ?? [];
+                                    const expanded = expandedGroups[key] === true;
+                                    const panelId = `${disclosureId}-${encodeURIComponent(key)}`;
+                                    const byModel = en ? 'By model' : '按模型';
                                     const wholesale = rates?.wholesale_ratio ?? null;
                                     const groupRatio = draftRatio(groupDrafts[key], rates?.[field] ?? null);
                                     const selfUse = rates?.owner_ratio ?? null;
                                     const allowRetail = groupsWithWholesale.has(key) || rates?.retail_ratio != null;
-                                    const modelLink = (
-                                        <a
-                                            href={`#${modelTableId}`}
-                                            className="inline-flex min-h-11 items-center whitespace-nowrap underline"
-                                            onClick={() => {
-                                                setGroup(key);
-                                                setSearch('');
-                                            }}
-                                        >
-                                            {en ? 'View model rates' : '按模型查看'}
-                                        </a>
-                                    );
                                     const groupInput = (
                                         <input
                                             type="number"
@@ -426,97 +687,161 @@ export function PartnerModelPrices({
                                         />
                                     );
                                     return (
-                                        <tr key={key} className="border-b border-portal-line last:border-0">
-                                            <th scope="row" className="p-3 font-medium">
-                                                <BillingGroupLabel name={name} description={description} />
-                                            </th>
-                                            {adminEdit && (
-                                                <>
-                                                    <td className="p-3">
-                                                        {comparison?.purchase_second_range ? (
-                                                            <GroupSecondRange
-                                                                range={comparison.purchase_second_range}
-                                                                unit={priceUnit('second', en)}
+                                        <Fragment key={key}>
+                                            <tr className="border-b border-portal-line last:border-0">
+                                                <th scope="row" className="p-3 font-medium">
+                                                    <BillingGroupLabel name={name} description={description} />
+                                                    {groupRows.length > 0 ? (
+                                                        <button
+                                                            type="button"
+                                                            aria-expanded={expanded}
+                                                            aria-controls={panelId}
+                                                            aria-label={
+                                                                en
+                                                                    ? `${name} model pricing (${groupRows.length})`
+                                                                    : `${name} 单模型定价（${groupRows.length}）`
+                                                            }
+                                                            className="mt-1 inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded text-xs font-medium underline underline-offset-2 focus-visible:outline-2"
+                                                            onClick={() => {
+                                                                setExpandedGroups((current) => ({
+                                                                    ...current,
+                                                                    [key]: !current[key],
+                                                                }));
+                                                            }}
+                                                        >
+                                                            <ChevronDown
+                                                                size={14}
+                                                                className={expanded ? 'rotate-180' : undefined}
+                                                                aria-hidden
                                                             />
-                                                        ) : comparison?.purchase_ratio == null ? (
-                                                            groupsWithPurchase.has(key) ? (
-                                                                modelLink
-                                                            ) : (
-                                                                '—'
-                                                            )
-                                                        ) : (
-                                                            <GroupRatio value={comparison.purchase_ratio} />
-                                                        )}
-                                                    </td>
-                                                    <td className="p-3">
-                                                        {comparison?.platform_second_range ? (
-                                                            <GroupSecondRange
-                                                                range={comparison.platform_second_range}
-                                                                unit={priceUnit('second', en)}
-                                                            />
-                                                        ) : comparison?.platform_ratio == null ? (
-                                                            groupsWithPlatform.has(key) ? (
-                                                                modelLink
-                                                            ) : (
-                                                                '—'
-                                                            )
-                                                        ) : (
-                                                            <GroupRatio value={comparison.platform_ratio} />
-                                                        )}
-                                                    </td>
-                                                </>
-                                            )}
-                                            <td className="p-3">
-                                                {adminEdit ? (
-                                                    rates ? (
-                                                        groupInput
-                                                    ) : groupsWithRows.has(key) ? (
-                                                        modelLink
+                                                            {expanded
+                                                                ? en
+                                                                    ? 'Hide model prices'
+                                                                    : '收起单模型定价'
+                                                                : en
+                                                                  ? 'Show model prices'
+                                                                  : '展开单模型定价'}
+                                                            <span className="tabular-nums">({groupRows.length})</span>
+                                                        </button>
                                                     ) : (
-                                                        '—'
-                                                    )
-                                                ) : (
-                                                    <GroupRatio value={wholesale} />
+                                                        <span className="mt-1 block text-xs font-normal opacity-75">
+                                                            {en ? 'No models to price' : '暂无模型可定价'}
+                                                        </span>
+                                                    )}
+                                                </th>
+                                                {adminEdit && (
+                                                    <>
+                                                        <td className="p-3">
+                                                            {comparison?.purchase_second_range ? (
+                                                                <GroupSecondRange
+                                                                    range={comparison.purchase_second_range}
+                                                                    unit={priceUnit('second', en)}
+                                                                />
+                                                            ) : comparison?.purchase_ratio == null ? (
+                                                                groupRows.some((row) =>
+                                                                    row.cells.some(
+                                                                        (cell) =>
+                                                                            comparisonsByCell.get(
+                                                                                cellId(key, row.model, cell.condition),
+                                                                            )?.purchase_prices.length,
+                                                                    ),
+                                                                ) ? (
+                                                                    byModel
+                                                                ) : (
+                                                                    '—'
+                                                                )
+                                                            ) : (
+                                                                <GroupRatio value={comparison.purchase_ratio} />
+                                                            )}
+                                                        </td>
+                                                        <td className="p-3">
+                                                            {comparison?.platform_second_range ? (
+                                                                <GroupSecondRange
+                                                                    range={comparison.platform_second_range}
+                                                                    unit={priceUnit('second', en)}
+                                                                />
+                                                            ) : comparison?.platform_ratio == null ? (
+                                                                groupRows.some((row) =>
+                                                                    row.cells.some(
+                                                                        (cell) =>
+                                                                            comparisonsByCell.get(
+                                                                                cellId(key, row.model, cell.condition),
+                                                                            )?.platform_prices.length,
+                                                                    ),
+                                                                ) ? (
+                                                                    byModel
+                                                                ) : (
+                                                                    '—'
+                                                                )
+                                                            ) : (
+                                                                <GroupRatio value={comparison.platform_ratio} />
+                                                            )}
+                                                        </td>
+                                                    </>
                                                 )}
-                                            </td>
-                                            {!adminEdit && <td className="p-3">{groupInput}</td>}
-                                            <td className="p-3">
-                                                {adminEdit && rates ? (
-                                                    <input
-                                                        type="number"
-                                                        step="any"
-                                                        min="0"
-                                                        max="100"
-                                                        aria-label={`${name} ${ownerLabel}`}
-                                                        aria-describedby={groupHelpId}
-                                                        className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                        disabled={saving}
-                                                        value={groupOwnerDrafts[key] ?? inputValue(selfUse, null)}
-                                                        placeholder={inputValue(groupRatio, null) || '—'}
-                                                        onChange={(event) => {
-                                                            setGroupOwnerDrafts((current) => ({
-                                                                ...current,
-                                                                [key]: event.target.value,
-                                                            }));
-                                                            setSaved(false);
-                                                        }}
-                                                    />
-                                                ) : (
-                                                    <GroupRatio value={selfUse ?? wholesale} />
+                                                <td className="p-3">
+                                                    {adminEdit ? (
+                                                        rates ? (
+                                                            groupInput
+                                                        ) : groupRows.length > 0 ? (
+                                                            byModel
+                                                        ) : (
+                                                            '—'
+                                                        )
+                                                    ) : (
+                                                        <GroupRatio value={wholesale} />
+                                                    )}
+                                                </td>
+                                                {!adminEdit && (
+                                                    <td className="p-3">
+                                                        {rates ? groupInput : groupRows.length > 0 ? byModel : '—'}
+                                                    </td>
                                                 )}
-                                            </td>
-                                        </tr>
+                                                <td className="p-3">
+                                                    {adminEdit && rates ? (
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            max="100"
+                                                            aria-label={`${name} ${ownerLabel}`}
+                                                            aria-describedby={groupHelpId}
+                                                            className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                            disabled={saving}
+                                                            value={groupOwnerDrafts[key] ?? inputValue(selfUse, null)}
+                                                            placeholder={inputValue(groupRatio, null) || '—'}
+                                                            onChange={(event) => {
+                                                                setGroupOwnerDrafts((current) => ({
+                                                                    ...current,
+                                                                    [key]: event.target.value,
+                                                                }));
+                                                                setSaved(false);
+                                                            }}
+                                                        />
+                                                    ) : (
+                                                        <GroupRatio value={selfUse ?? wholesale} />
+                                                    )}
+                                                </td>
+                                            </tr>
+                                            {groupRows.length > 0 && (
+                                                <tr
+                                                    hidden={!expanded}
+                                                    className="border-b border-portal-line last:border-0"
+                                                >
+                                                    <td colSpan={adminEdit ? 5 : 4} className="p-3 pt-1">
+                                                        <div id={panelId}>
+                                                            {expanded && renderModelPrices(groupRows, name)}
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            )}
+                                        </Fragment>
                                     );
                                 })}
                             </tbody>
                         </table>
                     </div>
                 </section>
-            )}
-            {groupOverview.size > 0 && (
-                <h3 id={modelTableId} className="scroll-mt-28 text-sm font-semibold">
-                    {en ? 'Model pricing' : '单模型定价'}
-                </h3>
             )}
             {adminEdit && (
                 <p className="text-xs opacity-80">
@@ -529,278 +854,8 @@ export function PartnerModelPrices({
                 <p role="status" className="text-sm">
                     {en ? 'Loading…' : '加载中…'}
                 </p>
-            ) : !visible.length ? (
-                <p className="text-sm">{en ? 'No matching models.' : '没有匹配的模型。'}</p>
             ) : (
-                <div className="overflow-x-auto rounded-lg border border-portal-line">
-                    <table className="min-w-full text-sm" aria-label={en ? 'Model pricing' : '单模型定价'}>
-                        <thead className="border-b border-portal-line text-left">
-                            <tr>
-                                <th scope="col" className="p-3">
-                                    {en ? 'Model / tier' : '模型 / 档次'}
-                                </th>
-                                <th scope="col" className="p-3">
-                                    {en ? 'Condition' : '计费条件'}
-                                </th>
-                                <th scope="col" className="p-3">
-                                    {en ? 'Price basis' : '计价基准'}
-                                </th>
-                                {adminEdit && (
-                                    <>
-                                        <th scope="col" className="p-3">
-                                            {purchaseLabel}
-                                        </th>
-                                        <th scope="col" className="p-3">
-                                            {platformLabel}
-                                        </th>
-                                    </>
-                                )}
-                                <th scope="col" className="p-3">
-                                    {side === 'retail'
-                                        ? en
-                                            ? 'Wholesale price'
-                                            : '批发价'
-                                        : en
-                                          ? 'Retail price'
-                                          : '零售价'}
-                                </th>
-                                <th scope="col" className="p-3">
-                                    {primaryLabel}
-                                </th>
-                                <th scope="col" className="p-3">
-                                    {ownerLabel}
-                                </th>
-                            </tr>
-                        </thead>
-                        {visible.map((row) => {
-                            const groupName = groupNames.get(row.group_key) ?? row.group_name;
-                            const modelCell = row.cells[0];
-                            const modelId = cellId(row.group_key, row.model, '');
-                            const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
-                            const groupRate = row.supports_group_default ? defaultsByGroup.get(row.group_key) : null;
-                            const groupRatio = groupRate
-                                ? draftRatio(groupDrafts[row.group_key], groupRate[field])
-                                : null;
-                            const groupOwnerRatio = groupRate
-                                ? draftRatio(groupOwnerDrafts[row.group_key], groupRate.owner_ratio)
-                                : null;
-                            const modelRatio = draftRatio(drafts[modelId], modelCell[field]) ?? groupRatio;
-                            const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
-                            return (
-                                <tbody
-                                    key={cellId(row.group_key, row.model, '')}
-                                    className="border-b border-portal-line last:border-0"
-                                >
-                                    {row.cells.map((cell, index) => {
-                                        const id = cellId(row.group_key, row.model, cell.condition);
-                                        const ratio = cell[field];
-                                        const draft = drafts[id];
-                                        const inherited = cell.condition ? modelRatio : groupRatio;
-                                        const priceRatio =
-                                            secondBase === null ? (draftRatio(draft, ratio) ?? inherited) : null;
-                                        const ownerDraft = ownerDrafts[id];
-                                        const ownerInherited =
-                                            (cell.condition ? modelOwnerRatio : groupOwnerRatio) ?? priceRatio;
-                                        const ownerPrice = adminEdit
-                                            ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
-                                            : cell.effective_owner_ratio;
-                                        const comparison = comparisonsByCell.get(id);
-                                        const accessibleLabel = `${row.display_name} ${groupName} ${cell.label}`;
-                                        const opposite =
-                                            side === 'retail'
-                                                ? cell.effective_wholesale_ratio
-                                                : cell.effective_retail_ratio;
-                                        const allowed =
-                                            side === 'wholesale' ||
-                                            cell.effective_wholesale_ratio !== null ||
-                                            (cell.condition === '' &&
-                                                row.cells.some(
-                                                    (variant) => variant.effective_wholesale_ratio !== null,
-                                                ));
-                                        return (
-                                            <tr key={id} className="align-top">
-                                                {index === 0 && (
-                                                    <th
-                                                        rowSpan={row.cells.length}
-                                                        scope="rowgroup"
-                                                        className="p-3 text-left font-medium"
-                                                    >
-                                                        <span className="block">{row.display_name}</span>
-                                                        <span className="block font-mono text-xs opacity-70">
-                                                            {row.model}
-                                                        </span>
-                                                        <BillingGroupLabel
-                                                            name={groupName}
-                                                            description={row.group_name}
-                                                            className="block text-xs opacity-85"
-                                                        />
-                                                    </th>
-                                                )}
-                                                <td className="p-3">
-                                                    {cell.label}
-                                                    {cell.route_ready === false && (
-                                                        <span className="block text-xs text-amber-600 dark:text-amber-400">
-                                                            {en ? 'Billing route pending' : '计费渠道待配置'}
-                                                        </span>
-                                                    )}
-                                                </td>
-                                                <td className="p-3 text-xs">
-                                                    {cell.base_cny !== null ? (
-                                                        `${en ? 'Official' : '官价'} ¥${cell.base_cny} / ${en ? '1M tokens' : '百万 token'}`
-                                                    ) : row.basis === 'official_video_token' ? (
-                                                        en ? (
-                                                            'Official by condition'
-                                                        ) : (
-                                                            '各条件官价'
-                                                        )
-                                                    ) : secondBase !== null ? (
-                                                        `¥${formatCny.format(secondBase)} / ${priceUnit('second', en)}`
-                                                    ) : (
-                                                        <details>
-                                                            <summary className="cursor-pointer">
-                                                                {en ? 'Base pricing' : '基础价格'}
-                                                            </summary>
-                                                            {row.base_prices.map((base) => (
-                                                                <div key={base.key} className="mt-1">
-                                                                    {base.label} ¥{base.amount} /{' '}
-                                                                    {priceUnit(base.unit, en)}
-                                                                </div>
-                                                            ))}
-                                                        </details>
-                                                    )}
-                                                </td>
-                                                {adminEdit && (
-                                                    <>
-                                                        <td className="p-3 text-xs">
-                                                            <ComparisonAmounts
-                                                                amounts={comparison?.purchase_prices}
-                                                                en={en}
-                                                            />
-                                                        </td>
-                                                        <td className="p-3 text-xs">
-                                                            <ComparisonAmounts
-                                                                amounts={comparison?.platform_prices}
-                                                                en={en}
-                                                            />
-                                                        </td>
-                                                    </>
-                                                )}
-                                                <td className="p-3">
-                                                    {secondBase === null ? (
-                                                        <>
-                                                            <div className="font-mono">{opposite ?? '—'}</div>
-                                                            <PriceAmounts
-                                                                row={row}
-                                                                conditionBase={cell.base_cny}
-                                                                ratio={opposite}
-                                                                en={en}
-                                                            />
-                                                        </>
-                                                    ) : (
-                                                        <div className="font-mono">
-                                                            {opposite === null
-                                                                ? '—'
-                                                                : `${inputValue(opposite, secondBase)} ${secondUnit}`}
-                                                        </div>
-                                                    )}
-                                                </td>
-                                                <td className="p-2">
-                                                    <input
-                                                        type="number"
-                                                        step="any"
-                                                        min="0"
-                                                        max={secondBase === null ? 100 : secondBase * 100}
-                                                        aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
-                                                        className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                        disabled={!allowed || saving}
-                                                        value={draft ?? inputValue(ratio, secondBase)}
-                                                        placeholder={inherited?.toString() ?? '—'}
-                                                        onChange={(event) => {
-                                                            setDrafts((current) => ({
-                                                                ...current,
-                                                                [id]: event.target.value,
-                                                            }));
-                                                            setSaved(false);
-                                                        }}
-                                                    />
-                                                    {groupRate &&
-                                                        draftRatio(draft, ratio) === null &&
-                                                        inherited !== null && (
-                                                            <span className="mt-1 block whitespace-nowrap text-xs">
-                                                                {en ? 'Group default' : '继承分组'}
-                                                            </span>
-                                                        )}
-                                                    {secondBase === null ? (
-                                                        <PriceAmounts
-                                                            row={row}
-                                                            conditionBase={cell.base_cny}
-                                                            ratio={priceRatio}
-                                                            en={en}
-                                                        />
-                                                    ) : (
-                                                        <span className="mt-1 block text-xs opacity-80">
-                                                            {secondUnit}
-                                                        </span>
-                                                    )}
-                                                </td>
-                                                <td className="p-2">
-                                                    {adminEdit ? (
-                                                        <input
-                                                            type="number"
-                                                            step="any"
-                                                            min="0"
-                                                            max={secondBase === null ? 100 : secondBase * 100}
-                                                            aria-label={`${ownerLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
-                                                            className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                            disabled={saving}
-                                                            value={
-                                                                ownerDraft ?? inputValue(cell.owner_ratio, secondBase)
-                                                            }
-                                                            placeholder={
-                                                                secondBase === null
-                                                                    ? (ownerInherited?.toString() ?? '—')
-                                                                    : (draft ?? inputValue(ratio, secondBase)) || '—'
-                                                            }
-                                                            onChange={(event) => {
-                                                                setOwnerDrafts((current) => ({
-                                                                    ...current,
-                                                                    [id]: event.target.value,
-                                                                }));
-                                                                setSaved(false);
-                                                            }}
-                                                        />
-                                                    ) : (
-                                                        <div className="font-mono">
-                                                            {secondBase === null
-                                                                ? (ownerPrice ?? '—')
-                                                                : ownerPrice === null
-                                                                  ? '—'
-                                                                  : `${inputValue(ownerPrice, secondBase)} ${secondUnit}`}
-                                                        </div>
-                                                    )}
-                                                    {secondBase === null ? (
-                                                        <PriceAmounts
-                                                            row={row}
-                                                            conditionBase={cell.base_cny}
-                                                            ratio={ownerPrice}
-                                                            en={en}
-                                                        />
-                                                    ) : (
-                                                        adminEdit && (
-                                                            <span className="mt-1 block text-xs opacity-80">
-                                                                {secondUnit}
-                                                            </span>
-                                                        )
-                                                    )}
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            );
-                        })}
-                    </table>
-                </div>
+                !groupOverview.length && <p className="text-sm">{en ? 'No matching models.' : '没有匹配的模型。'}</p>
             )}
         </section>
     );

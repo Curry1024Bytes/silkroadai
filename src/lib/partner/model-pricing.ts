@@ -13,9 +13,14 @@ import { prisma } from '@/lib/db';
 import { getPricingPublishOptions, getSaleRuleOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
-import { aigasSecondPrice, catalogScheduledDiscount, syncDictionary } from '@/lib/newapi/catalog-sync-advanced';
+import {
+    AIGAS_TASK_PLUGIN_KEY,
+    aigasSecondPrice,
+    catalogScheduledDiscount,
+    syncDictionary,
+} from '@/lib/newapi/catalog-sync-advanced';
 import { arkOfficialPrice } from '@/lib/seedance/official-rates';
-import { isActiveSdSpecialSku, SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
+import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku, sdSpecialSpecs } from '@/lib/sd-special-video';
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { ratioSchema } from './ratio';
@@ -73,6 +78,29 @@ function positive(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+function aigasCoefficient(expression: unknown) {
+    try {
+        return aigasSecondPrice(expression);
+    } catch {
+        return null;
+    }
+}
+
+type SdSpecialSpec = NonNullable<PartnerModelPricingRow['sd_special_spec']>;
+
+function activeSdSpecialSpec(
+    sku: string,
+    model: NonNullable<ReturnType<typeof sdSpecialPublicModelForSku>>,
+): SdSpecialSpec | null {
+    for (const [resolution, spec] of sdSpecialSpecs(model)) {
+        const without = spec.withoutVideo[0] === sku;
+        const withVideo = spec.withVideo?.[0] === sku;
+        if (without || withVideo)
+            return { resolution, reference: without && withVideo ? 'any' : without ? 'without' : 'with' };
+    }
+    return null;
+}
+
 interface EligibleModel {
     groupKey: string;
     groupName: string;
@@ -81,7 +109,7 @@ interface EligibleModel {
     model: string;
     displayName: string;
     channelIds: number[];
-    base: BasePrice | { mode: 'video_second'; rateCny: number };
+    base: BasePrice | { mode: 'video_second'; rateCny: number; privatePriceReady: boolean; spec: SdSpecialSpec };
     basePrices: PartnerModelPricingRow['base_prices'];
     videoCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
@@ -130,15 +158,17 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                 if (catalogScheduledDiscount(options['billing_setting.scheduled_discount'], model.slug)) continue;
                 const sdModel = sdSpecialPublicModelForSku(model.slug);
                 if (group.newapi_group === SD_SPECIAL_GROUP && sdModel) {
-                    if (
-                        !isActiveSdSpecialSku(model.slug) ||
-                        !positive(BASE_FX) ||
-                        aigasSecondPrice(pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`]) !== 1
-                    )
-                        continue;
-                    // Each private route substitutes its own group multiplier. A fixed coefficient
-                    // leaves partner prices independent of the public SKU's expression and multiplier.
+                    const spec = activeSdSpecialSpec(model.slug, sdModel);
+                    const publicCoefficient = aigasCoefficient(
+                        pluginExpressions[`${AIGAS_TASK_PLUGIN_KEY}::${model.slug}`],
+                    );
+                    if (!spec || !positive(BASE_FX) || publicCoefficient === null) continue;
+
+                    // Save absolute yuan/second against the fixed private coefficient. Quote only once new-api has it.
                     const rateCny = BASE_FX;
+                    const privateCoefficient = aigasCoefficient(
+                        pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`],
+                    );
                     priced.push({
                         groupKey: group.key,
                         groupName: group.display_name,
@@ -147,7 +177,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                         model: model.slug,
                         displayName: sdModel,
                         channelIds: [mapping.channel_id],
-                        base: { mode: 'video_second', rateCny },
+                        base: { mode: 'video_second', rateCny, privatePriceReady: privateCoefficient === 1, spec },
                         basePrices: [{ key: 'second', label: '', unit: 'second', amount: rateCny }],
                         videoCells: [],
                         referenceSource: null,
@@ -296,7 +326,13 @@ function listCells(model: EligibleModel, stored: StoredRates): PartnerPriceCell[
 export async function loadPartnerNativePriceCells(tenantId: string) {
     const stored = await loadRates(prisma, tenantId);
     if (!stored.models.size && !stored.groups.size) return [];
+    const routes = loadProvisionedPartnerRoutes();
     return (await loadEligibleModels(prisma)).flatMap((model) => {
+        if (
+            model.base.mode === 'video_second' &&
+            (!model.base.privatePriceReady || !routes.has(partnerRouteKey(model.groupKey, model.model, '')))
+        )
+            return [];
         const conditions = model.videoCells.length ? model.videoCells.map((cell) => cell.condition) : [''];
         return conditions.flatMap((condition) => {
             const cell = cellRates(model, condition, stored);
@@ -369,6 +405,7 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
         if (model.supportsGroupDefault && stored.groups.has(model.groupKey)) configured.add(key);
         if (!configured.has(key)) continue;
         if (model.base.mode === 'video_second') {
+            if (!model.base.privatePriceReady) continue;
             const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
             if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
             prices.set(key, {
@@ -436,6 +473,7 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
             const route = routes.get(partnerRouteKey(model.groupKey, model.model, cell.condition));
             const route_ready = Boolean(
                 route &&
+                (model.base.mode !== 'video_second' || model.base.privatePriceReady) &&
                 !live.diagnostics.length &&
                 partnerNativeRouteMatches({
                     route,
@@ -468,6 +506,7 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
                           : 'native',
                 reference_source: model.referenceSource,
                 supports_group_default: model.supportsGroupDefault,
+                ...(model.base.mode === 'video_second' && { sd_special_spec: model.base.spec }),
                 base_prices: model.videoCells.length ? [] : model.basePrices,
                 cells,
             },
@@ -680,6 +719,12 @@ export async function resolvePartnerModelPrice(args: {
     ]);
     const model = models[0];
     if (!model) return null;
+    if (
+        model.base.mode === 'video_second' &&
+        (!model.base.privatePriceReady ||
+            !loadProvisionedPartnerRoutes().has(partnerRouteKey(model.groupKey, model.model, '')))
+    )
+        return null;
     const condition = model.videoCells.length ? `${args.resolution}·${args.hasVideo ? 'video' : 'none'}` : '';
     const video = model.videoCells.find((cell) => cell.condition === condition);
     if (model.videoCells.length && (!video || args.hasVideo === undefined)) return null;

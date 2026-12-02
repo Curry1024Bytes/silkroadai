@@ -317,6 +317,7 @@ describe('partner SD特惠 fixed-second prices', () => {
             {
                 basis: 'fixed_video_second',
                 display_name: 'sd-2.5',
+                sd_special_spec: { resolution: '1080p', reference: 'without' },
                 base_prices: [{ amount: 1, unit: 'second' }],
                 cells: [{ route_ready: true }],
             },
@@ -330,6 +331,66 @@ describe('partner SD特惠 fixed-second prices', () => {
         expect(self.prices.get(key)).toMatchObject({
             billing_details: { mode: 'media', unit: 'cny_per_second', default_price: 1.2 },
         });
+    });
+
+    it('lists active public SKUs and accepts wholesale and retail prices before private provisioning', async () => {
+        vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');
+        mocks.options.mockResolvedValue({
+            GroupRatio: { SD特惠: 1.6 },
+            'billing_setting.plugin_billing_expr': { [publicExpression]: 'tier("base", u("seconds") * 0.78)' },
+        });
+        mocks.prices.mockResolvedValue([]);
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toMatchObject([
+            {
+                model: sku,
+                basis: 'fixed_video_second',
+                sd_special_spec: { resolution: '1080p', reference: 'without' },
+                supports_group_default: false,
+                cells: [{ condition: '', wholesale_ratio: null, route_ready: false }],
+            },
+        ]);
+        expect(await listPartnerModelPrices(tenantId, 'retail')).toEqual([]);
+        await savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.2 }]);
+        expect(mocks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 1.2, retail_ratio: null, owner_ratio: null } }),
+        );
+        mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2 }]);
+        expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
+            { model: sku, cells: [{ effective_wholesale_ratio: 1.2, route_ready: false }] },
+        ]);
+        await savePartnerModelPrices(tenantId, 'retail', [{ ...modelIdentity, price_cny_per_second: 1.5 }]);
+        expect(mocks.upsert).toHaveBeenLastCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 1.2, retail_ratio: 1.5, owner_ratio: null } }),
+        );
+        mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2, retail_ratio: 1.5 }]);
+        expect(await loadPartnerNativePriceCells(tenantId)).toEqual([]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
+
+        mocks.options.mockResolvedValue({
+            GroupRatio: { SD特惠: 1.6 },
+            'billing_setting.plugin_billing_expr': {
+                [publicExpression]: 'tier("base", u("seconds") * 0.78)',
+                [privateExpression]: 'tier("base", u("seconds") * 1)',
+            },
+        });
+        expect(await loadPartnerNativePriceCells(tenantId)).toEqual([]);
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
+    });
+
+    it('requires a verified public seconds expression before accepting new overrides', async () => {
+        mocks.options.mockResolvedValue({
+            GroupRatio: { SD特惠: 1.6 },
+            'billing_setting.plugin_billing_expr': {
+                [publicExpression]: 'tier("base", u("tokens") * 0.78)',
+                [privateExpression]: 'tier("base", u("seconds") * 1)',
+            },
+        });
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toEqual([]);
+        await expect(
+            savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.3 }]),
+        ).rejects.toThrow('该模型的按秒计价基准无法核验。');
+        expect(mocks.upsert).not.toHaveBeenCalled();
     });
 
     it('keeps partner prices when the public SKU expression and group multiplier change', async () => {
@@ -389,6 +450,11 @@ describe('partner SD特惠 fixed-second prices', () => {
                     ...(expression !== undefined && { [privateExpression]: expression }),
                 },
             });
+            expect(await listPartnerModelPrices(tenantId, 'wholesale')).toMatchObject([
+                { model: sku, cells: [{ route_ready: false }] },
+            ]);
+            expect(await loadPartnerNativePriceCells(tenantId)).toEqual([]);
+            expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
             expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
         }
     });
