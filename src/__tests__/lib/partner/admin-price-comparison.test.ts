@@ -55,6 +55,17 @@ const model: PartnerModelPricingRow = {
     ],
 };
 
+const sdTier = { ...tier, key: 'sd', display_name: '按秒计费', newapi_group: 'SD特惠' };
+const sdModel: PartnerModelPricingRow = {
+    ...model,
+    group_key: sdTier.key,
+    group_name: sdTier.display_name,
+    billing_group: sdTier.newapi_group,
+    model: 'sd-2-mini-480',
+    basis: 'fixed_video_second',
+    base_prices: [{ key: 'second', label: '', unit: 'second', amount: BASE_FX }],
+};
+
 beforeEach(() => {
     vi.resetAllMocks();
     mocks.groups.mockResolvedValue([tier]);
@@ -145,6 +156,62 @@ describe('partner admin price comparison', () => {
             },
         ]);
         expect(result.model_comparisons).toEqual([]);
+    });
+
+    it('only queries SD procurement for relevant active seconds rows when strict mode is enabled', async () => {
+        mocks.groups.mockResolvedValue([tier, sdTier]);
+        mocks.sdPrices.mockRejectedValue(new Error('SD procurement unavailable'));
+        const result = await loadPartnerAdminPriceComparison(admin, [model], { requirePurchasePrices: true });
+        expect(result.model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
+        expect(mocks.sdPrices).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes a failed purchase read from unpriced or unverified SD rows', async () => {
+        mocks.groups.mockResolvedValue([sdTier]);
+        const readError = new Error('SD procurement unavailable');
+        mocks.sdPrices.mockRejectedValueOnce(readError).mockResolvedValueOnce([
+            { sku: sdModel.model, ready: true, purchase: null, retail: 1.1 },
+            { sku: 'sd-2-mini-720', ready: false, purchase: 0.9, retail: 1.4 },
+            { sku: 'sd-2.5-720P', ready: true, purchase: 0.42, retail: 1.4 },
+        ]);
+        await expect(loadPartnerAdminPriceComparison(admin, [sdModel], { requirePurchasePrices: true })).rejects.toBe(
+            readError,
+        );
+        const result = await loadPartnerAdminPriceComparison(
+            admin,
+            [sdModel, { ...sdModel, model: 'sd-2-mini-720' }, { ...sdModel, model: 'sd-2.5-720P' }],
+            { requirePurchasePrices: true },
+        );
+        expect(result.model_comparisons.map((row) => row.cells[0].purchase_prices)).toEqual([
+            [],
+            [],
+            [{ key: 'second', label: '', unit: 'second', amount: 0.42 }],
+        ]);
+        expect(mocks.costs).not.toHaveBeenCalled();
+    });
+
+    it('continues to show text comparisons when SD procurement is unavailable in the admin view', async () => {
+        mocks.groups.mockResolvedValue([tier, sdTier]);
+        mocks.sdPrices.mockRejectedValue(new Error('SD procurement unavailable'));
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const result = await loadPartnerAdminPriceComparison(admin, [model, sdModel]);
+            expect(result.model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
+            expect(result.model_comparisons[1].cells[0].purchase_prices).toEqual([]);
+            expect(warning).toHaveBeenCalledWith('[partner-admin-price-comparison] SD price lookup failed', {
+                name: 'Error',
+            });
+        } finally {
+            warning.mockRestore();
+        }
+    });
+
+    it('propagates a failed mapped procurement query in strict mode', async () => {
+        const readError = new Error('Procurement query failed');
+        mocks.costs.mockRejectedValue(readError);
+        await expect(loadPartnerAdminPriceComparison(admin, [model], { requirePurchasePrices: true })).rejects.toBe(
+            readError,
+        );
     });
 
     it('does not query purchase data for a non-superadmin', async () => {

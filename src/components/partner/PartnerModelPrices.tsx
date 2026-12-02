@@ -15,6 +15,7 @@ type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
 interface PricingResponse {
     prices: PartnerModelPricingRow[];
     group_defaults?: PartnerModelGroupDefault[];
+    group_purchase_markups?: Array<{ group_key: string; markup_percent: number | null }>;
     group_comparisons?: PartnerAdminGroupComparison[];
     model_comparisons?: PartnerAdminModelComparison[];
     comparison_unavailable?: boolean;
@@ -127,6 +128,7 @@ export function PartnerModelPrices({
     const [ownerDrafts, setOwnerDrafts] = useState<Record<string, string>>({});
     const [groupDrafts, setGroupDrafts] = useState<Record<string, string>>({});
     const [groupOwnerDrafts, setGroupOwnerDrafts] = useState<Record<string, string>>({});
+    const [markupDrafts, setMarkupDrafts] = useState<Record<string, string>>({});
     const [group, setGroup] = useState('');
     const [search, setSearch] = useState('');
     const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -135,6 +137,7 @@ export function PartnerModelPrices({
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
     const groupHelpId = useId();
+    const markupHelpId = useId();
     const disclosureId = useId();
     const field = side === 'retail' ? 'retail_ratio' : 'wholesale_ratio';
     const failure = en ? 'Unable to load prices.' : '价格加载失败。';
@@ -157,6 +160,7 @@ export function PartnerModelPrices({
     }, [endpoint, failure]);
 
     const defaultsByGroup = new Map(groupDefaults.map((row) => [row.group_key, row]));
+    const markupsByGroup = new Map(pricing.group_purchase_markups?.map((row) => [row.group_key, row.markup_percent]));
     const comparisonsByGroup = new Map(group_comparisons?.map((row) => [row.group_key, row]));
     const comparisonsByCell = new Map(
         model_comparisons?.flatMap((row) =>
@@ -166,6 +170,9 @@ export function PartnerModelPrices({
     const groups = new Map(
         [...(group_comparisons ?? []), ...groupDefaults, ...rows].map((row) => [row.group_key, row.group_name]),
     );
+    for (const key of markupsByGroup.keys()) {
+        if (!groups.has(key)) groups.set(key, key);
+    }
     const groupNames = new Map(groups);
     if (adminEdit) {
         for (const row of rows) groupNames.set(row.group_key, row.billing_group);
@@ -217,7 +224,21 @@ export function PartnerModelPrices({
         });
     const groupChanges = collectGroupChanges(groupDrafts, field);
     const groupOwnerChanges = adminEdit ? collectGroupChanges(groupOwnerDrafts, 'owner_ratio') : [];
-    const changeCount = changes.length + ownerChanges.length + groupChanges.length + groupOwnerChanges.length;
+    const editedMarkups = adminEdit ? Object.entries(markupDrafts) : [];
+    const markupChanges = editedMarkups.flatMap(([group_key, draft]) => {
+        const markup_percent = draftRatio(draft, null);
+        return markup_percent === (markupsByGroup.get(group_key) ?? null) ? [] : [{ group_key, markup_percent }];
+    });
+    const invalidMarkupGroups = new Set(
+        editedMarkups
+            .filter(([, draft]) => {
+                const value = draft.trim();
+                return value !== '' && (!/^(?:\d+(?:\.\d{0,4})?|\.\d{1,4})$/.test(value) || Number(value) > 1000);
+            })
+            .map(([key]) => key),
+    );
+    const changeCount =
+        changes.length + ownerChanges.length + groupChanges.length + groupOwnerChanges.length + markupChanges.length;
     const invalid = [...changes, ...ownerChanges, ...groupChanges, ...groupOwnerChanges].some(({ ratio }) => {
         if (ratio === null) return false;
         const rounded = Math.round(ratio * 1e6) / 1e6;
@@ -237,6 +258,7 @@ export function PartnerModelPrices({
                     ...(ownerChanges.length > 0 && { owner_prices: ownerChanges.map((change) => change.payload) }),
                     ...(groupChanges.length > 0 && { group_prices: groupChanges }),
                     ...(groupOwnerChanges.length > 0 && { owner_group_prices: groupOwnerChanges }),
+                    ...(markupChanges.length > 0 && { group_purchase_markups: markupChanges }),
                 }),
             });
             const result = await response.json();
@@ -246,6 +268,7 @@ export function PartnerModelPrices({
             setOwnerDrafts({});
             setGroupDrafts({});
             setGroupOwnerDrafts({});
+            setMarkupDrafts({});
             setSaved(true);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : en ? 'Unable to save prices.' : '价格保存失败。');
@@ -260,6 +283,7 @@ export function PartnerModelPrices({
     const ownerLabel = en ? 'Self-use price' : '自用价';
     const secondUnit = en ? 'CNY/s' : '元/秒';
     const purchaseLabel = en ? 'Purchase price' : '采购价';
+    const markupLabel = en ? 'Purchase markup' : '采购加价';
     const platformLabel = en ? 'Platform retail price' : '主站售价';
     const partnerLabel = en ? 'Partner wholesale price' : '代理批发价';
     const partnerCustomerLabel = en ? 'Partner customer price' : '代理客户售价';
@@ -322,8 +346,9 @@ export function PartnerModelPrices({
                         const groupOwnerRatio = groupRate
                             ? draftRatio(groupOwnerDrafts[row.group_key], groupRate.owner_ratio)
                             : null;
-                        const modelRatio = draftRatio(drafts[modelId], modelCell[field]) ?? groupRatio;
+                        const modelRatio = draftRatio(drafts[modelId], modelCell[field]);
                         const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
+                        const markupEnabled = adminEdit && markupsByGroup.get(row.group_key) != null;
                         return (
                             <tbody
                                 key={cellId(row.group_key, row.model, '')}
@@ -333,12 +358,16 @@ export function PartnerModelPrices({
                                     const id = cellId(row.group_key, row.model, cell.condition);
                                     const ratio = cell[field];
                                     const draft = drafts[id];
-                                    const inherited = cell.condition ? modelRatio : groupRatio;
+                                    const fromMarkup = adminEdit && cell.wholesale_source === 'purchase_markup';
+                                    const automaticWholesale = fromMarkup ? cell.effective_wholesale_ratio : null;
+                                    const inherited =
+                                        (cell.condition ? modelRatio : null) ?? (markupEnabled ? null : groupRatio);
+                                    const manualPrice = draftRatio(draft, ratio);
                                     const priceRatio =
-                                        secondBase === null ? (draftRatio(draft, ratio) ?? inherited) : null;
+                                        secondBase === null ? (manualPrice ?? inherited ?? automaticWholesale) : null;
                                     const ownerDraft = ownerDrafts[id];
                                     const ownerInherited =
-                                        (cell.condition ? modelOwnerRatio : groupOwnerRatio) ?? priceRatio;
+                                        (cell.condition ? modelOwnerRatio : null) ?? groupOwnerRatio ?? priceRatio;
                                     const ownerPrice = adminEdit
                                         ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
                                         : cell.effective_owner_ratio;
@@ -354,6 +383,11 @@ export function PartnerModelPrices({
                                         cell.effective_wholesale_ratio !== null ||
                                         (cell.condition === '' &&
                                             row.cells.some((variant) => variant.effective_wholesale_ratio !== null));
+                                    const salePaused =
+                                        (row.basis !== 'official_video_token' || cell.condition !== '') &&
+                                        cell.effective_retail_ratio != null &&
+                                        (cell.effective_wholesale_ratio == null ||
+                                            cell.effective_retail_ratio < cell.effective_wholesale_ratio);
                                     return (
                                         <tr key={id} className="align-top">
                                             {index === 0 && (
@@ -378,6 +412,17 @@ export function PartnerModelPrices({
                                                 {cell.route_ready === false && (
                                                     <span className="block text-xs text-amber-600 dark:text-amber-400">
                                                         {en ? 'Billing route pending' : '计费渠道待配置'}
+                                                    </span>
+                                                )}
+                                                {salePaused && (
+                                                    <span className="block text-xs text-amber-600 dark:text-amber-400">
+                                                        {cell.effective_wholesale_ratio == null
+                                                            ? en
+                                                                ? 'Sales paused · wholesale price unavailable'
+                                                                : '已暂停销售 · 批发价不可用'
+                                                            : en
+                                                              ? 'Sales paused · customer price below wholesale'
+                                                              : '已暂停销售 · 客户售价低于批发价'}
                                                     </span>
                                                 )}
                                             </td>
@@ -450,7 +495,9 @@ export function PartnerModelPrices({
                                                     className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
                                                     disabled={!allowed || saving}
                                                     value={draft ?? inputValue(ratio, secondBase)}
-                                                    placeholder={inherited?.toString() ?? '—'}
+                                                    placeholder={
+                                                        inputValue(inherited ?? automaticWholesale, secondBase) || '—'
+                                                    }
                                                     onChange={(event) => {
                                                         setDrafts((current) => ({
                                                             ...current,
@@ -464,6 +511,13 @@ export function PartnerModelPrices({
                                                     inherited !== null && (
                                                         <span className="mt-1 block whitespace-nowrap text-xs">
                                                             {en ? 'Group default' : '继承分组'}
+                                                        </span>
+                                                    )}
+                                                {automaticWholesale !== null &&
+                                                    manualPrice === null &&
+                                                    inherited === null && (
+                                                        <span className="mt-1 block whitespace-nowrap text-xs">
+                                                            {en ? 'From purchase markup' : '按采购加价'}
                                                         </span>
                                                     )}
                                                 {secondBase === null ? (
@@ -491,7 +545,12 @@ export function PartnerModelPrices({
                                                         placeholder={
                                                             secondBase === null
                                                                 ? (ownerInherited?.toString() ?? '—')
-                                                                : (draft ?? inputValue(ratio, secondBase)) || '—'
+                                                                : (draft ??
+                                                                      inputValue(
+                                                                          ratio ?? automaticWholesale,
+                                                                          secondBase,
+                                                                      )) ||
+                                                                  '—'
                                                         }
                                                         onChange={(event) => {
                                                             setOwnerDrafts((current) => ({
@@ -574,7 +633,7 @@ export function PartnerModelPrices({
                 <button
                     type="button"
                     onClick={save}
-                    disabled={!changeCount || changeCount > 100 || invalid || saving}
+                    disabled={!changeCount || changeCount > 100 || invalid || invalidMarkupGroups.size > 0 || saving}
                     className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-accent px-3 py-2 text-sm text-white disabled:opacity-50"
                 >
                     <Save size={15} aria-hidden />
@@ -599,6 +658,13 @@ export function PartnerModelPrices({
                         : '请输入大于 0 且不超过基准价 100 倍的单价，或大于 0 且不超过 100 的倍率。'}
                 </p>
             )}
+            {invalidMarkupGroups.size > 0 && (
+                <p role="alert" className="text-sm text-red-600">
+                    {en
+                        ? 'Enter a purchase markup from 0% to 1,000% with up to four decimal places.'
+                        : '采购加价须在 0% 至 1000% 之间，最多四位小数。'}
+                </p>
+            )}
             {changeCount > 100 && (
                 <p role="alert" className="text-sm text-red-600">
                     {en ? 'Save up to 100 changes at a time.' : '每次最多保存 100 项改动。'}
@@ -621,6 +687,13 @@ export function PartnerModelPrices({
                                 : '文本分组可填写默认倍率。单模型设价优先，单模型留空时继承分组设置。'}
                         </p>
                     )}
+                    {adminEdit && (
+                        <p id={markupHelpId} className="text-xs">
+                            {en
+                                ? 'Wholesale prices follow changes in purchase costs. Manually set model prices take precedence. Leave blank to turn off automatic pricing.'
+                                : '批发价随采购价变动自动重算，手动设置的单模型批发价优先。留空关闭自动定价。'}
+                        </p>
+                    )}
                     <div className="overflow-x-auto rounded-lg border border-portal-line">
                         <table className="w-full text-left text-sm" aria-label={en ? 'Group pricing' : '分组定价'}>
                             <thead className="border-b border-portal-line">
@@ -632,6 +705,9 @@ export function PartnerModelPrices({
                                         <>
                                             <th scope="col" className="p-3">
                                                 {purchaseLabel}
+                                            </th>
+                                            <th scope="col" className="whitespace-nowrap p-3">
+                                                {markupLabel}
                                             </th>
                                             <th scope="col" className="p-3">
                                                 {platformLabel}
@@ -660,6 +736,9 @@ export function PartnerModelPrices({
                                     const expanded = expandedGroups[key] === true;
                                     const panelId = `${disclosureId}-${encodeURIComponent(key)}`;
                                     const byModel = en ? 'By model' : '按模型';
+                                    const usesPurchaseMarkup =
+                                        adminEdit &&
+                                        draftRatio(markupDrafts[key], markupsByGroup.get(key) ?? null) != null;
                                     const wholesale = rates?.wholesale_ratio ?? null;
                                     const groupRatio = draftRatio(groupDrafts[key], rates?.[field] ?? null);
                                     const selfUse = rates?.owner_ratio ?? null;
@@ -754,6 +833,35 @@ export function PartnerModelPrices({
                                                             )}
                                                         </td>
                                                         <td className="p-3">
+                                                            <div className="flex items-center gap-1">
+                                                                <input
+                                                                    type="text"
+                                                                    inputMode="decimal"
+                                                                    aria-label={`${name} ${markupLabel} (%)`}
+                                                                    aria-describedby={markupHelpId}
+                                                                    aria-invalid={invalidMarkupGroups.has(key)}
+                                                                    className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                                    disabled={saving}
+                                                                    value={
+                                                                        markupDrafts[key] ??
+                                                                        inputValue(
+                                                                            markupsByGroup.get(key) ?? null,
+                                                                            null,
+                                                                        )
+                                                                    }
+                                                                    placeholder="—"
+                                                                    onChange={(event) => {
+                                                                        setMarkupDrafts((current) => ({
+                                                                            ...current,
+                                                                            [key]: event.target.value,
+                                                                        }));
+                                                                        setSaved(false);
+                                                                    }}
+                                                                />
+                                                                <span aria-hidden="true">%</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="p-3">
                                                             {comparison?.platform_second_range ? (
                                                                 <GroupSecondRange
                                                                     range={comparison.platform_second_range}
@@ -781,7 +889,16 @@ export function PartnerModelPrices({
                                                 <td className="p-3">
                                                     {adminEdit ? (
                                                         rates ? (
-                                                            groupInput
+                                                            <>
+                                                                {groupInput}
+                                                                {usesPurchaseMarkup && (
+                                                                    <span className="mt-1 block text-xs opacity-80">
+                                                                        {en
+                                                                            ? 'Used when markup is off'
+                                                                            : '关闭采购加价后使用'}
+                                                                    </span>
+                                                                )}
+                                                            </>
                                                         ) : groupRows.length > 0 ? (
                                                             byModel
                                                         ) : (
@@ -827,7 +944,7 @@ export function PartnerModelPrices({
                                                     hidden={!expanded}
                                                     className="border-b border-portal-line last:border-0"
                                                 >
-                                                    <td colSpan={adminEdit ? 5 : 4} className="p-3 pt-1">
+                                                    <td colSpan={adminEdit ? 6 : 4} className="p-3 pt-1">
                                                         <div id={panelId}>
                                                             {expanded && renderModelPrices(groupRows, name)}
                                                         </div>

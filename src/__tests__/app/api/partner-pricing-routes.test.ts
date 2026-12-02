@@ -5,6 +5,7 @@ const mockResolveAdmin = vi.fn();
 const mockTenantFindUnique = vi.fn();
 const mockListModelPrices = vi.fn();
 const mockListGroupDefaults = vi.fn();
+const mockListPurchaseMarkups = vi.fn();
 const mockSaveModelPriceChanges = vi.fn();
 const mockAdminComparison = vi.fn();
 
@@ -23,6 +24,7 @@ vi.mock('@/lib/partner/model-pricing', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/partner/model-pricing')>()),
     listPartnerModelPrices: (...args: unknown[]) => mockListModelPrices(...args),
     listPartnerModelGroupDefaults: (...args: unknown[]) => mockListGroupDefaults(...args),
+    listPartnerPurchaseMarkups: (...args: unknown[]) => mockListPurchaseMarkups(...args),
     savePartnerModelPriceChanges: (...args: unknown[]) => mockSaveModelPriceChanges(...args),
 }));
 vi.mock('@/lib/partner/admin-price-comparison', () => ({
@@ -60,6 +62,7 @@ beforeEach(() => {
     mockTenantFindUnique.mockResolvedValue({ id: TENANT });
     mockListModelPrices.mockResolvedValue([]);
     mockListGroupDefaults.mockResolvedValue([]);
+    mockListPurchaseMarkups.mockResolvedValue([]);
     mockAdminComparison.mockResolvedValue({ group_comparisons: [], model_comparisons: [] });
 });
 
@@ -79,6 +82,7 @@ describe('partner model self-use prices', () => {
             TENANT,
             { wholesale: [price], owner: [ownerEdit] },
             { wholesale: undefined, owner: undefined },
+            undefined,
         );
     });
 
@@ -93,6 +97,7 @@ describe('partner model self-use prices', () => {
             TENANT,
             { wholesale: undefined, owner: [price] },
             { wholesale: undefined, owner: undefined },
+            undefined,
         );
         expect(
             (await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', { prices: [price] }), context(TENANT))).status,
@@ -101,6 +106,7 @@ describe('partner model self-use prices', () => {
             TENANT,
             { wholesale: [price], owner: undefined },
             { wholesale: undefined, owner: undefined },
+            undefined,
         );
     });
 
@@ -156,8 +162,14 @@ describe('partner model self-use prices', () => {
             TENANT,
             { wholesale: [price], owner: undefined },
             { wholesale: [group], owner: undefined },
+            undefined,
         );
-        expect(await adminResponse.json()).toEqual({ prices: [], group_defaults: defaults, ...comparison });
+        expect(await adminResponse.json()).toEqual({
+            prices: [],
+            group_defaults: defaults,
+            group_purchase_markups: [],
+            ...comparison,
+        });
 
         const retail = { ...group, ratio: 0.15 };
         const partnerResponse = await PARTNER_MODEL_PUT(
@@ -188,6 +200,69 @@ describe('partner model self-use prices', () => {
 
         const response = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
         expect(await response.json()).toMatchObject({ group_defaults: [group] });
+    });
+});
+
+describe('partner group purchase markup API', () => {
+    const markup = { group_key: 'text', markup_percent: 20 };
+
+    it('returns and updates purchase rules on the administrator route', async () => {
+        mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
+        mockListPurchaseMarkups.mockResolvedValue([markup]);
+        const read = await ADMIN_MODEL_GET(modelPriceRequest('GET', 'admin'), context(TENANT));
+        expect(read.status).toBe(200);
+        expect(await read.json()).toMatchObject({ group_purchase_markups: [markup] });
+        expect(mockListPurchaseMarkups).toHaveBeenCalledWith(TENANT);
+
+        for (const value of [0, 20.3456, 1000, null]) {
+            const edit = { ...markup, markup_percent: value };
+            const response = await ADMIN_MODEL_PUT(
+                modelPriceRequest('PUT', 'admin', { group_purchase_markups: [edit] }),
+                context(TENANT),
+            );
+            expect(response.status).toBe(200);
+            expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
+                TENANT,
+                { wholesale: undefined, owner: undefined },
+                { wholesale: undefined, owner: undefined },
+                [edit],
+            );
+        }
+    });
+
+    it('validates the percent range and the aggregate edit limit', async () => {
+        mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
+        for (const value of [-1, 0.00001, 1000.0001, '20']) {
+            const response = await ADMIN_MODEL_PUT(
+                modelPriceRequest('PUT', 'admin', {
+                    group_purchase_markups: [{ ...markup, markup_percent: value }],
+                }),
+                context(TENANT),
+            );
+            expect(response.status).toBe(400);
+        }
+        const tooMany = await ADMIN_MODEL_PUT(
+            modelPriceRequest('PUT', 'admin', {
+                group_purchase_markups: Array(100).fill(markup),
+                group_prices: [{ group_key: 'text', ratio: 0.12 }],
+            }),
+            context(TENANT),
+        );
+        expect(tooMany.status).toBe(400);
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
+    });
+
+    it('keeps purchase rules scoped to superadmin requests', async () => {
+        mockResolveAdmin.mockImplementation(async (_request, role: string) =>
+            role === 'staff' ? { role: 'staff', tenant_id: TENANT } : null,
+        );
+        const edits = { group_purchase_markups: [markup] };
+        expect((await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', edits), context(TENANT))).status).toBe(401);
+        expect((await PARTNER_MODEL_PUT(modelPriceRequest('PUT', 'partner', edits))).status).toBe(400);
+        const read = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
+        expect(await read.json()).not.toHaveProperty('group_purchase_markups');
+        expect(mockListPurchaseMarkups).not.toHaveBeenCalled();
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
     });
 });
 

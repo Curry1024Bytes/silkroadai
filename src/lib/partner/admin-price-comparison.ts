@@ -144,22 +144,36 @@ function sdPriceRange(rows: SdPrices, key: 'purchase' | 'retail'): [min: number,
     return prices.length ? [Math.min(...prices), Math.max(...prices)] : undefined;
 }
 
-export async function loadPartnerAdminPriceComparison(admin: AdminPrincipal, prices: PartnerModelPricingRow[]) {
+export async function loadPartnerAdminPriceComparison(
+    admin: AdminPrincipal,
+    prices: PartnerModelPricingRow[],
+    { requirePurchasePrices = false }: { requirePurchasePrices?: boolean } = {},
+) {
     if (admin.role !== 'superadmin') return { group_comparisons: [], model_comparisons: [] };
 
+    const costRows = requirePurchasePrices ? prices.filter((row) => row.basis !== 'fixed_video_second') : prices;
     const [options, groups, costRules] = await Promise.all([
         getPricingPublishOptions(),
         readGroups(),
-        prices.length ? readCostRules(prices) : [],
+        costRows.length ? readCostRules(costRows) : [],
     ]);
-    const sdPrices = groups.some((group) => group.newapi_group === SD_SPECIAL_GROUP)
-        ? await loadSdSpecialPrices(admin).catch((error: unknown): SdPrices => {
-              console.warn('[partner-admin-price-comparison] SD price lookup failed', {
-                  name: error instanceof Error ? error.name : typeof error,
-              });
-              return [];
-          })
-        : [];
+    const hasSdGroup = groups.some((group) => group.newapi_group === SD_SPECIAL_GROUP);
+    const needsSdCosts = prices.some(
+        (row) =>
+            row.basis === 'fixed_video_second' &&
+            row.billing_group === SD_SPECIAL_GROUP &&
+            isActiveSdSpecialSku(row.model),
+    );
+    const sdPrices =
+        hasSdGroup && (!requirePurchasePrices || needsSdCosts)
+            ? await loadSdSpecialPrices(admin).catch((error: unknown): SdPrices => {
+                  if (requirePurchasePrices) throw error;
+                  console.warn('[partner-admin-price-comparison] SD price lookup failed', {
+                      name: error instanceof Error ? error.name : typeof error,
+                  });
+                  return [];
+              })
+            : [];
     const activeSdPrices = sdPrices.filter((row) => isActiveSdSpecialSku(row.sku));
     const costs = new Map(costRules.map((rule) => [modelKey(rule.tier, rule.model.slug), rule]));
     const groupsByKey = new Map(groups.map((group) => [group.key, group]));
@@ -177,7 +191,11 @@ export async function loadPartnerAdminPriceComparison(admin: AdminPrincipal, pri
                     const special = sd.get(row.model);
                     return {
                         condition,
-                        purchase_prices: sdPriceAmounts(special?.purchase),
+                        purchase_prices: sdPriceAmounts(
+                            requirePurchasePrices && (!special?.ready || !isActiveSdSpecialSku(row.model))
+                                ? null
+                                : special?.purchase,
+                        ),
                         platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
                     };
                 }

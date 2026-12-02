@@ -9,7 +9,9 @@ import { isPartnerTenant } from '@/lib/partner/group';
 import {
     listPartnerModelGroupDefaults,
     listPartnerModelPrices,
+    listPartnerPurchaseMarkups,
     partnerModelGroupDefaultEditSchema,
+    partnerPurchaseMarkupEditSchema,
     partnerRateEditSchema,
     savePartnerModelPriceChanges,
 } from '@/lib/partner/model-pricing';
@@ -24,6 +26,7 @@ const adminUpdates = z
         owner_prices: edits.optional(),
         group_prices: groupEdits.optional(),
         owner_group_prices: groupEdits.optional(),
+        group_purchase_markups: z.array(partnerPurchaseMarkupEditSchema).min(1).max(100).optional(),
     })
     .refine((updates) => {
         const count = Object.values(updates).reduce((total, edits) => total + (edits?.length ?? 0), 0);
@@ -42,16 +45,18 @@ async function respond(request: NextRequest, context: Context, write: boolean) {
         if (write) {
             const parsed = adminUpdates.safeParse(await request.json().catch(() => null));
             if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-            const { prices, owner_prices, group_prices, owner_group_prices } = parsed.data;
+            const { prices, owner_prices, group_prices, owner_group_prices, group_purchase_markups } = parsed.data;
             await savePartnerModelPriceChanges(
                 id,
                 { wholesale: prices, owner: owner_prices },
                 { wholesale: group_prices, owner: owner_group_prices },
+                group_purchase_markups,
             );
         }
-        const [prices, group_defaults] = await Promise.all([
+        const [prices, group_defaults, group_purchase_markups] = await Promise.all([
             listPartnerModelPrices(id, 'wholesale'),
             listPartnerModelGroupDefaults(id),
+            listPartnerPurchaseMarkups(id),
         ]);
         const comparison = await loadPartnerAdminPriceComparison(admin, prices).catch((error: unknown) => {
             console.warn('[partner-pricing] 读取采购价和主站售价失败', {
@@ -59,7 +64,7 @@ async function respond(request: NextRequest, context: Context, write: boolean) {
             });
             return { group_comparisons: [], model_comparisons: [], comparison_unavailable: true };
         });
-        return NextResponse.json({ prices, group_defaults, ...comparison });
+        return NextResponse.json({ prices, group_defaults, group_purchase_markups, ...comparison });
     } catch (error) {
         const { body, status } = partnerErrorResponse(error);
         return NextResponse.json(body, { status });

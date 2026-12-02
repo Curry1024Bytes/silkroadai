@@ -38,7 +38,7 @@ async function respond(request: NextRequest, write: boolean) {
         }
         const [prices, defaults] = await Promise.all([
             listPartnerModelPrices(admin.tenant_id, 'retail'),
-            listPartnerModelGroupDefaults(admin.tenant_id),
+            listPartnerModelGroupDefaults(admin.tenant_id, 'retail'),
         ]);
         const groupsWithWholesale = new Set(
             prices

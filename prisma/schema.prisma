@@ -2065,12 +2065,14 @@ model PartnerModelPrice {
 }
 
 model PartnerModelGroupDefault {
-  tenant_id       String   @db.Uuid
-  group_key       String   @db.VarChar(80)
-  wholesale_ratio Decimal? @db.Decimal(12, 6)
-  retail_ratio    Decimal? @db.Decimal(12, 6)
-  owner_ratio     Decimal? @db.Decimal(12, 6)
-  updated_at      DateTime @updatedAt
+  tenant_id               String   @db.Uuid
+  group_key               String   @db.VarChar(80)
+  wholesale_ratio         Decimal? @db.Decimal(12, 6)
+  retail_ratio            Decimal? @db.Decimal(12, 6)
+  owner_ratio             Decimal? @db.Decimal(12, 6)
+  purchase_markup_percent Decimal? @db.Decimal(8, 4)
+  purchase_markup_ratios  Json?
+  updated_at              DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
 

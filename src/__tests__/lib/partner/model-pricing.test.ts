@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,13 +8,17 @@ const mocks = vi.hoisted(() => ({
     upsert: vi.fn(),
     groupDefaults: vi.fn(),
     groupUpsert: vi.fn(),
+    groupUpdate: vi.fn(),
     groupDelete: vi.fn(),
+    comparison: vi.fn(),
     modelDelete: vi.fn(),
     options: vi.fn(),
     resync: vi.fn(),
     live: vi.fn(),
     channels: vi.fn(),
     tenant: vi.fn(),
+    tenantUpdate: vi.fn(),
+    tenantUpdateMany: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => {
@@ -26,10 +31,11 @@ vi.mock('@/lib/db', () => {
         partnerModelGroupDefault: {
             findMany: mocks.groupDefaults,
             upsert: mocks.groupUpsert,
+            update: mocks.groupUpdate,
             deleteMany: mocks.groupDelete,
         },
         partnerRequest: { findFirst: async () => null },
-        tenant: { update: async () => undefined, findUnique: mocks.tenant },
+        tenant: { update: mocks.tenantUpdate, updateMany: mocks.tenantUpdateMany, findUnique: mocks.tenant },
     };
     return { prisma: { ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) } };
 });
@@ -47,6 +53,7 @@ vi.mock('@/lib/newapi/quota-units', async (importOriginal) => ({
     USD_TO_CNY_RATE: 1,
 }));
 vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resync }));
+vi.mock('@/lib/partner/admin-price-comparison', () => ({ loadPartnerAdminPriceComparison: mocks.comparison }));
 
 import {
     loadPartnerNativePriceCells,
@@ -54,6 +61,7 @@ import {
     listPartnerModelGroupDefaults,
     listPartnerModelPrices,
     partnerRateEditSchema,
+    refreshPartnerPurchaseMarkups,
     resolvePartnerModelPrice,
     savePartnerModelPriceChanges,
     savePartnerModelPrices,
@@ -93,6 +101,7 @@ beforeEach(() => {
     });
     mocks.prices.mockResolvedValue(rows);
     mocks.groupDefaults.mockResolvedValue([]);
+    mocks.tenantUpdateMany.mockResolvedValue({ count: 1 });
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -222,6 +231,190 @@ describe('partner video prices', () => {
             }),
         );
         expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+});
+
+describe('partner group purchase markup', () => {
+    const firstCondition = '480p·none';
+    const secondCondition = '480p·video';
+    const groupDefault = { group_key: groupKey, wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
+    const snapshot = [
+        { model, condition: firstCondition, ratio: 0.6 },
+        { model, condition: secondCondition, ratio: 0.75 },
+    ];
+    const activeMarkup = {
+        ...groupDefault,
+        purchase_markup_percent: 20,
+        purchase_markup_ratios: snapshot,
+    };
+    const setMarkup = [{ group_key: groupKey, markup_percent: 20 }];
+    const automaticRule = { ...activeMarkup, tenant_id: tenantId, tenant: { price_revision: 4 } };
+
+    function purchaseComparison(withoutVideo: number, withVideo: number) {
+        return {
+            group_comparisons: [],
+            model_comparisons: [
+                {
+                    group_key: groupKey,
+                    model,
+                    cells: [
+                        { condition: firstCondition, amount: withoutVideo },
+                        { condition: secondCondition, amount: withVideo },
+                    ].map(({ condition, amount }) => ({
+                        condition,
+                        purchase_prices: [{ key: condition, label: '', amount, unit: 'million_tokens' }],
+                        platform_prices: [],
+                    })),
+                },
+            ],
+        };
+    }
+
+    it('prioritizes the manual condition price, then the manual model price, then the purchase markup', async () => {
+        mocks.groupDefaults.mockResolvedValue([activeMarkup]);
+        mocks.prices.mockResolvedValue([
+            { ...rows[0], wholesale_ratio: null, retail_ratio: 0.85 },
+            { ...rows[1], wholesale_ratio: 0.7, retail_ratio: null },
+        ]);
+        const withoutVideo = { ...baseArgs, resolution: '480p', hasVideo: false };
+        const withVideo = { ...baseArgs, resolution: '480p', hasVideo: true };
+        expect(await resolvePartnerModelPrice(withoutVideo)).toMatchObject({ wholesaleRatio: 0.6 });
+        expect(await resolvePartnerModelPrice(withVideo)).toMatchObject({ wholesaleRatio: 0.7 });
+        const [listed] = await listPartnerModelPrices(tenantId, 'wholesale');
+        expect(listed.cells).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    condition: firstCondition,
+                    wholesale_ratio: null,
+                    effective_wholesale_ratio: 0.6,
+                    wholesale_source: 'purchase_markup',
+                }),
+                expect.objectContaining({
+                    condition: secondCondition,
+                    wholesale_ratio: 0.7,
+                    effective_wholesale_ratio: 0.7,
+                }),
+            ]),
+        );
+        mocks.prices.mockResolvedValue([
+            { ...rows[0], wholesale_ratio: 0.65, retail_ratio: 0.85 },
+            { ...rows[1], wholesale_ratio: 0.7, retail_ratio: null },
+        ]);
+        expect(await resolvePartnerModelPrice(withoutVideo)).toMatchObject({ wholesaleRatio: 0.65 });
+        expect(await resolvePartnerModelPrice(withVideo)).toMatchObject({ wholesaleRatio: 0.7 });
+        expect(mocks.comparison).not.toHaveBeenCalled();
+    });
+
+    it('withholds a native customer rate below the refreshed wholesale while keeping the self-use quote', async () => {
+        mocks.groupDefaults.mockResolvedValue([activeMarkup]);
+        mocks.prices.mockResolvedValue([{ ...rows[0], wholesale_ratio: null, retail_ratio: 0.65 }]);
+        const withVideo = { ...baseArgs, resolution: '480p', hasVideo: true };
+        expect(await resolvePartnerModelPrice(withVideo)).toBeNull();
+        expect(await resolvePartnerModelPrice({ ...withVideo, forOwner: true })).toMatchObject({
+            wholesaleRatio: 0.75,
+            retailRatio: 0.75,
+        });
+        expect(await loadPartnerNativePriceCells(tenantId)).toMatchObject([
+            { condition: firstCondition, retail: 0.76470588 },
+            { condition: secondCondition, retail: null },
+        ]);
+        const [listed] = await listPartnerModelPrices(tenantId, 'retail');
+        expect(listed.cells).toContainEqual(
+            expect.objectContaining({
+                condition: secondCondition,
+                effective_wholesale_ratio: 0.75,
+                effective_retail_ratio: 0.65,
+            }),
+        );
+    });
+
+    it('saves the purchase rule and the manual price together using the final wholesale rates', async () => {
+        mocks.comparison.mockResolvedValue(purchaseComparison(23, 17.5));
+        mocks.prices.mockResolvedValue([{ ...rows[0], wholesale_ratio: null, retail_ratio: 0.7 }]);
+        await savePartnerModelPriceChanges(
+            tenantId,
+            { wholesale: [{ group_key: groupKey, model, condition: secondCondition, ratio: 0.65 }] },
+            {},
+            setMarkup,
+        );
+        expect(mocks.groupUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+                create: expect.objectContaining({ purchase_markup_percent: 20, purchase_markup_ratios: snapshot }),
+            }),
+        );
+        expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ update: { wholesale_ratio: 0.65, retail_ratio: null, owner_ratio: null } }),
+        );
+        expect(mocks.tenantUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({ data: { price_revision: { increment: 1 }, partner_price_sync_pending: true } }),
+        );
+        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+
+    it('clears only the purchase rule when a manual group default still exists', async () => {
+        mocks.groupDefaults.mockResolvedValue([{ ...activeMarkup, wholesale_ratio: 0.5 }]);
+        await savePartnerModelPriceChanges(tenantId, {}, {}, [{ group_key: groupKey, markup_percent: null }]);
+        expect(mocks.groupDelete).not.toHaveBeenCalled();
+        expect(mocks.groupUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                update: expect.objectContaining({
+                    wholesale_ratio: 0.5,
+                    purchase_markup_percent: null,
+                    purchase_markup_ratios: Prisma.DbNull,
+                }),
+            }),
+        );
+        expect(mocks.comparison).not.toHaveBeenCalled();
+        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+
+    it('avoids reading procurement prices when no partner has an automatic rule', async () => {
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.comparison).not.toHaveBeenCalled();
+        expect(mocks.tenantUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('stages an updated procurement snapshot for pricing reconciliation', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.comparison.mockResolvedValue(purchaseComparison(24, 17.5));
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledExactlyOnceWith({
+            where: { id: tenantId, price_revision: 4 },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+        expect(mocks.groupUpdate).toHaveBeenCalledExactlyOnceWith({
+            where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+            data: { purchase_markup_ratios: [{ ...snapshot[0], ratio: 0.626087 }, snapshot[1]] },
+        });
+    });
+
+    it('preserves the published snapshot when its source is unchanged or temporarily unavailable', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.comparison.mockResolvedValueOnce(purchaseComparison(23, 17.5));
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.tenantUpdateMany).not.toHaveBeenCalled();
+        expect(mocks.groupUpdate).not.toHaveBeenCalled();
+
+        const error = new Error('procurement source unavailable');
+        mocks.comparison.mockRejectedValueOnce(error);
+        await expect(refreshPartnerPurchaseMarkups()).rejects.toBe(error);
+        expect(mocks.tenantUpdateMany).not.toHaveBeenCalled();
+        expect(mocks.groupUpdate).not.toHaveBeenCalled();
+    });
+
+    it('recomputes when costs are missing and skips writing when a concurrent edit has advanced the revision', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.comparison.mockResolvedValue({ group_comparisons: [], model_comparisons: [] });
+        mocks.tenantUpdateMany.mockResolvedValueOnce({ count: 0 });
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.groupUpdate).not.toHaveBeenCalled();
+
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.groupUpdate).toHaveBeenCalledExactlyOnceWith({
+            where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+            data: { purchase_markup_ratios: [] },
+        });
     });
 });
 
@@ -581,5 +774,21 @@ describe('partner text group defaults', () => {
         await savePartnerModelPriceChanges(tenantId, {}, { retail: [{ group_key: textGroup, ratio: 0.6 }] });
         mocks.groupDefaults.mockResolvedValue([{ ...defaults, wholesale_ratio: null }]);
         expect(await resolvePartnerModelPrice({ ...textArgs, model: addedTextModel })).toBeNull();
+    });
+
+    it('suppresses legacy wholesale defaults while an automatic group rule is active', async () => {
+        mocks.groupDefaults.mockResolvedValue([
+            {
+                ...defaults,
+                purchase_markup_percent: 0,
+                purchase_markup_ratios: [{ model: textModel, condition: '', ratio: 0.55 }],
+            },
+        ]);
+        expect(await resolvePartnerModelPrice(textArgs)).toMatchObject({ wholesaleRatio: 0.55, retailRatio: 0.6 });
+        expect(await resolvePartnerModelPrice({ ...textArgs, model: addedTextModel })).toBeNull();
+        expect(await listPartnerModelGroupDefaults(tenantId)).toMatchObject([{ ...defaults }]);
+        expect(await listPartnerModelGroupDefaults(tenantId, 'retail')).toMatchObject([
+            { ...defaults, wholesale_ratio: null },
+        ]);
     });
 });

@@ -18,6 +18,7 @@ import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { parseLoggedBill } from '@/lib/admin/pricing-bill-check';
+import { refreshPartnerPurchaseMarkups } from '@/lib/partner/model-pricing';
 import { loadPlatformBillingGroups, reconcilePartnerPricing } from '@/lib/partner/pricing-sync';
 import { reconcilePartnerRequests } from '@/lib/partner/reconcile';
 
@@ -459,8 +460,14 @@ export async function runPartnerEarning(): Promise<PartnerEarningResult> {
     return result;
 }
 
-/** 一轮：先对账代理配置，再结算。两步互不阻塞。 */
+/** 刷新采购加价后对账代理配置。任一步失败均独立记录。 */
 export async function runPartnerTick(): Promise<void> {
+    try {
+        await refreshPartnerPurchaseMarkups();
+    } catch (err) {
+        console.error('[partner-pricing] 采购加价刷新失败:', err);
+    }
+
     try {
         const rewritten = await reconcilePartnerPricing();
         if (rewritten.length) console.warn('[partner-earning] 已重写代理 new-api 配置', { tenants: rewritten });
