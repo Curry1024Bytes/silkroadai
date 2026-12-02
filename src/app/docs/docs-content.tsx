@@ -5007,6 +5007,10 @@ function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
                 画幅范围取决于所选型号。支持水印设置的型号可以传布尔字段{' '}
                 <code className="font-mono text-xs">watermark</code>。下面的示例请求 480p 竖屏视频。
             </p>
+            <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
+                将模型广场里的对客模型 ID 填入 <code>model</code>，将输出分辨率单独填入 <code>resolution</code>。 同一把
+                Key 可调用该分组内有权使用的型号。请求体使用 <code>application/json</code>。
+            </p>
             <CodeBlock language="bash">
                 {`curl --fail-with-body -sS "${OPENAI_BASE}/videos" \\
   -H "Authorization: Bearer $LLMROUTE_API_KEY" \\
@@ -5067,6 +5071,39 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
   -H "Authorization: Bearer $LLMROUTE_API_KEY" \\
   -o result.mp4`}
             </CodeBlock>
+            <div className="mt-4 grid gap-3 lg:grid-cols-2">
+                <div>
+                    <p className="mb-2 text-sm font-medium text-navy">查询响应示例 · 已完成</p>
+                    <CodeBlock language="json">
+                        {`{
+  "id": "task_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "object": "video",
+  "model": "sd-2-mini",
+  "status": "completed",
+  "created_at": 1785288000
+}`}
+                    </CodeBlock>
+                </div>
+                <div>
+                    <p className="mb-2 text-sm font-medium text-navy">查询响应示例 · 生成失败</p>
+                    <CodeBlock language="json">
+                        {`{
+  "id": "task_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "object": "video",
+  "model": "sd-2-mini",
+  "status": "failed",
+  "created_at": 1785288000,
+  "error": {
+    "code": "video_generation_failed",
+    "message": "Video generation failed"
+  }
+}`}
+                    </CodeBlock>
+                </div>
+            </div>
+            <p className="m-0 mt-3 text-sm leading-relaxed text-ink">
+                <code>created_at</code> 是 Unix 时间戳（秒）。客户端根据 <code>status</code> 决定是否继续轮询。
+            </p>
             <p className="m-0 mt-3 text-sm leading-relaxed text-ink">
                 <strong className="text-navy">超时不要自动重发提交。</strong>有任务 ID 就继续查询原任务。未拿到 ID
                 时，保留请求时间和请求 ID（若有），先查用量或联系客服确认。成片下载失败先排查原任务，不要重新生成。
@@ -5089,28 +5126,51 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                     <code>first_frame</code> 或 <code>last_frame</code>。每种角色最多一张。尾帧需要同时提供首帧，
                     帧参考和普通参考图只能选一种。
                 </li>
-                <li>素材类型、数量和大小以各型号支持范围为准。</li>
                 <li>平台根据是否提供参考视频选计费档。只提供图片、音频或没有素材的请求按无参考视频档处理。</li>
             </ul>
-            <p className="m-0 mb-2 text-sm font-medium text-navy">参考图请求示例</p>
+            <p className="m-0 mb-2 text-sm text-ink">
+                下列示例都使用 <code>sd-2.5</code>、720p 和 5 秒。对照 <code>references</code> 的填法和对应的计费档。
+            </p>
+            <p className="m-0 mb-2 text-sm font-medium text-navy">无参考素材 · 无参考视频档</p>
             <CodeBlock language="json">
                 {`{
-  "model": "sd-2-mini",
+  "model": "sd-2.5",
   "resolution": "720p",
-  "prompt": "让 @image1 中的纸船沿水面缓缓前进",
-  "duration": 4,
+  "prompt": "海边日落，镜头缓慢推进",
+  "duration": 5
+}`}
+            </CodeBlock>
+            <p className="m-0 mt-3 mb-2 text-sm font-medium text-navy">仅参考图 · 无参考视频档</p>
+            <CodeBlock language="json">
+                {`{
+  "model": "sd-2.5",
+  "resolution": "720p",
+  "prompt": "参考 @image1 的海边日落构图，镜头缓慢推进",
+  "duration": 5,
   "references": [
-    { "type": "image", "role": "reference", "url": "https://example.com/boat.jpg" }
+    { "type": "image", "role": "reference", "url": "https://example.com/scene.jpg" }
+  ]
+}`}
+            </CodeBlock>
+            <p className="m-0 mt-3 mb-2 text-sm font-medium text-navy">仅参考视频 · 有参考视频档</p>
+            <CodeBlock language="json">
+                {`{
+  "model": "sd-2.5",
+  "resolution": "720p",
+  "prompt": "参考 @video1 的运镜，拍摄海边日落",
+  "duration": 5,
+  "references": [
+    { "type": "video", "role": "reference", "url": "https://example.com/camera.mp4" }
   ]
 }`}
             </CodeBlock>
             <p className="m-0 mt-3 mb-2 text-sm font-medium text-navy">混合参考请求示例</p>
             <CodeBlock language="json">
                 {`{
-  "model": "sd-2-vip",
-  "resolution": "480p",
+  "model": "sd-2.5",
+  "resolution": "720p",
   "prompt": "参考 @image1 的色彩和 @video1 的运镜，配合 @audio1 的节奏切换画面",
-  "duration": 4,
+  "duration": 5,
   "references": [
     { "type": "image", "role": "reference", "url": "https://example.com/scene.jpg" },
     { "type": "video", "role": "reference", "url": "https://example.com/camera.mp4" },
@@ -5119,7 +5179,8 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
 }`}
             </CodeBlock>
             <p className="m-0 mt-3 text-sm text-muted-ink">
-                请将示例 URL 换成真实素材地址。首帧、首尾帧需要型号支持。若报素材模式不支持，可改用普通图片参考。
+                请将示例 URL 换成可直接读取的素材地址。混合参考中只要有一项 <code>type: &quot;video&quot;</code>
+                ，就走有参考视频档。
             </p>
 
             <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">4. 模型与计费</h3>
@@ -5131,6 +5192,12 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                 选择「SD特惠」查看各分辨率在有参考视频和无参考视频时的每秒单价。预算可按「单价 ×
                 请求秒数」估算。任务终态的实扣或退款以用量账单为准。
             </p>
+            {models.includes('sd-2.5-官方版') && (
+                <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
+                    在模型广场可按活动区、官方版或限时特价筛选，调用时使用所选型号的 ID。
+                    官方版和限时特价同一分辨率下有无参考视频同价。
+                </p>
+            )}
             <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
                 如果 <code className="font-mono text-xs">GET /v1/models</code> 未列出本分组的模型，从模型广场或下表复制
                 ID 后直接提交。收到 HTTP 400 时，检查型号的时长、分辨率和参考素材组合。
@@ -5143,11 +5210,17 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                     <table className="w-full border-collapse text-sm">
                         <thead className="bg-paper-muted text-muted-ink">
                             <tr>
-                                {['模型 ID', '分辨率', '无参考视频（秒）', '有参考视频（秒）'].map((col) => (
-                                    <th key={col} scope="col" className="whitespace-nowrap px-4 py-2 text-left text-xs">
-                                        {col}
-                                    </th>
-                                ))}
+                                {['模型 ID', '分辨率', '无参考视频允许时长（秒）', '有参考视频允许时长（秒）'].map(
+                                    (col) => (
+                                        <th
+                                            key={col}
+                                            scope="col"
+                                            className="whitespace-nowrap px-4 py-2 text-left text-xs"
+                                        >
+                                            {col}
+                                        </th>
+                                    ),
+                                )}
                             </tr>
                         </thead>
                         <tbody>
@@ -5181,6 +5254,79 @@ curl --fail --location -sS "${OPENAI_BASE}/videos/$TASK_ID/content" \\
                     </table>
                 </div>
             </details>
+            <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">5. 素材与画幅限制</h3>
+            <p className="m-0 mb-3 text-sm leading-relaxed text-ink">
+                下列上限来自 2026 年 12 月 2 日核对的供应商公开规格，按单次请求计。可选分辨率与参考视频条件见上表。
+                如果分辨率的「有参考视频允许时长」标为「不支持」，请移除视频参考或换用支持参考视频的分辨率。
+            </p>
+            <ul className="m-0 mb-3 space-y-1 pl-5 text-sm leading-relaxed text-ink">
+                <li>Seedance 2.0 系列（含 Mini 和 Fast）最多 9 张图、3 段视频、3 段音频。</li>
+                <li>Seedance 2.5 系列（Flash 除外）最多 30 张图、10 段视频、10 段音频。</li>
+                <li>Seedance 2.5 Flash 最多 10 张图、5 段视频、5 段音频。</li>
+                <li>
+                    无参考视频档仍可提交该型号支持的图片、音频。单张图片最多 30 MiB，单段参考视频最多 100 MiB。
+                    单段音频通常最多 15 MiB，<code>sd-2-mini</code> 的 480p 有参考视频档标为 50 MiB。
+                </li>
+                <li>
+                    各型号均可选 <code>16:9</code>、<code>9:16</code>、<code>4:3</code>、<code>3:4</code> 或{' '}
+                    <code>1:1</code>。活动区型号也可选宽画幅 <code>21:9</code>。
+                </li>
+                <li>音频可与参考图或参考视频一起使用。部分型号要求音频同时搭配图像或视频。</li>
+            </ul>
+            {models.includes('sd-2.0-官方版') && (
+                <ul className="m-0 mb-3 space-y-1 pl-5 text-sm leading-relaxed text-ink">
+                    <li>
+                        <code>sd-2.0-官方版</code> 的 720p 和 <code>sd-2.5-限时特价</code> 的音频上限也标为 50 MiB。
+                    </li>
+                    <li>
+                        <code>sd-2.0-fast-官方版</code> 的 480p／720p 和 <code>sd-2.0-官方版</code> 的 720p
+                        使用参考音频时，需同时提供图片或视频。
+                    </li>
+                    <li>
+                        <code>sd-2.5-官方版</code> 支持上述五种常用画幅，其余官方版和限时特价也支持 <code>21:9</code>。
+                    </li>
+                    <li>
+                        首帧和首尾帧支持情况以实际响应为准。<code>sd-2.5-官方版</code> 的 480p 曾拒绝首尾帧组合。
+                        遇到素材模式不支持时，可改用普通参考图（<code>role: &quot;reference&quot;</code>）。
+                    </li>
+                </ul>
+            )}
+            <h3 className="m-0 mt-6 mb-2 text-base font-semibold text-navy">6. 常见报错与处理</h3>
+            <ul className="m-0 mb-3 space-y-2 pl-5 text-sm leading-relaxed text-ink">
+                <li>
+                    <strong>HTTP 400（提交参数）</strong> 查看 <code>error.message</code>。检查分辨率、整数时长、
+                    画幅和参考素材。使用 <code>references</code> 时请移除旧的素材数组字段。
+                </li>
+                <li>
+                    <strong>HTTP 401（鉴权）</strong> 检查 <code>Authorization: Bearer &lt;API_KEY&gt;</code> 和 Key
+                    状态。查单和下载请使用提交时的同一把 Key。
+                </li>
+                <li>
+                    <strong>
+                        HTTP 404 <code>model_not_found</code>
+                    </strong>{' '}
+                    从模型广场复制对客 ID，将分辨率独立填写， 然后核对 Key 分组和型号权限。
+                </li>
+                <li>
+                    <strong>
+                        查询返回 <code>failed</code>
+                    </strong>{' '}
+                    停止轮询，读取 <code>error.code</code> 和 <code>error.message</code>，在用量中核对结算。
+                </li>
+                <li>
+                    <strong>下载失败</strong> 先查询原任务。排队或生成中时继续轮询。已完成时保留原任务 ID，
+                    重试下载同一条任务。持续失败时联系支持，并附任务 ID 和请求时间。
+                </li>
+            </ul>
+            <p className="m-0 mb-2 text-sm font-medium text-navy">提交时长不合法 · HTTP 400</p>
+            <CodeBlock language="json">
+                {`{
+  "error": {
+    "message": "duration must be an integer between 4 and 30 seconds for sd-2.5 at 720p",
+    "type": "invalid_request_error"
+  }
+}`}
+            </CodeBlock>
         </section>
     );
 }

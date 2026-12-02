@@ -14,7 +14,7 @@
  *   - Code snippets contain the right base URLs (verified live: /v1
  *     for OpenAI, root for Anthropic) and the W7 sample model names
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import DocsPage from '@/app/docs/page';
 import { DocsContent } from '@/app/docs/docs-content';
@@ -405,6 +405,39 @@ describe('/docs page — SD特惠按秒视频', () => {
             '会返回 HTTP 400',
         ]) {
             expect(section, text).toContain(text);
+        }
+    });
+
+    it('renders comparable request examples, task outcomes, and troubleshooting', () => {
+        for (const text of [
+            '无参考素材 · 无参考视频档',
+            '仅参考图 · 无参考视频档',
+            '仅参考视频 · 有参考视频档',
+            '查询响应示例 · 已完成',
+            '查询响应示例 · 生成失败',
+            'video_generation_failed',
+            '无参考视频允许时长（秒）',
+            '素材与画幅限制',
+            '30 MiB',
+            '100 MiB',
+            'model_not_found',
+            'invalid_request_error',
+        ]) {
+            expect(section, text).toContain(text);
+        }
+    });
+
+    it('shows the expanded model list and unavailable video reference combination only when enabled', () => {
+        vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
+        try {
+            const expanded =
+                renderToString(<DocsContent />).match(/<section id="sd-special-video"[\s\S]*?<\/section>/)?.[0] ?? '';
+            const rows = expanded.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1] ?? '';
+            expect(rows.match(/<tr\b/g)).toHaveLength(10);
+            expect(rows.replace(/<!-- -->/g, '')).toContain('4k 不支持');
+            expect(expanded).toContain('官方版和限时特价同一分辨率下有无参考视频同价');
+        } finally {
+            vi.unstubAllEnvs();
         }
     });
 });
