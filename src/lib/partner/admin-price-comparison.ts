@@ -1,0 +1,214 @@
+import 'server-only';
+import type { AdminPrincipal } from '@/lib/admin/auth';
+import { calculateCostPricing, pricingCostConfigSchema } from '@/lib/admin/pricing-cost';
+import { costMapping } from '@/lib/admin/pricing-cost-store';
+import { BASE_FX, groupRatioOf, readBasePrice } from '@/lib/admin/pricing-simple-core';
+import { loadSdSpecialPrices } from '@/lib/admin/sd-special-pricing';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { flattenBase } from '@/lib/customer-pricing/math';
+import { prisma } from '@/lib/db';
+import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
+import { getPricingPublishOptions } from '@/lib/newapi/client';
+import { isActiveSdSpecialSku, SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
+import type { PartnerModelPricingRow } from './model-pricing-types';
+
+export type PartnerAdminPriceAmount = PartnerModelPricingRow['base_prices'][number];
+
+export interface PartnerAdminGroupComparison {
+    group_key: string;
+    group_name: string;
+    purchase_ratio: number | null;
+    platform_ratio: number | null;
+    purchase_second_range?: [min: number, max: number];
+    platform_second_range?: [min: number, max: number];
+}
+
+export interface PartnerAdminModelComparison {
+    group_key: string;
+    model: string;
+    cells: Array<{
+        condition: string;
+        purchase_prices: PartnerAdminPriceAmount[];
+        platform_prices: PartnerAdminPriceAmount[];
+    }>;
+}
+
+type CostRule = Awaited<ReturnType<typeof readCostRules>>[number];
+type Groups = Awaited<ReturnType<typeof readGroups>>;
+type SdPrices = Awaited<ReturnType<typeof loadSdSpecialPrices>>;
+const modelKey = (group: string, model: string) => JSON.stringify([group, model]);
+
+function readGroups() {
+    return prisma.channelGroup.findMany({
+        where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, upstream_present: true },
+        orderBy: { tier_level: 'asc' },
+    });
+}
+
+function readCostRules(rows: readonly PartnerModelPricingRow[]) {
+    return prisma.pricingCostRule.findMany({
+        where: {
+            tier: { in: [...new Set(rows.map((row) => row.group_key))] },
+            model: {
+                tenant_id: PLATFORM_TENANT_ID,
+                enabled: true,
+                archived: false,
+                slug: { in: [...new Set(rows.map((row) => row.model))] },
+            },
+        },
+        include: { model: true },
+    });
+}
+
+function recordedCost(rule: CostRule | undefined, groups: Groups) {
+    if (!rule) return null;
+    try {
+        const current = costMapping(rule.model, rule.tier, groups);
+        if (current.channel_id !== rule.channel_id || current.upstream_model !== rule.upstream_model) return null;
+        const config = pricingCostConfigSchema.safeParse(rule.config);
+        return config.success ? { config: config.data, lines: calculateCostPricing(config.data).lines } : null;
+    } catch {
+        return null;
+    }
+}
+
+type RecordedCost = ReturnType<typeof recordedCost>;
+
+function purchaseAmounts(
+    row: PartnerModelPricingRow,
+    condition: string,
+    recorded: RecordedCost,
+    groupRate: number | null,
+): PartnerAdminPriceAmount[] {
+    if (row.basis === 'official_video_token') {
+        if (!recorded || recorded.config.basis !== 'video' || recorded.config.video_unit !== 'million_tokens')
+            return [];
+        if (!condition) return [];
+        const [resolution, input] = condition.split('·');
+        const variant = recorded.config.variants.find(
+            (cell) =>
+                cell.resolution.toLowerCase() === resolution &&
+                cell.reference_video === (input === 'video' ? 'with' : 'without'),
+        );
+        const amount = recorded.lines.find((line) => line.key === variant?.key)?.cost;
+        return amount == null ? [] : [{ key: condition, label: '', unit: 'million_tokens', amount }];
+    }
+    if (!recorded) return groupRate === null ? [] : priceWithGroupRate(row.base_prices, groupRate);
+    const unit = row.base_prices[0]?.unit;
+    return recorded.lines.flatMap(({ key, label, unit: purchaseUnit, cost }) =>
+        cost !== null && (purchaseUnit === 'image' ? unit === 'call' : unit === purchaseUnit) && unit
+            ? [{ key, label, unit, amount: cost }]
+            : [],
+    );
+}
+
+function priceWithGroupRate(base: PartnerAdminPriceAmount[], ratio: number): PartnerAdminPriceAmount[] {
+    try {
+        return base.map((cell) => ({ ...cell, amount: scalePricingAmount(cell.amount, ratio) }));
+    } catch {
+        return [];
+    }
+}
+
+function readPlatformRatio(group: string, options: Record<string, unknown>): number | null {
+    try {
+        return groupRatioOf(options, group);
+    } catch {
+        return null;
+    }
+}
+
+function readPurchaseRatio(group: Groups[number] | undefined): number | null {
+    const rate = Number(group?.purchase_rate);
+    return Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+function platformAmounts(row: PartnerModelPricingRow, options: Record<string, unknown>, ratio: number | null) {
+    if (ratio === null || row.basis === 'fixed_video_second') return [];
+    try {
+        const base = readBasePrice(options, row.model);
+        if (!base) return [];
+        return flattenBase(base, BASE_FX * ratio).cells;
+    } catch {
+        return [];
+    }
+}
+
+function sdPriceAmounts(amount: number | null | undefined): PartnerAdminPriceAmount[] {
+    return amount == null ? [] : [{ key: 'second', label: '', unit: 'second', amount }];
+}
+
+function sdPriceRange(rows: SdPrices, key: 'purchase' | 'retail'): [min: number, max: number] | undefined {
+    const prices = rows.flatMap((row) => (row.ready && row[key] !== null ? [row[key]] : []));
+    return prices.length ? [Math.min(...prices), Math.max(...prices)] : undefined;
+}
+
+export async function loadPartnerAdminPriceComparison(admin: AdminPrincipal, prices: PartnerModelPricingRow[]) {
+    if (admin.role !== 'superadmin') return { group_comparisons: [], model_comparisons: [] };
+
+    const [options, groups, costRules] = await Promise.all([
+        getPricingPublishOptions(),
+        readGroups(),
+        prices.length ? readCostRules(prices) : [],
+    ]);
+    const sdPrices = groups.some((group) => group.newapi_group === SD_SPECIAL_GROUP)
+        ? await loadSdSpecialPrices(admin).catch((error: unknown): SdPrices => {
+              console.warn('[partner-admin-price-comparison] SD price lookup failed', {
+                  name: error instanceof Error ? error.name : typeof error,
+              });
+              return [];
+          })
+        : [];
+    const activeSdPrices = sdPrices.filter((row) => isActiveSdSpecialSku(row.sku));
+    const costs = new Map(costRules.map((rule) => [modelKey(rule.tier, rule.model.slug), rule]));
+    const groupsByKey = new Map(groups.map((group) => [group.key, group]));
+    const sd = new Map(sdPrices.map((price) => [price.sku, price]));
+    const model_comparisons: PartnerAdminModelComparison[] = prices.map((row) => {
+        const platformRatio = readPlatformRatio(row.billing_group, options);
+        const platform = platformAmounts(row, options, platformRatio);
+        const cost = recordedCost(costs.get(modelKey(row.group_key, row.model)), groups);
+        const purchaseRatio = readPurchaseRatio(groupsByKey.get(row.group_key));
+        return {
+            group_key: row.group_key,
+            model: row.model,
+            cells: row.cells.map(({ condition }) => {
+                if (row.basis === 'fixed_video_second') {
+                    const special = sd.get(row.model);
+                    return {
+                        condition,
+                        purchase_prices: sdPriceAmounts(special?.purchase),
+                        platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
+                    };
+                }
+                return {
+                    condition,
+                    purchase_prices: purchaseAmounts(row, condition, cost, purchaseRatio),
+                    platform_prices:
+                        row.basis === 'official_video_token'
+                            ? platform.filter((amount) => amount.key === condition)
+                            : platform,
+                };
+            }),
+        };
+    });
+    const nativeGroups = new Set(prices.filter((row) => row.basis === 'native').map((row) => row.group_key));
+    const conditionalGroups = new Set(
+        prices.filter((row) => row.basis === 'official_video_token').map((row) => row.group_key),
+    );
+    const group_comparisons: PartnerAdminGroupComparison[] = groups.map((group) => {
+        const special = group.newapi_group === SD_SPECIAL_GROUP;
+        const perCondition =
+            group.newapi_group === 'SD官转' || (conditionalGroups.has(group.key) && !nativeGroups.has(group.key));
+        return {
+            group_key: group.key,
+            group_name: group.display_name,
+            purchase_ratio: special || perCondition ? null : readPurchaseRatio(group),
+            platform_ratio: special || perCondition ? null : readPlatformRatio(group.newapi_group, options),
+            ...(special && {
+                purchase_second_range: sdPriceRange(activeSdPrices, 'purchase'),
+                platform_second_range: sdPriceRange(activeSdPrices, 'retail'),
+            }),
+        };
+    });
+    return { group_comparisons, model_comparisons };
+}

@@ -5,6 +5,10 @@ const mocks = vi.hoisted(() => ({
     models: vi.fn(),
     prices: vi.fn(),
     upsert: vi.fn(),
+    groupDefaults: vi.fn(),
+    groupUpsert: vi.fn(),
+    groupDelete: vi.fn(),
+    modelDelete: vi.fn(),
     options: vi.fn(),
     resync: vi.fn(),
     live: vi.fn(),
@@ -18,7 +22,12 @@ vi.mock('@/lib/db', () => {
         catalogModel: { findMany: mocks.models },
         customerOfficialReference: { findMany: async () => [] },
         pricingCostRule: { findMany: async () => [] },
-        partnerModelPrice: { findMany: mocks.prices, upsert: mocks.upsert },
+        partnerModelPrice: { findMany: mocks.prices, upsert: mocks.upsert, deleteMany: mocks.modelDelete },
+        partnerModelGroupDefault: {
+            findMany: mocks.groupDefaults,
+            upsert: mocks.groupUpsert,
+            deleteMany: mocks.groupDelete,
+        },
         partnerRequest: { findFirst: async () => null },
         tenant: { update: async () => undefined, findUnique: mocks.tenant },
     };
@@ -42,6 +51,7 @@ vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resyn
 import {
     loadPartnerNativePriceCells,
     loadPartnerModelQuotes,
+    listPartnerModelGroupDefaults,
     listPartnerModelPrices,
     partnerRateEditSchema,
     resolvePartnerModelPrice,
@@ -82,6 +92,7 @@ beforeEach(() => {
         'billing_setting.billing_expr': JSON.stringify({ [model]: formula }),
     });
     mocks.prices.mockResolvedValue(rows);
+    mocks.groupDefaults.mockResolvedValue([]);
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -380,5 +391,129 @@ describe('partner SD特惠 fixed-second prices', () => {
             });
             expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toBeNull();
         }
+    });
+});
+
+describe('partner text group defaults', () => {
+    const textGroup = 'text-tier';
+    const textModel = 'text-model';
+    const addedTextModel = 'added-model';
+    const imageModel = 'image-model';
+    const textArgs = { tenantId, groupKey: textGroup, model: textModel };
+    const defaults = { group_key: textGroup, wholesale_ratio: 0.5, retail_ratio: 0.6, owner_ratio: 0.45 };
+    const modelOverride = { group_key: textGroup, model: textModel, condition: '' };
+    const billingGroup = 'pp-text-1';
+    const source = 'chat-group';
+    const makeModel = (slug: string, modality: string) => ({
+        id: slug,
+        slug,
+        display_name: slug,
+        modality,
+        upstream_map: { [textGroup]: { upstream_model: slug, channel_id: 42 } },
+    });
+
+    beforeEach(() => {
+        mocks.groups.mockResolvedValue([
+            { key: textGroup, newapi_group: source, display_name: 'Text', newapi_channel_ids: [42] },
+        ]);
+        mocks.models.mockImplementation(async (args) =>
+            [makeModel(textModel, 'chat'), makeModel(addedTextModel, 'chat'), makeModel(imageModel, 'image')].filter(
+                ({ slug }) => !args.where.slug || slug === args.where.slug,
+            ),
+        );
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1.5 },
+            ModelPrice: {},
+            ModelRatio: { [textModel]: 2, [addedTextModel]: 3, [imageModel]: 4 },
+            CompletionRatio: {},
+        });
+        mocks.prices.mockResolvedValue([]);
+        mocks.groupDefaults.mockResolvedValue([defaults]);
+        mocks.live.mockResolvedValue({
+            GroupRatio: { [source]: 1.5, [billingGroup]: 1 },
+            UserUsableGroups: { [source]: source },
+            GroupGroupRatio: {
+                [partnerUserGroup(tenantId)]: { [billingGroup]: 0.6 },
+                [partnerOwnerUserGroup(tenantId)]: { [billingGroup]: 0.45 },
+            },
+            'group_ratio_setting.group_special_usable_group': {
+                [partnerUserGroup(tenantId)]: { [`+:${billingGroup}`]: billingGroup },
+                [partnerOwnerUserGroup(tenantId)]: { [`+:${billingGroup}`]: billingGroup },
+            },
+        });
+        mocks.channels.mockResolvedValue([
+            { id: 42, status: 1, group: `${source},${billingGroup}`, models: textModel },
+        ]);
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: false });
+    });
+
+    it('inherits for existing and new text models, applies independent model overrides, and excludes other modalities', async () => {
+        mocks.prices.mockResolvedValue([
+            { ...modelOverride, wholesale_ratio: 0.52, retail_ratio: null, owner_ratio: null },
+        ]);
+        expect(await resolvePartnerModelPrice(textArgs)).toMatchObject({ wholesaleRatio: 0.52, retailRatio: 0.6 });
+        expect(await resolvePartnerModelPrice({ ...textArgs, forOwner: true })).toMatchObject({
+            wholesaleRatio: 0.45,
+            retailRatio: 0.45,
+        });
+        expect(await resolvePartnerModelPrice({ ...textArgs, model: addedTextModel })).toMatchObject({
+            wholesaleRatio: 0.5,
+            retailRatio: 0.6,
+        });
+        expect(await resolvePartnerModelPrice({ ...textArgs, model: imageModel })).toBeNull();
+        expect(await listPartnerModelGroupDefaults(tenantId)).toEqual([{ ...defaults, group_name: 'Text' }]);
+        expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
+            {
+                model: textModel,
+                supports_group_default: true,
+                cells: [{ wholesale_ratio: 0.52, retail_ratio: null, effective_retail_ratio: 0.6 }],
+            },
+            { model: addedTextModel, supports_group_default: true, cells: [{ effective_wholesale_ratio: 0.5 }] },
+        ]);
+    });
+
+    it('plans native prices from group defaults and publishes only a matching synced private route', async () => {
+        expect(await loadPartnerNativePriceCells(tenantId)).toMatchObject([
+            { model: textModel, owner: 0.45, retail: 0.6 },
+            { model: addedTextModel, owner: 0.45, retail: 0.6 },
+        ]);
+        vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+        vi.stubEnv(
+            'PARTNER_NATIVE_BILLING_ROUTES',
+            JSON.stringify([{ groupKey: textGroup, model: textModel, condition: '', billingGroup, channelIds: [42] }]),
+        );
+        const key = `${textModel}\u0000${textGroup}`;
+        expect((await loadPartnerModelQuotes(tenantId)).ratios).toEqual(new Map([[key, 0.6]]));
+        expect((await loadPartnerModelQuotes(tenantId, { forOwner: true })).ratios).toEqual(new Map([[key, 0.45]]));
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: true });
+        expect((await loadPartnerModelQuotes(tenantId)).prices.size).toBe(0);
+    });
+
+    it('rejects group defaults that conflict with active overrides and supports editing both atomically', async () => {
+        mocks.prices.mockResolvedValue([
+            { ...modelOverride, wholesale_ratio: null, retail_ratio: 0.55, owner_ratio: null },
+        ]);
+        const groupChanges = { wholesale: [{ group_key: textGroup, ratio: 0.58 }] };
+        await expect(savePartnerModelPriceChanges(tenantId, {}, groupChanges)).rejects.toMatchObject({ status: 409 });
+        expect(mocks.groupUpsert).not.toHaveBeenCalled();
+        expect(mocks.resync).not.toHaveBeenCalled();
+        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelOverride, ratio: null }] }, groupChanges);
+        expect(mocks.modelDelete).toHaveBeenCalledWith({ where: { tenant_id: tenantId, ...modelOverride } });
+        expect(mocks.groupUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 0.58, retail_ratio: 0.6, owner_ratio: 0.45 } }),
+        );
+        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+
+    it('does not open unpriced models and disallows new group retail until a model has wholesale', async () => {
+        mocks.groupDefaults.mockResolvedValue([]);
+        await expect(
+            savePartnerModelPriceChanges(tenantId, {}, { retail: [{ group_key: textGroup, ratio: 0.6 }] }),
+        ).rejects.toThrow('该档次还没有开放文本模型的批发价。');
+        mocks.prices.mockResolvedValue([{ ...modelOverride, wholesale_ratio: 0.5 }]);
+        await savePartnerModelPriceChanges(tenantId, {}, { retail: [{ group_key: textGroup, ratio: 0.6 }] });
+        mocks.groupDefaults.mockResolvedValue([{ ...defaults, wholesale_ratio: null }]);
+        expect(await resolvePartnerModelPrice({ ...textArgs, model: addedTextModel })).toBeNull();
     });
 });

@@ -19,7 +19,7 @@ import { isActiveSdSpecialSku, SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } fr
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { ratioSchema } from './ratio';
-import type { PartnerModelPricingRow, PartnerPriceCell } from './model-pricing-types';
+import type { PartnerModelGroupDefault, PartnerModelPricingRow, PartnerPriceCell } from './model-pricing-types';
 import {
     loadProvisionedPartnerRoutes,
     PARTNER_AIGAS_TASK_PLUGIN_KEY,
@@ -44,13 +44,21 @@ export const partnerRateEditSchema = z.union([
 ]);
 
 export const partnerModelPricesSchema = z.strictObject({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
+export const partnerModelGroupDefaultEditSchema = z.strictObject({
+    group_key: partnerRateEditIdentity.group_key,
+    ratio: ratioSchema.nullable(),
+});
 
 type ModelRateEdit = z.infer<typeof partnerRateEditSchema>;
+type GroupDefaultEdit = z.infer<typeof partnerModelGroupDefaultEditSchema>;
 type DB = typeof prisma | Prisma.TransactionClient;
 type PriceSide = 'wholesale' | 'retail' | 'owner';
 type ModelPriceChanges = Partial<Record<PriceSide, ModelRateEdit[]>>;
-type StoredRates = Map<string, Record<`${PriceSide}_ratio`, number | null>>;
+type GroupDefaultChanges = Partial<Record<PriceSide, GroupDefaultEdit[]>>;
+type Rates = Record<`${PriceSide}_ratio`, number | null>;
+type StoredRates = { models: Map<string, Rates>; groups: Map<string, Rates> };
 type PriceInput = { groupKey?: string; model?: string };
+const EMPTY_RATES: Rates = { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
 
 const groupModelKey = (groupKey: string, model: string) => `${groupKey}\u0000${model}`;
 const rateKey = (groupKey: string, model: string, condition: string) =>
@@ -77,6 +85,7 @@ interface EligibleModel {
     basePrices: PartnerModelPricingRow['base_prices'];
     videoCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
+    supportsGroupDefault: boolean;
 }
 
 async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<EligibleModel[]> {
@@ -87,7 +96,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
         }),
         db.catalogModel.findMany({
             where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, archived: false, slug: filter.model },
-            select: { id: true, slug: true, display_name: true, upstream_map: true },
+            select: { id: true, slug: true, display_name: true, modality: true, upstream_map: true },
             orderBy: [{ sort_order: 'asc' }, { slug: 'asc' }],
         }),
         getPricingPublishOptions(),
@@ -142,6 +151,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                         basePrices: [{ key: 'second', label: '', unit: 'second', amount: rateCny }],
                         videoCells: [],
                         referenceSource: null,
+                        supportsGroupDefault: false,
                     });
                     continue;
                 }
@@ -210,6 +220,8 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                     basePrices: flat.cells,
                     videoCells,
                     referenceSource,
+                    supportsGroupDefault:
+                        model.modality === 'chat' && (base.mode === 'token' || base.mode === 'tiered'),
                 });
             } catch {
                 // The model cannot be offered until its active pricing formula is understood.
@@ -220,34 +232,42 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
     return priced;
 }
 
-async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Promise<StoredRates> {
-    const rows = await db.partnerModelPrice.findMany({
-        where: { tenant_id: tenantId, group_key: filter.groupKey, model: filter.model },
-    });
-    return new Map(
-        rows.map((row) => [
-            rateKey(row.group_key, row.model, row.condition),
-            {
-                wholesale_ratio: row.wholesale_ratio == null ? null : Number(row.wholesale_ratio),
-                retail_ratio: row.retail_ratio == null ? null : Number(row.retail_ratio),
-                owner_ratio: row.owner_ratio == null ? null : Number(row.owner_ratio),
-            },
-        ]),
-    );
+function numericRates(row: Record<keyof Rates, Prisma.Decimal | null>): Rates {
+    return {
+        wholesale_ratio: row.wholesale_ratio == null ? null : Number(row.wholesale_ratio),
+        retail_ratio: row.retail_ratio == null ? null : Number(row.retail_ratio),
+        owner_ratio: row.owner_ratio == null ? null : Number(row.owner_ratio),
+    };
 }
 
-function cellRates(model: Pick<EligibleModel, 'groupKey' | 'model'>, condition: string, rates: StoredRates) {
-    const key = rateKey(model.groupKey, model.model, condition);
-    const own = rates.get(key);
-    const fallback = rates.get(rateKey(model.groupKey, model.model, ''));
-    const wholesale = own?.wholesale_ratio ?? fallback?.wholesale_ratio ?? null;
+async function loadGroupDefaults(db: DB, tenantId: string, groupKey?: string) {
+    const rows = await db.partnerModelGroupDefault.findMany({ where: { tenant_id: tenantId, group_key: groupKey } });
+    return new Map(rows.map((row) => [row.group_key, numericRates(row)]));
+}
+
+async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Promise<StoredRates> {
+    const [rows, groups] = await Promise.all([
+        db.partnerModelPrice.findMany({
+            where: { tenant_id: tenantId, group_key: filter.groupKey, model: filter.model },
+        }),
+        loadGroupDefaults(db, tenantId, filter.groupKey),
+    ]);
+    const models = new Map(rows.map((row) => [rateKey(row.group_key, row.model, row.condition), numericRates(row)]));
+    return { models, groups };
+}
+
+function cellRates(model: EligibleModel, condition: string, rates: StoredRates) {
+    const own = rates.models.get(rateKey(model.groupKey, model.model, condition));
+    const fallback = rates.models.get(rateKey(model.groupKey, model.model, ''));
+    const defaults = model.supportsGroupDefault ? rates.groups.get(model.groupKey) : undefined;
+    const wholesale = own?.wholesale_ratio ?? fallback?.wholesale_ratio ?? defaults?.wholesale_ratio ?? null;
     return {
         wholesale_ratio: own?.wholesale_ratio ?? null,
         retail_ratio: own?.retail_ratio ?? null,
         owner_ratio: own?.owner_ratio ?? null,
         effective_wholesale_ratio: wholesale,
-        effective_retail_ratio: own?.retail_ratio ?? fallback?.retail_ratio ?? null,
-        effective_owner_ratio: own?.owner_ratio ?? fallback?.owner_ratio ?? wholesale,
+        effective_retail_ratio: own?.retail_ratio ?? fallback?.retail_ratio ?? defaults?.retail_ratio ?? null,
+        effective_owner_ratio: own?.owner_ratio ?? fallback?.owner_ratio ?? defaults?.owner_ratio ?? wholesale,
     };
 }
 
@@ -275,7 +295,7 @@ function listCells(model: EligibleModel, stored: StoredRates): PartnerPriceCell[
 
 export async function loadPartnerNativePriceCells(tenantId: string) {
     const stored = await loadRates(prisma, tenantId);
-    if (!stored.size) return [];
+    if (!stored.models.size && !stored.groups.size) return [];
     return (await loadEligibleModels(prisma)).flatMap((model) => {
         const conditions = model.videoCells.length ? model.videoCells.map((cell) => cell.condition) : [''];
         return conditions.flatMap((condition) => {
@@ -306,14 +326,14 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     const prices = new Map<string, TierPricing>();
     const ratios = new Map<string, number>();
     const configured = new Set(
-        [...stored.keys()].map((key) => {
+        [...stored.models.keys()].map((key) => {
             const [tier, model] = key.split('\u0000');
             return groupModelKey(model, tier);
         }),
     );
     const openTiers = new Set<string>();
     const result = { prices, ratios, configured, openTiers };
-    if (!stored.size) return result;
+    if (!stored.models.size && !stored.groups.size) return result;
     const routes = loadProvisionedPartnerRoutes();
     if (!routes.size) return result;
     const [models, options, channels, tenant] = await Promise.all([
@@ -346,6 +366,7 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     };
     for (const model of models) {
         const key = groupModelKey(model.model, model.groupKey);
+        if (model.supportsGroupDefault && stored.groups.has(model.groupKey)) configured.add(key);
         if (!configured.has(key)) continue;
         if (model.base.mode === 'video_second') {
             const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
@@ -446,6 +467,7 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
                           ? 'official_video_token'
                           : 'native',
                 reference_source: model.referenceSource,
+                supports_group_default: model.supportsGroupDefault,
                 base_prices: model.videoCells.length ? [] : model.basePrices,
                 cells,
             },
@@ -453,11 +475,30 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
     });
 }
 
+export async function listPartnerModelGroupDefaults(tenantId: string): Promise<PartnerModelGroupDefault[]> {
+    const [models, stored] = await Promise.all([loadEligibleModels(prisma), loadGroupDefaults(prisma, tenantId)]);
+    const groups = new Map(
+        models.filter((model) => model.supportsGroupDefault).map((model) => [model.groupKey, model.groupName]),
+    );
+    for (const groupKey of stored.keys()) {
+        if (!groups.has(groupKey)) groups.set(groupKey, groupKey);
+    }
+    return [...groups].map(([group_key, group_name]) => ({
+        group_key,
+        group_name,
+        ...(stored.get(group_key) ?? EMPTY_RATES),
+    }));
+}
+
 export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits: ModelRateEdit[]) {
     return savePartnerModelPriceChanges(tenantId, { [side]: edits });
 }
 
-export async function savePartnerModelPriceChanges(tenantId: string, changes: ModelPriceChanges) {
+export async function savePartnerModelPriceChanges(
+    tenantId: string,
+    changes: ModelPriceChanges,
+    groupChanges: GroupDefaultChanges = {},
+) {
     if (!isPartnerTenant(tenantId)) throw new PartnerPricingError('平台主体无需设置代理模型价格。');
     const sides = ['wholesale', 'retail', 'owner'] as const;
     try {
@@ -474,9 +515,31 @@ export async function savePartnerModelPriceChanges(tenantId: string, changes: Mo
                 const eligible = new Map(
                     (await loadEligibleModels(tx)).map((model) => [groupModelKey(model.groupKey, model.model), model]),
                 );
+                const textGroups = new Map<string, EligibleModel[]>();
+                for (const model of eligible.values()) {
+                    if (!model.supportsGroupDefault) continue;
+                    const members = textGroups.get(model.groupKey);
+                    if (members) members.push(model);
+                    else textGroups.set(model.groupKey, [model]);
+                }
                 const edited = new Map<string, ModelRateEdit>();
+                const editedGroups = new Set<string>();
                 const affected = new Set<EligibleModel>();
                 for (const side of sides) {
+                    const seenGroups = new Set<string>();
+                    for (const { group_key, ratio } of groupChanges[side] ?? []) {
+                        if (seenGroups.has(group_key)) throw new PartnerPricingError('同一档次只能设置一次默认倍率。');
+                        seenGroups.add(group_key);
+                        const members = textGroups.get(group_key);
+                        if (!members && ratio != null)
+                            throw new PartnerPricingError('该档次没有支持默认倍率的文本模型。');
+                        if (!members && !stored.groups.has(group_key)) continue;
+                        const defaults = stored.groups.get(group_key) ?? EMPTY_RATES;
+                        stored.groups.set(group_key, { ...defaults, [`${side}_ratio`]: ratio });
+                        editedGroups.add(group_key);
+                        for (const member of members ?? []) affected.add(member);
+                    }
+
                     const seen = new Set<string>();
                     for (const edit of changes[side] ?? []) {
                         const key = rateKey(edit.group_key, edit.model, edit.condition);
@@ -501,11 +564,24 @@ export async function savePartnerModelPriceChanges(tenantId: string, changes: Mo
                         )
                             throw new PartnerPricingError('该模型或计费条件未开放，或计费基准无法核验。');
                         if (model) affected.add(model);
-                        const row = stored.get(key) ?? { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
-                        stored.set(key, { ...row, [`${side}_ratio`]: ratio });
+                        const row = stored.models.get(key) ?? EMPTY_RATES;
+                        stored.models.set(key, { ...row, [`${side}_ratio`]: ratio });
                     }
                 }
 
+                for (const groupKey of editedGroups) {
+                    const { wholesale_ratio: wholesale, retail_ratio: retail } = stored.groups.get(groupKey)!;
+                    if (wholesale != null && retail != null && retail < wholesale)
+                        throw new PartnerPricingError('档次默认零售倍率不能低于默认批发倍率。', 409);
+                    const editedRetail = groupChanges.retail?.find((edit) => edit.group_key === groupKey);
+                    if (
+                        editedRetail?.ratio != null &&
+                        !textGroups
+                            .get(groupKey)
+                            ?.some((model) => cellRates(model, '', stored).effective_wholesale_ratio != null)
+                    )
+                        throw new PartnerPricingError('该档次还没有开放文本模型的批发价。');
+                }
                 for (const model of affected) {
                     const cells = listCells(model, stored);
                     const hasWholesale = cells.some((cell) => cell.effective_wholesale_ratio != null);
@@ -525,6 +601,19 @@ export async function savePartnerModelPriceChanges(tenantId: string, changes: Mo
                             );
                     }
                 }
+                for (const groupKey of editedGroups) {
+                    const identity = { tenant_id: tenantId, group_key: groupKey };
+                    const newRates = stored.groups.get(groupKey)!;
+                    if (Object.values(newRates).every((rate) => rate == null)) {
+                        await tx.partnerModelGroupDefault.deleteMany({ where: identity });
+                    } else {
+                        await tx.partnerModelGroupDefault.upsert({
+                            where: { tenant_id_group_key: identity },
+                            create: { ...identity, ...newRates },
+                            update: newRates,
+                        });
+                    }
+                }
                 for (const [key, edit] of edited) {
                     const identity = {
                         tenant_id: tenantId,
@@ -532,12 +621,8 @@ export async function savePartnerModelPriceChanges(tenantId: string, changes: Mo
                         model: edit.model,
                         condition: edit.condition,
                     };
-                    const newRates = stored.get(key)!;
-                    if (
-                        newRates.wholesale_ratio == null &&
-                        newRates.retail_ratio == null &&
-                        newRates.owner_ratio == null
-                    ) {
+                    const newRates = stored.models.get(key)!;
+                    if (Object.values(newRates).every((rate) => rate == null)) {
                         await tx.partnerModelPrice.deleteMany({ where: identity });
                     } else {
                         await tx.partnerModelPrice.upsert({

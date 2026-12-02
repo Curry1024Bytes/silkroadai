@@ -242,6 +242,7 @@ model Tenant {
   announcements              Announcement[]
   partner_group_prices       PartnerGroupPrice[]
   partner_model_prices       PartnerModelPrice[]
+  partner_group_defaults     PartnerModelGroupDefault[]
   partner_wholesale_history  PartnerWholesaleRatioHistory[]
   partner_retail_history     PartnerRetailRatioHistory[]
   partner_wallet             PartnerWallet?
@@ -2061,6 +2062,20 @@ model PartnerModelPrice {
   @@unique([tenant_id, group_key, model, condition])
   @@index([tenant_id, model])
   @@map("partner_model_prices")
+}
+
+model PartnerModelGroupDefault {
+  tenant_id       String   @db.Uuid
+  group_key       String   @db.VarChar(80)
+  wholesale_ratio Decimal? @db.Decimal(12, 6)
+  retail_ratio    Decimal? @db.Decimal(12, 6)
+  owner_ratio     Decimal? @db.Decimal(12, 6)
+  updated_at      DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@id([tenant_id, group_key])
+  @@map("partner_model_group_defaults")
 }
 
 /// One transfer per owner. A committed debit intent is never replayed against new-api.

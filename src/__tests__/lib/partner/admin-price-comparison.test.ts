@@ -1,0 +1,143 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AdminPrincipal } from '@/lib/admin/auth';
+import { BASE_FX, RATIO_UNIT } from '@/lib/admin/pricing-simple-core';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import type { PartnerModelPricingRow } from '@/lib/partner/model-pricing-types';
+
+const mocks = vi.hoisted(() => ({
+    groups: vi.fn(),
+    costs: vi.fn(),
+    options: vi.fn(),
+    sdPrices: vi.fn(),
+}));
+
+vi.mock('@/lib/db', () => ({
+    prisma: { channelGroup: { findMany: mocks.groups }, pricingCostRule: { findMany: mocks.costs } },
+}));
+vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
+vi.mock('@/lib/admin/sd-special-pricing', () => ({ loadSdSpecialPrices: mocks.sdPrices }));
+
+import { loadPartnerAdminPriceComparison } from '@/lib/partner/admin-price-comparison';
+
+const admin: AdminPrincipal = { user: null, viaBreakGlass: true, role: 'superadmin', tenant_id: null };
+const tier = {
+    key: 'text',
+    display_name: '文本',
+    tenant_id: PLATFORM_TENANT_ID,
+    enabled: true,
+    newapi_group: 'text-native',
+    newapi_channel_ids: [4],
+    is_default: true,
+    purchase_rate: '0.10',
+};
+const model: PartnerModelPricingRow = {
+    group_key: tier.key,
+    group_name: tier.display_name,
+    billing_group: tier.newapi_group,
+    model: 'text-model',
+    display_name: 'Text Model',
+    basis: 'native',
+    reference_source: null,
+    supports_group_default: true,
+    base_prices: [{ key: '0:input', label: '输入', unit: 'million_tokens', amount: 8 * BASE_FX }],
+    cells: [
+        {
+            condition: '',
+            label: '整模型',
+            base_cny: null,
+            wholesale_ratio: null,
+            retail_ratio: null,
+            owner_ratio: null,
+            effective_wholesale_ratio: null,
+            effective_retail_ratio: null,
+            effective_owner_ratio: null,
+        },
+    ],
+};
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.groups.mockResolvedValue([tier]);
+    mocks.costs.mockResolvedValue([]);
+    mocks.options.mockResolvedValue({
+        GroupRatio: { 'text-native': 0.15 },
+        ModelPrice: {},
+        ModelRatio: { 'text-model': 8 / RATIO_UNIT },
+        CompletionRatio: { 'text-model': 5 },
+    });
+});
+
+describe('partner admin price comparison', () => {
+    it('shows the saved tier purchase rate and live platform rate, including groups with no editable models', async () => {
+        mocks.groups.mockResolvedValue([
+            tier,
+            { ...tier, key: 'empty', display_name: '未开放代理', newapi_group: 'empty', purchase_rate: null },
+        ]);
+        const { group_comparisons, model_comparisons } = await loadPartnerAdminPriceComparison(admin, [model]);
+        expect(group_comparisons).toEqual([
+            { group_key: 'text', group_name: '文本', purchase_ratio: 0.1, platform_ratio: 0.15 },
+            { group_key: 'empty', group_name: '未开放代理', purchase_ratio: null, platform_ratio: null },
+        ]);
+        expect(model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
+        expect(model_comparisons[0].cells[0].platform_prices[0].amount).toBeCloseTo(1.2 * BASE_FX);
+    });
+
+    it('uses a mapped model procurement quote and ignores an obsolete channel quote', async () => {
+        const quote = {
+            tier: tier.key,
+            channel_id: 4,
+            upstream_model: model.model,
+            model: {
+                slug: model.model,
+                tenant_id: PLATFORM_TENANT_ID,
+                enabled: true,
+                upstream_map: { text: { channel_id: 4, upstream_model: model.model } },
+            },
+            config: {
+                version: 1,
+                basis: 'token',
+                currency: 'cny',
+                credits_per_cny: 1,
+                upstream_multiplier: 0.3,
+                markup_percent: 10,
+                source_note: '',
+                token_rates: { input: 8, output: 40, cache_read: null, cache_write: null },
+                variants: [],
+            },
+        };
+        mocks.costs.mockResolvedValueOnce([quote]).mockResolvedValueOnce([{ ...quote, channel_id: 99 }]);
+        const current = await loadPartnerAdminPriceComparison(admin, [model]);
+        expect(current.model_comparisons[0].cells[0].purchase_prices[0].amount).toBe(2.4);
+        const obsolete = await loadPartnerAdminPriceComparison(admin, [model]);
+        expect(obsolete.model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
+    });
+
+    it('shows verified active SD per-second ranges even without a partner edit row', async () => {
+        mocks.groups.mockResolvedValue([{ ...tier, key: 'sd', display_name: 'SD 特惠', newapi_group: 'SD特惠' }]);
+        mocks.sdPrices.mockResolvedValue([
+            { sku: 'sd-2-mini-480', ready: true, purchase: 0.75, retail: 1.1 },
+            { sku: 'sd-2-mini-720', ready: true, purchase: 0.9, retail: 1.4 },
+            { sku: 'sd-2-mini-720-novideo', ready: false, purchase: 0.6, retail: 0.7 },
+            { sku: 'inactive-sku', ready: true, purchase: 0.01, retail: 99 },
+        ]);
+        const result = await loadPartnerAdminPriceComparison(admin, []);
+        expect(result.group_comparisons).toEqual([
+            {
+                group_key: 'sd',
+                group_name: 'SD 特惠',
+                purchase_ratio: null,
+                platform_ratio: null,
+                purchase_second_range: [0.75, 0.9],
+                platform_second_range: [1.1, 1.4],
+            },
+        ]);
+        expect(result.model_comparisons).toEqual([]);
+    });
+
+    it('does not query purchase data for a non-superadmin', async () => {
+        const result = await loadPartnerAdminPriceComparison({ ...admin, role: 'admin' }, [model]);
+        expect(result).toEqual({ group_comparisons: [], model_comparisons: [] });
+        expect(mocks.groups).not.toHaveBeenCalled();
+        expect(mocks.costs).not.toHaveBeenCalled();
+    });
+});

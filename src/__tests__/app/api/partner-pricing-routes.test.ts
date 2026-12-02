@@ -4,8 +4,9 @@ import { NextRequest, NextResponse } from 'next/server';
 const mockResolveAdmin = vi.fn();
 const mockTenantFindUnique = vi.fn();
 const mockListModelPrices = vi.fn();
-const mockSaveModelPrices = vi.fn();
+const mockListGroupDefaults = vi.fn();
 const mockSaveModelPriceChanges = vi.fn();
+const mockAdminComparison = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a) }));
 vi.mock('@/lib/admin-auth', () => ({
@@ -21,8 +22,11 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/lib/partner/model-pricing', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/partner/model-pricing')>()),
     listPartnerModelPrices: (...args: unknown[]) => mockListModelPrices(...args),
-    savePartnerModelPrices: (...args: unknown[]) => mockSaveModelPrices(...args),
+    listPartnerModelGroupDefaults: (...args: unknown[]) => mockListGroupDefaults(...args),
     savePartnerModelPriceChanges: (...args: unknown[]) => mockSaveModelPriceChanges(...args),
+}));
+vi.mock('@/lib/partner/admin-price-comparison', () => ({
+    loadPartnerAdminPriceComparison: (...args: unknown[]) => mockAdminComparison(...args),
 }));
 
 import {
@@ -55,6 +59,8 @@ beforeEach(() => {
     vi.resetAllMocks();
     mockTenantFindUnique.mockResolvedValue({ id: TENANT });
     mockListModelPrices.mockResolvedValue([]);
+    mockListGroupDefaults.mockResolvedValue([]);
+    mockAdminComparison.mockResolvedValue({ group_comparisons: [], model_comparisons: [] });
 });
 
 describe('partner model self-use prices', () => {
@@ -69,10 +75,11 @@ describe('partner model self-use prices', () => {
         );
 
         expect(response.status).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenCalledExactlyOnceWith(TENANT, {
-            wholesale: [price],
-            owner: [ownerEdit],
-        });
+        expect(mockSaveModelPriceChanges).toHaveBeenCalledExactlyOnceWith(
+            TENANT,
+            { wholesale: [price], owner: [ownerEdit] },
+            { wholesale: undefined, owner: undefined },
+        );
     });
 
     it('accepts owner-only edits and preserves wholesale-only requests', async () => {
@@ -82,11 +89,19 @@ describe('partner model self-use prices', () => {
             (await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', { owner_prices: [price] }), context(TENANT)))
                 .status,
         ).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(TENANT, { wholesale: undefined, owner: [price] });
+        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
+            TENANT,
+            { wholesale: undefined, owner: [price] },
+            { wholesale: undefined, owner: undefined },
+        );
         expect(
             (await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', { prices: [price] }), context(TENANT))).status,
         ).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(TENANT, { wholesale: [price], owner: undefined });
+        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
+            TENANT,
+            { wholesale: [price], owner: undefined },
+            { wholesale: undefined, owner: undefined },
+        );
     });
 
     it('rejects missing or invalid edits and caps combined edits', async () => {
@@ -114,11 +129,65 @@ describe('partner model self-use prices', () => {
 
         const response = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ prices: rows });
+        expect(await response.json()).toEqual({ prices: rows, group_defaults: [] });
         expect((await PARTNER_MODEL_PUT(modelPriceRequest('PUT', 'partner', { owner_prices: [price] }))).status).toBe(
             400,
         );
-        expect(mockSaveModelPrices).not.toHaveBeenCalled();
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
+    });
+
+    it('saves a group default with model overrides and returns procurement only to the superadmin', async () => {
+        const group = { group_key: 'text', ratio: 0.12 };
+        const defaults = [{ ...group, wholesale_ratio: 0.12, retail_ratio: null, owner_ratio: null }];
+        const comparison = {
+            group_comparisons: [{ group_key: 'text', purchase_ratio: 0.1, platform_ratio: 0.15 }],
+            model_comparisons: [],
+        };
+        mockListGroupDefaults.mockResolvedValue(defaults);
+        mockAdminComparison.mockResolvedValue(comparison);
+        mockResolveAdmin.mockImplementation(async (_request, role: string) => ({ role, tenant_id: TENANT }));
+
+        const adminResponse = await ADMIN_MODEL_PUT(
+            modelPriceRequest('PUT', 'admin', { group_prices: [group], prices: [price] }),
+            context(TENANT),
+        );
+        expect(adminResponse.status).toBe(200);
+        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
+            TENANT,
+            { wholesale: [price], owner: undefined },
+            { wholesale: [group], owner: undefined },
+        );
+        expect(await adminResponse.json()).toEqual({ prices: [], group_defaults: defaults, ...comparison });
+
+        const retail = { ...group, ratio: 0.15 };
+        const partnerResponse = await PARTNER_MODEL_PUT(
+            modelPriceRequest('PUT', 'partner', { group_prices: [retail] }),
+        );
+        expect(partnerResponse.status).toBe(200);
+        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(TENANT, { retail: undefined }, { retail: [retail] });
+        expect(await partnerResponse.json()).toEqual({ prices: [], group_defaults: defaults });
+        expect(mockAdminComparison).toHaveBeenCalledTimes(1);
+        expect(
+            (await PARTNER_MODEL_PUT(modelPriceRequest('PUT', 'partner', { owner_group_prices: [group] }))).status,
+        ).toBe(400);
+    });
+
+    it('shows a group to the partner when a text model already has wholesale pricing', async () => {
+        const group = {
+            group_key: 'text',
+            group_name: 'Text',
+            wholesale_ratio: null,
+            retail_ratio: null,
+            owner_ratio: null,
+        };
+        mockListGroupDefaults.mockResolvedValue([group, { ...group, group_key: 'unoffered' }]);
+        mockListModelPrices.mockResolvedValue([
+            { group_key: 'text', supports_group_default: true, cells: [{ effective_wholesale_ratio: 0.12 }] },
+        ]);
+        mockResolveAdmin.mockResolvedValue({ role: 'staff', tenant_id: TENANT });
+
+        const response = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
+        expect(await response.json()).toMatchObject({ group_defaults: [group] });
     });
 });
 

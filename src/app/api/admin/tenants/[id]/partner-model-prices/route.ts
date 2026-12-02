@@ -3,10 +3,13 @@ import { z } from 'zod';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { prisma } from '@/lib/db';
+import { loadPartnerAdminPriceComparison } from '@/lib/partner/admin-price-comparison';
 import { partnerErrorResponse } from '@/lib/partner/errors';
 import { isPartnerTenant } from '@/lib/partner/group';
 import {
+    listPartnerModelGroupDefaults,
     listPartnerModelPrices,
+    partnerModelGroupDefaultEditSchema,
     partnerRateEditSchema,
     savePartnerModelPriceChanges,
 } from '@/lib/partner/model-pricing';
@@ -14,15 +17,22 @@ import {
 type Context = { params: Promise<{ id: string }> };
 
 const edits = z.array(partnerRateEditSchema).min(1).max(100);
+const groupEdits = z.array(partnerModelGroupDefaultEditSchema).min(1).max(100);
 const adminUpdates = z
-    .strictObject({ prices: edits.optional(), owner_prices: edits.optional() })
-    .refine(({ prices, owner_prices }) => {
-        const count = (prices?.length ?? 0) + (owner_prices?.length ?? 0);
+    .strictObject({
+        prices: edits.optional(),
+        owner_prices: edits.optional(),
+        group_prices: groupEdits.optional(),
+        owner_group_prices: groupEdits.optional(),
+    })
+    .refine((updates) => {
+        const count = Object.values(updates).reduce((total, edits) => total + (edits?.length ?? 0), 0);
         return count > 0 && count <= 100;
     });
 
 async function respond(request: NextRequest, context: Context, write: boolean) {
-    if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
+    const admin = await resolveAdmin(request, 'superadmin');
+    if (!admin) return unauthorizedResponse(request);
     const { id } = await context.params;
     if (!z.string().uuid().safeParse(id).success || !isPartnerTenant(id))
         return NextResponse.json({ error: 'invalid_tenant' }, { status: 400 });
@@ -32,9 +42,24 @@ async function respond(request: NextRequest, context: Context, write: boolean) {
         if (write) {
             const parsed = adminUpdates.safeParse(await request.json().catch(() => null));
             if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-            await savePartnerModelPriceChanges(id, { wholesale: parsed.data.prices, owner: parsed.data.owner_prices });
+            const { prices, owner_prices, group_prices, owner_group_prices } = parsed.data;
+            await savePartnerModelPriceChanges(
+                id,
+                { wholesale: prices, owner: owner_prices },
+                { wholesale: group_prices, owner: owner_group_prices },
+            );
         }
-        return NextResponse.json({ prices: await listPartnerModelPrices(id, 'wholesale') });
+        const [prices, group_defaults] = await Promise.all([
+            listPartnerModelPrices(id, 'wholesale'),
+            listPartnerModelGroupDefaults(id),
+        ]);
+        const comparison = await loadPartnerAdminPriceComparison(admin, prices).catch((error: unknown) => {
+            console.warn('[partner-pricing] 读取采购价和主站售价失败', {
+                name: error instanceof Error ? error.name : typeof error,
+            });
+            return { group_comparisons: [], model_comparisons: [], comparison_unavailable: true };
+        });
+        return NextResponse.json({ prices, group_defaults, ...comparison });
     } catch (error) {
         const { body, status } = partnerErrorResponse(error);
         return NextResponse.json(body, { status });

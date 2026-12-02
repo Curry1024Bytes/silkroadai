@@ -19,6 +19,15 @@ export interface PartnerModelPricingRow {
     display_name: string;
     basis: 'native' | 'official_video_token' | 'fixed_video_second';
     reference_source: string | null;
+    supports_group_default?: boolean;
     base_prices: Array<{ key: string; label: string; amount: number; unit: 'million_tokens' | 'call' | 'second' }>;
     cells: PartnerPriceCell[];
+}
+
+export interface PartnerModelGroupDefault {
+    group_key: string;
+    group_name: string;
+    wholesale_ratio: number | null;
+    retail_ratio: number | null;
+    owner_ratio: number | null;
 }

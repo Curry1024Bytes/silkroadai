@@ -651,7 +651,7 @@ function TenantsContent() {
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
                     <div
                         className={[
-                            'relative w-full max-w-5xl overflow-y-auto rounded-2xl border p-6 shadow-2xl',
+                            'relative w-full max-w-6xl overflow-y-auto rounded-2xl border p-6 shadow-2xl',
                             isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white',
                         ].join(' ')}
                         style={{ maxHeight: '90vh' }}
