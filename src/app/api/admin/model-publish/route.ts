@@ -7,7 +7,14 @@ import { applyModelPublish, ModelPublishError, previewModelPublish } from '@/lib
 
 export const runtime = 'nodejs';
 
-const schema = z.object({ preview_token: z.string().min(1).max(200).optional() }).strict();
+const schema = z
+    .object({
+        preview_token: z.string().min(1).max(200).optional(),
+        selections: z
+            .array(z.object({ channel_id: z.number().int().positive().safe(), slug: z.string().min(1) }).strict())
+            .optional(),
+    })
+    .strict();
 
 export async function POST(request: NextRequest) {
     const admin = await resolveAdmin(request, 'superadmin');
@@ -25,7 +32,14 @@ export async function POST(request: NextRequest) {
     const tenantId = tenantForInsert(admin);
     try {
         if (dryRun) return NextResponse.json({ dryRun, preview: await previewModelPublish(tenantId) });
-        const result = await applyModelPublish(tenantId, admin.user?.id ?? null, parsed.data.preview_token!);
+        if (!parsed.data.selections?.length)
+            return NextResponse.json({ error: 'selection_required', message: '请选择要同步的模型。' }, { status: 400 });
+        const result = await applyModelPublish(
+            tenantId,
+            admin.user?.id ?? null,
+            parsed.data.preview_token!,
+            parsed.data.selections,
+        );
         return NextResponse.json({ dryRun, ...result });
     } catch (error) {
         if (error instanceof ModelPublishError)

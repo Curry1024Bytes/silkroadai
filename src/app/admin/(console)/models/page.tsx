@@ -3,6 +3,8 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
+import ModelPublishDialog from '@/components/admin/ModelPublishDialog';
+import type { ModelPublishPreview, ModelPublishSelection } from '@/lib/admin/model-publish';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import PaginationBar from '@/components/PaginationBar';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
@@ -47,16 +49,6 @@ interface ModelsResponse {
     labels?: RoutingLabels;
 }
 
-interface ModelPublishChange {
-    slug: string;
-}
-
-interface ModelPublishPreview {
-    preview_token: string;
-    channels: Array<{ id: number; name: string | null; changes: ModelPublishChange[] }>;
-    blocked: Array<{ code: string }> | null;
-}
-
 interface ModelFormData {
     slug: string;
     display_name: string;
@@ -83,15 +75,7 @@ function getTexts(locale: Locale) {
               refresh: 'Refresh',
               publish: 'Sync to new-api',
               publishing: 'Syncing...',
-              publishPreviewTitle: 'Sync models to new-api',
-              publishPreviewHint:
-                  'Enabled Portal models will be synced to their registered channels. new-api continues to apply channel weights and priority.',
-              publishSummary: (models: number, channels: number) => `Sync ${models} model(s) to ${channels} channel(s)`,
-              confirmPublish: 'Confirm sync',
-              publishNoChanges: 'The Portal catalog already matches new-api.',
-              publishBlocked: 'Sync is blocked by the current model or channel configuration.',
-              publishBlockedHint: 'Check the enabled tier, registered channels, and upstream mapping.',
-              publishSuccess: 'Model catalog synced to new-api.',
+              publishSuccess: 'Selected model mappings synced to new-api.',
               publishFailed: 'Model catalog sync failed',
               importCatalog: 'Import from new-api',
               loading: 'Loading...',
@@ -136,7 +120,7 @@ function getTexts(locale: Locale) {
               fieldEnabled: 'Enabled',
               fieldUpstreamMap: 'Upstream Map (JSON)',
               fieldUpstreamMapHint:
-                  'JSON object keyed by an enabled Portal tier (e.g. "sale-tier"); each channel_id must be registered only to that tier.',
+                  'Enter an upstream model per tier. The sync preview shows the mapping for each channel so you can select individual entries.',
               cancel: 'Cancel',
               save: 'Save',
               saving: 'Saving...',
@@ -153,14 +137,7 @@ function getTexts(locale: Locale) {
               refresh: '刷新',
               publish: '同步到 new-api',
               publishing: '同步中...',
-              publishPreviewTitle: '同步模型到 new-api',
-              publishPreviewHint: '启用的 Portal 模型会同步到所属渠道，渠道权重和优先级继续由 new-api 处理。',
-              publishSummary: (models: number, channels: number) => `将同步 ${models} 个模型到 ${channels} 个渠道`,
-              confirmPublish: '确认同步',
-              publishNoChanges: 'Portal 模型目录与 new-api 已一致。',
-              publishBlocked: '当前模型或渠道配置有问题，暂不能同步。',
-              publishBlockedHint: '请检查启用档次、登记渠道和上游映射。',
-              publishSuccess: '模型目录已同步到 new-api。',
+              publishSuccess: '所选模型映射已同步到 new-api。',
               publishFailed: '模型目录同步失败',
               importCatalog: '从 new-api 导入',
               loading: '加载中...',
@@ -204,7 +181,7 @@ function getTexts(locale: Locale) {
               fieldSortOrder: '排序',
               fieldEnabled: '启用',
               fieldUpstreamMap: '上游映射(JSON)',
-              fieldUpstreamMapHint: '按档次填写上游模型；同步时会写入该档次的全部渠道，由 new-api 按权重和优先级选择。',
+              fieldUpstreamMapHint: '按档次填写上游模型。同步预览会列出该档次各渠道的映射，可逐条选择。',
               cancel: '取消',
               save: '保存',
               saving: '保存中...',
@@ -561,8 +538,8 @@ function ModelsContent() {
         }
     };
 
-    const applyPublish = async () => {
-        if (!publishPreview || publishPreview.blocked || publishPreview.channels.length === 0) return;
+    const applyPublish = async (selections: ModelPublishSelection[]) => {
+        if (!publishPreview || publishPreview.blocked?.length || publishApplying || selections.length === 0) return;
         setPublishApplying(true);
         setPublishError('');
         try {
@@ -570,7 +547,7 @@ function ModelsContent() {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ preview_token: publishPreview.preview_token }),
+                body: JSON.stringify({ preview_token: publishPreview.preview_token, selections }),
             });
             const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
             if (!res.ok) {
@@ -934,92 +911,16 @@ function ModelsContent() {
             )}
 
             {publishPreview && (
-                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
-                    <section
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="model-publish-title"
-                        className={`w-full max-w-2xl overflow-y-auto rounded-2xl border p-6 shadow-2xl ${isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white'}`}
-                        style={{ maxHeight: '90vh' }}
-                    >
-                        <h2
-                            id="model-publish-title"
-                            className={`text-lg font-semibold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}
-                        >
-                            {t.publishPreviewTitle}
-                        </h2>
-                        <p className={`mt-2 text-sm ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                            {t.publishPreviewHint}
-                        </p>
-
-                        {publishError && (
-                            <div
-                                role="alert"
-                                className={`mt-4 rounded-lg border p-3 text-sm ${isDark ? 'border-red-800 bg-red-950/50 text-red-300' : 'border-red-200 bg-red-50 text-red-700'}`}
-                            >
-                                {publishError}
-                            </div>
-                        )}
-
-                        {publishPreview.blocked && publishPreview.blocked.length > 0 ? (
-                            <div
-                                className={`mt-5 rounded-xl border p-4 ${isDark ? 'border-amber-700 bg-amber-950/30' : 'border-amber-200 bg-amber-50'}`}
-                            >
-                                <p
-                                    className={`mb-2 text-sm font-semibold ${isDark ? 'text-amber-300' : 'text-amber-800'}`}
-                                >
-                                    {t.publishBlocked}
-                                </p>
-                                <p className={`text-sm ${isDark ? 'text-amber-200' : 'text-amber-900'}`}>
-                                    {t.publishBlockedHint}
-                                </p>
-                            </div>
-                        ) : publishPreview.channels.length === 0 ? (
-                            <div
-                                className={`mt-5 rounded-xl border p-4 text-sm ${isDark ? 'border-slate-700 bg-slate-900/40 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
-                            >
-                                {t.publishNoChanges}
-                            </div>
-                        ) : (
-                            <div
-                                className={`mt-5 rounded-xl border p-4 text-sm ${isDark ? 'border-slate-700 bg-slate-900/40 text-slate-200' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
-                            >
-                                {t.publishSummary(
-                                    new Set(
-                                        publishPreview.channels.flatMap((channel) =>
-                                            channel.changes.map((change) => change.slug),
-                                        ),
-                                    ).size,
-                                    publishPreview.channels.length,
-                                )}
-                            </div>
-                        )}
-
-                        <div className="mt-6 flex flex-wrap justify-end gap-3">
-                            <button
-                                type="button"
-                                onClick={() => setPublishPreview(null)}
-                                disabled={publishApplying}
-                                className={`rounded-lg px-4 py-2 text-sm font-medium ${isDark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100'} disabled:opacity-50`}
-                            >
-                                {t.cancel}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={applyPublish}
-                                disabled={
-                                    publishApplying ||
-                                    publishLoading ||
-                                    !!publishPreview.blocked ||
-                                    publishPreview.channels.length === 0
-                                }
-                                className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {publishApplying ? t.publishing : t.confirmPublish}
-                            </button>
-                        </div>
-                    </section>
-                </div>
+                <ModelPublishDialog
+                    key={publishPreview.preview_token}
+                    preview={publishPreview}
+                    locale={locale}
+                    isDark={isDark}
+                    applying={publishApplying}
+                    error={publishError}
+                    onCancel={() => setPublishPreview(null)}
+                    onConfirm={applyPublish}
+                />
             )}
 
             {/* ── Edit / Create Modal ── */}

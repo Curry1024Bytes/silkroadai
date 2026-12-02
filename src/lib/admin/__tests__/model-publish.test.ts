@@ -1,11 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    applyModelPublish,
     buildModelPublishPlan,
-    redactModelPublishPlan,
+    previewModelPublish,
     type ModelPublishChannel,
     type ModelPublishGroup,
     type ModelPublishModel,
 } from '../model-publish';
+
+const mocks = vi.hoisted(() => {
+    const db = {
+        channelGroup: { findMany: vi.fn() },
+        catalogModel: { findMany: vi.fn() },
+        adminAuditLog: { create: vi.fn() },
+        $queryRaw: vi.fn(),
+    };
+    return { db, transaction: vi.fn(), getChannel: vi.fn(), updateChannel: vi.fn() };
+});
+
+vi.mock('@/lib/db', () => ({ prisma: { ...mocks.db, $transaction: mocks.transaction } }));
+vi.mock('@/lib/newapi/client', () => ({
+    getChannelStrict: mocks.getChannel,
+    updateChannelStrict: mocks.updateChannel,
+    NewApiError: class extends Error {},
+}));
 
 const groups: ModelPublishGroup[] = [
     { key: 'cheap', enabled: true, newapi_channel_ids: [10], newapi_group: 'cheap-group', is_default: true },
@@ -13,7 +31,15 @@ const groups: ModelPublishGroup[] = [
 ];
 
 function channel(id: number, overrides: Partial<ModelPublishChannel> = {}): ModelPublishChannel {
-    return { id, name: `channel-${id}`, models: 'legacy-model', model_mapping: JSON.stringify({}), ...overrides };
+    return {
+        id,
+        name: `channel-${id}`,
+        status: 1,
+        group: id === 20 ? 'official-group' : 'cheap-group',
+        models: 'legacy-model,vendor-gpt',
+        model_mapping: '{}',
+        ...overrides,
+    };
 }
 
 function model(overrides: Partial<ModelPublishModel> = {}): ModelPublishModel {
@@ -26,152 +52,121 @@ function model(overrides: Partial<ModelPublishModel> = {}): ModelPublishModel {
 }
 
 describe('buildModelPublishPlan', () => {
-    it('adds a Portal alias and mapping while preserving unrelated channel fields', () => {
-        const original = channel(10, {
-            models: 'legacy-model',
-            model_mapping: JSON.stringify({ legacy: 'upstream-legacy' }),
-            secret_key: 'keep',
+    it('evaluates support individually for each channel registered to an enabled tier', () => {
+        const plan = buildModelPublishPlan({
+            models: [model()],
+            groups: [{ ...groups[0], newapi_channel_ids: [10, 11] }],
+            channels: [channel(10), channel(11, { models: 'legacy-model' })],
         });
-        const plan = buildModelPublishPlan({ models: [model()], groups, channels: [original] });
         expect(plan.blocked).toBe(false);
-        expect(plan.changed_channels).toBe(1);
-        expect(plan.channels[0].next).toMatchObject({
-            id: 10,
-            models: 'legacy-model,portal-gpt',
-            model_mapping: JSON.stringify({ legacy: 'upstream-legacy', 'portal-gpt': 'vendor-gpt' }),
-            secret_key: 'keep',
-        });
+        expect(plan.channels.map(({ id, changes }) => [id, changes[0].status])).toEqual([
+            [10, 'eligible'],
+            [11, 'blocked'],
+        ]);
+        expect(plan.channels[1].changes[0].reason).toBe('unverified_upstream');
     });
 
-    it('preserves array-shaped new-api model fields as arrays', () => {
+    it('distinguishes same-name mappings on existing routes from genuine additions', () => {
+        const plan = buildModelPublishPlan({
+            models: [
+                model(),
+                model({
+                    slug: 'vendor-gpt',
+                    upstream_map: { cheap: { channel_id: 10, upstream_model: 'vendor-gpt' } },
+                }),
+            ],
+            groups,
+            channels: [channel(10, { models: ['legacy-model', 'vendor-gpt'], model_mapping: null })],
+        });
+        expect(plan.channels[0].changes).toEqual([
+            { slug: 'portal-gpt', status: 'eligible', reason: 'new_model', from: null, to: 'vendor-gpt' },
+            { slug: 'vendor-gpt', status: 'unnecessary', reason: 'same_name', from: 'vendor-gpt', to: 'vendor-gpt' },
+        ]);
+    });
+
+    it('leaves an identical existing explicit mapping alone', () => {
         const plan = buildModelPublishPlan({
             models: [model()],
             groups,
-            channels: [channel(10, { models: ['legacy-model'], model_mapping: {} })],
+            channels: [channel(10, { models: 'portal-gpt', model_mapping: { 'portal-gpt': 'vendor-gpt' } })],
         });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels[0].next.models).toEqual(['legacy-model', 'portal-gpt']);
-        expect(plan.channels[0].next.model_mapping).toEqual({ 'portal-gpt': 'vendor-gpt' });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'unnecessary', reason: 'same_mapping' });
     });
 
-    it('publishes the same Portal model to multiple channels through different tiers', () => {
+    it('blocks replacing a live explicit mapping with a Portal self mapping', () => {
         const plan = buildModelPublishPlan({
-            models: [
-                model({
-                    upstream_map: {
-                        cheap: { channel_id: 10, upstream_model: 'cheap-gpt' },
-                        official: { channel_id: 20, upstream_model: 'official-gpt' },
-                    },
+            models: [model({ upstream_map: { cheap: { channel_id: 10, upstream_model: 'portal-gpt' } } })],
+            groups,
+            channels: [channel(10, { models: 'portal-gpt', model_mapping: { 'portal-gpt': 'artsdance-model' } })],
+        });
+        expect(plan.blocked).toBe(false);
+        expect(plan.channels[0].changes[0]).toEqual({
+            slug: 'portal-gpt',
+            status: 'blocked',
+            reason: 'mapping_conflict',
+            from: 'artsdance-model',
+            to: 'portal-gpt',
+        });
+    });
+
+    it.each([
+        { models: 'portal-gpt,vendor-gpt', model_mapping: {} },
+        { models: 'existing,vendor-gpt', model_mapping: { existing: 'portal-gpt' } },
+        { models: 'portal-gpt-high,vendor-gpt', model_mapping: {} },
+    ])('blocks new mappings that may reroute existing calls (%j)', (overrides) => {
+        const plan = buildModelPublishPlan({ models: [model()], groups, channels: [channel(10, overrides)] });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'blocked', reason: 'would_replace_direct_route' });
+    });
+
+    it.each([
+        { models: 'vendor-gpt', model_mapping: { 'vendor-gpt': 'other' } },
+        { models: 'vendor-gpt', model_mapping: { 'vendor-gpt': 'other', other: 'vendor-gpt' } },
+        { models: 'vendor-gpt', model_mapping: { vendor: 'different-upstream' } },
+        { status: 2 },
+    ])('blocks a target without evidence on an enabled channel (%j)', (overrides) => {
+        const plan = buildModelPublishPlan({ models: [model()], groups, channels: [channel(10, overrides)] });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'blocked', reason: 'unverified_upstream' });
+    });
+
+    it('blocks a new reasoning alias that would take priority over a live base route', () => {
+        const plan = buildModelPublishPlan({
+            models: [model({ slug: 'gpt-5.4-high' })],
+            groups,
+            channels: [channel(10, { models: 'vendor-gpt' }), channel(20, { models: 'gpt-5.4' })],
+        });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'blocked', reason: 'would_replace_direct_route' });
+    });
+
+    it('blocks publishing into additional groups attached to a shared channel', () => {
+        const plan = buildModelPublishPlan({
+            models: [model()],
+            groups,
+            channels: [channel(10, { group: 'cheap-group,other-group' })],
+        });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'blocked', reason: 'channel_group_mismatch' });
+    });
+
+    it('recognizes a configured upstream by the end of an existing mapping chain', () => {
+        const plan = buildModelPublishPlan({
+            models: [model()],
+            groups,
+            channels: [
+                channel(10, {
+                    models: 'legacy-model',
+                    model_mapping: { 'legacy-model': 'middle', middle: 'vendor-gpt' },
                 }),
             ],
+        });
+        expect(plan.channels[0].changes[0]).toMatchObject({ status: 'eligible', reason: 'new_model' });
+    });
+
+    it('leaves disabled Portal models and unrelated channel routes out of the plan', () => {
+        const plan = buildModelPublishPlan({
+            models: [model({ enabled: false })],
             groups,
             channels: [channel(10), channel(20)],
         });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels.map((item) => item.next.model_mapping)).toEqual([
-            JSON.stringify({ 'portal-gpt': 'cheap-gpt' }),
-            JSON.stringify({ 'portal-gpt': 'official-gpt' }),
-        ]);
-    });
-
-    it('fans out one tier mapping to every registered channel in that tier', () => {
-        const fanoutGroups: ModelPublishGroup[] = [
-            {
-                key: 'cheap',
-                enabled: true,
-                newapi_channel_ids: [10, 11],
-                newapi_group: 'cheap-group',
-                is_default: true,
-            },
-        ];
-        const plan = buildModelPublishPlan({
-            models: [model({ upstream_map: { cheap: { channel_id: 10, upstream_model: 'cheap-gpt' } } })],
-            groups: fanoutGroups,
-            channels: [channel(10), channel(11)],
-        });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels.map((item) => item.next.model_mapping)).toEqual([
-            JSON.stringify({ 'portal-gpt': 'cheap-gpt' }),
-            JSON.stringify({ 'portal-gpt': 'cheap-gpt' }),
-        ]);
-    });
-
-    it('is idempotent when channels already match the Portal catalog', () => {
-        const current = channel(10, {
-            models: 'legacy-model,portal-gpt',
-            model_mapping: JSON.stringify({ 'portal-gpt': 'vendor-gpt' }),
-        });
-        const plan = buildModelPublishPlan({ models: [model()], groups, channels: [current] });
-        expect(plan.blocked).toBe(false);
-        expect(plan.changed_channels).toBe(0);
-        expect(plan.unchanged_channels).toBe(1);
-    });
-
-    it.each([null, ''])('treats an empty new-api mapping field (%s) as an empty mapping', (model_mapping) => {
-        const plan = buildModelPublishPlan({
-            models: [model()],
-            groups,
-            channels: [channel(10, { models: '', model_mapping })],
-        });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels[0].next).toMatchObject({
-            models: 'portal-gpt',
-            model_mapping: JSON.stringify({ 'portal-gpt': 'vendor-gpt' }),
-        });
-    });
-
-    it('previews an existing mapping update and applies the Portal mapping as source of truth', () => {
-        const plan = buildModelPublishPlan({
-            models: [model()],
-            groups,
-            channels: [
-                channel(10, {
-                    models: 'portal-gpt',
-                    model_mapping: JSON.stringify({ 'portal-gpt': 'other-upstream' }),
-                }),
-            ],
-        });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels[0].changed_mappings).toEqual({
-            'portal-gpt': { from: 'other-upstream', to: 'vendor-gpt' },
-        });
-        expect(plan.channels[0].next.model_mapping).toBe(JSON.stringify({ 'portal-gpt': 'vendor-gpt' }));
-    });
-
-    it('preserves disabled Portal aliases and unrelated channel models and mappings', () => {
-        const plan = buildModelPublishPlan({
-            models: [model({ enabled: false })],
-            groups,
-            channels: [
-                channel(10, {
-                    models: 'legacy-model,portal-gpt',
-                    model_mapping: JSON.stringify({ legacy: 'upstream-legacy', 'portal-gpt': 'vendor-gpt' }),
-                }),
-            ],
-        });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels[0].changed).toBe(false);
-        expect(plan.channels[0].next.models).toBe('legacy-model,portal-gpt');
-        expect(plan.channels[0].next.model_mapping).toBe(
-            JSON.stringify({ legacy: 'upstream-legacy', 'portal-gpt': 'vendor-gpt' }),
-        );
-        expect(plan.channels[0].removed_models).toEqual([]);
-        expect(plan.channels[0].removed_mappings).toEqual({});
-    });
-
-    it('does not remove the same slug from channels that are outside its Portal mapping', () => {
-        const unrelated = channel(20, {
-            models: 'legacy-model,portal-gpt',
-            model_mapping: JSON.stringify({ 'portal-gpt': 'independently-managed' }),
-        });
-        const plan = buildModelPublishPlan({
-            models: [model({ enabled: false })],
-            groups,
-            channels: [channel(10), unrelated],
-        });
-        expect(plan.blocked).toBe(false);
-        expect(plan.channels[1].changed).toBe(false);
-        expect(plan.channels[1].next).toEqual(unrelated);
+        expect(plan).toEqual({ blocked: false, issues: [], channels: [] });
     });
 
     it('blocks invalid topology and missing channels before any write', () => {
@@ -182,17 +177,6 @@ describe('buildModelPublishPlan', () => {
         });
         expect(plan.blocked).toBe(true);
         expect(plan.issues).toEqual([{ code: 'unknown_tier', tier: 'missing', model: 'portal-gpt' }]);
-    });
-
-    it('redacts complete channel objects from a preview payload', () => {
-        const plan = buildModelPublishPlan({
-            models: [model()],
-            groups,
-            channels: [channel(10, { key: 'secret-value' })],
-        });
-        const preview = redactModelPublishPlan(plan);
-        expect(preview.channels[0]).not.toHaveProperty('next');
-        expect(JSON.stringify(preview)).not.toContain('secret-value');
     });
 
     it('blocks malformed channel fields instead of silently clearing them', () => {
@@ -206,7 +190,7 @@ describe('buildModelPublishPlan', () => {
             { code: 'invalid_channel_models', channel_id: 10 },
             { code: 'invalid_channel_mapping', channel_id: 10 },
         ]);
-        expect(plan.channels[0].changed).toBe(false);
+        expect(plan.channels).toEqual([]);
     });
 
     it('blocks malformed upstream map entries before channel planning', () => {
@@ -232,6 +216,122 @@ describe('buildModelPublishPlan', () => {
         });
         expect(plan.blocked).toBe(true);
         expect(plan.issues).toContainEqual({ code: 'no_active_groups' });
-        expect(plan.channels[0].removed_models).toEqual([]);
+        expect(plan.channels).toEqual([]);
+    });
+});
+
+describe('applyModelPublish', () => {
+    const eligible = { channel_id: 10, slug: 'portal-gpt' };
+    let channels: Map<number, ModelPublishChannel>;
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+        process.env.PORTAL_JWT_SECRET ??= 'model-publish-test-secret';
+        channels = new Map([
+            [
+                10,
+                channel(10, {
+                    key: 'secret-value',
+                    models: 'legacy-model, vendor-gpt-shadow,vendor-gpt,conflicting',
+                    model_mapping: JSON.stringify({
+                        'legacy-model': 'another-vendor',
+                        conflicting: 'current-upstream',
+                    }),
+                }),
+            ],
+            [20, channel(20)],
+        ]);
+        mocks.db.channelGroup.findMany.mockResolvedValue(groups);
+        mocks.db.catalogModel.findMany.mockResolvedValue([
+            model(),
+            model({ slug: 'not-selected' }),
+            model({ slug: 'conflicting', upstream_map: { cheap: { channel_id: 10, upstream_model: 'conflicting' } } }),
+            model({ slug: 'vendor-gpt', upstream_map: { cheap: { channel_id: 10, upstream_model: 'vendor-gpt' } } }),
+            model({
+                slug: 'other-channel',
+                upstream_map: { official: { channel_id: 20, upstream_model: 'vendor-gpt' } },
+            }),
+        ]);
+        mocks.db.$queryRaw.mockResolvedValue([{ locked: true }]);
+        mocks.transaction.mockImplementation((callback) => callback(mocks.db));
+        mocks.getChannel.mockImplementation(async (id: number) => structuredClone(channels.get(id)));
+        mocks.updateChannel.mockImplementation(async (next: ModelPublishChannel) => channels.set(next.id, next));
+    });
+
+    it('previews without writing or returning full channel details', async () => {
+        const preview = await previewModelPublish('tenant');
+        expect(preview.channels).toHaveLength(2);
+        expect(JSON.stringify(preview)).not.toContain('secret-value');
+        expect(mocks.updateChannel).not.toHaveBeenCalled();
+    });
+
+    it('writes only selected channel/model pairs and preserves existing routes', async () => {
+        const preview = await previewModelPublish('tenant');
+        channels.get(10)!.used_quota = 42;
+        expect(await applyModelPublish('tenant', 'admin', preview.preview_token, [eligible])).toEqual({
+            applied: { channels: 1, models: 1 },
+        });
+        expect(mocks.updateChannel).toHaveBeenCalledTimes(1);
+        expect(channels.get(10)).toMatchObject({
+            models: 'legacy-model, vendor-gpt-shadow,vendor-gpt,conflicting,portal-gpt',
+            model_mapping: JSON.stringify({
+                'legacy-model': 'another-vendor',
+                conflicting: 'current-upstream',
+                'portal-gpt': 'vendor-gpt',
+            }),
+        });
+        expect(channels.get(20)?.models).toBe('legacy-model,vendor-gpt');
+        expect(mocks.db.adminAuditLog.create).toHaveBeenCalledTimes(1);
+        await expect(applyModelPublish('tenant', 'admin', preview.preview_token, [eligible])).rejects.toMatchObject({
+            code: 'preview_stale',
+        });
+        expect(mocks.updateChannel).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['conflicting', 'vendor-gpt', 'unlisted'])(
+        'rejects ineligible selections before writing (%s)',
+        async (slug) => {
+            const preview = await previewModelPublish('tenant');
+            await expect(
+                applyModelPublish('tenant', 'admin', preview.preview_token, [eligible, { channel_id: 10, slug }]),
+            ).rejects.toMatchObject({ code: 'selection_blocked' });
+            expect(mocks.updateChannel).not.toHaveBeenCalled();
+        },
+    );
+
+    it('rejects duplicates and a concurrent publication before writing', async () => {
+        const preview = await previewModelPublish('tenant');
+        await expect(
+            applyModelPublish('tenant', 'admin', preview.preview_token, [eligible, eligible]),
+        ).rejects.toMatchObject({ code: 'invalid_input' });
+        mocks.db.$queryRaw.mockResolvedValueOnce([{ locked: false }]);
+        await expect(applyModelPublish('tenant', 'admin', preview.preview_token, [eligible])).rejects.toMatchObject({
+            code: 'publish_busy',
+        });
+        expect(mocks.updateChannel).not.toHaveBeenCalled();
+    });
+
+    it('reports an unverified result when new-api saves the row but rejects the update', async () => {
+        const preview = await previewModelPublish('tenant');
+        mocks.updateChannel.mockImplementationOnce(async (next: ModelPublishChannel) => {
+            channels.set(next.id, next);
+            throw new Error('ability update failed');
+        });
+
+        await expect(applyModelPublish('tenant', 'admin', preview.preview_token, [eligible])).rejects.toMatchObject({
+            code: 'publish_unverified',
+            message: expect.stringContaining('配置已写入，但 new-api 未确认路由更新'),
+        });
+        expect(mocks.db.adminAuditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('stops a write if upstream configuration changes after reading the signed snapshot', async () => {
+        const preview = await previewModelPublish('tenant');
+        mocks.getChannel.mockResolvedValueOnce(structuredClone(channels.get(10)));
+        channels.get(10)!.model_mapping = JSON.stringify({ 'portal-gpt': 'changed-upstream' });
+        await expect(applyModelPublish('tenant', 'admin', preview.preview_token, [eligible])).rejects.toMatchObject({
+            code: 'preview_stale',
+        });
+        expect(mocks.updateChannel).not.toHaveBeenCalled();
     });
 });

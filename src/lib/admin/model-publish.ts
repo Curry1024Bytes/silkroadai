@@ -1,7 +1,8 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { getChannelStrict, NewApiError, updateChannelStrict, type NewApiChannel } from '@/lib/newapi/client';
+import { getChannelStrict, NewApiError, updateChannelStrict } from '@/lib/newapi/client';
 
 /** The subset of a Portal catalog model needed for channel publishing. */
 export interface ModelPublishModel {
@@ -46,25 +47,27 @@ export type ModelPublishIssue =
     | { code: 'invalid_channel_mapping'; channel_id: number }
     | { code: 'mapping_conflict'; channel_id: number; model: string; current: string; expected: string };
 
-export interface ModelPublishChannelChange {
-    id: number;
-    name: string | null;
-    changed: boolean;
-    added_models: string[];
-    removed_models: string[];
-    added_mappings: Record<string, string>;
-    removed_mappings: Record<string, string>;
-    changed_mappings: Record<string, { from: string; to: string }>;
-    /** Complete object to pass to updateChannel after a fresh GET. */
-    next: ModelPublishChannel;
-}
+export type ModelPublishSelection = { channel_id: number; slug: string };
+
+export type ModelPublishDecision = {
+    slug: string;
+    from: string | null;
+    to: string;
+} & (
+    | { status: 'eligible'; reason: 'new_model' }
+    | { status: 'unnecessary'; reason: 'same_mapping' | 'same_name' }
+    | {
+          status: 'blocked';
+          reason: 'mapping_conflict' | 'unverified_upstream' | 'would_replace_direct_route' | 'channel_group_mismatch';
+      }
+);
+
+type ModelPublishChannelPlan = { id: number; name: string | null; changes: ModelPublishDecision[] };
 
 export interface ModelPublishPlan {
     blocked: boolean;
     issues: ModelPublishIssue[];
-    channels: ModelPublishChannelChange[];
-    changed_channels: number;
-    unchanged_channels: number;
+    channels: ModelPublishChannelPlan[];
 }
 
 export class ModelPublishError extends Error {
@@ -85,16 +88,8 @@ export interface ModelPublishInput {
 }
 
 function parseList(value: unknown): string[] {
-    if (Array.isArray(value))
-        return value
-            .filter((item): item is string => typeof item === 'string')
-            .map((s) => s.trim())
-            .filter(Boolean);
-    if (typeof value !== 'string') return [];
-    return value
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+    if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
+    return typeof value === 'string' && value ? value.split(',') : [];
 }
 
 function parseMapping(value: unknown): Record<string, string> {
@@ -108,7 +103,7 @@ function parseMapping(value: unknown): Record<string, string> {
         }
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
+    const out: Record<string, string> = Object.create(null);
     for (const [key, item] of Object.entries(parsed)) if (typeof item === 'string' && key.trim()) out[key] = item;
     return out;
 }
@@ -154,21 +149,35 @@ function mappingValue(value: unknown, mapping: Record<string, string>): unknown 
     return typeof value === 'string' || value === null || value === undefined ? JSON.stringify(mapping) : mapping;
 }
 
-function sortedUnique(values: Iterable<string>): string[] {
-    return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+function isModelVariant(name: string, base: string): boolean {
+    return name.startsWith(base + '@') || name.startsWith(base + '-');
 }
 
-/**
- * Build a deterministic, write-free Portal → new-api publication plan.
- *
- * The plan only manages model aliases present in the Portal catalog. Existing
- * channel fields and unrelated model aliases are copied through unchanged.
- */
+function resolveConfiguredUpstream(
+    slug: string,
+    mapping: Record<string, string>,
+    mappedNames: string[],
+): string | null {
+    const visited = new Set<string>();
+    let current = slug;
+    while (!visited.has(current)) {
+        visited.add(current);
+        const target = mapping[current];
+        if (target === current) return current;
+        // new-api can fall back to the base name of a reasoning variant.
+        // That behavior depends on its live settings, so require direct evidence.
+        if (!target) return mappedNames.some((base) => isModelVariant(current, base)) ? null : current;
+        current = target;
+    }
+    return null;
+}
+
+/** Compare each Portal route with the live channel configuration without writing. */
 export function buildModelPublishPlan(input: ModelPublishInput): ModelPublishPlan {
     const channelsById = new Map(input.channels.map((channel) => [channel.id, channel]));
     const groupsByKey = new Map(input.groups.filter((group) => group.enabled).map((group) => [group.key, group]));
     const issues: ModelPublishIssue[] = [];
-    const targets = new Map<number, Map<string, string>>();
+    const targets = new Map<number, Map<string, { upstream: string; groups: Set<string> }>>();
 
     // A complete Portal topology is required before publishing any channel.
     if (groupsByKey.size === 0) issues.push({ code: 'no_active_groups' });
@@ -211,7 +220,14 @@ export function buildModelPublishPlan(input: ModelPublishInput): ModelPublishPla
 
     for (const model of input.models) {
         if (!model.enabled) continue;
-        if (!model.upstream_map || typeof model.upstream_map !== 'object' || Array.isArray(model.upstream_map)) {
+        if (
+            !model.slug ||
+            model.slug.trim() !== model.slug ||
+            model.slug.includes(',') ||
+            !model.upstream_map ||
+            typeof model.upstream_map !== 'object' ||
+            Array.isArray(model.upstream_map)
+        ) {
             issues.push({ code: 'invalid_upstream_map', model: model.slug });
             continue;
         }
@@ -263,114 +279,83 @@ export function buildModelPublishPlan(input: ModelPublishInput): ModelPublishPla
                     issues.push({ code: 'missing_channel', channel_id: channelId, model: model.slug, tier });
                     continue;
                 }
-                const channelTargets = targets.get(channelId) ?? new Map<string, string>();
+                const channelTargets = targets.get(channelId) ?? new Map();
                 const previous = channelTargets.get(model.slug);
-                if (previous && previous !== entry.upstream_model) {
+                if (previous && previous.upstream !== entry.upstream_model) {
                     issues.push({
                         code: 'mapping_conflict',
                         channel_id: channelId,
                         model: model.slug,
-                        current: previous,
+                        current: previous.upstream,
                         expected: entry.upstream_model,
                     });
                 } else {
-                    channelTargets.set(model.slug, entry.upstream_model);
+                    const assigned = previous ?? { upstream: entry.upstream_model, groups: new Set<string>() };
+                    assigned.groups.add(group.newapi_group);
+                    channelTargets.set(model.slug, assigned);
                     targets.set(channelId, channelTargets);
                 }
             }
         }
     }
 
-    const channels = input.channels.map((channel): ModelPublishChannelChange => {
+    const routedModelNames = new Set(
+        input.channels.filter(({ status }) => status === 1).flatMap(({ models }) => parseList(models)),
+    );
+    const channels = input.channels.flatMap((channel): ModelPublishChannelPlan[] => {
+        const desired = targets.get(channel.id);
+        if (!desired?.size) return [];
         const invalidModels = !Object.hasOwn(channel, 'models') || !validModels(channel.models);
         const invalidMapping = !Object.hasOwn(channel, 'model_mapping') || !validMapping(channel.model_mapping);
         if (invalidModels) issues.push({ code: 'invalid_channel_models', channel_id: channel.id });
         if (invalidMapping) issues.push({ code: 'invalid_channel_mapping', channel_id: channel.id });
-        if (invalidModels || invalidMapping) {
-            return {
-                id: channel.id,
-                name: typeof channel.name === 'string' ? channel.name : null,
-                changed: false,
-                added_models: [],
-                removed_models: [],
-                added_mappings: {},
-                removed_mappings: {},
-                changed_mappings: {},
-                next: channel,
-            };
-        }
-        const beforeModels = parseList(channel.models);
-        const beforeMapping = parseMapping(channel.model_mapping);
-        const desired = targets.get(channel.id) ?? new Map<string, string>();
-        const nextModels = [...beforeModels];
+        if (invalidModels || invalidMapping) return [];
 
-        const addedModels: string[] = [];
-        const removedModels: string[] = [];
-        const addedMappings: Record<string, string> = {};
-        const removedMappings: Record<string, string> = {};
-        const changedMappings: Record<string, { from: string; to: string }> = {};
-        for (const [slug, upstream] of desired) {
-            if (!nextModels.includes(slug)) {
-                nextModels.push(slug);
-                addedModels.push(slug);
+        const models = new Set(parseList(channel.models));
+        const mapping = parseMapping(channel.model_mapping);
+        const mappedNames = Object.keys(mapping);
+        const resolveUpstream = (slug: string) => resolveConfiguredUpstream(slug, mapping, mappedNames);
+        const configuredUpstreams = new Set([...models].filter((slug) => slug.trim() === slug).map(resolveUpstream));
+        const mappingTargets = new Set(Object.values(mapping));
+        const liveNames = new Set([...models, ...mappingTargets]);
+        const nativeGroups =
+            typeof channel.group === 'string' ? parseList(channel.group).map((name) => name.trim()) : [];
+        const changes = [...desired].map(([slug, { upstream: to, groups }]): ModelPublishDecision => {
+            const current = mapping[slug];
+            const listed = models.has(slug);
+            const from = current ?? (listed ? slug : null);
+            const item = { slug, from, to };
+            if (current !== undefined && (current !== to || (listed && resolveUpstream(slug) !== to)))
+                return { ...item, status: 'blocked', reason: 'mapping_conflict' };
+            if (listed && current === to) return { ...item, status: 'unnecessary', reason: 'same_mapping' };
+            if (listed && slug === to) {
+                return resolveUpstream(slug) === to
+                    ? { ...item, status: 'unnecessary', reason: 'same_name' }
+                    : { ...item, from: null, status: 'blocked', reason: 'unverified_upstream' };
             }
-            const current = beforeMapping[slug];
-            if (current === undefined) {
-                addedMappings[slug] = upstream;
-                beforeMapping[slug] = upstream;
-            } else if (current !== upstream) {
-                changedMappings[slug] = { from: current, to: upstream };
-                beforeMapping[slug] = upstream;
-            }
-        }
-
-        const next: ModelPublishChannel = {
-            ...channel,
-            models: modelsValue(channel.models, nextModels),
-            model_mapping: mappingValue(channel.model_mapping, beforeMapping),
-        };
-        const changed =
-            JSON.stringify(channel.models ?? null) !== JSON.stringify(next.models ?? null) ||
-            JSON.stringify(channel.model_mapping ?? null) !== JSON.stringify(next.model_mapping ?? null);
-        return {
-            id: channel.id,
-            name: typeof channel.name === 'string' ? channel.name : null,
-            changed,
-            added_models: sortedUnique(addedModels),
-            removed_models: sortedUnique(removedModels),
-            added_mappings: addedMappings,
-            removed_mappings: removedMappings,
-            changed_mappings: changedMappings,
-            next,
-        };
+            // A new mapping must not intercept another alias or a model using a reasoning suffix.
+            const addsMapping = current === undefined && slug !== to;
+            const affectsExistingRoute =
+                addsMapping && [...liveNames].some((name) => name === slug || isModelVariant(name, slug));
+            const bareSlug = slug.slice(slug.lastIndexOf('/') + 1);
+            const hasReasoningSuffix =
+                slug.includes('@') ||
+                (/^(?:gpt-|o[1-9]|claude-|gemini-)/.test(bareSlug) &&
+                    /-(?:max|xhigh|high|medium|low|minimal|none|thinking(?:-[+-]?\d+)?|nothinking)$/.test(bareSlug));
+            const replacesFallback =
+                hasReasoningSuffix && [...routedModelNames].some((name) => isModelVariant(slug, name));
+            if (listed || affectsExistingRoute || replacesFallback)
+                return { ...item, status: 'blocked', reason: 'would_replace_direct_route' };
+            if (channel.status !== 1 || !configuredUpstreams.has(to) || resolveUpstream(to) !== to)
+                return { ...item, status: 'blocked', reason: 'unverified_upstream' };
+            if (!nativeGroups.length || nativeGroups.some((group) => !groups.has(group)))
+                return { ...item, status: 'blocked', reason: 'channel_group_mismatch' };
+            return { ...item, status: 'eligible', reason: 'new_model' };
+        });
+        return [{ id: channel.id, name: channel.name ?? null, changes }];
     });
-
-    return {
-        blocked: issues.length > 0,
-        issues,
-        channels,
-        changed_channels: channels.filter((channel) => channel.changed).length,
-        unchanged_channels: channels.filter((channel) => !channel.changed).length,
-    };
+    return { blocked: issues.length > 0, issues, channels };
 }
-
-/** Remove secrets and return a preview-safe channel diff. */
-export function redactModelPublishPlan(plan: ModelPublishPlan): Omit<ModelPublishPlan, 'channels'> & {
-    channels: Array<Omit<ModelPublishChannelChange, 'next'>>;
-} {
-    return {
-        ...plan,
-        channels: plan.channels.map((channel) => {
-            const { next, ...change } = channel;
-            // Keep this explicit so the redacted preview can never serialize
-            // the complete channel object (which may contain credentials).
-            void next;
-            return change;
-        }),
-    };
-}
-
-type PublishInputWithSnapshot = ModelPublishInput;
 
 function signingSecret(): string {
     const secret = process.env.PORTAL_JWT_SECRET;
@@ -388,17 +373,13 @@ function canonical(value: unknown): string {
     return JSON.stringify(value) ?? 'null';
 }
 
-function issueToken(
-    tenantId: string,
-    input: PublishInputWithSnapshot,
-    plan: ModelPublishPlan,
-    timestamp: number,
-): string {
-    const payload = canonical({ purpose: 'portal-model-publish-v1', tenantId, timestamp, input, plan });
+function issueToken(tenantId: string, input: ModelPublishInput, plan: ModelPublishPlan, timestamp: number): string {
+    const snapshot = { ...input, channels: input.channels.map(channelConfig) };
+    const payload = canonical({ purpose: 'portal-model-publish-v2', tenantId, timestamp, snapshot, plan });
     return `${timestamp}.${createHmac('sha256', signingSecret()).update(payload).digest('hex')}`;
 }
 
-function verifyToken(token: string, tenantId: string, input: PublishInputWithSnapshot, plan: ModelPublishPlan): void {
+function verifyToken(token: string, tenantId: string, input: ModelPublishInput, plan: ModelPublishPlan): void {
     const match = /^(\d{13})\.([a-f0-9]{64})$/.exec(token);
     const timestamp = Number(match?.[1]);
     if (
@@ -408,18 +389,39 @@ function verifyToken(token: string, tenantId: string, input: PublishInputWithSna
         timestamp > Date.now() + 30_000
     )
         throw new ModelPublishError('preview_stale', '预览已过期，请重新读取模型和渠道后再确认发布。');
-    const expected = createHmac('sha256', signingSecret())
-        .update(canonical({ purpose: 'portal-model-publish-v1', tenantId, timestamp, input, plan }))
-        .digest('hex');
+    const expected = issueToken(tenantId, input, plan, timestamp).split('.')[1];
     const actual = Buffer.from(match[2], 'hex');
     const expectedBytes = Buffer.from(expected, 'hex');
     if (actual.length !== expectedBytes.length || !timingSafeEqual(actual, expectedBytes))
         throw new ModelPublishError('preview_stale', '模型或 new-api 渠道已变化，请重新预览后再确认发布。');
 }
 
-async function readPublishInput(tenantId: string): Promise<ModelPublishInput> {
+function channelConfig(channel: ModelPublishChannel) {
+    const {
+        used_quota,
+        balance,
+        balance_detail,
+        balance_updated_time,
+        test_time,
+        response_time,
+        channel_info,
+        ...config
+    } = channel;
+    void [used_quota, balance, balance_detail, balance_updated_time, test_time, response_time];
+    if (channel_info && typeof channel_info === 'object') {
+        const { multi_key_polling_index, ...info } = channel_info as Record<string, unknown>;
+        void multi_key_polling_index;
+        return { ...config, channel_info: info };
+    }
+    return { ...config, channel_info };
+}
+
+async function readPublishInput(
+    tenantId: string,
+    db: Pick<Prisma.TransactionClient, 'catalogModel' | 'channelGroup'> = prisma,
+): Promise<ModelPublishInput> {
     const [groups, models] = await Promise.all([
-        prisma.channelGroup.findMany({
+        db.channelGroup.findMany({
             where: { tenant_id: tenantId, enabled: true },
             orderBy: [{ tier_level: 'asc' }, { key: 'asc' }],
             select: {
@@ -431,7 +433,7 @@ async function readPublishInput(tenantId: string): Promise<ModelPublishInput> {
                 upstream_synced_at: true,
             },
         }),
-        prisma.catalogModel.findMany({
+        db.catalogModel.findMany({
             where: { tenant_id: tenantId },
             orderBy: [{ sort_order: 'asc' }, { slug: 'asc' }],
             select: { id: true, slug: true, enabled: true, upstream_map: true },
@@ -483,34 +485,14 @@ async function readPublishInput(tenantId: string): Promise<ModelPublishInput> {
     };
 }
 
-function publicPreview(plan: ModelPublishPlan, token: string) {
-    const channels = plan.channels
-        .filter((channel) => channel.changed)
-        .map((channel) => ({
-            id: channel.id,
-            name: channel.name,
-            changes: [
-                ...channel.added_models.map((slug) => ({ slug, action: 'add' as const })),
-                ...channel.removed_models.map((slug) => ({ slug, action: 'remove' as const })),
-                ...Object.entries(channel.changed_mappings).map(([slug, change]) => ({
-                    slug,
-                    action: 'update' as const,
-                    from: change.from,
-                    to: change.to,
-                })),
-                ...Object.entries(channel.added_mappings).map(([slug, to]) => ({ slug, action: 'map' as const, to })),
-                ...Object.entries(channel.removed_mappings).map(([slug, from]) => ({
-                    slug,
-                    action: 'unmap' as const,
-                    from,
-                })),
-            ],
-        }));
-    return {
-        preview_token: token,
-        channels,
-        blocked: plan.blocked ? plan.issues : null,
-    };
+export interface ModelPublishPreview {
+    preview_token: string;
+    channels: ModelPublishChannelPlan[];
+    blocked: ModelPublishIssue[] | null;
+}
+
+function publicPreview(plan: ModelPublishPlan, token: string): ModelPublishPreview {
+    return { preview_token: token, channels: plan.channels, blocked: plan.blocked ? plan.issues : null };
 }
 
 /** Read Portal models and live new-api channels and return a signed, redacted preview. */
@@ -524,7 +506,9 @@ export async function previewModelPublish(tenantId: string) {
 async function auditPublishedChannel(
     tenantId: string,
     userId: string | null,
-    change: ModelPublishChannelChange,
+    channelId: number,
+    addedModels: number,
+    addedMappings: number,
 ): Promise<void> {
     try {
         await prisma.adminAuditLog.create({
@@ -535,15 +519,12 @@ async function auditPublishedChannel(
                 action: 'model_catalog_publish',
                 method: 'POST',
                 path: '/api/admin/model-publish',
-                target: `channel:${change.id}`,
+                target: `channel:${channelId}`,
                 params: JSON.stringify({
                     tenant_id: tenantId,
-                    channel_id: change.id,
-                    added_models: change.added_models.length,
-                    removed_models: change.removed_models.length,
-                    added_mappings: Object.keys(change.added_mappings).length,
-                    removed_mappings: Object.keys(change.removed_mappings).length,
-                    changed_mappings: Object.keys(change.changed_mappings).length,
+                    channel_id: channelId,
+                    added_models: addedModels,
+                    added_mappings: addedMappings,
                 }),
                 client_ip: null,
                 user_agent: null,
@@ -553,7 +534,7 @@ async function auditPublishedChannel(
         // A successful new-api write must remain successful if the best-effort
         // audit sink is temporarily unavailable. The channel id is the only
         // value logged, never the channel object or its credentials.
-        console.warn('[model-publish-audit] write failed', { channel_id: change.id });
+        console.warn('[model-publish-audit] write failed', { channel_id: channelId });
     }
 }
 
@@ -570,96 +551,107 @@ function partialPublishSuffix(appliedChannels: number): string {
         : '本次尚未确认任何渠道写入，请检查状态后重新预览。';
 }
 
-/** Re-read and verify the signed preview, then update complete channel objects and verify them again. */
-export async function applyModelPublish(tenantId: string, userId: string | null, token: string) {
-    const input = await readPublishInput(tenantId);
+/** Re-read the signed preview and apply only explicit, still-eligible selections. */
+export async function applyModelPublish(
+    tenantId: string,
+    userId: string | null,
+    token: string,
+    selections: ModelPublishSelection[],
+) {
+    return prisma.$transaction((tx) => applyModelPublishLocked(tx, tenantId, userId, token, selections), {
+        timeout: 120_000,
+    });
+}
+
+async function applyModelPublishLocked(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    userId: string | null,
+    token: string,
+    selections: ModelPublishSelection[],
+) {
+    const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended('portal.model-publish', 0)) AS locked
+    `;
+    if (!lock?.locked) throw new ModelPublishError('publish_busy', '有模型正在同步，请稍后重新预览。');
+
+    const input = await readPublishInput(tenantId, tx);
     const plan = buildModelPublishPlan(input);
     verifyToken(token, tenantId, input, plan);
     if (plan.blocked)
         throw new ModelPublishError('publish_blocked', '模型映射存在冲突或拓扑不完整，请先修正后重新预览。');
-    const changed = plan.channels.filter((channel) => channel.changed);
-    if (changed.length === 0)
-        throw new ModelPublishError('nothing_to_publish', '模型目录已与 new-api 一致，无需发布。');
+    if (selections.length === 0) throw new ModelPublishError('selection_required', '请选择要同步的模型。', 400);
 
-    // Refresh every target before the first PUT. If any channel changed since
-    // preview, abort the whole batch before producing a partial publication.
-    const preflightChannels = await Promise.all(
-        changed.map(async (change) => {
-            let latest: ModelPublishChannel;
-            try {
-                latest = (await getChannelStrict(change.id)) as ModelPublishChannel;
-            } catch (error) {
-                const status = error instanceof NewApiError ? `（HTTP ${error.status}）` : '';
-                throw new ModelPublishError(
-                    'channel_read_failed',
-                    `发布前读取渠道 #${change.id} 失败${status}；本次尚未提交任何渠道修改。`,
-                    502,
-                );
-            }
-            const plannedCurrent = input.channels.find((channel) => channel.id === change.id);
-            if (!plannedCurrent || canonical(latest) !== canonical(plannedCurrent))
-                throw new ModelPublishError(
-                    'preview_stale',
-                    `渠道 #${change.id} 在发布前发生变化；本次尚未提交任何渠道修改。`,
-                );
-            return latest;
-        }),
-    );
-    const preflightById = new Map(preflightChannels.map((channel) => [channel.id, channel]));
+    const byChannel = new Map<number, Map<string, ModelPublishDecision>>();
+    for (const selection of selections) {
+        const { channel_id, slug } = selection;
+        const item = plan.channels.find(({ id }) => id === channel_id)?.changes.find((change) => change.slug === slug);
+        if (item?.status !== 'eligible')
+            throw new ModelPublishError('selection_blocked', '选择包含不可同步的模型，请重新预览。');
+        const selectedModels = byChannel.get(channel_id) ?? new Map();
+        if (selectedModels.has(slug)) throw new ModelPublishError('invalid_input', '同一渠道的模型只能选择一次。', 400);
+        selectedModels.set(slug, item);
+        byChannel.set(channel_id, selectedModels);
+    }
+
+    const selected = input.channels.filter(({ id }) => byChannel.has(id));
+    const readCurrent = async (channel: ModelPublishChannel, appliedChannels: number) => {
+        const latest = await getChannelStrict(channel.id).catch(() => {
+            throw new ModelPublishError(
+                'channel_read_failed',
+                `读取渠道 #${channel.id} 失败。${partialPublishSuffix(appliedChannels)}`,
+                502,
+            );
+        });
+        if (canonical(channelConfig(latest)) !== canonical(channelConfig(channel)))
+            throw new ModelPublishError(
+                'preview_stale',
+                `渠道 #${channel.id} 在发布前发生变化。${partialPublishSuffix(appliedChannels)}`,
+            );
+        return latest;
+    };
+    // Check every selected channel before the first write, and re-read later
+    // channels again before their own update if another write intervened.
+    await Promise.all(selected.map((channel) => readCurrent(channel, 0)));
 
     let appliedChannels = 0;
-    for (const change of changed) {
-        const latest = preflightById.get(change.id);
-        if (!latest)
-            throw new ModelPublishError('preview_stale', `渠道 #${change.id} 无法确认；本次尚未提交任何渠道修改。`);
-
-        try {
-            await updateChannelStrict(change.next as NewApiChannel);
-        } catch {
-            // A failed HTTP response may still follow a committed PUT. Read the
-            // channel before reporting the result so operators know whether it
-            // reached the requested state.
-            let afterFailedWrite: ModelPublishChannel | null = null;
-            try {
-                afterFailedWrite = (await getChannelStrict(change.id)) as ModelPublishChannel;
-            } catch {
-                // Keep the state explicitly unknown; never echo upstream errors.
-            }
-            if (!afterFailedWrite || !publishedStateMatches(afterFailedWrite, change.next)) {
-                const statusDetail = afterFailedWrite ? '回读与预期不一致' : '无法读取当前状态';
-                throw new ModelPublishError(
-                    'publish_unverified',
-                    `渠道 #${change.id} 的写入结果未确认（${statusDetail}）；${partialPublishSuffix(appliedChannels)}`,
-                    502,
-                );
+    for (const channel of selected) {
+        const items = byChannel.get(channel.id)!;
+        const latest = await readCurrent(channel, appliedChannels);
+        const mapping = parseMapping(latest.model_mapping);
+        const models = [...parseList(latest.models), ...items.keys()];
+        let mappingsAdded = 0;
+        for (const { slug, to } of items.values()) {
+            if (slug !== to && !Object.hasOwn(mapping, slug)) {
+                mapping[slug] = to;
+                mappingsAdded++;
             }
         }
+        const next = {
+            ...latest,
+            models: modelsValue(latest.models, models),
+            model_mapping: mappingsAdded > 0 ? mappingValue(latest.model_mapping, mapping) : latest.model_mapping,
+        };
 
-        let confirmed: ModelPublishChannel;
-        try {
-            confirmed = (await getChannelStrict(change.id)) as ModelPublishChannel;
-        } catch (error) {
-            const status = error instanceof NewApiError ? `（HTTP ${error.status}）` : '';
+        // Check that the transaction still owns the publish lock before writing to new-api.
+        await tx.$queryRaw`SELECT 1`;
+        const updated = await updateChannelStrict(next).then(
+            () => true,
+            () => false,
+        );
+        const confirmed = await getChannelStrict(channel.id).catch(() => null);
+        const configMatches = confirmed !== null && publishedStateMatches(confirmed, next);
+        if (!updated || !configMatches) {
+            const detail = configMatches ? '配置已写入，但 new-api 未确认路由更新。' : '写入结果未确认。';
             throw new ModelPublishError(
                 'publish_unverified',
-                `渠道 #${change.id} 已提交写入，但回读失败${status}；${partialPublishSuffix(appliedChannels)}`,
+                `渠道 #${channel.id} ${detail}${partialPublishSuffix(appliedChannels)}`,
                 502,
             );
         }
-        if (!publishedStateMatches(confirmed, change.next))
-            throw new ModelPublishError(
-                'publish_unverified',
-                `渠道 #${change.id} 写入后回读与预期不一致；${partialPublishSuffix(appliedChannels)}`,
-                502,
-            );
         appliedChannels++;
-        await auditPublishedChannel(tenantId, userId, change);
+        await auditPublishedChannel(tenantId, userId, channel.id, items.size, mappingsAdded);
     }
-    return {
-        preview: publicPreview(plan, token),
-        applied: {
-            channels: appliedChannels,
-            models: changed.reduce((sum, channel) => sum + channel.added_models.length, 0),
-        },
-    };
+
+    return { applied: { channels: appliedChannels, models: selections.length } };
 }
