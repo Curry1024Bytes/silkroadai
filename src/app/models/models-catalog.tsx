@@ -8,6 +8,7 @@ import { BackButton } from '@/components/BackButton';
 import { Logo } from '@/components/brand/Logo';
 import { FormError } from '@/components/ui/FormError';
 import { loadPlazaData } from '@/lib/models/plaza-data';
+import { readQualityBoardVisibility } from '@/lib/model-quality/settings';
 import { getPricingViewer, loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -16,18 +17,19 @@ import { loadPlazaRuntime } from './runtime';
 import { qualityMessages } from './quality/messages';
 
 export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }) {
-    const locale = await getLocale();
+    const [locale, qualityVisible] = await Promise.all([getLocale(), readQualityBoardVisibility()]);
     const m = pickMessages(modelsMessages, locale);
     const c = pickMessages(commonMessages, locale);
-    const quality = (
+    const quality = qualityVisible ? (
         <Link
             href={embedded ? '/workspace/models/quality' : '/models/quality'}
+            prefetch={false}
             className="inline-flex min-h-11 w-fit items-center gap-2 rounded-lg border border-brand-border bg-surface px-3 text-sm font-semibold text-navy hover:bg-paper-muted focus-visible:outline-2 focus-visible:outline-brand-accent"
         >
             <Activity size={16} aria-hidden="true" />
             {pickMessages(qualityMessages, locale).nav}
         </Link>
-    );
+    ) : null;
     let catalog: Awaited<ReturnType<typeof loadPlazaData>> | null = null;
     try {
         const { user, tenantId } = await getPricingViewer(
@@ -55,7 +57,7 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
     if (embedded) {
         return (
             <section className="space-y-4">
-                <div className="flex justify-end">{quality}</div>
+                {quality ? <div className="flex justify-end">{quality}</div> : null}
                 {content}
             </section>
         );

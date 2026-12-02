@@ -8,8 +8,10 @@ const mockHeaders = vi.fn();
 const mockCurrentUser = vi.fn();
 const mockLoadPartnerPriceDisplay = vi.fn();
 const mockResolveDisplayTenant = vi.fn();
+const mockQualityVisibility = vi.fn();
 vi.mock('@/app/models/runtime', () => ({ loadPlazaRuntime: (...args: unknown[]) => mockLoadPlazaRuntime(...args) }));
 vi.mock('@/lib/models/plaza-data', () => ({ loadPlazaData: (...args: unknown[]) => mockLoadPlazaData(...args) }));
+vi.mock('@/lib/model-quality/settings', () => ({ readQualityBoardVisibility: () => mockQualityVisibility() }));
 vi.mock('@/lib/partner/display-pricing', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/partner/display-pricing')>()),
     loadPartnerPriceDisplay: (...args: unknown[]) => mockLoadPartnerPriceDisplay(...args),
@@ -37,6 +39,8 @@ vi.mock('@/app/models/plaza-loader', () => ({
 }));
 import ModelsPage, { generateMetadata } from '@/app/models/page';
 import WorkspaceModelsPage from '@/app/(authenticated)/workspace/models/page';
+import PublicQualityPage from '@/app/models/quality/page';
+import WorkspaceQualityPage from '@/app/(authenticated)/workspace/models/quality/page';
 import { DEFAULT_PLAZA_RUNTIME } from '@newapi/lib/plaza-runtime';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
@@ -48,6 +52,7 @@ beforeEach(() => {
     mockCurrentUser.mockResolvedValue(null);
     mockLoadPartnerPriceDisplay.mockReset().mockResolvedValue(null);
     mockResolveDisplayTenant.mockReset().mockResolvedValue({ id: PLATFORM_TENANT_ID });
+    mockQualityVisibility.mockResolvedValue(true);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -122,5 +127,29 @@ describe('<WorkspaceModelsPage /> SSR', () => {
         expect(html).toContain('gpt-5.5');
         expect(html).not.toContain('One route. Every model.');
         expect(html).not.toContain('返回');
+    });
+});
+
+describe('quality board visibility', () => {
+    it('hides both catalog links and rejects direct quality-page requests while disabled', async () => {
+        mockQualityVisibility.mockResolvedValue(false);
+        const [publicCatalog, workspaceCatalog] = await Promise.all([ModelsPage(), WorkspaceModelsPage()]);
+        expect(renderToString(publicCatalog)).not.toContain('href="/models/quality"');
+        expect(renderToString(workspaceCatalog)).not.toContain('href="/workspace/models/quality"');
+        await expect(PublicQualityPage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;404');
+        await expect(WorkspaceQualityPage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;404');
+    });
+
+    it('shows the corresponding catalog links again once enabled', async () => {
+        const [publicCatalog, workspaceCatalog, publicBoard, workspaceBoard] = await Promise.all([
+            ModelsPage(),
+            WorkspaceModelsPage(),
+            PublicQualityPage(),
+            WorkspaceQualityPage(),
+        ]);
+        expect(renderToString(publicCatalog)).toContain('href="/models/quality"');
+        expect(renderToString(workspaceCatalog)).toContain('href="/workspace/models/quality"');
+        expect(renderToString(publicBoard)).toContain('href="/models"');
+        expect(renderToString(workspaceBoard)).toContain('href="/workspace/models"');
     });
 });

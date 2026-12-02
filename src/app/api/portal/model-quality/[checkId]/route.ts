@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { qualityHistoryStart, qualityTargetKey, visibleQualityTargets } from '@/lib/model-quality/public';
+import { readQualityBoardVisibility } from '@/lib/model-quality/settings';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ checkId: string }> }) {
     const headers = { 'Cache-Control': 'private, no-store' };
@@ -11,6 +13,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const { checkId } = await params;
     if (!z.uuid().safeParse(checkId).success) return notFound();
     try {
+        if (!(await readQualityBoardVisibility())) return notFound();
         const now = new Date();
         const check = await prisma.modelQualityCheck.findFirst({
             where: { id: checkId, scheduled_at: { gte: qualityHistoryStart(now), lte: now } },

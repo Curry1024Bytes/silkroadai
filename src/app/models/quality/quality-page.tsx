@@ -1,12 +1,15 @@
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { Logo } from '@/components/brand/Logo';
+import { readQualityBoardVisibility } from '@/lib/model-quality/settings';
 import { qualityMessages } from './messages';
 import { QualityBoard } from './quality-board';
 
 export async function ModelQualityPage({ embedded = false }: { embedded?: boolean }) {
+    if (!(await readQualityBoardVisibility())) notFound();
     const locale = await getLocale();
     const t = pickMessages(qualityMessages, locale);
     const body = (

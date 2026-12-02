@@ -124,7 +124,7 @@ function Artwork({
         fetchArtwork,
         { revalidateOnFocus: false, shouldRetryOnError: false },
     );
-    const frames = data ? pngFrames(data.check.frames) : [];
+    const frames = data && !error ? pngFrames(data.check.frames) : [];
     const frame = frames[frameIndex % frames.length];
     useEffect(() => {
         if (!playing || frames.length < 2) return;

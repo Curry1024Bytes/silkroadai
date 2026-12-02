@@ -14,7 +14,9 @@ import {
     monitorSettingsSchema,
     qualitySchedulersAvailable,
     qualityWorkerEnabled,
+    readQualityBoardVisibility,
     readQualityMonitorSettings,
+    saveQualityBoardVisibility,
     saveQualityMonitorSettings,
 } from '@/lib/model-quality/settings';
 import { getTokenRevocationCustomerIdentity } from '@/lib/newapi/client';
@@ -29,6 +31,7 @@ const configSchema = z.object({
     enabled: z.boolean(),
     intervalMinutes: qualityIntervalSchema,
 });
+const settingsPatchSchema = z.union([z.strictObject({ publicVisible: z.boolean() }), monitorSettingsSchema.strict()]);
 const runSchema = z.object({ configId: z.uuid() });
 
 async function requestBody(request: NextRequest): Promise<unknown> {
@@ -43,7 +46,7 @@ function response(data: object, status = 200) {
 export async function GET(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
     try {
-        const [targets, settings, accounts, configs] = await Promise.all([
+        const [targets, settings, accounts, configs, publicVisible] = await Promise.all([
             listQualityTargets(),
             readQualityMonitorSettings(),
             listQualityMonitorAccounts(),
@@ -57,12 +60,14 @@ export async function GET(request: NextRequest) {
                     },
                 },
             }),
+            readQualityBoardVisibility(),
         ]);
         const byKey = new Map(targets.map((target) => [qualityTargetKey(target.groupId, target.modelId), target]));
         return response({
             workerEnabled: qualityWorkerEnabled(settings),
             monitorAccountReady: accounts.some(({ id }) => id === settings.accountId),
             monitoring: { ...settings, accounts },
+            publicVisible,
             items: configs.map((config) => {
                 const target = byKey.get(qualityTargetKey(config.group_id, config.model_id));
                 const latest = config.checks[0];
@@ -110,10 +115,14 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
     if (!(await resolveAdmin(request, 'superadmin'))) return unauthorizedResponse(request);
-    const parsed = monitorSettingsSchema.safeParse(await requestBody(request));
+    const parsed = settingsPatchSchema.safeParse(await requestBody(request));
     if (!parsed.success) return response({ error: 'invalid_input' }, 400);
     const settings = parsed.data;
     try {
+        if ('publicVisible' in settings) {
+            await saveQualityBoardVisibility(settings.publicVisible);
+            return response({ success: true });
+        }
         if (settings.enabled && !qualitySchedulersAvailable())
             return response({ error: 'quality_worker_disabled' }, 409);
         const current = await readQualityMonitorSettings();

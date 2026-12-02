@@ -1,11 +1,52 @@
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QualitySettings } from './quality-settings';
 
+const controls = vi.hoisted(() => ({ useState: vi.fn(), useSWR: vi.fn(), shallow: false }));
+
+vi.mock('react', async (load) => {
+    const react = await load<typeof import('react')>();
+    return {
+        ...react,
+        useState: (initial?: unknown) => (controls.shallow ? controls.useState(initial) : react.useState(initial)),
+    };
+});
+vi.mock('swr', async (load) => {
+    const swr = await load<typeof import('swr')>();
+    return {
+        ...swr,
+        default: (...args: Parameters<typeof swr.default>) =>
+            controls.shallow ? controls.useSWR(...args) : swr.default(...args),
+    };
+});
 vi.mock('next/navigation', () => ({
     useSearchParams: () => new URLSearchParams(),
 }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const dashboard = {
+    publicVisible: true,
+    workerEnabled: true,
+    monitorAccountReady: true,
+    monitoring: { enabled: true, accountId: 'monitor', accounts: [{ id: 'monitor', label: 'Dedicated account' }] },
+    items: [],
+    targets: [],
+};
+
+type Element = ReactElement<{ children?: ReactNode; role?: string; onChange?: (event: unknown) => Promise<void> }>;
+
+function findSwitch(node: ReactNode): Element | undefined {
+    for (const child of Children.toArray(node)) {
+        if (!isValidElement(child)) continue;
+        const element = child as Element;
+        if (element.props.role === 'switch') return element;
+        const nested = findSwitch(element.props.children);
+        if (nested) return nested;
+    }
+}
 
 function renderSettings(dashboard: Record<string, unknown>) {
     return renderToStaticMarkup(
@@ -26,6 +67,7 @@ describe('model quality settings', () => {
             protocol: 'responses',
         };
         const html = renderSettings({
+            publicVisible: true,
             workerEnabled: false,
             monitorAccountReady: false,
             monitoring: {
@@ -62,6 +104,7 @@ describe('model quality settings', () => {
 
     it('shows the saved selection and keeps the execution control available if the bound account becomes ineligible', () => {
         const html = renderSettings({
+            publicVisible: true,
             workerEnabled: true,
             monitorAccountReady: false,
             monitoring: {
@@ -79,5 +122,44 @@ describe('model quality settings', () => {
         expect(html).toContain('<option value="replacement">Replacement account</option>');
         expect(html).toMatch(/<input(?:(?!disabled).)*type="checkbox"(?:(?!disabled).)*checked=""/);
         expect(html).toContain('Choose an eligible monitoring account first.');
+    });
+
+    it('reflects customer visibility on the switch and shortcut', () => {
+        const shown = renderSettings(dashboard);
+        const hidden = renderSettings({ ...dashboard, publicVisible: false });
+
+        expect(shown).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
+        expect(shown).toContain('Open customer dashboard');
+        expect(hidden).toMatch(/<input[^>]*role="switch"/);
+        expect(hidden).not.toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
+        expect(hidden).not.toContain('Open customer dashboard');
+        expect(hidden).toContain('Quality check execution is enabled');
+    });
+
+    it.each([true, false])('toggles customer visibility from %s with a dedicated PATCH', async (publicVisible) => {
+        const current = { ...dashboard, publicVisible };
+        const mutate = vi.fn();
+        controls.useState.mockImplementation((initial: unknown) => [initial, vi.fn()]);
+        controls.useSWR.mockReturnValue({ data: current, mutate });
+        controls.shallow = true;
+        let onChange: Element['props']['onChange'];
+        try {
+            onChange = findSwitch(QualitySettings({ locale: 'en' }))?.props.onChange;
+        } finally {
+            controls.shallow = false;
+        }
+        const fetcher = vi.fn().mockResolvedValue(Response.json({ success: true }));
+        vi.stubGlobal('fetch', fetcher);
+
+        expect(onChange).toBeTypeOf('function');
+        await onChange?.({ target: { checked: !publicVisible } });
+
+        expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/admin/model-quality', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ publicVisible: !publicVisible }),
+        });
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { revalidate: false });
+        expect(mutate.mock.calls[0][0](current)).toEqual({ ...current, publicVisible: !publicVisible });
     });
 });

@@ -40,6 +40,14 @@ async function fetchJson<T>(url: string): Promise<T> {
     return response.json();
 }
 
+async function fetchQualityData(url: string): Promise<QualityData | null> {
+    const response = await fetch(url, { cache: 'no-store' });
+    // Replace previously loaded results when visibility is turned off while this page is open.
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error('Model quality request failed');
+    return response.json();
+}
+
 function formatTime(locale: Locale) {
     return new Intl.DateTimeFormat(intlLocale(locale), {
         timeZone: 'Asia/Shanghai',
@@ -62,7 +70,7 @@ function CheckResult({ check, copy }: { check: QualityCheck; copy: Copy }) {
             },
         },
     );
-    const detail = data?.check;
+    const detail = error ? undefined : data?.check;
     const frames = detail ? pngFrames(detail.frames) : [];
     const sections = detail
         ? [
@@ -219,7 +227,9 @@ function RoundDetail({
 
 export function QualityBoard({ locale }: { locale: Locale }) {
     const copy = pickMessages(qualityMessages, locale);
-    const { data, error, mutate, isValidating } = useSWR<QualityData>(ENDPOINT, fetchJson, { refreshInterval: 30_000 });
+    const { data, error, mutate, isValidating } = useSWR<QualityData | null>(ENDPOINT, fetchQualityData, {
+        refreshInterval: 30_000,
+    });
     const [search, setSearch] = useState('');
     const [selected, setSelected] = useState<Selection | null>(null);
     const dialog = useRef<HTMLDialogElement>(null);
@@ -249,11 +259,15 @@ export function QualityBoard({ locale }: { locale: Locale }) {
     const currentItem = data?.items.find((item) => item.id === selected?.item.id) ?? selected?.item;
     const currentRound =
         currentItem?.rounds.find((round) => round.scheduledAt === selected?.round.scheduledAt) ?? selected?.round;
-    const hasSelection = selected !== null;
+    const hasSelection = selected !== null && data !== null;
 
     useEffect(() => {
         if (hasSelection && dialog.current && !dialog.current.open) dialog.current.showModal();
     }, [hasSelection]);
+
+    if (data === null) {
+        return <FormError severity="banner">{copy.failed}</FormError>;
+    }
 
     return (
         <div className="space-y-5">

@@ -8,6 +8,7 @@ const dependencies = vi.hoisted(() => ({
     targets: vi.fn(),
     configs: vi.fn(),
     check: vi.fn(),
+    visibility: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => ({
@@ -23,9 +24,11 @@ vi.mock('@/lib/partner/display-pricing', () => ({
     resolveDisplayTenant: dependencies.resolveTenant,
 }));
 vi.mock('./targets', () => ({ listQualityTargets: dependencies.targets }));
+vi.mock('./settings', () => ({ readQualityBoardVisibility: dependencies.visibility }));
 
 import { NextRequest } from 'next/server';
 import { GET as checkDetail } from '@/app/api/portal/model-quality/[checkId]/route';
+import { GET as checkIndex } from '@/app/api/portal/model-quality/route';
 import { listPublicQuality, qualityHistoryStart, summarizeQualityChecks } from './public';
 import { qualityWindow } from './types';
 
@@ -48,9 +51,31 @@ beforeEach(() => {
     dependencies.resolveTenant.mockResolvedValue('tenant');
     dependencies.partnerDisplay.mockResolvedValue(null);
     dependencies.targets.mockResolvedValue([target]);
+    dependencies.visibility.mockResolvedValue(true);
 });
 
 describe('customer quality results', () => {
+    it('hides the index and known detail IDs without querying check data, and reads visibility on each request', async () => {
+        dependencies.visibility.mockResolvedValue(false);
+        const list = await checkIndex(request);
+        const detail = await checkDetail(request, { params: Promise.resolve({ checkId }) });
+        for (const response of [list, detail]) {
+            expect(response.status).toBe(404);
+            expect(response.headers.get('cache-control')).toBe('private, no-store');
+            expect(await response.json()).toEqual({ error: 'not_found' });
+        }
+        expect(dependencies.targets).not.toHaveBeenCalled();
+        expect(dependencies.configs).not.toHaveBeenCalled();
+        expect(dependencies.check).not.toHaveBeenCalled();
+
+        dependencies.visibility.mockResolvedValue(true);
+        dependencies.configs.mockResolvedValue([]);
+        const visible = await checkIndex(request);
+        expect(visible.status).toBe(200);
+        expect(visible.headers.get('cache-control')).toBe('private, no-store');
+        expect(await visible.json()).toMatchObject({ items: [] });
+    });
+
     it('excludes incomplete rounds and shows zero as a valid pass rate', () => {
         const recent = new Date('2026-11-30T09:30:00Z');
         const earlier = new Date('2026-11-30T09:00:00Z');

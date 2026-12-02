@@ -28,6 +28,7 @@ type Item = Target & {
 };
 type MonitoringDraft = { enabled: boolean; accountId: string | null };
 type DashboardData = {
+    publicVisible: boolean;
     workerEnabled: boolean;
     monitorAccountReady: boolean;
     monitoring: MonitoringDraft & { accounts: { id: string; label: string }[] };
@@ -76,6 +77,12 @@ const COPY = {
         confirmChangeAccount: '切换后，后续检测请求将从新账号扣费，可能有多个计划运行。确定切换账号？',
         temporaryKey: '每轮自动创建一把仅用于所选分组和模型的临时 API Key，检测结束后自动删除。',
         customerView: '查看客户看板',
+        visibility: '看板可见性',
+        publicVisible: '在用户端显示',
+        visibilitySaving: '正在保存看板可见性…',
+        visibilityShown: '看板已在用户端显示。',
+        visibilityHidden: '看板已在用户端隐藏。',
+        visibilitySaveFailed: '无法保存看板可见性，请重试。',
         editHeading: '编辑检测配置',
         createHeading: '添加检测配置',
         configured: '已配置的检测',
@@ -129,6 +136,12 @@ const COPY = {
         temporaryKey:
             'Each round creates a temporary API key restricted to its group and model and deletes it when the round ends.',
         customerView: 'Open customer dashboard',
+        visibility: 'Dashboard visibility',
+        publicVisible: 'Show on the customer site',
+        visibilitySaving: 'Saving dashboard visibility…',
+        visibilityShown: 'The dashboard is now visible to customers.',
+        visibilityHidden: 'The dashboard is now hidden from customers.',
+        visibilitySaveFailed: 'Unable to save dashboard visibility. Try again.',
         editHeading: 'Edit check configuration',
         createHeading: 'Add check configuration',
         configured: 'Configured checks',
@@ -196,6 +209,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const [runFeedback, setRunFeedback] = useState<{ configId: string; text: string; error?: boolean }>();
     const [monitoringDraft, setMonitoringDraft] = useState<Partial<MonitoringDraft>>({});
     const [monitoringFeedback, setMonitoringFeedback] = useState<{ text: string; error?: boolean }>();
+    const [visibilityFeedback, setVisibilityFeedback] = useState<{ text: string; error?: boolean }>();
     const [busy, setBusy] = useState<string | null>(null);
     const monitoring = data?.monitoring;
     const monitoringEnabled = monitoringDraft.enabled ?? monitoring?.enabled ?? false;
@@ -231,6 +245,26 @@ export function QualitySettings({ locale }: { locale: Locale }) {
         const { groupId, modelId, enabled, intervalMinutes } = item;
         setDraft({ groupId, modelId, enabled, intervalMinutes });
         document.getElementById('quality-config')?.focus();
+    }
+
+    async function saveVisibility(publicVisible: boolean) {
+        if (!data || busy || publicVisible === data.publicVisible) return;
+        setBusy('visibility');
+        setVisibilityFeedback(undefined);
+        try {
+            const response = await updateDashboard('PATCH', { publicVisible });
+            if (response.status === 401 || response.status === 403) {
+                setVisibilityFeedback({ text: t.forbidden, error: true });
+                return;
+            }
+            if (!response.ok) throw new Error('visibilitySaveFailed');
+            await mutate((current) => current && { ...current, publicVisible }, { revalidate: false });
+            setVisibilityFeedback({ text: publicVisible ? t.visibilityShown : t.visibilityHidden });
+        } catch {
+            setVisibilityFeedback({ text: t.visibilitySaveFailed, error: true });
+        } finally {
+            setBusy(null);
+        }
     }
 
     async function saveMonitoring(event: FormEvent<HTMLFormElement>) {
@@ -350,12 +384,14 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                     <h1 className="text-2xl font-bold">{m.title}</h1>
                     <p className={`mt-2 text-sm ${muted}`}>{t.intro}</p>
                 </div>
-                <Link
-                    href="/models/quality"
-                    className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 text-sm font-semibold focus-visible:outline-2 ${inputStyle}`}
-                >
-                    {t.customerView} <ArrowUpRight size={16} aria-hidden="true" />
-                </Link>
+                {data?.publicVisible ? (
+                    <Link
+                        href="/models/quality"
+                        className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 text-sm font-semibold focus-visible:outline-2 ${inputStyle}`}
+                    >
+                        {t.customerView} <ArrowUpRight size={16} aria-hidden="true" />
+                    </Link>
+                ) : null}
             </header>
             {error ? (
                 <FormError severity="banner">{error.message === 'forbidden' ? t.forbidden : t.loadFailed}</FormError>
@@ -363,6 +399,28 @@ export function QualitySettings({ locale }: { locale: Locale }) {
             {!data && !error ? <p role="status">{m.loading}</p> : null}
             {data && monitoring ? (
                 <>
+                    <section className={`rounded-xl border p-4 sm:p-5 ${panel}`} aria-labelledby="quality-visibility">
+                        <h2 id="quality-visibility" className="font-semibold">
+                            {t.visibility}
+                        </h2>
+                        <label className="flex min-h-11 w-fit items-center gap-2 text-sm font-semibold">
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                checked={data.publicVisible}
+                                disabled={busy !== null}
+                                className="size-4 accent-brand-accent"
+                                onChange={(event) => saveVisibility(event.target.checked)}
+                            />
+                            {t.publicVisible}
+                        </label>
+                        {visibilityFeedback?.error ? <FormError>{visibilityFeedback.text}</FormError> : null}
+                        <p role="status" className={`text-sm ${muted}`}>
+                            {busy === 'visibility'
+                                ? t.visibilitySaving
+                                : !visibilityFeedback?.error && visibilityFeedback?.text}
+                        </p>
+                    </section>
                     <section className={`rounded-xl border p-4 sm:p-5 ${panel}`} aria-labelledby="quality-monitoring">
                         <div className="flex flex-wrap items-start justify-between gap-4">
                             <div className="space-y-1">

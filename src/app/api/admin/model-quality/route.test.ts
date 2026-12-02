@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     resolveAdmin: vi.fn(),
     findUnique: vi.fn(),
+    findMany: vi.fn(),
+    findSystemConfig: vi.fn(),
+    upsertSystemConfig: vi.fn(),
+    listTargets: vi.fn(),
+    listAccounts: vi.fn(),
     upsert: vi.fn(),
     loadAccount: vi.fn(),
     readSettings: vi.fn(),
@@ -29,8 +34,8 @@ vi.mock('@/lib/model-quality/settings', async (importOriginal) => ({
     saveQualityMonitorSettings: mocks.saveSettings,
 }));
 vi.mock('@/lib/model-quality/targets', () => ({
-    listQualityTargets: vi.fn(),
-    listQualityMonitorAccounts: vi.fn(),
+    listQualityTargets: mocks.listTargets,
+    listQualityMonitorAccounts: mocks.listAccounts,
     findQualityMonitorAccount: mocks.loadAccount,
     qualityTarget: mocks.findTarget,
 }));
@@ -40,10 +45,13 @@ vi.mock('@/lib/model-quality/worker', () => ({
     dispatchManualQualityRound: mocks.dispatch,
 }));
 vi.mock('@/lib/db', () => ({
-    prisma: { modelQualityConfig: { findUnique: mocks.findUnique, upsert: mocks.upsert } },
+    prisma: {
+        modelQualityConfig: { findUnique: mocks.findUnique, findMany: mocks.findMany, upsert: mocks.upsert },
+        systemConfig: { findUnique: mocks.findSystemConfig, upsert: mocks.upsertSystemConfig },
+    },
 }));
 
-import { PATCH, POST, PUT } from './route';
+import { GET, PATCH, POST, PUT } from './route';
 
 const configId = '1e262570-2abf-4cf6-8d59-f7bb391efe6f';
 const config = {
@@ -68,6 +76,11 @@ beforeEach(() => {
     mocks.resolveAdmin.mockResolvedValue({ role: 'superadmin' });
     mocks.readSettings.mockResolvedValue({ enabled: false, accountId: null });
     mocks.findUnique.mockResolvedValue(null);
+    mocks.findMany.mockResolvedValue([]);
+    mocks.findSystemConfig.mockResolvedValue(null);
+    mocks.upsertSystemConfig.mockResolvedValue({});
+    mocks.listTargets.mockResolvedValue([]);
+    mocks.listAccounts.mockResolvedValue([]);
     mocks.findTarget.mockResolvedValue({ protocol: 'responses' });
     mocks.upsert.mockResolvedValue({ id: configId });
     mocks.loadAccount.mockResolvedValue(null);
@@ -206,5 +219,45 @@ describe('changing execution settings', () => {
         expect(result.status).toBe(401);
         expect(mocks.resolveAdmin).toHaveBeenCalledWith(expect.any(NextRequest), 'superadmin');
         expect(mocks.saveSettings).not.toHaveBeenCalled();
+    });
+});
+
+describe('changing customer board visibility', () => {
+    it('shows the board by default and reads a saved off value independently of execution', async () => {
+        const request = new NextRequest('https://portal.test/api/admin/model-quality');
+        mocks.readSettings.mockResolvedValue({ enabled: true, accountId: configId });
+
+        expect(await (await GET(request)).json()).toMatchObject({ workerEnabled: true, publicVisible: true });
+
+        mocks.findSystemConfig.mockResolvedValue({ value: 'false' });
+
+        expect(await (await GET(request)).json()).toMatchObject({ workerEnabled: true, publicVisible: false });
+    });
+
+    it.each([false, true])('saves visibility %s without using the monitoring account or scheduler', async (visible) => {
+        vi.stubEnv('PORTAL_SCHEDULERS', 'off');
+
+        const result = await PATCH(request('PATCH', { publicVisible: visible }));
+
+        expect(result.status).toBe(200);
+        expect(await result.json()).toEqual({ success: true });
+        expect(mocks.upsertSystemConfig).toHaveBeenCalledWith({
+            where: { key: 'MODEL_QUALITY_PUBLIC_VISIBLE' },
+            update: { value: String(visible), group: 'model-quality' },
+            create: { key: 'MODEL_QUALITY_PUBLIC_VISIBLE', value: String(visible), group: 'model-quality' },
+        });
+        expect(mocks.readSettings).not.toHaveBeenCalled();
+        expect(mocks.saveSettings).not.toHaveBeenCalled();
+        expect(mocks.loadAccount).not.toHaveBeenCalled();
+        expect(mocks.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('requires superadmin permission to change visibility', async () => {
+        mocks.resolveAdmin.mockResolvedValue(null);
+
+        const result = await PATCH(request('PATCH', { publicVisible: false }));
+
+        expect(result.status).toBe(401);
+        expect(mocks.upsertSystemConfig).not.toHaveBeenCalled();
     });
 });
