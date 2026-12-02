@@ -37,13 +37,11 @@ export default async function PartnerDashboardPage() {
     ]);
 
     const shortcuts = [
-        { href: '/partner/onboarding', label: m.nav.onboarding },
+        { href: '/partner/onboarding', label: m.nav.siteSettings },
         { href: '/partner/pricing', label: m.nav.pricing },
         { href: '/partner/customers', label: m.nav.customers },
         { href: '/partner/earnings', label: m.nav.earnings },
         { href: '/partner/wallet', label: m.nav.wallet },
-        { href: '/partner/domain', label: m.nav.domain },
-        { href: '/partner/brand', label: m.nav.brand },
     ];
 
     return (

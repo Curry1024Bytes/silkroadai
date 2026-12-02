@@ -59,9 +59,11 @@ describe('partner onboarding page', () => {
 
         expect(getPartnerOnboarding).toHaveBeenCalledWith('tenant');
         expect(html).toContain('代理资格已开通');
-        expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?准备站点和模型/);
-        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>域名绑定/);
-        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>品牌设置/);
+        expect(html).toContain('站点设置');
+        expect(html).toMatch(/<details[^>]* open=""/);
+        expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?准备可售模型/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>管理域名/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>编辑品牌/);
         expect(html).not.toContain('href="/partner/domain"');
         expect(html).not.toContain('href="/partner/brand"');
         expect(html).toContain('等待平台配置可用模型、计费路由和批发价');
@@ -91,6 +93,9 @@ describe('partner onboarding page', () => {
         const html = renderToStaticMarkup(await PartnerOnboardingPage());
 
         expect(html).toContain('至少一个模型的零售价已生效');
+        expect(html).not.toMatch(/<details[^>]* open=""/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>管理域名/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>编辑品牌/);
         expect(html).toContain('href="https://partner.example.com"');
         expect(html).toMatch(/<button(?:(?!disabled="")[^>])*?>开放注册<\/button>/);
     });
@@ -99,7 +104,7 @@ describe('partner onboarding page', () => {
         getPartnerOnboarding.mockResolvedValue({ ...readySetup, brandConfigured: false, retailReady: false });
 
         const pricing = renderToStaticMarkup(await PartnerOnboardingPage());
-        expect(pricing).toContain('可选。你可以自定义站点名称');
+        expect(pricing).toContain('使用默认品牌。可自定义站名');
         expect(pricing).toMatch(/aria-current="step"[^>]*>[\s\S]*?设置零售价/);
         expect(pricing).toMatch(/<button[^>]*disabled=""[^>]*>开放注册<\/button>/);
 

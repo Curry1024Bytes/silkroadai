@@ -2,7 +2,7 @@ import { headers } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { NextRequest } from 'next/server';
-import { ArrowUpRight, Check } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { getCurrentUser } from '@/lib/auth/session';
 import { getLocale } from '@/lib/i18n/server';
@@ -17,24 +17,22 @@ export const dynamic = 'force-dynamic';
 
 const copy = {
     zh: {
-        title: '白标代理开通进度',
-        intro: '接通站点、准备可售模型并设置零售价，随后就可以开放客户注册。',
-        dashboard: '代理仪表盘',
+        title: '站点设置',
+        progress: '开通进度',
         refresh: '刷新进度',
         activation: '开通代理',
         activationDone: '代理资格已开通，开通款已计入运营余额。',
         wallet: '查看运营余额',
-        setup: '准备站点和模型',
+        setup: '准备可售模型',
         domain: '域名与 HTTPS',
         domainMissing: '绑定自有域名并验证 DNS 记录。',
         domainPending: '域名已绑定，等待平台接通 HTTPS。',
         domainReady: 'HTTPS 已接通。',
-        editDomain: '域名绑定',
+        editDomain: '管理域名',
         brand: '站点品牌',
-        brandMissing: '可选。你可以自定义站点名称、Logo、主题色和客服联系方式。',
+        brandMissing: '使用默认品牌。可自定义站名、Logo、主题色和客服联系方式。',
         brandReady: '品牌设置已保存。',
-        editBrand: '品牌设置',
-        models: '模型与批发价',
+        editBrand: '编辑品牌',
         modelsMissing: '等待平台配置可用模型、计费路由和批发价。',
         modelsReady: '至少一个模型已接通计费并配置批发价。',
         retail: '设置零售价',
@@ -44,7 +42,6 @@ const copy = {
         editRetail: '定价设置',
         done: '已完成',
         current: '进行中',
-        available: '可设置',
         waiting: '待开始',
         signup: '客户注册',
         signupOpen: '已开放',
@@ -55,25 +52,24 @@ const copy = {
         visit: '访问代理站',
     },
     en: {
-        title: 'White-label partner setup',
-        intro: 'Connect your site, prepare models, and set retail prices before opening customer registration.',
-        dashboard: 'Partner dashboard',
+        title: 'Site settings',
+        progress: 'Setup progress',
         refresh: 'Refresh progress',
         activation: 'Activate partnership',
         activationDone:
             'Your partnership is active and the activation payment has been added to your operating balance.',
         wallet: 'View operating balance',
-        setup: 'Prepare your site and models',
+        setup: 'Prepare models for sale',
         domain: 'Domain and HTTPS',
         domainMissing: 'Connect your own domain and verify its DNS records.',
         domainPending: 'The domain is connected. The platform is setting up HTTPS.',
         domainReady: 'HTTPS is ready.',
         editDomain: 'Manage domain',
         brand: 'Site branding',
-        brandMissing: 'Optional. Customize the site name, logo, theme color, and support contact.',
+        brandMissing:
+            'Using default branding. You can customize the site name, logo, theme color, and support contact.',
         brandReady: 'Your branding is saved.',
-        editBrand: 'Manage branding',
-        models: 'Models and wholesale prices',
+        editBrand: 'Edit branding',
         modelsMissing: 'The platform is preparing your models, billing routes, and wholesale prices.',
         modelsReady: 'At least one model is ready for billing and has a wholesale price.',
         retail: 'Set retail prices',
@@ -83,7 +79,6 @@ const copy = {
         editRetail: 'Manage prices',
         done: 'Completed',
         current: 'In progress',
-        available: 'Available',
         waiting: 'Pending',
         signup: 'Customer registration',
         signupOpen: 'Open',
@@ -140,24 +135,20 @@ function SetupItem({
 }: {
     title: string;
     detail: ReactNode;
-    editor?: { label: string; content: ReactNode };
+    editor: { label: string; content: ReactNode };
 }) {
     const heading = (
         <div className="min-w-0 flex-1 basis-56">
-            <h3 className="text-sm font-medium text-portal-ink">{title}</h3>
+            <h2 className="font-semibold text-portal-ink">{title}</h2>
             <p className="mt-1 text-sm text-portal-muted">{detail}</p>
         </div>
     );
 
     return (
-        <li className="py-3 first:pt-0 last:pb-0">
-            {editor ? (
-                <SetupDisclosure label={editor.label} heading={heading}>
-                    {editor.content}
-                </SetupDisclosure>
-            ) : (
-                heading
-            )}
+        <li className="py-4 first:pt-0 last:pb-0">
+            <SetupDisclosure label={editor.label} heading={heading}>
+                {editor.content}
+            </SetupDisclosure>
         </li>
     );
 }
@@ -180,9 +171,8 @@ export default async function PartnerOnboardingPage() {
     if (!state) redirect('/partner/dashboard');
 
     const t = copy[locale];
-    const setupReady = state.domainReady && state.modelsReady;
     const canOpen = state.domainReady && state.retailReady;
-    const retailCurrent = setupReady && !state.retailReady;
+    const setupComplete = canOpen && state.modelsReady;
     const domainStatus = state.domainReady ? t.domainReady : state.domain ? t.domainPending : t.domainMissing;
     const retailStatus = state.retailReady ? t.retailReady : state.modelsReady ? t.retailMissing : t.retailWaiting;
     const signupStatus = state.signupEnabled ? t.signupOpenHint : canOpen ? t.signupReady : t.signupPending;
@@ -190,77 +180,36 @@ export default async function PartnerOnboardingPage() {
     return (
         <section aria-labelledby="onboarding-title" className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
             <header className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h1 id="onboarding-title" className="text-2xl font-bold text-portal-ink">
-                        {t.title}
-                    </h1>
-                    <p className="mt-1 text-sm text-portal-muted">{t.intro}</p>
-                </div>
-                <a href="/partner/onboarding" className={actionClass}>
-                    {t.refresh}
-                </a>
+                <h1 id="onboarding-title" className="text-2xl font-bold text-portal-ink">
+                    {t.title}
+                </h1>
+                {state.domainReady && state.domain && (
+                    <a href={`https://${state.domain}`} className={actionClass}>
+                        {t.visit}
+                        <ArrowUpRight size={15} aria-hidden="true" />
+                    </a>
+                )}
             </header>
 
-            <ol className="space-y-3">
-                <WorkflowStep number={1} title={t.activation} done status={t.done}>
-                    <p className="text-sm text-portal-muted">{t.activationDone}</p>
-                    <Link href="/partner/wallet" className={actionClass}>
-                        {t.wallet}
-                    </Link>
-                </WorkflowStep>
-                <WorkflowStep
-                    number={2}
-                    title={t.setup}
-                    done={setupReady}
-                    current={!setupReady}
-                    status={setupReady ? t.done : t.current}
-                >
-                    <ul className="divide-y divide-portal-line">
-                        <SetupItem
-                            title={t.domain}
-                            detail={
-                                <>
-                                    {state.domain && (
-                                        <span className="mr-2 break-all font-medium text-portal-ink">
-                                            {state.domain}
-                                        </span>
-                                    )}
-                                    {domainStatus}
-                                </>
-                            }
-                            editor={{ label: t.editDomain, content: <PartnerDomainForm embedded /> }}
-                        />
-                        <SetupItem
-                            title={t.brand}
-                            detail={state.brandConfigured ? t.brandReady : t.brandMissing}
-                            editor={{ label: t.editBrand, content: <PartnerBrandForm embedded /> }}
-                        />
-                        <SetupItem title={t.models} detail={state.modelsReady ? t.modelsReady : t.modelsMissing} />
-                    </ul>
-                </WorkflowStep>
-                <WorkflowStep
-                    number={3}
-                    title={t.retail}
-                    done={state.retailReady}
-                    current={retailCurrent}
-                    status={
-                        state.retailReady
-                            ? t.done
-                            : retailCurrent
-                              ? t.current
-                              : state.modelsReady
-                                ? t.available
-                                : t.waiting
+            <ul className="divide-y divide-portal-line rounded-xl border border-portal-line bg-portal-panel p-4 sm:p-5">
+                <SetupItem
+                    title={t.domain}
+                    detail={
+                        <>
+                            {state.domain && (
+                                <span className="mr-2 break-all font-medium text-portal-ink">{state.domain}</span>
+                            )}
+                            {domainStatus}
+                        </>
                     }
-                >
-                    <p className="text-sm text-portal-muted">{retailStatus}</p>
-                    {(state.modelsReady || state.retailReady) && (
-                        <Link href="/partner/pricing" className={actionClass}>
-                            {t.editRetail}
-                        </Link>
-                    )}
-                </WorkflowStep>
-            </ol>
+                    editor={{ label: t.editDomain, content: <PartnerDomainForm embedded /> }}
+                />
+                <SetupItem
+                    title={t.brand}
+                    detail={state.brandConfigured ? t.brandReady : t.brandMissing}
+                    editor={{ label: t.editBrand, content: <PartnerBrandForm embedded /> }}
+                />
+            </ul>
 
             <section className="rounded-xl border border-portal-line bg-portal-panel p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -277,17 +226,59 @@ export default async function PartnerOnboardingPage() {
                     </div>
                     <RegistrationControl signupEnabled={state.signupEnabled} canOpen={canOpen} locale={locale} />
                 </div>
-                {state.domainReady && state.domain && (
-                    <a href={`https://${state.domain}`} className={`mt-3 ${actionClass}`}>
-                        {t.visit}
-                        <ArrowUpRight size={15} aria-hidden="true" />
-                    </a>
-                )}
             </section>
 
-            <Link href="/partner/dashboard" className={actionClass}>
-                {t.dashboard}
-            </Link>
+            <details
+                className="group/progress rounded-xl border border-portal-line bg-portal-panel"
+                open={!setupComplete}
+            >
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-portal-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-accent sm:px-5 [&::-webkit-details-marker]:hidden">
+                    {t.progress}
+                    <ChevronDown
+                        aria-hidden="true"
+                        size={16}
+                        className="shrink-0 text-portal-muted group-open/progress:rotate-180"
+                    />
+                </summary>
+                <div className="space-y-3 border-t border-portal-line p-4 sm:p-5">
+                    <ol className="space-y-3">
+                        <WorkflowStep number={1} title={t.activation} done status={t.done}>
+                            <p className="text-sm text-portal-muted">{t.activationDone}</p>
+                            <Link href="/partner/wallet" className={actionClass}>
+                                {t.wallet}
+                            </Link>
+                        </WorkflowStep>
+                        <WorkflowStep
+                            number={2}
+                            title={t.setup}
+                            done={state.modelsReady}
+                            current={!state.modelsReady}
+                            status={state.modelsReady ? t.done : t.current}
+                        >
+                            <p className="text-sm text-portal-muted">
+                                {state.modelsReady ? t.modelsReady : t.modelsMissing}
+                            </p>
+                        </WorkflowStep>
+                        <WorkflowStep
+                            number={3}
+                            title={t.retail}
+                            done={state.retailReady}
+                            current={state.modelsReady && !state.retailReady}
+                            status={state.retailReady ? t.done : state.modelsReady ? t.current : t.waiting}
+                        >
+                            <p className="text-sm text-portal-muted">{retailStatus}</p>
+                            {(state.modelsReady || state.retailReady) && (
+                                <Link href="/partner/pricing" className={actionClass}>
+                                    {t.editRetail}
+                                </Link>
+                            )}
+                        </WorkflowStep>
+                    </ol>
+                    <a href="/partner/onboarding" className={actionClass}>
+                        {t.refresh}
+                    </a>
+                </div>
+            </details>
         </section>
     );
 }

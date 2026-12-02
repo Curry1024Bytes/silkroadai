@@ -12,7 +12,7 @@ import {
     HardDrive,
     KeyRound,
     LayoutDashboard,
-    ListChecks,
+    Settings,
     ScrollText,
     Store,
     UsersRound,
@@ -74,13 +74,11 @@ export interface SidebarProps {
 function partnerNav(labels: Record<string, string>): NavItem[] {
     return [
         { href: '/partner/dashboard', label: labels.dashboard, icon: Store },
-        { href: '/partner/onboarding', label: labels.onboarding, icon: ListChecks },
+        { href: '/partner/onboarding', label: labels.siteSettings, icon: Settings },
         { href: '/partner/pricing', label: labels.pricing, icon: CreditCard },
         { href: '/partner/customers', label: labels.customers, icon: UsersRound },
         { href: '/partner/earnings', label: labels.earnings, icon: ScrollText },
         { href: '/partner/wallet', label: labels.wallet, icon: HardDrive },
-        { href: '/partner/domain', label: labels.domain, icon: BookOpenText },
-        { href: '/partner/brand', label: labels.brand, icon: Wrench },
     ];
 }
 

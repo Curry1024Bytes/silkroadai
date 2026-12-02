@@ -94,6 +94,18 @@ describe('<Sidebar />', () => {
         expect(existing).not.toContain('href="/become-partner"');
     });
 
+    it('consolidates site management in the active settings link for partners', () => {
+        mockUsePathname.mockReturnValue('/partner/onboarding');
+        const html = renderToString(<Sidebar partnerMode />);
+
+        expect(html.match(/href="\/partner\/onboarding"/g)).toHaveLength(1);
+        expect(html).toMatch(/<a[^>]*(?=[^>]*href="\/partner\/onboarding")(?=[^>]*aria-current="page")[^>]*>/);
+        expect(html).toContain('站点设置');
+        expect(html).not.toContain('href="/partner/domain"');
+        expect(html).not.toContain('href="/partner/brand"');
+        expect(renderToString(<Sidebar />)).not.toContain('href="/partner/onboarding"');
+    });
+
     it('lets each menu visibility setting work independently for existing referral members', () => {
         const gpuOnly = renderToString(<Sidebar referralMenuVisible={false} resellerStatus="active" />);
         expect(gpuOnly).not.toContain('href="/reseller"');

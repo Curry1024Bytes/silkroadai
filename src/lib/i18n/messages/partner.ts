@@ -9,7 +9,7 @@ export const partnerMessages = defineMessages(
         nav: {
             console: '白标代理',
             dashboard: '代理仪表盘',
-            onboarding: '开通进度',
+            siteSettings: '站点设置',
             pricing: '定价设置',
             customers: '我的客户',
             earnings: '消费流水',
@@ -198,7 +198,7 @@ export const partnerMessages = defineMessages(
         nav: {
             console: 'White-label partner',
             dashboard: 'Partner Dashboard',
-            onboarding: 'Setup Progress',
+            siteSettings: 'Site Settings',
             pricing: 'Pricing',
             customers: 'My Customers',
             earnings: 'Consumption',
