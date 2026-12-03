@@ -293,6 +293,7 @@ describe('partner group purchase markup', () => {
                     condition: secondCondition,
                     wholesale_ratio: 0.7,
                     effective_wholesale_ratio: 0.7,
+                    purchase_markup_ratio: 0.75,
                 }),
             ]),
         );
@@ -319,6 +320,7 @@ describe('partner group purchase markup', () => {
             { condition: secondCondition, retail: null },
         ]);
         const [listed] = await listPartnerModelPrices(tenantId, 'retail');
+        expect(listed.cells.every((cell) => cell.purchase_markup_ratio === undefined)).toBe(true);
         expect(listed.cells).toContainEqual(
             expect.objectContaining({
                 condition: secondCondition,

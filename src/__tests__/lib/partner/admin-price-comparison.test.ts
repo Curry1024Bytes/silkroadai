@@ -190,6 +190,42 @@ describe('partner admin price comparison', () => {
         expect(mocks.costs).not.toHaveBeenCalled();
     });
 
+    it('reports markup eligibility without hiding stored SD procurement in the admin comparison', async () => {
+        mocks.groups.mockResolvedValue([tier, sdTier]);
+        mocks.sdPrices.mockResolvedValue([
+            { sku: sdModel.model, ready: true, purchase: 0.75, retail: 1.1 },
+            { sku: 'sd-2-mini-720', ready: false, purchase: 0.9, retail: 1.4 },
+            { sku: 'inactive-sku', ready: true, purchase: 0.42, retail: 1 },
+        ]);
+        const rows = [
+            sdModel,
+            { ...sdModel, model: 'sd-2-mini-720' },
+            { ...sdModel, model: 'inactive-sku' },
+            { ...sdModel, billing_group: 'other' },
+            { ...sdModel, group_key: tier.key },
+        ];
+        const ordinary = await loadPartnerAdminPriceComparison(admin, rows);
+        expect(ordinary.model_comparisons.map((row) => row.cells[0].purchase_markup_eligible)).toEqual([
+            true,
+            false,
+            false,
+            false,
+            false,
+        ]);
+        expect(ordinary.model_comparisons[1].cells[0].purchase_prices).toEqual([
+            { key: 'second', label: '', unit: 'second', amount: 0.9 },
+        ]);
+
+        const strict = await loadPartnerAdminPriceComparison(admin, rows, { requirePurchasePrices: true });
+        expect(strict.model_comparisons.map((row) => row.cells[0].purchase_prices)).toEqual([
+            [{ key: 'second', label: '', unit: 'second', amount: 0.75 }],
+            [],
+            [],
+            [],
+            [],
+        ]);
+    });
+
     it('continues to show text comparisons when SD procurement is unavailable in the admin view', async () => {
         mocks.groups.mockResolvedValue([tier, sdTier]);
         mocks.sdPrices.mockRejectedValue(new Error('SD procurement unavailable'));

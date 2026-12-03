@@ -570,7 +570,14 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
                     usableGroups: live.usableGroups,
                 }),
             );
-            return { ...cell, route_ready };
+            const automaticRate = stored.markups
+                .get(model.groupKey)
+                ?.ratios.get(rateKey(model.groupKey, model.model, cell.condition));
+            return {
+                ...cell,
+                route_ready,
+                ...(side === 'wholesale' && automaticRate != null && { purchase_markup_ratio: automaticRate }),
+            };
         });
         if (
             side === 'retail' &&

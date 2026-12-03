@@ -7,6 +7,7 @@ export interface PartnerPriceCell {
     owner_ratio: number | null;
     effective_wholesale_ratio: number | null;
     wholesale_source?: 'purchase_markup';
+    purchase_markup_ratio?: number;
     effective_retail_ratio: number | null;
     effective_owner_ratio: number | null;
     route_ready?: boolean;

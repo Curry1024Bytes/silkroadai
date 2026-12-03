@@ -30,6 +30,7 @@ export interface PartnerAdminModelComparison {
     cells: Array<{
         condition: string;
         purchase_prices: PartnerAdminPriceAmount[];
+        purchase_markup_eligible?: boolean;
         platform_prices: PartnerAdminPriceAmount[];
     }>;
 }
@@ -157,15 +158,14 @@ export async function loadPartnerAdminPriceComparison(
         readGroups(),
         costRows.length ? readCostRules(costRows) : [],
     ]);
-    const hasSdGroup = groups.some((group) => group.newapi_group === SD_SPECIAL_GROUP);
-    const needsSdCosts = prices.some(
-        (row) =>
-            row.basis === 'fixed_video_second' &&
-            row.billing_group === SD_SPECIAL_GROUP &&
-            isActiveSdSpecialSku(row.model),
+    const sdGroupKeys = new Set(
+        groups.filter((group) => group.newapi_group === SD_SPECIAL_GROUP).map((group) => group.key),
     );
+    const isActiveSdRow = (row: PartnerModelPricingRow) =>
+        row.billing_group === SD_SPECIAL_GROUP && sdGroupKeys.has(row.group_key) && isActiveSdSpecialSku(row.model);
+    const needsSdCosts = prices.some((row) => row.basis === 'fixed_video_second' && isActiveSdRow(row));
     const sdPrices =
-        hasSdGroup && (!requirePurchasePrices || needsSdCosts)
+        sdGroupKeys.size > 0 && (!requirePurchasePrices || needsSdCosts)
             ? await loadSdSpecialPrices(admin).catch((error: unknown): SdPrices => {
                   if (requirePurchasePrices) throw error;
                   console.warn('[partner-admin-price-comparison] SD price lookup failed', {
@@ -189,12 +189,12 @@ export async function loadPartnerAdminPriceComparison(
             cells: row.cells.map(({ condition }) => {
                 if (row.basis === 'fixed_video_second') {
                     const special = sd.get(row.model);
+                    const purchaseMarkupEligible = Boolean(special?.ready && isActiveSdRow(row));
                     return {
                         condition,
+                        purchase_markup_eligible: purchaseMarkupEligible,
                         purchase_prices: sdPriceAmounts(
-                            requirePurchasePrices && (!special?.ready || !isActiveSdSpecialSku(row.model))
-                                ? null
-                                : special?.purchase,
+                            requirePurchasePrices && !purchaseMarkupEligible ? null : special?.purchase,
                         ),
                         platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
                     };
