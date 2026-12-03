@@ -9,6 +9,10 @@ export interface BrowserTier {
 
 export interface BrowserModelPricing {
     slug: string;
+    upstreamDescription?: string;
+    descriptionOverride?: string;
+    /** Pre-composed description for SD public models that aggregate many SKU rows. */
+    description?: string;
     /** Keys are current, validated memberships. A null value means that tier has no published price. */
     pricesByTier: Record<string, TierPricing | null>;
     breakdownByTier?: Record<string, PlazaPriceBreakdown>;

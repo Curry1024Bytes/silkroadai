@@ -235,6 +235,22 @@ describe('POST /api/admin/models', () => {
         expect(mockCreate.mock.calls[0][0].data.archived).toBe(false);
     });
 
+    it('stores upstream description separately from a local override', async () => {
+        const res = await POST(
+            req('POST', {
+                ...VALID_CREATE,
+                upstream_description: ' Upstream description ',
+                description_override: ' Local description ',
+            }),
+        );
+
+        expect(res.status).toBe(201);
+        expect(mockCreate.mock.calls[0][0].data).toMatchObject({
+            upstream_description: 'Upstream description',
+            description_override: 'Local description',
+        });
+    });
+
     it('stamps the partner admin tenant_id', async () => {
         mockResolveAdmin.mockResolvedValue(PARTNER);
         await POST(req('POST', VALID_CREATE));
@@ -288,6 +304,30 @@ describe('GET/PUT/DELETE /api/admin/models/[id]', () => {
         });
         expect(res.status).toBe(200);
         expect(mockUpdate.mock.calls[0][0].data.display_name).toBe('New Name');
+    });
+
+    it('PUT can edit or clear descriptions without changing routing', async () => {
+        mockFindFirst.mockResolvedValue({
+            id: 'm1',
+            tenant_id: PLATFORM_TENANT_ID,
+            slug: 'doubao-seedance-2-5-260628',
+            enabled: true,
+            upstream_map: VALID_CREATE.upstream_map,
+        });
+
+        const edit = await PUT(req('PUT', { description_override: '本地补充说明' }, 'https://x/api/admin/models/m1'), {
+            params: params(),
+        });
+
+        expect(edit.status).toBe(200);
+        expect(mockUpdate.mock.calls[0][0].data).toEqual({ description_override: '本地补充说明' });
+
+        const clear = await PUT(req('PUT', { description_override: '   ' }, 'https://x/api/admin/models/m1'), {
+            params: params(),
+        });
+
+        expect(clear.status).toBe(200);
+        expect(mockUpdate.mock.calls[1][0].data).toEqual({ description_override: null });
     });
 
     it('PUT archives and restores a model without changing its enabled state', async () => {

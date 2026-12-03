@@ -22,6 +22,13 @@ const upstreamMapSchema = z.record(
     }),
 );
 
+const modelDescriptionSchema = z
+    .string()
+    .max(10_000)
+    .nullable()
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value?.trim() || null));
+
 const updateModelSchema = z.object({
     display_name: z.string().min(1).max(100).optional(),
     vendor: z.string().min(1).max(50).optional(),
@@ -30,6 +37,8 @@ const updateModelSchema = z.object({
     enabled: z.boolean().optional(),
     archived: z.boolean().optional(),
     sort_order: z.number().int().min(0).optional(),
+    upstream_description: modelDescriptionSchema,
+    description_override: modelDescriptionSchema,
     upstream_map: upstreamMapSchema.optional(),
     // slug 是客户调用名 + 计费锚点,改了会断历史价归属;P2 不允许改 slug。
 });

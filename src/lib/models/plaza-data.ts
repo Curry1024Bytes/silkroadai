@@ -22,6 +22,10 @@ function text(value: unknown): string | undefined {
     return typeof value === 'string' && value.trim() ? value.trim().slice(0, 4000) : undefined;
 }
 
+function modelDescription(...values: (string | undefined)[]): string | undefined {
+    return values.find((value) => value?.trim());
+}
+
 const ENDPOINT_TYPES = new Set([
     'openai',
     'openai-response',
@@ -144,7 +148,12 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             vendor_id: vendorId,
             vendor_name: vendorName,
             vendor_icon: text(upstreamVendor?.icon),
-            description: text(meta?.description),
+            description: modelDescription(
+                model.description,
+                model.descriptionOverride,
+                model.upstreamDescription,
+                text(meta?.description),
+            ),
             icon: text(meta?.icon),
             tags: [TYPE_BADGE[entry.type], zone && SD_ZONE_LABELS[zone], text(meta?.tags)].filter(Boolean).join(','),
             enable_groups: Object.keys(model.pricesByTier),

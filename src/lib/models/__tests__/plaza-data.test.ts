@@ -74,6 +74,32 @@ describe('Portal plaza data boundary', () => {
         expect(data.supported_endpoint).toEqual({});
         expect(data.data[0].supported_endpoint_types).toEqual([]);
     });
+    it('prioritizes a local description edit and preserves the stored upstream copy verbatim', () => {
+        const upstreamDescription = `  Stored upstream copy\n${'a'.repeat(10_010)}\n`;
+        const metadata = {
+            success: true,
+            data: [{ model_name: 'gpt-5.5', description: 'Live new-api copy' }],
+        };
+        const describedCatalog: BrowserCatalog = {
+            ...catalog,
+            models: [
+                {
+                    ...catalog.models[0],
+                    upstreamDescription,
+                    descriptionOverride: 'Local edited copy',
+                },
+            ],
+        };
+        const overridden = adaptPlazaCatalog(describedCatalog, metadata);
+        expect(overridden.data[0].description).toBe('Local edited copy');
+
+        const following = adaptPlazaCatalog(
+            { ...describedCatalog, models: [{ ...describedCatalog.models[0], descriptionOverride: undefined }] },
+            metadata,
+        );
+        expect(following.data[0].description).toBe(upstreamDescription);
+        expect(adaptPlazaCatalog(catalog, metadata).data[0].description).toBe('Live new-api copy');
+    });
     it('adds SD 特惠 category tags and derives video examples from published specifications', () => {
         vi.stubEnv('PORTAL_SD_EXPANDED_MODELS_ENABLED', 'true');
         try {
