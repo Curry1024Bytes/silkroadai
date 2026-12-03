@@ -7,6 +7,8 @@ import { isPartnerTenant } from '@/lib/partner/group';
 import {
     listPartnerModelGroupDefaults,
     listPartnerModelPrices,
+    listPartnerRetailMarkups,
+    partnerGroupMarkupEditSchema,
     partnerModelGroupDefaultEditSchema,
     partnerModelPricesSchema,
     savePartnerModelPriceChanges,
@@ -16,9 +18,10 @@ const updates = z
     .strictObject({
         prices: partnerModelPricesSchema.shape.prices.optional(),
         group_prices: z.array(partnerModelGroupDefaultEditSchema).min(1).max(100).optional(),
+        group_retail_markups: z.array(partnerGroupMarkupEditSchema).min(1).max(100).optional(),
     })
-    .refine(({ prices, group_prices }) => {
-        const count = (prices?.length ?? 0) + (group_prices?.length ?? 0);
+    .refine(({ prices, group_prices, group_retail_markups }) => {
+        const count = (prices?.length ?? 0) + (group_prices?.length ?? 0) + (group_retail_markups?.length ?? 0);
         return count > 0 && count <= 100;
     });
 
@@ -34,11 +37,14 @@ async function respond(request: NextRequest, write: boolean) {
                 admin.tenant_id,
                 { retail: parsed.data.prices },
                 { retail: parsed.data.group_prices },
+                undefined,
+                parsed.data.group_retail_markups,
             );
         }
-        const [prices, defaults] = await Promise.all([
+        const [prices, defaults, group_retail_markups] = await Promise.all([
             listPartnerModelPrices(admin.tenant_id, 'retail'),
             listPartnerModelGroupDefaults(admin.tenant_id, 'retail'),
+            listPartnerRetailMarkups(admin.tenant_id),
         ]);
         const groupsWithWholesale = new Set(
             prices
@@ -52,7 +58,7 @@ async function respond(request: NextRequest, write: boolean) {
                 group.owner_ratio !== null ||
                 groupsWithWholesale.has(group.group_key),
         );
-        return NextResponse.json({ prices, group_defaults });
+        return NextResponse.json({ prices, group_defaults, group_retail_markups });
     } catch (error) {
         const { body, status } = partnerErrorResponse(error);
         return NextResponse.json(body, { status });

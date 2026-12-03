@@ -11,7 +11,7 @@ import {
     listPartnerModelPrices,
     listPartnerPurchaseMarkups,
     partnerModelGroupDefaultEditSchema,
-    partnerPurchaseMarkupEditSchema,
+    partnerGroupMarkupEditSchema,
     partnerRateEditSchema,
     savePartnerModelPriceChanges,
 } from '@/lib/partner/model-pricing';
@@ -26,7 +26,7 @@ const adminUpdates = z
         owner_prices: edits.optional(),
         group_prices: groupEdits.optional(),
         owner_group_prices: groupEdits.optional(),
-        group_purchase_markups: z.array(partnerPurchaseMarkupEditSchema).min(1).max(100).optional(),
+        group_purchase_markups: z.array(partnerGroupMarkupEditSchema).min(1).max(100).optional(),
     })
     .refine((updates) => {
         const count = Object.values(updates).reduce((total, edits) => total + (edits?.length ?? 0), 0);

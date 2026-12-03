@@ -12,6 +12,23 @@ export interface PurchaseMarkupQuote {
 
 type PricePair = { base: number; purchase: number };
 
+function markupFactor(markupPercent: number) {
+    const percent = parseDecimal(markupPercent);
+    const hundred = BigInt(100);
+    return { n: percent.n + hundred * percent.d, d: hundred * percent.d };
+}
+
+function roundMarkupRatio(required: ReturnType<typeof parseDecimal>): number | null {
+    const parsed = ratioSchema.safeParse(toNumber(ceilToScale(required, 6)));
+    return parsed.success ? parsed.data : null;
+}
+
+export function markupWholesaleRatio(wholesaleRatio: number | null, markupPercent: number): number | null {
+    if (wholesaleRatio == null || !Number.isFinite(wholesaleRatio) || wholesaleRatio <= 0) return null;
+    if (!Number.isFinite(markupPercent) || markupPercent < 0 || markupPercent > 1000) return null;
+    return roundMarkupRatio(multiply(parseDecimal(wholesaleRatio), markupFactor(markupPercent)));
+}
+
 function nativePricePairs(
     bases: readonly PartnerAdminPriceAmount[],
     purchases: readonly PartnerAdminPriceAmount[],
@@ -70,9 +87,7 @@ export function purchaseMarkupRatio(
     const pairs = pricePairs(row, condition, purchases);
     if (!pairs?.length) return null;
 
-    const percent = parseDecimal(markupPercent);
-    const hundred = BigInt(100);
-    const markup = { n: percent.n + hundred * percent.d, d: hundred * percent.d };
+    const markup = markupFactor(markupPercent);
     let required = parseDecimal(0);
     for (const { base, purchase } of pairs) {
         if (!Number.isFinite(base) || !Number.isFinite(purchase) || base < 0 || purchase < 0) return null;
@@ -81,9 +96,7 @@ export function purchaseMarkupRatio(
         required = max(required, divide(multiply(parseDecimal(purchase), markup), parseDecimal(base)));
     }
 
-    const rounded = toNumber(ceilToScale(required, 6));
-    const parsed = ratioSchema.safeParse(rounded);
-    return parsed.success ? parsed.data : null;
+    return roundMarkupRatio(required);
 }
 
 export function quotePurchaseMarkup(

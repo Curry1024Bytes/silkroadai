@@ -13,7 +13,7 @@ import type {
     PartnerModelPricingRow,
     PartnerPriceCell,
 } from '@/lib/partner/model-pricing-types';
-import { purchaseMarkupRatio } from '@/lib/partner/purchase-markup';
+import { markupWholesaleRatio, purchaseMarkupRatio } from '@/lib/partner/purchase-markup';
 
 type Side = 'wholesale' | 'retail';
 type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
@@ -21,6 +21,7 @@ interface PricingResponse {
     prices: PartnerModelPricingRow[];
     group_defaults?: PartnerModelGroupDefault[];
     group_purchase_markups?: Array<{ group_key: string; markup_percent: number | null }>;
+    group_retail_markups?: Array<{ group_key: string; markup_percent: number | null }>;
     group_comparisons?: PartnerAdminGroupComparison[];
     model_comparisons?: PartnerAdminModelComparison[];
     comparison_unavailable?: boolean;
@@ -61,7 +62,7 @@ function GroupSecondRange({ range: [min, max], unit }: { range: [number, number]
     );
 }
 
-function ModelWholesaleSummary({
+function ModelPriceSummary({
     prices,
     en,
 }: {
@@ -194,7 +195,8 @@ export function PartnerModelPrices({
     }, [endpoint, failure]);
 
     const defaultsByGroup = new Map(groupDefaults.map((row) => [row.group_key, row]));
-    const markupsByGroup = new Map(pricing.group_purchase_markups?.map((row) => [row.group_key, row.markup_percent]));
+    const markupField = adminEdit ? 'group_purchase_markups' : 'group_retail_markups';
+    const markupsByGroup = new Map(pricing[markupField]?.map((row) => [row.group_key, row.markup_percent]));
     const comparisonsByGroup = new Map(group_comparisons?.map((row) => [row.group_key, row]));
     const comparisonsByCell = new Map(
         model_comparisons?.flatMap((row) =>
@@ -258,7 +260,7 @@ export function PartnerModelPrices({
         });
     const groupChanges = collectGroupChanges(groupDrafts, field);
     const groupOwnerChanges = adminEdit ? collectGroupChanges(groupOwnerDrafts, 'owner_ratio') : [];
-    const editedMarkups = adminEdit ? Object.entries(markupDrafts) : [];
+    const editedMarkups = Object.entries(markupDrafts);
     const markupChanges = editedMarkups.flatMap(([group_key, draft]) => {
         const markup_percent = draftRatio(draft, null);
         return markup_percent === (markupsByGroup.get(group_key) ?? null) ? [] : [{ group_key, markup_percent }];
@@ -276,21 +278,22 @@ export function PartnerModelPrices({
             .filter(({ group_key }) => !invalidMarkupGroups.has(group_key))
             .map(({ group_key, markup_percent }) => [group_key, markup_percent]),
     );
-    const pendingWholesaleGroups = new Set([
-        ...pendingMarkups.keys(),
-        ...changes.map(({ payload }) => payload.group_key),
-    ]);
+    const pendingPriceGroups = new Set([...pendingMarkups.keys(), ...changes.map(({ payload }) => payload.group_key)]);
 
     function groupMarkup(groupKey: string) {
-        if (!adminEdit) return null;
         return pendingMarkups.has(groupKey)
             ? (pendingMarkups.get(groupKey) ?? null)
             : (markupsByGroup.get(groupKey) ?? null);
     }
 
-    function automaticWholesale(row: PartnerModelPricingRow, cell: PartnerPriceCell) {
+    function automaticPrice(row: PartnerModelPricingRow, cell: PartnerPriceCell) {
         const percent = groupMarkup(row.group_key);
-        if (percent == null) return null;
+        if (percent == null || (row.basis === 'official_video_token' && cell.condition === '')) return null;
+        if (!adminEdit) {
+            return pendingMarkups.has(row.group_key)
+                ? markupWholesaleRatio(cell.effective_wholesale_ratio, percent)
+                : (cell.retail_markup_ratio ?? null);
+        }
         if (!pendingMarkups.has(row.group_key))
             return (
                 cell.purchase_markup_ratio ??
@@ -302,7 +305,7 @@ export function PartnerModelPrices({
             : null;
     }
 
-    const wholesaleByGroup = new Map<
+    const pricesByGroup = new Map<
         string,
         Array<{
             ratio: number | null;
@@ -311,25 +314,38 @@ export function PartnerModelPrices({
         }>
     >();
     for (const row of rows) {
-        if (groupMarkup(row.group_key) == null) continue;
+        const usesMarkup = groupMarkup(row.group_key) != null;
+        const previewsRemoval = !adminEdit && pendingMarkups.has(row.group_key) && !usesMarkup;
+        if (!usesMarkup && !previewsRemoval) continue;
+        const previousGroupRatio =
+            previewsRemoval && row.supports_group_default
+                ? draftRatio(groupDrafts[row.group_key], defaultsByGroup.get(row.group_key)?.retail_ratio ?? null)
+                : null;
         const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
         const modelCell = row.cells[0];
-        const modelDraft = draftRatio(drafts[cellId(row.group_key, row.model, '')], modelCell.wholesale_ratio);
-        const modelRatio = modelDraft == null || secondBase == null ? modelDraft : modelDraft / secondBase;
-        const prices = wholesaleByGroup.get(row.group_key) ?? [];
+        const modelDraft = drafts[cellId(row.group_key, row.model, '')];
+        const modelDraftPrice = draftRatio(modelDraft, null);
+        const modelRatio =
+            modelDraft === undefined
+                ? modelCell[field]
+                : modelDraftPrice === null
+                  ? null
+                  : modelDraftPrice / (secondBase ?? 1);
+        const prices = pricesByGroup.get(row.group_key) ?? [];
         for (const cell of row.cells) {
             if (!cell.condition && row.basis === 'official_video_token') continue;
             prices.push({
                 ratio: cell.condition
-                    ? (draftRatio(drafts[cellId(row.group_key, row.model, cell.condition)], cell.wholesale_ratio) ??
+                    ? (draftRatio(drafts[cellId(row.group_key, row.model, cell.condition)], cell[field]) ??
                       modelRatio ??
-                      automaticWholesale(row, cell))
-                    : (modelRatio ?? automaticWholesale(row, cell)),
+                      automaticPrice(row, cell) ??
+                      previousGroupRatio)
+                    : (modelRatio ?? automaticPrice(row, cell) ?? previousGroupRatio),
                 secondBase,
                 basis: row.basis,
             });
         }
-        wholesaleByGroup.set(row.group_key, prices);
+        pricesByGroup.set(row.group_key, prices);
     }
     const changeCount =
         changes.length + ownerChanges.length + groupChanges.length + groupOwnerChanges.length + markupChanges.length;
@@ -352,7 +368,7 @@ export function PartnerModelPrices({
                     ...(ownerChanges.length > 0 && { owner_prices: ownerChanges.map((change) => change.payload) }),
                     ...(groupChanges.length > 0 && { group_prices: groupChanges }),
                     ...(groupOwnerChanges.length > 0 && { owner_group_prices: groupOwnerChanges }),
-                    ...(markupChanges.length > 0 && { group_purchase_markups: markupChanges }),
+                    ...(markupChanges.length > 0 && { [markupField]: markupChanges }),
                 }),
             });
             const result = await response.json();
@@ -377,8 +393,28 @@ export function PartnerModelPrices({
     const ownerLabel = en ? 'Self-use price' : '自用价';
     const secondUnit = en ? 'CNY/s' : '元/秒';
     const purchaseLabel = en ? 'Purchase price' : '采购价';
-    const markupLabel = en ? 'Purchase markup' : '采购加价';
-    const markupPreviewLabel = en ? 'Estimated wholesale' : '预估批发价';
+    const markupLabel = adminEdit ? (en ? 'Purchase markup' : '采购加价') : en ? 'Retail markup' : '零售加价';
+    const markupPreviewLabel = adminEdit
+        ? en
+            ? 'Estimated wholesale'
+            : '预估批发价'
+        : en
+          ? 'Estimated retail'
+          : '预估零售价';
+    const markupSourceLabel = adminEdit
+        ? en
+            ? 'From purchase markup'
+            : '按采购加价'
+        : en
+          ? 'From wholesale markup'
+          : '按批发价加价';
+    const markupAppliedLabel = adminEdit
+        ? en
+            ? 'Per model with markup applied'
+            : '已启用采购加价'
+        : en
+          ? 'Retail markup applied'
+          : '已启用零售加价';
     const platformLabel = en ? 'Platform retail price' : '主站售价';
     const partnerLabel = en ? 'Partner wholesale price' : '代理批发价';
     const partnerCustomerLabel = en ? 'Partner customer price' : '代理客户售价';
@@ -453,7 +489,7 @@ export function PartnerModelPrices({
                                     const id = cellId(row.group_key, row.model, cell.condition);
                                     const ratio = cell[field];
                                     const draft = drafts[id];
-                                    const autoRatio = automaticWholesale(row, cell);
+                                    const autoRatio = automaticPrice(row, cell);
                                     const inherited =
                                         (cell.condition ? modelRatio : null) ?? (markupEnabled ? null : groupRatio);
                                     const manualPrice = draftRatio(draft, ratio);
@@ -607,11 +643,9 @@ export function PartnerModelPrices({
                                                     )}
                                                 {autoRatio !== null && manualPrice === null && inherited === null && (
                                                     <span className="mt-1 block whitespace-nowrap text-xs">
-                                                        {pendingWholesaleGroups.has(row.group_key)
+                                                        {pendingPriceGroups.has(row.group_key)
                                                             ? markupPreviewLabel
-                                                            : en
-                                                              ? 'From purchase markup'
-                                                              : '按采购加价'}
+                                                            : markupSourceLabel}
                                                     </span>
                                                 )}
                                                 {secondBase === null ? (
@@ -752,8 +786,8 @@ export function PartnerModelPrices({
             {invalidMarkupGroups.size > 0 && (
                 <p role="alert" className="text-sm text-red-600">
                     {en
-                        ? 'Enter a purchase markup from 0% to 1,000% with up to four decimal places.'
-                        : '采购加价须在 0% 至 1000% 之间，最多四位小数。'}
+                        ? `Enter a ${markupLabel.toLowerCase()} from 0% to 1,000% with up to four decimal places.`
+                        : `${markupLabel}须在 0% 至 1000% 之间，最多四位小数。`}
                 </p>
             )}
             {changeCount > 100 && (
@@ -778,13 +812,15 @@ export function PartnerModelPrices({
                                 : '文本分组可填写默认倍率。单模型设价优先，单模型留空时继承分组设置。'}
                         </p>
                     )}
-                    {adminEdit && (
-                        <p id={markupHelpId} className="text-xs">
-                            {en
+                    <p id={markupHelpId} className="text-xs">
+                        {adminEdit
+                            ? en
                                 ? 'Wholesale prices follow changes in purchase costs. Manually set model prices take precedence. Leave blank to turn off automatic pricing.'
-                                : '批发价随采购价变动自动重算，手动设置的单模型批发价优先。留空关闭自动定价。'}
-                        </p>
-                    )}
+                                : '批发价随采购价变动自动重算，手动设置的单模型批发价优先。留空关闭自动定价。'
+                            : en
+                              ? 'Retail prices follow changes in your wholesale prices. Manually set model prices take precedence. Clear the markup to restore the previous group default.'
+                              : '零售价随批发价变动自动重算，手动设置的单模型零售价优先。清空零售加价可恢复原分组默认价。'}
+                    </p>
                     <div className="overflow-x-auto rounded-lg border border-portal-line">
                         <table className="w-full text-left text-sm" aria-label={en ? 'Group pricing' : '分组定价'}>
                             <thead className="border-b border-portal-line">
@@ -809,9 +845,14 @@ export function PartnerModelPrices({
                                         {partnerLabel}
                                     </th>
                                     {!adminEdit && (
-                                        <th scope="col" className="p-3">
-                                            {primaryLabel}
-                                        </th>
+                                        <>
+                                            <th scope="col" className="whitespace-nowrap p-3">
+                                                {markupLabel}
+                                            </th>
+                                            <th scope="col" className="p-3">
+                                                {primaryLabel}
+                                            </th>
+                                        </>
                                     )}
                                     <th scope="col" className="p-3">
                                         {ownerLabel}
@@ -827,8 +868,9 @@ export function PartnerModelPrices({
                                     const expanded = expandedGroups[key] === true;
                                     const panelId = `${disclosureId}-${encodeURIComponent(key)}`;
                                     const byModel = en ? 'By model' : '按模型';
-                                    const usesPurchaseMarkup = groupMarkup(key) != null;
-                                    const modelWholesale = wholesaleByGroup.get(key) ?? [];
+                                    const usesMarkup = groupMarkup(key) != null;
+                                    const previewsRemoval = !adminEdit && pendingMarkups.has(key) && !usesMarkup;
+                                    const modelPrices = pricesByGroup.get(key) ?? [];
                                     const wholesale = rates?.wholesale_ratio ?? null;
                                     const groupRatio = draftRatio(groupDrafts[key], rates?.[field] ?? null);
                                     const selfUse = rates?.owner_ratio ?? null;
@@ -853,6 +895,57 @@ export function PartnerModelPrices({
                                                 setSaved(false);
                                             }}
                                         />
+                                    );
+                                    const markupInput = (
+                                        <div className="flex items-center gap-1">
+                                            <input
+                                                type="text"
+                                                inputMode="decimal"
+                                                aria-label={`${name} ${markupLabel} (%)`}
+                                                aria-describedby={markupHelpId}
+                                                aria-invalid={invalidMarkupGroups.has(key)}
+                                                className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                disabled={saving}
+                                                value={
+                                                    markupDrafts[key] ??
+                                                    inputValue(markupsByGroup.get(key) ?? null, null)
+                                                }
+                                                placeholder="—"
+                                                onChange={(event) => {
+                                                    setMarkupDrafts((current) => ({
+                                                        ...current,
+                                                        [key]: event.target.value,
+                                                    }));
+                                                    setSaved(false);
+                                                }}
+                                            />
+                                            <span aria-hidden="true">%</span>
+                                        </div>
+                                    );
+                                    const pricingSummary = (
+                                        <>
+                                            <div aria-live="polite">
+                                                <ModelPriceSummary prices={modelPrices} en={en} />
+                                                <span className="mt-1 block whitespace-nowrap text-xs opacity-80">
+                                                    {pendingPriceGroups.has(key)
+                                                        ? markupPreviewLabel
+                                                        : markupAppliedLabel}
+                                                </span>
+                                            </div>
+                                            {rates && (
+                                                <details className="mt-2 text-xs">
+                                                    <summary className="cursor-pointer whitespace-nowrap">
+                                                        {en ? 'Manual group rate' : '手填分组倍率'}
+                                                    </summary>
+                                                    <div className="mt-1">{groupInput}</div>
+                                                    <div className="mt-1">
+                                                        {en
+                                                            ? 'Applies when the markup field is blank.'
+                                                            : `${markupLabel}留空后生效。`}
+                                                    </div>
+                                                </details>
+                                            )}
+                                        </>
                                     );
                                     return (
                                         <Fragment key={key}>
@@ -922,35 +1015,7 @@ export function PartnerModelPrices({
                                                                 <GroupRatio value={comparison.purchase_ratio} />
                                                             )}
                                                         </td>
-                                                        <td className="p-3">
-                                                            <div className="flex items-center gap-1">
-                                                                <input
-                                                                    type="text"
-                                                                    inputMode="decimal"
-                                                                    aria-label={`${name} ${markupLabel} (%)`}
-                                                                    aria-describedby={markupHelpId}
-                                                                    aria-invalid={invalidMarkupGroups.has(key)}
-                                                                    className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                                    disabled={saving}
-                                                                    value={
-                                                                        markupDrafts[key] ??
-                                                                        inputValue(
-                                                                            markupsByGroup.get(key) ?? null,
-                                                                            null,
-                                                                        )
-                                                                    }
-                                                                    placeholder="—"
-                                                                    onChange={(event) => {
-                                                                        setMarkupDrafts((current) => ({
-                                                                            ...current,
-                                                                            [key]: event.target.value,
-                                                                        }));
-                                                                        setSaved(false);
-                                                                    }}
-                                                                />
-                                                                <span aria-hidden="true">%</span>
-                                                            </div>
-                                                        </td>
+                                                        <td className="p-3">{markupInput}</td>
                                                         <td className="p-3">
                                                             {comparison?.platform_second_range ? (
                                                                 <GroupSecondRange
@@ -978,35 +1043,8 @@ export function PartnerModelPrices({
                                                 )}
                                                 <td className="p-3">
                                                     {adminEdit ? (
-                                                        usesPurchaseMarkup ? (
-                                                            <>
-                                                                <div aria-live="polite">
-                                                                    <ModelWholesaleSummary
-                                                                        prices={modelWholesale}
-                                                                        en={en}
-                                                                    />
-                                                                    <span className="mt-1 block whitespace-nowrap text-xs opacity-80">
-                                                                        {pendingWholesaleGroups.has(key)
-                                                                            ? markupPreviewLabel
-                                                                            : en
-                                                                              ? 'Per model with markup applied'
-                                                                              : '已启用采购加价'}
-                                                                    </span>
-                                                                </div>
-                                                                {rates && (
-                                                                    <details className="mt-2 text-xs">
-                                                                        <summary className="cursor-pointer whitespace-nowrap">
-                                                                            {en ? 'Manual group rate' : '手填分组倍率'}
-                                                                        </summary>
-                                                                        <div className="mt-1">{groupInput}</div>
-                                                                        <div className="mt-1">
-                                                                            {en
-                                                                                ? 'Applies when the markup field is blank.'
-                                                                                : '采购加价留空后生效。'}
-                                                                        </div>
-                                                                    </details>
-                                                                )}
-                                                            </>
+                                                        usesMarkup ? (
+                                                            pricingSummary
                                                         ) : rates ? (
                                                             groupInput
                                                         ) : groupRows.length > 0 ? (
@@ -1019,9 +1057,18 @@ export function PartnerModelPrices({
                                                     )}
                                                 </td>
                                                 {!adminEdit && (
-                                                    <td className="p-3">
-                                                        {rates ? groupInput : groupRows.length > 0 ? byModel : '—'}
-                                                    </td>
+                                                    <>
+                                                        <td className="p-3">{markupInput}</td>
+                                                        <td className="p-3">
+                                                            {usesMarkup || previewsRemoval
+                                                                ? pricingSummary
+                                                                : rates
+                                                                  ? groupInput
+                                                                  : groupRows.length > 0
+                                                                    ? byModel
+                                                                    : '—'}
+                                                        </td>
+                                                    </>
                                                 )}
                                                 <td className="p-3">
                                                     {adminEdit && rates ? (
@@ -1036,7 +1083,7 @@ export function PartnerModelPrices({
                                                             disabled={saving}
                                                             value={groupOwnerDrafts[key] ?? inputValue(selfUse, null)}
                                                             placeholder={
-                                                                (usesPurchaseMarkup
+                                                                (usesMarkup
                                                                     ? en
                                                                         ? 'Inherit wholesale'
                                                                         : '继承批发价'
@@ -1060,7 +1107,7 @@ export function PartnerModelPrices({
                                                     hidden={!expanded}
                                                     className="border-b border-portal-line last:border-0"
                                                 >
-                                                    <td colSpan={adminEdit ? 6 : 4} className="p-3 pt-1">
+                                                    <td colSpan={adminEdit ? 6 : 5} className="p-3 pt-1">
                                                         <div id={panelId}>
                                                             {expanded && renderModelPrices(groupRows, name)}
                                                         </div>

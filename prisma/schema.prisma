@@ -2076,6 +2076,7 @@ model PartnerModelGroupDefault {
   owner_ratio             Decimal? @db.Decimal(12, 6)
   purchase_markup_percent Decimal? @db.Decimal(8, 4)
   purchase_markup_ratios  Json?
+  retail_markup_percent   Decimal? @db.Decimal(8, 4)
   updated_at              DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)

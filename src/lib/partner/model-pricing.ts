@@ -32,7 +32,7 @@ import {
     partnerRouteKey,
 } from './native-route';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
-import { quotePurchaseMarkup } from './purchase-markup';
+import { markupWholesaleRatio, quotePurchaseMarkup } from './purchase-markup';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
 
 const partnerRateEditIdentity = {
@@ -60,7 +60,7 @@ const markupPercentSchema = z
     .min(0)
     .max(1000)
     .refine((value) => Number(value.toFixed(4)) === value);
-export const partnerPurchaseMarkupEditSchema = z.strictObject({
+export const partnerGroupMarkupEditSchema = z.strictObject({
     group_key: partnerRateEditIdentity.group_key,
     markup_percent: markupPercentSchema.nullable(),
 });
@@ -78,17 +78,23 @@ type DB = typeof prisma | Prisma.TransactionClient;
 type PriceSide = 'wholesale' | 'retail' | 'owner';
 type ModelPriceChanges = Partial<Record<PriceSide, ModelRateEdit[]>>;
 type GroupDefaultChanges = Partial<Record<PriceSide, GroupDefaultEdit[]>>;
-type PurchaseMarkupEdit = z.infer<typeof partnerPurchaseMarkupEditSchema>;
+type GroupMarkupEdit = z.infer<typeof partnerGroupMarkupEditSchema>;
 type MarkupSnapshot = z.infer<typeof markupSnapshotSchema>;
 type Rates = Record<`${PriceSide}_ratio`, number | null>;
 type StoredRates = {
     models: Map<string, Rates>;
     groups: Map<string, Rates>;
     markups: Map<string, { percent: number; ratios: Map<string, number> }>;
+    retailMarkups: Map<string, number>;
 };
 type PriceInput = { groupKey?: string; model?: string };
 const EMPTY_RATES: Rates = { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
-const EMPTY_STORED_RATES: StoredRates = { models: new Map(), groups: new Map(), markups: new Map() };
+const EMPTY_STORED_RATES: StoredRates = {
+    models: new Map(),
+    groups: new Map(),
+    markups: new Map(),
+    retailMarkups: new Map(),
+};
 
 const groupModelKey = (groupKey: string, model: string) => `${groupKey}\u0000${model}`;
 const rateKey = (groupKey: string, model: string, condition: string) =>
@@ -304,7 +310,9 @@ async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Pro
     ]);
     const models = new Map(rows.map((row) => [rateKey(row.group_key, row.model, row.condition), numericRates(row)]));
     const markups: StoredRates['markups'] = new Map();
+    const retailMarkups: StoredRates['retailMarkups'] = new Map();
     for (const row of groups) {
+        if (row.retail_markup_percent != null) retailMarkups.set(row.group_key, Number(row.retail_markup_percent));
         if (row.purchase_markup_percent == null) continue;
         const snapshot = markupSnapshotSchema.safeParse(row.purchase_markup_ratios);
         markups.set(row.group_key, {
@@ -317,7 +325,7 @@ async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Pro
             ),
         });
     }
-    return { models, groups: new Map(groups.map((row) => [row.group_key, numericRates(row)])), markups };
+    return { models, groups: new Map(groups.map((row) => [row.group_key, numericRates(row)])), markups, retailMarkups };
 }
 
 function cellRates(model: EligibleModel, condition: string, rates: StoredRates) {
@@ -328,13 +336,20 @@ function cellRates(model: EligibleModel, condition: string, rates: StoredRates) 
     const markup = rates.markups.get(model.groupKey);
     const calculated = markup?.ratios.get(rateKey(model.groupKey, model.model, condition));
     const wholesale = manualWholesale ?? (markup ? calculated : defaults?.wholesale_ratio) ?? null;
+    const retailMarkup = rates.retailMarkups.get(model.groupKey);
+    const retailMarkupRatio = retailMarkup == null ? null : markupWholesaleRatio(wholesale, retailMarkup);
     return {
         wholesale_ratio: own?.wholesale_ratio ?? null,
         retail_ratio: own?.retail_ratio ?? null,
         owner_ratio: own?.owner_ratio ?? null,
         effective_wholesale_ratio: wholesale,
         ...(manualWholesale == null && calculated != null && { wholesale_source: 'purchase_markup' as const }),
-        effective_retail_ratio: own?.retail_ratio ?? fallback?.retail_ratio ?? defaults?.retail_ratio ?? null,
+        effective_retail_ratio:
+            own?.retail_ratio ??
+            fallback?.retail_ratio ??
+            (retailMarkup == null ? defaults?.retail_ratio : retailMarkupRatio) ??
+            null,
+        ...(retailMarkupRatio != null && { retail_markup_ratio: retailMarkupRatio }),
         effective_owner_ratio: own?.owner_ratio ?? fallback?.owner_ratio ?? defaults?.owner_ratio ?? wholesale,
     };
 }
@@ -614,12 +629,20 @@ export async function listPartnerModelGroupDefaults(
     }));
 }
 
-export async function listPartnerPurchaseMarkups(tenantId: string): Promise<PurchaseMarkupEdit[]> {
+export async function listPartnerPurchaseMarkups(tenantId: string): Promise<GroupMarkupEdit[]> {
     const rows = await prisma.partnerModelGroupDefault.findMany({
         where: { tenant_id: tenantId, purchase_markup_percent: { not: null } },
         select: { group_key: true, purchase_markup_percent: true },
     });
     return rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.purchase_markup_percent) }));
+}
+
+export async function listPartnerRetailMarkups(tenantId: string): Promise<GroupMarkupEdit[]> {
+    const rows = await prisma.partnerModelGroupDefault.findMany({
+        where: { tenant_id: tenantId, retail_markup_percent: { not: null } },
+        select: { group_key: true, retail_markup_percent: true },
+    });
+    return rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.retail_markup_percent) }));
 }
 
 export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits: ModelRateEdit[]) {
@@ -630,7 +653,8 @@ export async function savePartnerModelPriceChanges(
     tenantId: string,
     changes: ModelPriceChanges,
     groupChanges: GroupDefaultChanges = {},
-    markupEdits: PurchaseMarkupEdit[] = [],
+    markupEdits: GroupMarkupEdit[] = [],
+    retailMarkupEdits: GroupMarkupEdit[] = [],
 ) {
     if (!isPartnerTenant(tenantId)) throw new PartnerPricingError('平台主体无需设置代理模型价格。');
     const sides = ['wholesale', 'retail', 'owner'] as const;
@@ -649,7 +673,11 @@ export async function savePartnerModelPriceChanges(
                     (await loadEligibleModels(tx)).map((model) => [groupModelKey(model.groupKey, model.model), model]),
                 );
                 const textGroups = new Map<string, EligibleModel[]>();
+                const eligibleGroups = new Map<string, EligibleModel[]>();
                 for (const model of eligible.values()) {
+                    const group = eligibleGroups.get(model.groupKey);
+                    if (group) group.push(model);
+                    else eligibleGroups.set(model.groupKey, [model]);
                     if (!model.supportsGroupDefault) continue;
                     const members = textGroups.get(model.groupKey);
                     if (members) members.push(model);
@@ -662,6 +690,7 @@ export async function savePartnerModelPriceChanges(
                     models: new Map(stored.models),
                     groups: new Map(stored.groups),
                     markups: new Map(stored.markups),
+                    retailMarkups: new Map(stored.retailMarkups),
                 };
                 for (const side of sides) {
                     const seenGroups = new Set<string>();
@@ -734,10 +763,30 @@ export async function savePartnerModelPriceChanges(
                                 ),
                             });
                         editedGroups.add(group_key);
-                        for (const model of eligible.values()) {
-                            if (model.groupKey === group_key) affected.add(model);
-                        }
+                        for (const model of eligibleGroups.get(group_key) ?? []) affected.add(model);
                     }
+                }
+                const editedRetailMarkups = new Map<string, number | null>();
+                for (const { group_key, markup_percent } of retailMarkupEdits) {
+                    if (editedRetailMarkups.has(group_key))
+                        throw new PartnerPricingError('同一档次只能设置一次零售加价。');
+                    const members = eligibleGroups.get(group_key) ?? [];
+                    if (markup_percent != null) {
+                        const hasWholesale = members.some((model) =>
+                            listCells(model, stored).some(
+                                (cell) =>
+                                    (model.videoCells.length === 0 || cell.condition !== '') &&
+                                    cell.effective_wholesale_ratio != null,
+                            ),
+                        );
+                        if (!hasWholesale) throw new PartnerPricingError('该档次还没有可用的批发价。');
+                        stored.retailMarkups.set(group_key, markup_percent);
+                    } else {
+                        stored.retailMarkups.delete(group_key);
+                    }
+                    editedRetailMarkups.set(group_key, markup_percent);
+                    editedGroups.add(group_key);
+                    for (const model of members) affected.add(model);
                 }
                 for (const groupKey of editedGroups) {
                     const { wholesale_ratio: wholesale, retail_ratio: retail } =
@@ -758,6 +807,15 @@ export async function savePartnerModelPriceChanges(
                     const hasWholesale = cells.some((cell) => cell.effective_wholesale_ratio != null);
                     for (const cell of cells) {
                         const { effective_retail_ratio: retail, effective_wholesale_ratio: wholesale } = cell;
+                        if (
+                            editedRetailMarkups.get(model.groupKey) != null &&
+                            (model.videoCells.length === 0 || cell.condition !== '') &&
+                            wholesale != null &&
+                            retail == null
+                        )
+                            throw new PartnerPricingError(
+                                `${model.displayName} ${cell.label} 的加价结果超出可设范围。`,
+                            );
                         if (
                             wholesale == null &&
                             cell.retail_ratio != null &&
@@ -783,7 +841,11 @@ export async function savePartnerModelPriceChanges(
                     const identity = { tenant_id: tenantId, group_key: groupKey };
                     const newRates = stored.groups.get(groupKey) ?? EMPTY_RATES;
                     const markup = markupSnapshots.get(groupKey);
-                    if (!stored.markups.has(groupKey) && Object.values(newRates).every((rate) => rate == null)) {
+                    if (
+                        !stored.markups.has(groupKey) &&
+                        !stored.retailMarkups.has(groupKey) &&
+                        Object.values(newRates).every((rate) => rate == null)
+                    ) {
                         await tx.partnerModelGroupDefault.deleteMany({ where: identity });
                     } else {
                         const values = {
@@ -791,6 +853,9 @@ export async function savePartnerModelPriceChanges(
                             ...(markup && {
                                 purchase_markup_percent: markup.percent,
                                 purchase_markup_ratios: markup.percent == null ? Prisma.DbNull : markup.ratios,
+                            }),
+                            ...(editedRetailMarkups.has(groupKey) && {
+                                retail_markup_percent: editedRetailMarkups.get(groupKey) ?? null,
                             }),
                         };
                         await tx.partnerModelGroupDefault.upsert({
