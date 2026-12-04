@@ -77,6 +77,11 @@ describe('categorizeByType', () => {
         expect(categorizeByType('wan-3.0')).toBe('video');
     });
 
+    it.each(['480p', '720p', '1080p', '480p-prime', '720p-prime', '1080p-prime'])(
+        'classifies Wan 3.0 %s as video',
+        (sku) => expect(categorizeByType(`wan3.0-${sku}-官方版`)).toBe('video'),
+    );
+
     it('image-gen: dall-e / flux / gpt-image / *-image / *_image_* → image-gen', () => {
         expect(categorizeByType('dall-e-3')).toBe('image-gen');
         expect(categorizeByType('flux-pro-1.1')).toBe('image-gen');

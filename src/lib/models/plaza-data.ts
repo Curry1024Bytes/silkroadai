@@ -52,6 +52,7 @@ const CAPABILITIES = new Set<ModelCapability>([
     'embeddings',
 ]);
 const SD_ZONE_LABELS = { activity: '活动区', official: '官方版', special: '限时特价' };
+const WAN_OFFICIAL_SKU = /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/;
 
 /** Metadata is optional. A failure never substitutes a different pricing source. */
 async function readMetadata(viewer: PlazaViewer | null): Promise<unknown> {
@@ -126,6 +127,7 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             });
         }
         const zone = sdSpecialZone(model.slug);
+        const wanOfficial = WAN_OFFICIAL_SKU.test(model.slug);
         const example = isSdSpecialPublicModel(model.slug)
             ? sdSpecialSpecs(model.slug).find(([resolution]) =>
                   Object.values(model.pricesByTier).some((price) => {
@@ -134,14 +136,16 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                   }),
               )
             : undefined;
-        if (zone) endpoints['openai-video'] ??= { path: '/v1/videos', method: 'POST' };
-        const endpointTypes = zone
-            ? ['openai-video']
-            : Array.isArray(meta?.supported_endpoint_types)
-              ? meta.supported_endpoint_types.filter(
-                    (value): value is string => typeof value === 'string' && Object.hasOwn(endpoints, value),
-                )
-              : [];
+        if (wanOfficial) endpoints['openai-video'] = { path: '/v1/videos', method: 'POST' };
+        else if (zone) endpoints['openai-video'] ??= { path: '/v1/videos', method: 'POST' };
+        const endpointTypes =
+            zone || wanOfficial
+                ? ['openai-video']
+                : Array.isArray(meta?.supported_endpoint_types)
+                  ? meta.supported_endpoint_types.filter(
+                        (value): value is string => typeof value === 'string' && Object.hasOwn(endpoints, value),
+                    )
+                  : [];
         const result: PricingModel = {
             id: index + 1,
             model_name: model.slug,

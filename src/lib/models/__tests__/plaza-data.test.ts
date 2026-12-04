@@ -74,6 +74,48 @@ describe('Portal plaza data boundary', () => {
         expect(data.supported_endpoint).toEqual({});
         expect(data.data[0].supported_endpoint_types).toEqual([]);
     });
+    it('exposes the six Wan 3.0 official SKUs with fixed-second video pricing and the Portal video endpoint', () => {
+        const pricesByTier = {
+            retail: {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: null,
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_second',
+                    default_price: 1.2,
+                    resolution_prices: {},
+                },
+            },
+        } as const;
+        const wanSkus = ['480p', '720p', '1080p', '480p-prime', '720p-prime', '1080p-prime'].map(
+            (sku) => `wan3.0-${sku}-官方版`,
+        );
+        const otherSku = 'wan3.0-1440p-官方版';
+        const slugs = [...wanSkus, otherSku];
+        const data = adaptPlazaCatalog(
+            { ...catalog, models: slugs.map((slug) => ({ slug, pricesByTier })) },
+            {
+                success: true,
+                data: slugs.map((model_name) => ({ model_name, supported_endpoint_types: ['openai'] })),
+                supported_endpoint: {
+                    openai: { path: '/v1/chat/completions' },
+                    'openai-video': { path: '/v1/video/generations' },
+                },
+            },
+        );
+        expect(data.supported_endpoint['openai-video']).toEqual({ path: '/v1/videos', method: 'POST' });
+        expect(data.data).toMatchObject([
+            ...wanSkus.map((slug) => ({
+                model_name: slug,
+                tags: '视频',
+                supported_endpoint_types: ['openai-video'],
+                portal: { type: 'video', pricesByTier },
+            })),
+            { model_name: otherSku, supported_endpoint_types: ['openai'] },
+        ]);
+    });
     it('prioritizes a local description edit and preserves the stored upstream copy verbatim', () => {
         const upstreamDescription = `  Stored upstream copy\n${'a'.repeat(10_010)}\n`;
         const metadata = {

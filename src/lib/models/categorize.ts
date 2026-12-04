@@ -142,6 +142,7 @@ export function categorizeByType(modelName: string): TypeName {
         n.includes('mochi') ||
         n.includes('wanx') ||
         n.startsWith('wan-') ||
+        /^wan\d+\.\d+(?:[-_]|$)/.test(n) ||
         n.includes('video')
     ) {
         return 'video';
