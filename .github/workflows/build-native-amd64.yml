@@ -12,7 +12,7 @@ on:
             source_sha:
                 description: 'Exact already-verified application commit; only the pinned SHA below is accepted'
                 required: true
-                default: '5b4f2c0f75084a99235309885d33326adf000e25'
+                default: '645ea941664f210b76effaa3a6796edcc7c47a2b'
                 type: string
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
             run:
                 shell: bash
         env:
-            VERIFIED_SOURCE_SHA: '5b4f2c0f75084a99235309885d33326adf000e25'
+            VERIFIED_SOURCE_SHA: '645ea941664f210b76effaa3a6796edcc7c47a2b'
             DOCKER_BUILDKIT: '1'
 
         steps:
