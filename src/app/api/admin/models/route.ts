@@ -26,6 +26,13 @@ const upstreamMapSchema = z.record(
     }),
 );
 
+const modelDescriptionSchema = z
+    .string()
+    .max(10_000)
+    .nullable()
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value?.trim() || null));
+
 const createModelSchema = z.object({
     slug: z
         .string()
@@ -39,6 +46,8 @@ const createModelSchema = z.object({
     enabled: z.boolean().optional().default(true),
     archived: z.boolean().optional().default(false),
     sort_order: z.number().int().min(0).optional().default(0),
+    upstream_description: modelDescriptionSchema,
+    description_override: modelDescriptionSchema,
     upstream_map: upstreamMapSchema.default({}),
 });
 
@@ -181,6 +190,8 @@ export async function POST(request: NextRequest) {
                     enabled: data.enabled,
                     archived: data.archived,
                     sort_order: data.sort_order,
+                    upstream_description: data.upstream_description ?? null,
+                    description_override: data.description_override ?? null,
                     upstream_map: data.upstream_map,
                 },
             });

@@ -5,6 +5,7 @@ import {
     getActiveSdSpecialModels,
     isSdSpecialLegacyModel,
     isSdSpecialPublicModel,
+    sdSpecialSpecs,
     sdSpecialPrices,
 } from '@/lib/sd-special-video';
 
@@ -36,6 +37,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function valueToNumber(value: unknown): number | null {
     return value == null ? null : Number(value);
+}
+
+function descriptionFields(model: { upstream_description: string | null; description_override: string | null }) {
+    return {
+        ...(model.upstream_description ? { upstreamDescription: model.upstream_description } : {}),
+        ...(model.description_override ? { descriptionOverride: model.description_override } : {}),
+    };
+}
+
+function modelDescription(model: Pick<BrowserModelPricing, 'descriptionOverride' | 'upstreamDescription'>) {
+    return model.descriptionOverride || model.upstreamDescription;
+}
+
+function hasMediaPrice(pricing: TierPricing | null | undefined, resolution: string): boolean {
+    const details = pricing?.billing_details;
+    return (
+        details?.mode === 'media' &&
+        details.unit === 'cny_per_second' &&
+        (details.resolution_prices[resolution] != null || details.default_price != null)
+    );
+}
+
+function sdSpecialDescription(
+    slug: Parameters<typeof sdSpecialSpecs>[0],
+    tier: string,
+    modelsBySlug: Map<string, BrowserModelPricing>,
+): string | undefined {
+    const descriptions: string[] = [];
+    for (const [resolution, spec] of sdSpecialSpecs(slug)) {
+        const withoutVideo = modelsBySlug.get(spec.withoutVideo[0]);
+        const withoutDescription = hasMediaPrice(withoutVideo?.pricesByTier[tier], resolution)
+            ? modelDescription(withoutVideo ?? {})
+            : undefined;
+        if (spec.withVideo?.[0] === spec.withoutVideo[0]) {
+            if (withoutDescription) descriptions.push(`${resolution}：${withoutDescription}`);
+            continue;
+        }
+        if (withoutDescription) descriptions.push(`${resolution} 无参考视频：${withoutDescription}`);
+        if (spec.withVideo) {
+            const withVideo = modelsBySlug.get(spec.withVideo[0]);
+            const withVideoDescription = hasMediaPrice(withVideo?.pricesByTier[tier], resolution)
+                ? modelDescription(withVideo ?? {})
+                : undefined;
+            if (withVideoDescription) descriptions.push(`${resolution} 含参考视频：${withVideoDescription}`);
+        }
+    }
+    const description = descriptions.join('\n');
+    return description || undefined;
 }
 
 /** Validate membership without publishing channel IDs, upstream names, or internal billing groups. */
@@ -163,6 +212,8 @@ export async function loadBrowserCatalog(
             select: {
                 id: true,
                 slug: true,
+                upstream_description: true,
+                description_override: true,
                 upstream_map: true,
                 prices: {
                     where: { effective_from: { lte: new Date() } },
@@ -267,7 +318,11 @@ export async function loadBrowserCatalog(
                 return [[tier, details ? { ...quote, billing_details: details } : quote]];
             });
             if (quotedTiers.length) {
-                visibleModels.push({ slug: model.slug, pricesByTier: Object.fromEntries(quotedTiers) });
+                visibleModels.push({
+                    slug: model.slug,
+                    ...descriptionFields(model),
+                    pricesByTier: Object.fromEntries(quotedTiers),
+                });
             }
             continue;
         }
@@ -378,6 +433,7 @@ export async function loadBrowserCatalog(
         );
         visibleModels.push({
             slug: model.slug,
+            ...descriptionFields(model),
             pricesByTier,
             ...(Object.keys(breakdownByTier).length ? { breakdownByTier } : {}),
         });
@@ -391,7 +447,12 @@ export async function loadBrowserCatalog(
     if (sdTier) {
         for (const slug of getActiveSdSpecialModels()) {
             const pricing = sdSpecialPrices(slug, (sku) => bySlug.get(sku)?.pricesByTier[sdTier]);
-            if (pricing) publicModels.push({ slug, pricesByTier: { [sdTier]: pricing } });
+            if (pricing)
+                publicModels.push({
+                    slug,
+                    description: sdSpecialDescription(slug, sdTier, bySlug),
+                    pricesByTier: { [sdTier]: pricing },
+                });
         }
     }
 

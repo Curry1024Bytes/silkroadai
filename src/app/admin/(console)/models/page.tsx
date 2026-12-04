@@ -27,6 +27,8 @@ interface CatalogModel {
     display_name: string;
     vendor: string;
     modality: Modality;
+    upstream_description: string | null;
+    description_override: string | null;
     context_window: number | null;
     enabled: boolean;
     archived: boolean;
@@ -55,6 +57,7 @@ interface ModelFormData {
     display_name: string;
     vendor: string;
     modality: Modality;
+    description_override: string;
     context_window: string;
     sort_order: string;
     enabled: boolean;
@@ -74,6 +77,12 @@ function getTexts(locale: Locale) {
               title: 'Model Management',
               subtitle: 'Model catalog — Portal manages models; new-api handles channel weights and priority',
               refresh: 'Refresh',
+              syncDescriptions: 'Sync upstream descriptions',
+              syncingDescriptions: 'Syncing descriptions...',
+              descriptionsSynced: (count: number, special: number, official: number) =>
+                  `Updated ${count} descriptions. Found upstream text for ${special} SD Special SKUs and ${official} SD Official models.`,
+              descriptionSourcesUnavailable: (sources: string[]) => `Could not read ${sources.join(', ')}.`,
+              descriptionsSyncFailed: 'Failed to sync upstream descriptions',
               publish: 'Sync to new-api',
               publishing: 'Syncing...',
               publishSuccess: 'Selected model mappings synced to new-api.',
@@ -115,6 +124,13 @@ function getTexts(locale: Locale) {
               fieldDisplayName: 'Display Name',
               fieldVendor: 'Vendor',
               fieldModality: 'Type',
+              fieldDescription: 'Model Description',
+              fieldUpstreamDescription: 'Upstream Description',
+              fieldDescriptionHint:
+                  'Leave blank to follow the upstream description. Enter text here to customize what customers see.',
+              copyUpstreamDescription: 'Copy upstream',
+              followUpstreamDescription: 'Follow upstream',
+              noUpstreamDescription: 'No upstream description available.',
               fieldContextWindow: 'Context Window',
               fieldContextWindowHint: 'Optional, in tokens.',
               fieldSortOrder: 'Sort Order',
@@ -136,6 +152,12 @@ function getTexts(locale: Locale) {
               title: '模型管理',
               subtitle: '模型目录 — Portal 管模型，new-api 按渠道权重和优先级路由',
               refresh: '刷新',
+              syncDescriptions: '同步上游描述',
+              syncingDescriptions: '同步描述中...',
+              descriptionsSynced: (count: number, special: number, official: number) =>
+                  `已更新 ${count} 条描述。SD 特惠有 ${special} 个规格、SD 官转有 ${official} 个模型匹配到上游原文。`,
+              descriptionSourcesUnavailable: (sources: string[]) => `${sources.join('、')}暂时无法读取。`,
+              descriptionsSyncFailed: '同步上游描述失败',
               publish: '同步到 new-api',
               publishing: '同步中...',
               publishSuccess: '所选模型映射已同步到 new-api。',
@@ -177,6 +199,12 @@ function getTexts(locale: Locale) {
               fieldDisplayName: '显示名称',
               fieldVendor: '厂商',
               fieldModality: '类型',
+              fieldDescription: '模型描述',
+              fieldUpstreamDescription: '上游描述',
+              fieldDescriptionHint: '留空时跟随上游描述。填写内容后，客户将看到这里的自定义描述。',
+              copyUpstreamDescription: '复制上游描述',
+              followUpstreamDescription: '跟随上游',
+              noUpstreamDescription: '暂无上游描述。',
               fieldContextWindow: '上下文窗口',
               fieldContextWindowHint: '可选,单位 token。',
               fieldSortOrder: '排序',
@@ -225,6 +253,7 @@ const emptyForm: ModelFormData = {
     display_name: '',
     vendor: '',
     modality: 'chat',
+    description_override: '',
     context_window: '',
     sort_order: '0',
     enabled: false,
@@ -270,6 +299,7 @@ function ModelsContent() {
     const [publishPreview, setPublishPreview] = useState<ModelPublishPreview | null>(null);
     const [publishLoading, setPublishLoading] = useState(false);
     const [publishApplying, setPublishApplying] = useState(false);
+    const [descriptionSyncing, setDescriptionSyncing] = useState(false);
     const [publishError, setPublishError] = useState('');
     const [notice, setNotice] = useState('');
 
@@ -314,6 +344,39 @@ function ModelsContent() {
         fetchModels();
     }, [fetchModels]);
 
+    const syncDescriptions = async () => {
+        setDescriptionSyncing(true);
+        setError('');
+        setNotice('');
+        try {
+            const response = await fetch('/api/admin/models/descriptions/sync', {
+                method: 'POST',
+                credentials: 'same-origin',
+            });
+            const data = await response.json().catch(() => ({}));
+            const unavailable = Array.isArray(data.unavailable) ? data.unavailable : [];
+            if (!response.ok) {
+                if (response.status === 401) {
+                    setError(t.sessionExpired);
+                    return;
+                }
+                setError(
+                    unavailable.length
+                        ? t.descriptionSourcesUnavailable(unavailable)
+                        : data.message || t.descriptionsSyncFailed,
+                );
+                return;
+            }
+            await fetchModels();
+            const summary = t.descriptionsSynced(data.count, data.specialMatched, data.officialMatched);
+            setNotice(unavailable.length ? `${summary} ${t.descriptionSourcesUnavailable(unavailable)}` : summary);
+        } catch {
+            setError(t.descriptionsSyncFailed);
+        } finally {
+            setDescriptionSyncing(false);
+        }
+    };
+
     const submitSearch = (event: React.FormEvent) => {
         event.preventDefault();
         setPage(1);
@@ -353,6 +416,7 @@ function ModelsContent() {
             display_name: model.display_name,
             vendor: model.vendor,
             modality: model.modality,
+            description_override: model.description_override ?? '',
             context_window: model.context_window != null ? String(model.context_window) : '',
             sort_order: String(model.sort_order),
             enabled: model.enabled,
@@ -387,6 +451,7 @@ function ModelsContent() {
             display_name: form.display_name.trim(),
             vendor: form.vendor.trim(),
             modality: form.modality,
+            description_override: form.description_override.trim() || null,
             context_window: ctx === '' ? null : parseInt(ctx, 10),
             sort_order: parseInt(form.sort_order, 10) || 0,
             enabled: form.enabled,
@@ -395,6 +460,13 @@ function ModelsContent() {
         // slug only on create (not editable on PUT)
         if (!editingModel) {
             body.slug = form.slug.trim();
+        } else {
+            // Unchanged routing data should not trigger topology validation when
+            // a model only needs descriptive metadata updated.
+            if (form.enabled === editingModel.enabled) delete body.enabled;
+            if (JSON.stringify(upstreamMap) === JSON.stringify(editingModel.upstream_map ?? {})) {
+                delete body.upstream_map;
+            }
         }
 
         try {
@@ -709,6 +781,14 @@ function ModelsContent() {
                 </form>
 
                 <div className="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        onClick={syncDescriptions}
+                        disabled={descriptionSyncing}
+                        className={`${btnBase} disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                        {descriptionSyncing ? t.syncingDescriptions : t.syncDescriptions}
+                    </button>
                     <button type="button" onClick={() => setSyncOpen(true)} className={btnBase}>
                         {t.importCatalog}
                     </button>
@@ -990,6 +1070,67 @@ function ModelsContent() {
                                         </option>
                                     ))}
                                 </select>
+                            </div>
+
+                            {/* Model Description */}
+                            <div className="space-y-3">
+                                <div>
+                                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                                        <label htmlFor="model-description-override" className={labelCls}>
+                                            {t.fieldDescription}
+                                        </label>
+                                        <div className="flex gap-2 text-xs">
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setForm({
+                                                        ...form,
+                                                        description_override: editingModel?.upstream_description ?? '',
+                                                    })
+                                                }
+                                                disabled={!editingModel?.upstream_description?.trim()}
+                                                className={`rounded px-2 py-1 ${isDark ? 'text-emerald-300 hover:bg-slate-700' : 'text-emerald-700 hover:bg-emerald-50'} disabled:cursor-not-allowed disabled:opacity-50`}
+                                            >
+                                                {t.copyUpstreamDescription}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setForm({ ...form, description_override: '' })}
+                                                className={`rounded px-2 py-1 ${isDark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100'}`}
+                                            >
+                                                {t.followUpstreamDescription}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <textarea
+                                        id="model-description-override"
+                                        value={form.description_override}
+                                        onChange={(e) => setForm({ ...form, description_override: e.target.value })}
+                                        rows={4}
+                                        maxLength={10_000}
+                                        className={inputCls}
+                                        aria-describedby="model-description-hint"
+                                    />
+                                    <p
+                                        id="model-description-hint"
+                                        className={`mt-1 text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+                                    >
+                                        {t.fieldDescriptionHint}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className={`${labelCls} mb-1`}>{t.fieldUpstreamDescription}</p>
+                                    <div
+                                        className={[
+                                            'max-h-36 overflow-y-auto rounded-lg border px-3 py-2 text-sm whitespace-pre-wrap',
+                                            isDark
+                                                ? 'border-slate-700 bg-slate-900/50 text-slate-300'
+                                                : 'border-slate-200 bg-slate-50 text-slate-600',
+                                        ].join(' ')}
+                                    >
+                                        {editingModel?.upstream_description || t.noUpstreamDescription}
+                                    </div>
+                                </div>
                             </div>
 
                             {/* Context Window */}

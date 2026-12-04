@@ -626,7 +626,7 @@ function ModelHeader(props: { model: PricingModel }) {
         <ModelBillingModeBadge model={model} showPortalBillingMode />
       </div>
       {description && (
-        <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
+        <p className='text-muted-foreground mt-2 text-sm leading-relaxed whitespace-pre-line'>
           {description}
         </p>
       )}

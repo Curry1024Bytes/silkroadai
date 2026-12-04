@@ -62,6 +62,8 @@ const model = (slug: string, upstream_map: unknown, prices = [price('sale')]) =>
     prices,
     tenant_id: platform,
     enabled: true,
+    upstream_description: null as string | null,
+    description_override: null as string | null,
 });
 const route = (channel_id: number) => ({ channel_id, upstream_model: 'internal-provider-name' });
 
@@ -710,10 +712,20 @@ it('groups the SD special SKUs under one model and uses the group’s exact pric
     });
     catalogFixture(
         [
-            model('sd-2-mini-480', { sd: route(21) }, [sdPrice(0.1)]),
-            model('sd-2-mini-480-novideo', { sd: route(21) }, [sdPrice(0.125)]),
-            model('sd-2-mini-720', { sd: route(21) }, [sdPrice(0.15)]),
-            model('sd-2-mini-720-novideo', { sd: route(21) }, [sdPrice(0.125)]),
+            {
+                ...model('sd-2-mini-480', { sd: route(21) }, [sdPrice(0.1)]),
+                upstream_description: '上游480视频版',
+                description_override: '自定义480视频版',
+            },
+            {
+                ...model('sd-2-mini-480-novideo', { sd: route(21) }, [sdPrice(0.125)]),
+                upstream_description: '上游480无视频版',
+            },
+            { ...model('sd-2-mini-720', { sd: route(21) }, [sdPrice(0.15)]), upstream_description: '上游720视频版' },
+            {
+                ...model('sd-2-mini-720-novideo', { sd: route(21) }, [sdPrice(0.125)]),
+                upstream_description: '上游720无视频版',
+            },
             model('sd-2.5-720P-限时特价', { sd: route(21) }, [sdPrice(0.87)]),
             model('sd-2.0-官方版-720p', { sd: route(21) }, [sdPrice(1.02)]),
             model('seedance2.0-pro-720p', { sale: route(1) }),
@@ -730,6 +742,12 @@ it('groups the SD special SKUs under one model and uses the group’s exact pric
             },
         },
     });
+    expect(catalog.models[1].description).toBe(
+        '480p 无参考视频：上游480无视频版\n' +
+            '480p 含参考视频：自定义480视频版\n' +
+            '720p 无参考视频：上游720无视频版\n' +
+            '720p 含参考视频：上游720视频版',
+    );
     expect(catalog.tiers.find((tier) => tier.key === 'sd')?.label).toBe('SD特惠');
 });
 
