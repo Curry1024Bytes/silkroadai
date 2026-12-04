@@ -76,6 +76,11 @@ function componentExpression(expression: string): CatalogBillingDetails {
 }
 
 export const AIGAS_TASK_PLUGIN_KEY = 'aigas-seedance';
+const AIGAS_SECOND_PRICE_PLUGINS = new Set([AIGAS_TASK_PLUGIN_KEY, 'aigas-wan']);
+
+export function isAigasSecondPricePlugin(key: string | undefined): key is string {
+    return key !== undefined && AIGAS_SECOND_PRICE_PLUGINS.has(key);
+}
 
 // Only import the fixed per-second expression used by the AIGAS task plugin.
 export function aigasSecondPrice(expression: unknown): number {
@@ -99,9 +104,9 @@ export function advancedSyncPrice(
         const task = own(syncDictionary(raw.taskBillingPricing, 'task_billing_pricing'), model);
         const discount = own(syncDictionary(raw.scheduledDiscount, 'scheduled_discount'), model);
         const plugins = syncDictionary(raw.pluginBillingExpr, 'plugin_billing_expr');
-        const aigasKey = `${AIGAS_TASK_PLUGIN_KEY}::${model}`;
-        const hasAigasPrice = taskPluginKey === AIGAS_TASK_PLUGIN_KEY && Object.hasOwn(plugins, aigasKey);
-        if (!hasAigasPrice && Object.keys(plugins).some((key) => key.endsWith(`::${model}`)))
+        const aigasPriceKey = isAigasSecondPricePlugin(taskPluginKey) ? `${taskPluginKey}::${model}` : null;
+        const aigasPrice = aigasPriceKey && Object.hasOwn(plugins, aigasPriceKey) ? plugins[aigasPriceKey] : undefined;
+        if (aigasPrice === undefined && Object.keys(plugins).some((key) => key.endsWith(`::${model}`)))
             throw new Error('模型配置了渠道专属表达式，目录暂不能表示多个不同计费规则');
         if (
             mode !== undefined &&
@@ -112,12 +117,12 @@ export function advancedSyncPrice(
             throw new Error(`暂不支持的计费方式：${String(mode)}`);
         let details: CatalogBillingDetails;
         let basis: SyncPriceResult['basis'];
-        if (hasAigasPrice) {
+        if (aigasPrice !== undefined) {
             details = parseCatalogBillingDetails({
                 version: 1,
                 mode: 'media',
                 unit: 'cny_per_second',
-                default_price: aigasSecondPrice(plugins[aigasKey]),
+                default_price: aigasSecondPrice(aigasPrice),
                 resolution_prices: {},
             })!;
             basis = 'second';

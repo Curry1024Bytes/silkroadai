@@ -2,7 +2,7 @@ import 'server-only';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { inferVendor, isImageModel, toDisplayName } from '@/lib/newapi/import-catalog';
 import { readSyncPrice } from '@/lib/newapi/catalog-sync-prices';
-import { AIGAS_TASK_PLUGIN_KEY, syncModelModality } from '@/lib/newapi/catalog-sync-advanced';
+import { isAigasSecondPricePlugin, syncModelModality } from '@/lib/newapi/catalog-sync-advanced';
 import {
     parseCatalogBillingDetails,
     catalogRequestMultiplierLines,
@@ -404,7 +404,8 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 : { ok: false, issue: 'protected', reason: '' };
         const routedChannel = channelById.get(channelId);
         const aigasOnly =
-            routedChannel?.taskPluginKey === AIGAS_TASK_PLUGIN_KEY &&
+            routedChannel &&
+            isAigasSecondPricePlugin(routedChannel.taskPluginKey) &&
             routedChannel.groups.includes(group.newapi_group) &&
             !source.channels.some(
                 (channel) =>
@@ -417,7 +418,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             source.prices,
             upstream,
             group.newapi_group,
-            aigasOnly ? AIGAS_TASK_PLUGIN_KEY : undefined,
+            aigasOnly ? routedChannel.taskPluginKey : undefined,
         );
         if (!live.price) return { ok: false, issue: 'missing', reason: live.reason ?? '价格不完整' };
         if (!live.price.billing_details && (live.basis === 'request') !== (model.modality === 'image'))
