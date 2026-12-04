@@ -4,6 +4,10 @@ import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import {
+    PartnerOperatingBalanceDialog,
+    type PendingOperatingBalanceAdjustment,
+} from '@/components/admin/PartnerOperatingBalanceDialog';
 import { PartnerModelPrices } from '@/components/partner/PartnerModelPrices';
 import { resolveLocale, type Locale } from '@/lib/locale';
 
@@ -22,6 +26,7 @@ interface Tenant {
     signup_enabled: boolean;
     status: string;
     prepaid_balance_cny: string | number;
+    partner_owner_id: string | null;
 }
 
 interface FormData {
@@ -69,6 +74,7 @@ function getTexts(locale: Locale) {
               colActions: 'Actions',
               edit: 'Edit',
               partnerPrices: 'Partner prices',
+              operatingBalance: 'Operating balance',
               platform: 'platform',
               fieldSlug: 'Slug',
               fieldSlugHint: 'lowercase a-z 0-9 -, immutable after creation',
@@ -107,6 +113,7 @@ function getTexts(locale: Locale) {
               colActions: '操作',
               edit: '编辑',
               partnerPrices: '代理定价',
+              operatingBalance: '运营余额',
               platform: '平台主体',
               fieldSlug: 'Slug',
               fieldSlugHint: '小写字母/数字/连字符,创建后不可改',
@@ -168,6 +175,10 @@ function TenantsContent() {
     const [editing, setEditing] = useState<Tenant | null>(null);
     const [form, setForm] = useState<FormData>(emptyForm);
     const [saving, setSaving] = useState(false);
+    const [balanceTenant, setBalanceTenant] = useState<Tenant | null>(null);
+    const [pendingBalanceAdjustments, setPendingBalanceAdjustments] = useState<
+        Record<string, PendingOperatingBalanceAdjustment | undefined>
+    >({});
 
     // 代理定价弹窗
     const [priceTenant, setPriceTenant] = useState<Tenant | null>(null);
@@ -476,6 +487,15 @@ function TenantsContent() {
                                                     {t.partnerPrices}
                                                 </button>
                                             )}
+                                            {!isPlatform && tn.partner_owner_id && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setBalanceTenant(tn)}
+                                                    className={`ml-3 hover:underline ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}
+                                                >
+                                                    {t.operatingBalance}
+                                                </button>
+                                            )}
                                         </td>
                                     </tr>
                                 );
@@ -484,6 +504,21 @@ function TenantsContent() {
                     </table>
                 )}
             </div>
+
+            {balanceTenant && (
+                <PartnerOperatingBalanceDialog
+                    key={balanceTenant.id}
+                    tenantId={balanceTenant.id}
+                    brandName={balanceTenant.brand_name}
+                    locale={locale}
+                    isDark={isDark}
+                    pendingAdjustment={pendingBalanceAdjustments[balanceTenant.id]}
+                    onPendingAdjustment={(adjustment) =>
+                        setPendingBalanceAdjustments((pending) => ({ ...pending, [balanceTenant.id]: adjustment }))
+                    }
+                    onClose={() => setBalanceTenant(null)}
+                />
+            )}
 
             {modalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

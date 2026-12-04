@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleUsageQuery } from '@/app/v1/[...path]/usage';
@@ -11,6 +12,10 @@ import {
     listUnconfirmedPartnerRequests,
     readPartnerActivityFilters,
 } from '@/lib/partner/operating-activity';
+import {
+    adjustPartnerOperatingBalance,
+    readPartnerOperatingBalanceAdjustments,
+} from '@/lib/partner/operating-balance-adjustment';
 import {
     applyPartnerRequestLogs,
     recordPartnerUpstreamResponse,
@@ -124,6 +129,7 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
     () => {
         afterEach(async () => {
             for (const tenantId of tenantIds.splice(0)) {
+                await prisma.partnerOperatingBalanceAdjustment.deleteMany({ where: { tenant_id: tenantId } });
                 await prisma.partnerRequestEvent.deleteMany({ where: { request: { tenant_id: tenantId } } });
                 await prisma.partnerRequest.deleteMany({ where: { tenant_id: tenantId } });
                 await prisma.tenant.update({ where: { id: tenantId }, data: { partner_owner_id: null } });
@@ -131,6 +137,68 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
                 await prisma.tenant.delete({ where: { id: tenantId } });
             }
             await prisma.$disconnect();
+        });
+
+        it('commits one exact balance adjustment and audit entry when two requests share an identifier', async () => {
+            const { tenant } = await fixture(100);
+            const adjustment = {
+                tenantId: tenant.id,
+                requestId: randomUUID(),
+                direction: 'credit' as const,
+                amountCny: new Prisma.Decimal('0.12345678'),
+                reason: '确认线下收款',
+                operator: 'admin:integration-test',
+            };
+            const results = await Promise.all([
+                adjustPartnerOperatingBalance(adjustment),
+                adjustPartnerOperatingBalance(adjustment),
+            ]);
+            expect(results.filter((result) => 'replayed' in result && result.replayed)).toHaveLength(1);
+            await expect(readPartnerOperatingBalanceAdjustments(tenant.id)).resolves.toMatchObject({
+                balance_cny: '100.12345678',
+                available_cny: '100.12345678',
+                adjustments: [
+                    {
+                        id: adjustment.requestId,
+                        direction: 'credit',
+                        amount_cny: '0.12345678',
+                        before_cny: '100',
+                        after_cny: '100.12345678',
+                        reason: adjustment.reason,
+                        operator: adjustment.operator,
+                    },
+                ],
+            });
+            await expect(adjustPartnerOperatingBalance({ ...adjustment, reason: '另一笔款' })).rejects.toMatchObject({
+                code: 'request_conflict',
+                status: 409,
+            });
+        });
+
+        it('serializes unique debits and preserves a real request reservation', async () => {
+            const { tenant, first } = await fixture(100);
+            await reservePartnerRequest({ ...first, estimateCny: 60 });
+            const debit = {
+                tenantId: tenant.id,
+                direction: 'debit' as const,
+                amountCny: new Prisma.Decimal('25'),
+                reason: '扣减多入余额',
+                operator: 'admin:integration-test',
+            };
+            const results = await Promise.allSettled([
+                adjustPartnerOperatingBalance({ ...debit, requestId: randomUUID() }),
+                adjustPartnerOperatingBalance({ ...debit, requestId: randomUUID() }),
+            ]);
+            const failures = results.filter((result) => result.status === 'rejected');
+            expect(failures).toHaveLength(1);
+            expect(failures[0].reason).toMatchObject({ code: 'insufficient_available', status: 409 });
+            const balance = await readPartnerOperatingBalanceAdjustments(tenant.id);
+            expect(balance).toMatchObject({
+                balance_cny: '75',
+                reserved_cny: '60',
+                available_cny: '15',
+                adjustments: [{ before_cny: '100', after_cny: '75' }],
+            });
         });
 
         it('records a ¥10 customer charge, ¥6 wholesale and ¥4 margin once', async () => {

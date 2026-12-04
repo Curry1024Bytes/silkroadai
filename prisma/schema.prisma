@@ -252,6 +252,7 @@ model Tenant {
   partner_domain_claim       PartnerDomainClaim?
   owner_relay_identity       PartnerOwnerRelayIdentity?
   owner_balance_transfer     PartnerOwnerBalanceTransfer?
+  operating_balance_adjustments PartnerOperatingBalanceAdjustment[]
 
   @@map("tenants")
 }
@@ -2102,6 +2103,25 @@ model PartnerOwnerBalanceTransfer {
   owner  User   @relation(fields: [owner_id], references: [id], onDelete: Restrict)
 
   @@map("partner_owner_balance_transfers")
+}
+
+/// An audited manual change to the partner's shared operating balance.
+model PartnerOperatingBalanceAdjustment {
+  tenant_id  String   @db.Uuid
+  id         String   @db.Uuid
+  direction  String
+  amount_cny Decimal  @db.Decimal(24, 8)
+  before_cny Decimal  @db.Decimal(24, 8)
+  after_cny  Decimal  @db.Decimal(24, 8)
+  reason     String
+  operator   String
+  created_at DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+
+  @@id([tenant_id, id])
+  @@index([tenant_id, created_at(sort: Desc), id(sort: Desc)], map: "partner_operating_balance_adjustments_history_idx")
+  @@map("partner_operating_balance_adjustments")
 }
 
 /// A charge attempt reserves wholesale funds until new-api billing is observed.
