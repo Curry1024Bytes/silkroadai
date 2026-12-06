@@ -33,6 +33,7 @@ describe('customer pricing request verification', () => {
     afterEach(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
+        vi.useRealTimers();
     });
     it('takes the shared admission lock and keeps it until the upstream accepts the call', async () => {
         vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
@@ -76,6 +77,26 @@ describe('customer pricing request verification', () => {
             ).status,
         ).toBe(503);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the admission timeout at response headers and preserves caller cancellation', async () => {
+        vi.useFakeTimers();
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        m.admission.mockImplementation((work) => work(new AbortController().signal));
+        const upstream = new Response('streaming');
+        const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => upstream);
+        vi.stubGlobal('fetch', fetchMock);
+        const caller = new AbortController();
+        const response = await fetchWithCustomerPricingAdmission(request(), 'http://newapi.test/v1/chat/completions', {
+            method: 'POST',
+            signal: caller.signal,
+        });
+        const signal = fetchMock.mock.calls[0][1].signal;
+        vi.advanceTimersByTime(641_000);
+        expect(signal?.aborted).toBe(false);
+        expect(await response.text()).toBe('streaming');
+        caller.abort();
+        expect(signal?.aborted).toBe(true);
     });
 
     it.each(['applying', 'failed', 'restoring', 'unknown'])(

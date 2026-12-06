@@ -125,23 +125,26 @@ export async function fetchWithCustomerPricingAdmission(
     const key = relayKey(req, path);
     if (!key) return fetch(url, init);
     let admitted = false;
-    const deadline = AbortSignal.timeout(640_000);
     try {
         return await withCustomerPricingAdmissionLock(async (lost) => {
             const error = await rejectUnsupportedCustomerPricingRequest(req, init.body, path);
             if (error) return error;
             lost.throwIfAborted();
             admitted = true;
-            // Only observe lock loss until headers arrive. Later disconnects must
-            // not terminate a streaming body whose prices are already captured.
+            // These admission limits end at the headers. The caller's signal
+            // remains responsible for any timeout after billing is captured.
             const controller = new AbortController();
             const abort = () => controller.abort(lost.reason);
             lost.addEventListener('abort', abort, { once: true });
+            const timeout = setTimeout(
+                () => controller.abort(new DOMException('Pricing admission timed out', 'TimeoutError')),
+                640_000,
+            );
             try {
-                const signals = [controller.signal, deadline];
-                if (init.signal) signals.push(init.signal);
-                return await fetch(url, { ...init, signal: AbortSignal.any(signals) });
+                const signal = init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
+                return await fetch(url, { ...init, signal });
             } finally {
+                clearTimeout(timeout);
                 lost.removeEventListener('abort', abort);
             }
         });
