@@ -23,6 +23,7 @@ export interface PartnerModelPricingRow {
     basis: 'native' | 'official_video_token' | 'fixed_video_second';
     reference_source: string | null;
     supports_group_default?: boolean;
+    fixed_second_platform_base_cny?: number;
     sd_special_spec?: { resolution: '480p' | '720p' | '1080p' | '4k'; reference: 'any' | 'with' | 'without' };
     base_prices: Array<{ key: string; label: string; amount: number; unit: 'million_tokens' | 'call' | 'second' }>;
     cells: PartnerPriceCell[];

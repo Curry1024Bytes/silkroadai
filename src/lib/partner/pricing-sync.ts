@@ -3,7 +3,20 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { getSaleRuleOptions, listChannelsForCatalogSync, putOption } from '@/lib/newapi/client';
+import {
+    getSaleRuleOptions,
+    listChannelsForCatalogSync,
+    patchLLmRoutePricingScopes,
+    putOption,
+    type LLmRoutePricingScopePatch,
+} from '@/lib/newapi/client';
+import {
+    LLMROUTE_PRICING_RULES_KEY,
+    llmroutePricingEnabled,
+    parseLLmRoutePricingRules,
+    type LLmRoutePricingRules,
+    type LLmRoutePricingScope,
+} from '@/lib/newapi/llmroute-pricing';
 import {
     assertOptionSyncWritable,
     putJsonOptionWithReadback,
@@ -30,7 +43,9 @@ import {
     PARTNER_BILLING_GROUP,
     loadProvisionedPartnerRoutes,
     partnerNativeRouteMatches,
+    partnerPolicyRouteMatches,
     partnerRouteKey,
+    partnerSharedGroupMatches,
 } from '@/lib/partner/native-route';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 
@@ -39,6 +54,7 @@ type SpecialUsable = Record<string, Record<string, string>>;
 interface PartnerOptionsPlan {
     ratios: NestedRatioMap;
     special: SpecialUsable;
+    policy?: LLmRoutePricingRules;
 }
 
 /** Rewrite one partner's private prices and the groups their keys can use. */
@@ -83,6 +99,7 @@ interface LiveOptions {
     mirrored: boolean;
     usableGroups: Record<string, string>;
     special: SpecialUsable;
+    policy: LLmRoutePricingRules | null;
     /** 写之前的原文，用于恢复。 */
     raw: Record<string, string>;
 }
@@ -93,7 +110,8 @@ function optionText(value: unknown): string | null {
 }
 
 async function readLiveOptions(): Promise<LiveOptions> {
-    const options = await getSaleRuleOptions();
+    const [options, policyEnabled] = await Promise.all([getSaleRuleOptions(), llmroutePricingEnabled()]);
+    const policy = policyEnabled ? parseLLmRoutePricingRules(options) : null;
     const [classic, dotted] = GROUP_GROUP_RATIO_KEYS;
     const ratios = parseNestedRatioMap(options[classic], classic);
     const [groupKey, dottedGroupKey] = GROUP_RATIO_KEYS;
@@ -114,6 +132,7 @@ async function readLiveOptions(): Promise<LiveOptions> {
         groupRatio,
         ratios,
         mirrored,
+        policy,
         usableGroups: parseUsableGroups(options[USABLE_GROUPS_KEY]),
         special: parseSpecialUsable(options[SPECIAL_USABLE_KEY]),
         raw: {
@@ -175,6 +194,70 @@ function sameParsed(parse: () => unknown, expected: unknown): boolean {
     }
 }
 
+function policyPatches(before: LLmRoutePricingRules | null, after: LLmRoutePricingRules): LLmRoutePricingScopePatch[] {
+    if (!before) throw new PartnerPricingError('new-api 的代理模型价格规则尚未初始化。', 503);
+    const patches: LLmRoutePricingScopePatch[] = [];
+    for (const section of ['groups', 'users'] as const) {
+        const oldScopes = before[section] as Record<string, LLmRoutePricingScope>;
+        const nextScopes = after[section] as Record<string, LLmRoutePricingScope>;
+        for (const key of new Set([...Object.keys(oldScopes), ...Object.keys(nextScopes)])) {
+            const oldScope = oldScopes[key];
+            const nextScope = nextScopes[key];
+            const oldManaged = oldScope?.managed ?? null;
+            const nextManaged = nextScope?.managed ?? null;
+            if (!sameRatioMaps(oldManaged, nextManaged))
+                patches.push({
+                    section,
+                    key,
+                    field: 'managed',
+                    before: oldManaged,
+                    after: nextManaged,
+                });
+            const oldTiers = oldScope?.tiers ?? {};
+            const nextTiers = nextScope?.tiers ?? {};
+            for (const tier of new Set([...Object.keys(oldTiers), ...Object.keys(nextTiers)])) {
+                const oldValue = oldTiers[tier] ?? null;
+                const nextValue = nextTiers[tier] ?? null;
+                if (sameRatioMaps(oldValue, nextValue)) continue;
+                patches.push({
+                    section,
+                    key,
+                    field: 'tier',
+                    tier,
+                    before: oldValue,
+                    after: nextValue,
+                });
+            }
+        }
+    }
+    return patches;
+}
+
+function reversePolicyPatches(changes: LLmRoutePricingScopePatch[]) {
+    return changes.map((change) => ({ ...change, before: change.after, after: change.before }));
+}
+
+function policyPatchesMatch(rules: LLmRoutePricingRules, changes: LLmRoutePricingScopePatch[]) {
+    return changes.every((change) => {
+        const scope = rules[change.section][change.key];
+        const actual = change.field === 'managed' ? (scope?.managed ?? null) : (scope?.tiers[change.tier!] ?? null);
+        return sameRatioMaps(actual, change.after);
+    });
+}
+
+async function restorePolicyPatches(changes: LLmRoutePricingScopePatch[], operation: string): Promise<void> {
+    if (!changes.length) return;
+    try {
+        await patchLLmRoutePricingScopes(reversePolicyPatches(changes), 30_000);
+    } catch (err) {
+        console.error('[partner-pricing] CRITICAL 恢复 new-api 代理模型价格失败，需人工核对', {
+            operation,
+            option: LLMROUTE_PRICING_RULES_KEY,
+            error: err instanceof Error ? err.message : String(err),
+        });
+    }
+}
+
 /** 恢复已尝试写过的配置项（失败的写也可能已提交，所以一并恢复）。 */
 async function restoreOptions(live: LiveOptions, keys: string[], operation: string): Promise<void> {
     for (const key of [...keys].reverse()) {
@@ -198,9 +281,14 @@ async function writePartnerOptions(
     operation: string,
 ): Promise<() => Promise<void>> {
     const writes = plannedWrites(live, plan);
+    const policyChanges = plan.policy ? policyPatches(live.policy, plan.policy) : [];
     const attempted: string[] = [];
-    const restore = () => restoreOptions(live, attempted, operation);
-    if (!writes.length) return restore;
+    let policyAttempted = false;
+    const restore = async () => {
+        if (policyAttempted) await restorePolicyPatches(policyChanges, operation);
+        await restoreOptions(live, attempted, operation);
+    };
+    if (!writes.length && !policyChanges.length) return restore;
     try {
         for (const write of writes) {
             // 先记下再发请求：超时的写可能已经在 new-api 生效。
@@ -215,6 +303,14 @@ async function writePartnerOptions(
         const after = await getSaleRuleOptions();
         if (writes.some((write) => !write.matches(after[write.key]))) {
             throw new PartnerPricingError('new-api 未按预期保存代理价格，已恢复原值，请核对后重试。', 502);
+        }
+        if (policyChanges.length) {
+            // Mark before sending because an HTTP timeout can occur after the database commit.
+            policyAttempted = true;
+            await patchLLmRoutePricingScopes(policyChanges, 30_000);
+            const checked = parseLLmRoutePricingRules(await getSaleRuleOptions());
+            if (!policyPatchesMatch(checked, policyChanges))
+                throw new PartnerPricingError('new-api 未按预期保存代理模型价格，已恢复原值，请核对后重试。', 502);
         }
     } catch (err) {
         await restore();
@@ -244,45 +340,138 @@ async function retainTaskGroups(
     });
     for (const { owner_call, billing_group } of tasks) {
         if (
-            !PARTNER_BILLING_GROUP.test(billing_group) ||
             !(live.groupRatio[billing_group] > 0) ||
-            Object.hasOwn(live.usableGroups, billing_group)
+            (!PARTNER_BILLING_GROUP.test(billing_group) && !plan.policy) ||
+            (PARTNER_BILLING_GROUP.test(billing_group) && Object.hasOwn(live.usableGroups, billing_group))
         )
             continue;
         const userGroup = owner_call ? partnerOwnerUserGroup(tenantId) : partnerUserGroup(tenantId);
-        (plan.special[userGroup] ??= {})[`+:${billing_group}`] = billing_group;
+        const permission = (plan.special[userGroup] ??= {});
+        delete permission[`-:${billing_group}`];
+        permission[`+:${billing_group}`] = billing_group;
     }
 }
 
-async function planNativePrices(tenantId: string, live: LiveOptions) {
+/**
+ * 公开分组里一个代理客户分组只能有一个倍率。优先取继承档次零售价（默认零售价或零售加价）的模型：
+ * 它们一致才发布，单模型零售价不同的模型不发布；都设了单模型零售价时，只有全部一致才发布。
+ */
+function sharedCustomerRatio({ inherited, overridden }: { inherited: Set<number>; overridden: Set<number> }) {
+    const candidates = inherited.size ? inherited : overridden;
+    return candidates.size === 1 ? [...candidates][0] : null;
+}
+
+function setPolicyPrice(scope: LLmRoutePricingScope, group: string, model: string, condition: string, ratio: number) {
+    const tier = (scope.tiers[group] ??= { models: {} });
+    const models = (tier.models ??= {});
+    const rule = (models[model] ??= {});
+    if (condition) (rule.conditions ??= {})[condition] = ratio;
+    else rule.ratio = ratio;
+}
+
+/** Publish exact model conditions for this tenant while preserving all unrelated policy scopes. */
+async function planPolicyPrices(tenantId: string, live: LiveOptions, policy: LLmRoutePricingRules) {
+    const cells = await loadPartnerNativePriceCells(tenantId, true);
+    const channels = cells.length ? await listChannelsForCatalogSync() : [];
+    const customerGroup = partnerUserGroup(tenantId);
+    const ownerGroup = partnerOwnerUserGroup(tenantId);
+    const customer: LLmRoutePricingScope = { managed: true, tiers: {} };
+    const owner: LLmRoutePricingScope = { managed: true, tiers: {} };
+    for (const cell of cells) {
+        if (
+            !partnerPolicyRouteMatches({
+                group: cell.sourceGroup,
+                model: cell.model,
+                condition: cell.condition,
+                channelIds: cell.sourceChannelIds,
+                channels,
+                groupRatio: live.groupRatio,
+            })
+        )
+            continue;
+        if (cell.owner != null && cell.owner > 0)
+            setPolicyPrice(owner, cell.sourceGroup, cell.model, cell.condition, cell.owner);
+        if (cell.retail != null && cell.retail > 0)
+            setPolicyPrice(customer, cell.sourceGroup, cell.model, cell.condition, cell.retail);
+    }
+    assertSafePartnerGroup(customerGroup, live);
+    assertSafePartnerGroup(ownerGroup, live);
+    const customerPlan = planPartnerOptions({
+        userGroup: customerGroup,
+        native: {},
+        modelGroups: new Set(Object.keys(customer.tiers)),
+        ratios: live.ratios,
+        usableGroups: live.usableGroups,
+        special: live.special,
+    });
+    const plan = planPartnerOptions({
+        userGroup: ownerGroup,
+        native: {},
+        modelGroups: new Set(Object.keys(owner.tiers)),
+        usableGroups: live.usableGroups,
+        ...customerPlan,
+    });
+    return {
+        ...plan,
+        policy: {
+            ...policy,
+            groups: { ...policy.groups, [customerGroup]: customer, [ownerGroup]: owner },
+        },
+    };
+}
+
+async function planNativePrices(tenantId: string, live: LiveOptions): Promise<PartnerOptionsPlan> {
+    if (live.policy) return planPolicyPrices(tenantId, live, live.policy);
     const routes = loadProvisionedPartnerRoutes();
-    const cells = await loadPartnerNativePriceCells(tenantId);
-    const channels = cells.length && routes.size ? await listChannelsForCatalogSync() : [];
+    const cells = await loadPartnerNativePriceCells(tenantId, false);
+    const channels = cells.length ? await listChannelsForCatalogSync() : [];
     const owner: RatioMap = {};
     const customer: RatioMap = {};
     const ownerGroups = new Set<string>();
     const customerGroups = new Set<string>();
+    const sharedRetail = new Map<string, { inherited: Set<number>; overridden: Set<number> }>();
     for (const cell of cells) {
         const route = routes.get(partnerRouteKey(cell.groupKey, cell.model, cell.condition));
-        if (
-            !route ||
-            !partnerNativeRouteMatches({
-                ...cell,
-                route,
-                channels,
-                groupRatio: live.groupRatio,
-                usableGroups: live.usableGroups,
-            })
-        )
-            continue;
+        const billingGroup = route
+            ? partnerNativeRouteMatches({
+                  ...cell,
+                  route,
+                  channels,
+                  groupRatio: live.groupRatio,
+                  usableGroups: live.usableGroups,
+              })
+                ? route.billingGroup
+                : null
+            : cell.shared &&
+                partnerSharedGroupMatches({
+                    group: cell.sourceGroup,
+                    model: cell.model,
+                    channelIds: cell.sourceChannelIds,
+                    channels,
+                    groupRatio: live.groupRatio,
+                })
+              ? cell.sourceGroup
+              : null;
+        if (!billingGroup) continue;
         if (cell.owner !== null && cell.owner > 0) {
-            owner[route.billingGroup] = cell.owner;
+            owner[billingGroup] = cell.owner;
             ownerGroups.add(cell.sourceGroup);
         }
-        if (cell.retail !== null && cell.retail > 0) {
-            customer[route.billingGroup] = cell.retail;
+        if (cell.retail === null || !(cell.retail > 0)) continue;
+        if (route) {
+            customer[billingGroup] = cell.retail;
             customerGroups.add(cell.sourceGroup);
+            continue;
         }
+        const entry = sharedRetail.get(billingGroup) ?? { inherited: new Set(), overridden: new Set() };
+        (cell.inherited ? entry.inherited : entry.overridden).add(cell.retail);
+        sharedRetail.set(billingGroup, entry);
+    }
+    for (const [group, values] of sharedRetail) {
+        const ratio = sharedCustomerRatio(values);
+        if (ratio === null) continue;
+        customer[group] = ratio;
+        customerGroups.add(group);
     }
     const userGroup = partnerUserGroup(tenantId);
     const ownerGroup = partnerOwnerUserGroup(tenantId);
@@ -315,7 +504,8 @@ export function resyncPartnerPricing(tenantId: string): Promise<boolean> {
             where: { id: tenantId },
             select: { partner_price_sync_pending: true },
         });
-        if (!plannedWrites(live, plan).length && !tenant.partner_price_sync_pending) return false;
+        const policyChanged = plan.policy && policyPatches(live.policy, plan.policy).length > 0;
+        if (!tenant.partner_price_sync_pending && !policyChanged && !plannedWrites(live, plan).length) return false;
         const revision = await prisma.$transaction(async (tx) => {
             const row = await tx.tenant.update({
                 where: { id: tenantId },
@@ -354,7 +544,11 @@ function tenantIdFromPartnerGroup(group: string): string | null {
  */
 export async function reconcilePartnerPricing(): Promise<string[]> {
     const live = await readLiveOptions();
-    const fromOptions = [...Object.keys(live.ratios), ...Object.keys(live.special)]
+    const fromOptions = [
+        ...Object.keys(live.ratios),
+        ...Object.keys(live.special),
+        ...Object.keys(live.policy?.groups ?? {}),
+    ]
         .map(tenantIdFromPartnerGroup)
         .filter((id): id is string => id !== null);
     const [priced, modelPriced, groupPriced, pending] = await Promise.all([

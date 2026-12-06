@@ -99,6 +99,27 @@ export function purchaseMarkupRatio(
     return roundMarkupRatio(required);
 }
 
+/** The lowest multiplier that still covers the upstream purchase cost of every billed component. */
+export function purchaseCostFloorRatio(
+    row: PartnerModelPricingRow,
+    condition: string,
+    purchases: readonly PartnerAdminPriceAmount[],
+): number | null {
+    return purchaseMarkupRatio(row, condition, purchases, 0);
+}
+
+/** True only when the upstream purchase cost is known and the multiplier does not cover it. */
+export function sellsBelowPurchaseCost(
+    row: PartnerModelPricingRow,
+    condition: string,
+    purchases: readonly PartnerAdminPriceAmount[],
+    ratio: number | null,
+): boolean {
+    if (ratio == null || !Number.isFinite(ratio) || ratio <= 0) return false;
+    const floor = purchaseCostFloorRatio(row, condition, purchases);
+    return floor != null && ratio < floor - 1e-9;
+}
+
 export function quotePurchaseMarkup(
     rows: readonly PartnerModelPricingRow[],
     comparisons: readonly PartnerAdminModelComparison[],

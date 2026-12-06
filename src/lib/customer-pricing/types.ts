@@ -2,7 +2,7 @@
 export interface OfficialPriceCell {
     key: string;
     label: string;
-    unit: 'million_tokens' | 'call';
+    unit: 'million_tokens' | 'call' | 'second';
     official_cny: number;
     public_cny: number;
     base_cny: number;
@@ -22,10 +22,19 @@ export interface OfficialModelContext {
     reference_available: boolean;
     unavailable_reason: string | null;
     shape: string;
+    fixed_second?: boolean;
+    component_base?: {
+        input: number;
+        output: number;
+        cache_read: number | null;
+        image_input: number;
+        image_cache_read: number | null;
+    };
     cells: OfficialPriceCell[];
     public_official_multiplier: number | null;
     current_official_multiplier: number | null;
     current_ratio: number;
+    current_condition_ratios?: Record<string, number>;
     current_ratio_verified?: boolean;
     current_rule_scope: 'model' | 'tier' | 'legacy' | null;
 }
@@ -34,6 +43,7 @@ export interface OfficialCustomerRule {
     id: string;
     tier_key: string;
     model_id: string | null;
+    condition?: string;
     official_multiplier: number;
     revision: number;
 }
@@ -52,6 +62,7 @@ export interface OfficialPricingView {
     version: string;
     tiers: OfficialPricingTier[];
     rules: OfficialCustomerRule[];
+    condition_pricing?: boolean;
     pending_changes?: { id: string; tier_key: string; status: string }[];
 }
 
@@ -59,13 +70,15 @@ export type OfficialPricingDraft = {
     tier_key: string;
     /** null removes the selected rule; it never represents a free price. */
     official_multiplier: number | null;
+    condition?: string;
 } & ({ model_id: string | null; model_ids?: never } | { model_ids: string[]; model_id?: never });
 
 export interface OfficialPricingPreviewCell {
     model_id: string;
     model_name: string;
     label: string;
-    unit: 'million_tokens' | 'call';
+    condition?: string;
+    unit: 'million_tokens' | 'call' | 'second';
     official_cny: number;
     cost_cny: number | null;
     before_cny: number;
@@ -93,6 +106,7 @@ export interface CustomerPriceDisplay {
     basis: 'official' | 'public';
     multiplier: number;
     scope: 'model' | 'tier';
+    condition_overrides?: boolean;
     public_official_multiplier: number | null;
     official_multiplier: number | null;
 }

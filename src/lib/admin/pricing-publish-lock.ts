@@ -1,5 +1,6 @@
 import 'server-only';
 import type { Prisma as PrismaTypes } from '@prisma/client';
+import { tryLockCustomerPricingPublication } from '@/lib/customer-pricing/admission-lock';
 
 export class PricingPublishError extends Error {
     constructor(
@@ -66,6 +67,9 @@ export async function assertPricingCatalogWritable(
     options: { retirementJobId?: string } = {},
 ) {
     const coordinator = await lockPricingPublisher(tx);
+    if (process.env.NEWAPI_LLMROUTE_PRICING_ENABLED === 'true' && !(await tryLockCustomerPricingPublication(tx))) {
+        throw new PricingPublishError('pricing_publish_busy', '有客户请求正在确认计费，请稍后重试价格发布。');
+    }
     if (coordinator.active_job_id) {
         throw new PricingPublishError(
             'pricing_publish_busy',

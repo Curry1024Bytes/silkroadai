@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { parseLLmRoutePricingRules, type LLmRoutePricingTier } from '@/lib/newapi/llmroute-pricing';
 import { prisma } from '@/lib/db';
 import type { OptionWrite } from '@/lib/admin/pricing-simple-core';
 import {
@@ -13,7 +14,19 @@ import {
 import { internalNewApiUserGroup } from '@/lib/newapi/user-tier-multiplier';
 import { GROUP_GROUP_RATIO_KEYS, mirrorRowPresent, parseNestedRatioMap } from '@/lib/pricing-rules/options';
 import { loadOfficialContext } from './context';
-import { compileOfficialRatio, CustomerPricingError, fingerprint, selectOfficialRule } from './math';
+import {
+    compileOfficialRatio,
+    compileOfficialPolicyModel,
+    CustomerPricingError,
+    fingerprint,
+    selectOfficialRule,
+} from './math';
+import {
+    readCustomerPolicyTier,
+    samePolicyTier,
+    writeCustomerPolicyTier,
+    type CustomerPolicyTierChange,
+} from './policy';
 
 type Options = Record<string, unknown>;
 type Writer = (writes: OptionWrite[]) => Promise<Options>;
@@ -148,6 +161,7 @@ export async function withCustomerPricingRebase(
     const oldOwned: Owned = {},
         nextOwned: Owned = {};
     const replicas = new Map<number, Replica>();
+    const policyChanges: Array<CustomerPolicyTierChange & { binding_id: string }> = [];
     const affected: typeof bindings = [];
     const contexts = new Map<string, Awaited<ReturnType<typeof loadOfficialContext>>>();
 
@@ -162,10 +176,43 @@ export async function withCustomerPricingRebase(
             deltas.some((delta) =>
                 delta.key === 'GroupRatio' || delta.key === 'group_ratio_setting.group_ratio'
                     ? delta.entry === tier.public_group
-                    : delta.entry === model.model_name,
+                    : delta.entry === model.model_name || delta.entry.endsWith(`::${model.model_name}`),
             ),
         );
         if (!models.length) continue;
+        if (binding.billing_mode === 'policy') {
+            const nativeId = context.user.newapi_user_id;
+            if (!context.condition_pricing || !nativeId || !binding.policy_tier)
+                throw new CustomerPricingError('pricing_rebase_binding', '客户专属计费扩展尚未就绪。');
+            const previous = parseLLmRoutePricingRules(before).users[String(nativeId)];
+            const previousTier = previous?.tiers[tier.public_group];
+            if (previous?.managed || !previousTier || !samePolicyTier(previousTier, binding.policy_tier))
+                throw new CustomerPricingError('pricing_rebase_binding', '原客户计费规则未通过核对。');
+            const nextTier: LLmRoutePricingTier = {
+                ...previousTier,
+                models: { ...previousTier.models },
+            };
+            for (const model of models) {
+                // Models without an explicit official rule still inherit native
+                // public prices. Preserve the contract on ruled conditions.
+                if (!model.cells.some((cell) => selectOfficialRule(context.rules, tier.key, model.model_id, cell.key)))
+                    continue;
+                nextTier.models![model.model_name] = compileOfficialPolicyModel(
+                    model,
+                    context.rules,
+                    tier.legacy_multiplier ?? tier.public_ratio,
+                );
+            }
+            policyChanges.push({
+                binding_id: binding.id,
+                user_id: nativeId,
+                public_group: tier.public_group,
+                before: previousTier,
+                after: nextTier,
+            });
+            affected.push(binding);
+            continue;
+        }
         const groups = binding.model_groups;
         if (!Array.isArray(groups) || !groups.length || groups.some((g) => typeof g !== 'string'))
             throw new CustomerPricingError('pricing_rebase_binding', '客户专属计费分组未核验。');
@@ -235,6 +282,7 @@ export async function withCustomerPricingRebase(
                         deltas,
                         owned_rows: oldOwned,
                         replicas: [...replicas.values()],
+                        ...(policyChanges.length && { policy_changes: policyChanges }),
                     }),
                     after: json({ operation: 'public_price_rebase', operation_id: operationId, owned_rows: nextOwned }),
                     progress: json({ phase: 'prepared' }),
@@ -256,10 +304,14 @@ export async function withCustomerPricingRebase(
         }
         const locked = await getPricingPublishOptions();
         if (!ownedMatches(locked, oldOwned)) throw new CustomerPricingError('pricing_rebase_stale', '客户倍率已变化。');
+        for (const change of policyChanges)
+            if (!samePolicyTier(await readCustomerPolicyTier(change.user_id, change.public_group), change.before))
+                throw new CustomerPricingError('pricing_rebase_stale', '客户计费规则已变化。');
         const mergedWrites = deltaWrites(locked, deltas, 'after');
         remoteAttempted = true;
         await rawWriter(mergedWrites);
-        await writeOwnedRows(nextOwned, [oldOwned]);
+        if (Object.keys(nextOwned).length) await writeOwnedRows(nextOwned, [oldOwned]);
+        for (const change of policyChanges) await writeCustomerPolicyTier(change, 'after');
         const checked = await getPricingPublishOptions();
         if (!verifyDeltas(checked, deltas, 'after') || !ownedMatches(checked, nextOwned))
             throw new CustomerPricingError('pricing_rebase_unverified', '公共价格与客户专属价无法核对。', 502);
@@ -272,7 +324,8 @@ export async function withCustomerPricingRebase(
                 for (const replica of activeReplicas) await setChannelStatusStrict(replica.id, 2);
                 const current = await getPricingPublishOptions();
                 await rawWriter(deltaWrites(current, deltas, 'before'));
-                await writeOwnedRows(oldOwned, [oldOwned, nextOwned]);
+                if (Object.keys(oldOwned).length) await writeOwnedRows(oldOwned, [oldOwned, nextOwned]);
+                for (const change of policyChanges) await writeCustomerPolicyTier(change, 'before');
                 const verified = await getPricingPublishOptions();
                 if (!verifyDeltas(verified, deltas, 'before') || !ownedMatches(verified, oldOwned))
                     throw new Error('rollback mismatch');
@@ -306,6 +359,11 @@ export async function withCustomerPricingRebase(
     // transaction error can hold row locks until its caller rolls back; global
     // compensation writes here would wait on our own transaction. Its durable
     // applying marker instead leaves a safe, retryable recovery operation.
+    for (const change of policyChanges)
+        await tx.customerPricingBinding.update({
+            where: { id: change.binding_id },
+            data: { policy_tier: json(change.after), revision: { increment: 1 } },
+        });
     await tx.customerPricingBinding.updateMany({
         where: { id: { in: affected.map((b) => b.id) } },
         data: { status: 'active' },
@@ -321,9 +379,20 @@ export async function withCustomerPricingRebase(
 export async function assertLegacyPriceWriteAllowed(modelName: string): Promise<void> {
     const bindings = await prisma.customerPricingBinding.findMany({
         where: { status: 'active' },
-        select: { tier_key: true },
+        select: { tier_key: true, billing_mode: true, policy_tier: true },
     });
     if (!bindings.length) return;
+    if (
+        bindings.some(
+            (binding) =>
+                binding.billing_mode === 'policy' &&
+                !!(binding.policy_tier as LLmRoutePricingTier | null)?.models?.[modelName],
+        )
+    )
+        throw new CustomerPricingError(
+            'pricing_official_managed',
+            '该模型已有客户专属定价，请在正式定价流程修改并重新预览。',
+        );
     const registry = await prisma.customerModelBillingGroup.findFirst({
         where: {
             model_name: modelName,
@@ -364,6 +433,15 @@ export async function recoverCustomerPricingRebase(before: unknown, after: unkno
         throw new CustomerPricingError('recovery_invalid', '改价恢复记录不完整。');
     const deltas = original.deltas as Delta[];
     const replicas = original.replicas as Replica[];
+    const policyChanges = (original.policy_changes ?? []) as CustomerPolicyTierChange[];
+    if (!Array.isArray(policyChanges)) throw new CustomerPricingError('recovery_invalid', '客户计费规则恢复记录无效。');
+    for (const change of policyChanges) {
+        if (!Number.isSafeInteger(change.user_id) || change.user_id <= 0 || !change.public_group)
+            throw new CustomerPricingError('recovery_invalid', '客户计费规则恢复记录无效。');
+        const current = await readCustomerPolicyTier(change.user_id, change.public_group);
+        if (!samePolicyTier(current, change.before) && !samePolicyTier(current, change.after))
+            throw new CustomerPricingError('recovery_conflict', '客户计费规则已变化，未覆盖外部修改。');
+    }
     for (const replica of replicas) {
         const channel = await getChannelStrict(replica.id);
         if (channel.group !== replica.group || channel.models !== replica.model || ![1, 2, 3].includes(replica.status))
@@ -373,7 +451,9 @@ export async function recoverCustomerPricingRebase(before: unknown, after: unkno
     const current = await getPricingPublishOptions();
     const writes = deltaWrites(current, deltas, 'before');
     for (const write of writes) await putOption(write.key, JSON.stringify(write.value), 15_000);
-    await writeOwnedRows(original.owned_rows as Owned, [original.owned_rows as Owned, target.owned_rows as Owned]);
+    const oldOwned = original.owned_rows as Owned;
+    if (Object.keys(oldOwned).length) await writeOwnedRows(oldOwned, [oldOwned, target.owned_rows as Owned]);
+    for (const change of policyChanges) await writeCustomerPolicyTier(change, 'before');
     const checked = await getPricingPublishOptions();
     if (!verifyDeltas(checked, deltas, 'before') || !ownedMatches(checked, original.owned_rows as Owned))
         throw new CustomerPricingError('recovery_unverified', '恢复后的实际价格尚未通过核验。', 503);

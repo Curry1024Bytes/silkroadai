@@ -14,9 +14,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
+const mockFetchWithAdmission = vi.hoisted(() =>
+    vi.fn((_req: unknown, url: string, init: RequestInit) => fetch(url, init)),
+);
+
 // These protocol fixtures have no customer pricing binding. Binding verification
 // and unfinished-publication blocking are covered by the request-guard suite.
 vi.mock('@/lib/customer-pricing/request-guard', () => ({
+    fetchWithCustomerPricingAdmission: (req: unknown, url: string, init: RequestInit) =>
+        mockFetchWithAdmission(req, url, init),
     rejectUnsupportedCustomerPricingRequest: async () => null,
 }));
 
@@ -144,6 +150,7 @@ const mockFetch = vi.fn();
 beforeEach(() => {
     vi.clearAllMocks();
     mockFetch.mockReset();
+    mockFetchWithAdmission.mockClear();
     mockCatalogRevision.mockReset().mockResolvedValue({ revision: 0 });
     mockCatalogGroup.mockReset().mockResolvedValue({ newapi_group: 'Enterprise' });
     mockCatalogMultipliers.mockReset().mockResolvedValue([]);
@@ -6207,6 +6214,7 @@ describe('/v1 proxy — /responses 同组 failover(上游 5xx 重 POST 一次)',
         expect(res.status).toBe(200);
         expect(res.headers.get('x-silkroadai-failover')).toBe('attempt=2');
         expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(mockFetchWithAdmission).toHaveBeenCalledTimes(2);
         // 两次发出的体一致(原始字节重发)
         const b1 = String((mockFetch.mock.calls[0] as [string, RequestInit])[1].body);
         const b2 = String((mockFetch.mock.calls[1] as [string, RequestInit])[1].body);

@@ -19,6 +19,7 @@ import {
 import { internalNewApiUserGroup } from '@/lib/newapi/user-tier-multiplier';
 import { CustomerPricingError, fingerprint } from './math';
 import type { NativeModelPrice, NativeTokenBinding } from './types';
+import { writeCustomerPolicyTier, type CustomerPolicyTierChange } from './policy';
 
 export type NativeCustomerAuth = { accessToken: string; userId: number };
 export type SafeTokenSnapshot = Omit<NewApiToken, 'key'>;
@@ -44,6 +45,7 @@ export interface NativeSnapshot {
     version: 1;
     operation: 'prepare' | 'publish' | 'restore';
     phase: string;
+    policy?: CustomerPolicyTierChange & { attempted: boolean };
     options: NativeOptionChange[];
     tokens: NativeTokenChange[];
     user: { id: number; before_group: string; after_group: string; attempted: boolean; verified: boolean } | null;
@@ -77,6 +79,7 @@ export interface NativeRestoreArgs {
     portalTokenIds: number[];
     previousBinding: NativePreviousBinding;
     otherActiveBindings?: Array<{ model_groups: string[]; original_user_group?: string }>;
+    policyChange?: CustomerPolicyTierChange;
 }
 
 const SPECIAL_GROUPS = 'group_ratio_setting.group_special_usable_group';
@@ -663,6 +666,7 @@ export async function restoreNativeCustomerPricing(
         verified: false,
     };
     await progress(journal, 'restoration_preflight_complete', onProgress);
+    if (args.policyChange) await writePolicyChange(journal, args.policyChange, onProgress);
     for (const change of journal.tokens) await writeToken(journal, change, args.customerAuth, onProgress);
     await writeUser(journal, onProgress);
     await writeOption(journal, 'GroupGroupRatio', matrixRaw, JSON.stringify(matrix), onProgress);
@@ -676,6 +680,42 @@ export async function restoreNativeCustomerPricing(
         );
     await writeOption(journal, SPECIAL_GROUPS, specialRaw, JSON.stringify(special), onProgress);
     await progress(journal, 'restored', onProgress);
+    return journal;
+}
+
+async function writePolicyChange(
+    journal: NativeSnapshot,
+    change: CustomerPolicyTierChange,
+    onProgress: NativeProgress,
+) {
+    journal.policy = { ...change, attempted: false };
+    await writeCustomerPolicyTier(change, 'after', async () => {
+        journal.policy!.attempted = true;
+        await progress(journal, 'policy_intent', onProgress);
+    });
+    await progress(journal, 'policy_verified', onProgress);
+}
+
+/** A C binding uses the existing group and verifies each existing token. */
+export async function publishPolicyCustomerPricing(
+    args: {
+        customerAuth: NativeCustomerAuth;
+        publicGroup: string;
+        portalTokenIds: number[];
+        policyChange: CustomerPolicyTierChange;
+    },
+    onProgress: NativeProgress,
+) {
+    const journal = fresh('publish');
+    for (const id of args.portalTokenIds) {
+        const token = await getTokenForCustomer(args.customerAuth, id, 10_000);
+        if (
+            token.user_id !== args.customerAuth.userId ||
+            !same(binding(token), { group: args.publicGroup, auto_groups: null, cross_group_retry: false })
+        )
+            fail('native_token_wrong_tier', '选中 Key 不属于原公开分组。');
+    }
+    await writePolicyChange(journal, args.policyChange, onProgress);
     return journal;
 }
 
@@ -755,6 +795,11 @@ export async function rollbackNativeSnapshot(
         await restoreTokens();
         await restoreUser();
         await restoreOptions();
+    }
+    if (snapshot.policy?.attempted) {
+        await writeCustomerPolicyTier(snapshot.policy, 'before', () =>
+            progress(snapshot, 'rollback_policy_intent', onProgress),
+        );
     }
     await progress(snapshot, 'rolled_back', onProgress);
 }

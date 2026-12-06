@@ -6,6 +6,7 @@ import { tenantScope } from '@/lib/admin/tenant-scope';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { loadOfficialContext, publicOfficialView } from '@/lib/customer-pricing/context';
 import { CustomerPricingError } from '@/lib/customer-pricing/math';
+import { PricingPublishError } from '@/lib/admin/pricing-publish-lock';
 import { compileCustomerPreview } from '@/lib/customer-pricing/preview';
 import { officialReferenceSchema, saveOfficialReference } from '@/lib/customer-pricing/reference';
 import { saveCustomerOfficialPricing } from '@/lib/customer-pricing/service';
@@ -18,6 +19,7 @@ const draftFields = {
     tier_key: z.string().trim().min(1).max(100),
     model_id: z.string().uuid().nullable().optional(),
     model_ids: z.array(z.string().uuid()).min(1).optional(),
+    condition: z.string().trim().max(32).optional(),
     official_multiplier: z.number().finite().positive().max(100).nullable(),
 };
 const schema = z.discriminatedUnion('action', [
@@ -44,7 +46,7 @@ async function customerFor(req: NextRequest, id: string) {
 }
 
 function failure(error: unknown) {
-    if (error instanceof CustomerPricingError)
+    if (error instanceof CustomerPricingError || error instanceof PricingPublishError)
         return NextResponse.json(
             { error: error.code, message: error.message },
             { status: error.status, headers: noStore },
@@ -108,10 +110,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
                 { ok: true, view: await saveOfficialReference(id, admin.user?.id ?? null, input) },
                 { headers: noStore },
             );
-        const { model_id, model_ids, tier_key, official_multiplier } = input;
+        const { model_id, model_ids, tier_key, official_multiplier, condition } = input;
         let draft: OfficialPricingDraft;
-        if (model_ids !== undefined && model_id === undefined) draft = { tier_key, official_multiplier, model_ids };
-        else if (model_id !== undefined && model_ids === undefined) draft = { tier_key, official_multiplier, model_id };
+        if (model_ids !== undefined && model_id === undefined)
+            draft = { tier_key, official_multiplier, model_ids, ...(condition && { condition }) };
+        else if (model_id !== undefined && model_ids === undefined)
+            draft = { tier_key, official_multiplier, model_id, ...(condition && { condition }) };
         else throw new CustomerPricingError('invalid_model_selection', '请选择要设置的型号或整个分组。', 400);
         if (input.action === 'preview') {
             const [context, count] = await Promise.all([

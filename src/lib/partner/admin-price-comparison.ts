@@ -9,6 +9,8 @@ import { flattenBase } from '@/lib/customer-pricing/math';
 import { prisma } from '@/lib/db';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
 import { getPricingPublishOptions } from '@/lib/newapi/client';
+import { advancedSyncPrice } from '@/lib/newapi/catalog-sync-advanced';
+import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import { isActiveSdSpecialSku, SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
 import type { PartnerModelPricingRow } from './model-pricing-types';
 
@@ -39,6 +41,7 @@ type CostRule = Awaited<ReturnType<typeof readCostRules>>[number];
 type Groups = Awaited<ReturnType<typeof readGroups>>;
 type SdPrices = Awaited<ReturnType<typeof loadSdSpecialPrices>>;
 const modelKey = (group: string, model: string) => JSON.stringify([group, model]);
+const wanSecondSku = /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/;
 
 function readGroups() {
     return prisma.channelGroup.findMany({
@@ -126,12 +129,21 @@ function readPurchaseRatio(group: Groups[number] | undefined): number | null {
 }
 
 function platformAmounts(row: PartnerModelPricingRow, options: Record<string, unknown>, ratio: number | null) {
-    if (ratio === null || row.basis === 'fixed_video_second') return [];
+    if (ratio === null) return [];
+    if (row.basis === 'fixed_video_second')
+        return sdPriceAmounts(
+            row.fixed_second_platform_base_cny == null
+                ? null
+                : scalePricingAmount(row.fixed_second_platform_base_cny, ratio),
+        );
     try {
         const base = readBasePrice(options, row.model);
         if (!base) return [];
         return flattenBase(base, BASE_FX * ratio).cells;
     } catch {
+        const details = advancedSyncPrice(syncPricesFromOptions(options), row.model, 1)?.price?.billing_details;
+        if (details?.mode === 'component_token' && !details.scheduled_discount)
+            return priceWithGroupRate(row.base_prices, ratio);
         return [];
     }
 }
@@ -152,7 +164,9 @@ export async function loadPartnerAdminPriceComparison(
 ) {
     if (admin.role !== 'superadmin') return { group_comparisons: [], model_comparisons: [] };
 
-    const costRows = requirePurchasePrices ? prices.filter((row) => row.basis !== 'fixed_video_second') : prices;
+    const costRows = requirePurchasePrices
+        ? prices.filter((row) => row.basis !== 'fixed_video_second' || wanSecondSku.test(row.model))
+        : prices;
     const [options, groups, costRules] = await Promise.all([
         getPricingPublishOptions(),
         readGroups(),
@@ -187,7 +201,7 @@ export async function loadPartnerAdminPriceComparison(
             group_key: row.group_key,
             model: row.model,
             cells: row.cells.map(({ condition }) => {
-                if (row.basis === 'fixed_video_second') {
+                if (row.basis === 'fixed_video_second' && !wanSecondSku.test(row.model)) {
                     const special = sd.get(row.model);
                     const purchaseMarkupEligible = Boolean(special?.ready && isActiveSdRow(row));
                     return {
@@ -197,6 +211,17 @@ export async function loadPartnerAdminPriceComparison(
                             requirePurchasePrices && !purchaseMarkupEligible ? null : special?.purchase,
                         ),
                         platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
+                    };
+                }
+                if (row.basis === 'fixed_video_second') {
+                    const recorded =
+                        cost?.config.basis === 'video' && cost.config.video_unit === 'second'
+                            ? cost.lines.filter((line) => line.unit === 'second' && line.cost != null)
+                            : [];
+                    return {
+                        condition,
+                        purchase_prices: recorded.length === 1 ? sdPriceAmounts(recorded[0].cost) : [],
+                        platform_prices: platform,
                     };
                 }
                 return {

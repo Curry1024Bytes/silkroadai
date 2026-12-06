@@ -12,14 +12,22 @@ const { db, api } = vi.hoisted(() => ({
         customerPricingBinding: { findMany: vi.fn() },
         customerModelBillingGroup: { findMany: vi.fn() },
     },
-    api: { getPricingPublishOptions: vi.fn(), listChannelsForCatalogSync: vi.fn() },
+    api: {
+        getPricingPublishOptions: vi.fn(),
+        listChannelsForCatalogSync: vi.fn(),
+        getLLmRoutePricingVersion: vi.fn(),
+    },
 }));
 vi.mock('@/lib/db', () => ({ prisma: db }));
 vi.mock('@/lib/newapi/client', () => api);
 vi.mock('@/lib/newapi/user-tier-multiplier', () => ({
     internalNewApiUserGroup: (id: string) => `portal-user-${id.replaceAll('-', '')}`,
 }));
-vi.mock('@/lib/newapi/quota-units', () => ({ QUOTA_PER_USD: 500_000, USD_TO_CNY_RATE: 1 }));
+vi.mock('@/lib/newapi/quota-units', () => ({
+    QUOTA_PER_USD: 500_000,
+    USD_TO_CNY_RATE: 1,
+    quotaToCny: (quota: number) => quota / 500_000,
+}));
 
 import { loadOfficialContext, publicOfficialView } from '../context';
 import { flattenBase } from '../math';
@@ -106,7 +114,15 @@ type Reference = {
     revision: number;
     source_note: string;
 };
-type Binding = { tier_key: string; public_group: string; model_groups: string[]; status: string; revision: number };
+type Binding = {
+    tier_key: string;
+    public_group: string;
+    model_groups: string[];
+    status: string;
+    revision: number;
+    billing_mode?: string;
+    policy_tier?: unknown;
+};
 let options: Record<string, unknown>;
 let references: Reference[];
 let channels: ReturnType<typeof sourceChannels>;
@@ -150,6 +166,7 @@ const firstModel = (context: Awaited<ReturnType<typeof loadOfficialContext>>) =>
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     options = pricingOptions();
     references = [explicitReference()];
     channels = sourceChannels();
@@ -188,6 +205,7 @@ beforeEach(() => {
     db.customerModelBillingGroup.findMany.mockImplementation(async () => registry);
     api.getPricingPublishOptions.mockImplementation(async () => options);
     api.listChannelsForCatalogSync.mockImplementation(async () => channels);
+    api.getLLmRoutePricingVersion.mockResolvedValue(1);
 });
 
 describe('real official pricing context', () => {
@@ -251,6 +269,89 @@ describe('real official pricing context', () => {
         expect(model.reference_available).toBe(true);
         expect(model.current_ratio).toBe(0.2);
         expect(model.current_official_multiplier).toBe(0.1);
+    });
+
+    it('fails closed when the live policy tier differs from the stored customer binding', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const storedPolicyTier = { models: { [MODEL]: { ratio: 0.4 } } };
+        options['llmroute_pricing.rules'] = JSON.stringify({
+            version: 1,
+            groups: {},
+            users: { '7': { tiers: { [GROUP]: { models: { [MODEL]: { ratio: 0.5 } } } } } },
+        });
+        bindings = [
+            {
+                tier_key: TIER,
+                public_group: GROUP,
+                model_groups: [],
+                status: 'active',
+                revision: 4,
+                billing_mode: 'policy',
+                policy_tier: storedPolicyTier,
+            },
+        ];
+
+        const model = firstModel(await loadOfficialContext(USER));
+
+        expect(model.current_ratio_verified).toBe(false);
+        expect(model.unavailable_reason).toContain('发布记录无法核对');
+        expect(model.current_ratio).toBe(0.3);
+    });
+
+    it('verifies video-token policy bindings from their condition ratios', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const conditions = Object.fromEntries(combos.map((combo) => [videoTokenKey(combo), 0.2]));
+        const storedPolicyTier = { require_model: true, models: { [MODEL]: { conditions } } };
+        options['llmroute_pricing.rules'] = JSON.stringify({
+            version: 1,
+            groups: {},
+            users: { '7': { managed: true, tiers: { [GROUP]: storedPolicyTier } } },
+        });
+        bindings = [
+            {
+                tier_key: TIER,
+                public_group: GROUP,
+                model_groups: [],
+                status: 'active',
+                revision: 5,
+                billing_mode: 'policy',
+                policy_tier: storedPolicyTier,
+            },
+        ];
+
+        const model = firstModel(await loadOfficialContext(USER));
+
+        expect(model.reference_available).toBe(true);
+        expect(model.current_ratio_verified).toBe(true);
+        expect(model.current_condition_ratios).toEqual(conditions);
+    });
+
+    it('keeps the official reference available when a video-token policy condition is unpriced', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const conditions = Object.fromEntries(combos.slice(1).map((combo) => [videoTokenKey(combo), 0.2]));
+        const storedPolicyTier = { require_model: true, models: { [MODEL]: { conditions } } };
+        options['llmroute_pricing.rules'] = JSON.stringify({
+            version: 1,
+            groups: {},
+            users: { '7': { managed: true, tiers: { [GROUP]: storedPolicyTier } } },
+        });
+        bindings = [
+            {
+                tier_key: TIER,
+                public_group: GROUP,
+                model_groups: [],
+                status: 'active',
+                revision: 5,
+                billing_mode: 'policy',
+                policy_tier: storedPolicyTier,
+            },
+        ];
+
+        const model = firstModel(await loadOfficialContext(USER));
+
+        expect(model.reference_available).toBe(true);
+        expect(model.current_ratio_verified).toBe(false);
+        expect(model.current_condition_ratios).toBeUndefined();
     });
 
     it('fails closed for a missing native ratio, missing registry, wrong public group or inactive registry', async () => {

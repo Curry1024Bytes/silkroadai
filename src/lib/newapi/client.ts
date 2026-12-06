@@ -1363,6 +1363,7 @@ export async function getPricingPublishOptions(timeoutMs = 10_000): Promise<Reco
     );
     if (!data || typeof data !== 'object') throw new Error('Invalid pricing options response');
     const keys = [
+        'llmroute_pricing.rules',
         'GroupRatio',
         'ModelRatio',
         'CompletionRatio',
@@ -1509,6 +1510,7 @@ export async function patchModelPricingConfigs(changes: readonly NewApiModelPric
 
 /** Sale-rule compiler inputs. Allowlisted so no secret option leaves this function. */
 export const SALE_RULE_READ_OPTIONS = [
+    'llmroute_pricing.rules',
     'GroupRatio',
     'group_ratio_setting.group_ratio',
     'GroupGroupRatio',
@@ -1544,6 +1546,7 @@ export async function getSaleRuleOptions(): Promise<Record<string, unknown>> {
 }
 
 export const SALE_RULE_WRITE_OPTIONS = [
+    'llmroute_pricing.rules',
     'GroupRatio',
     'group_ratio_setting.group_ratio',
     'GroupGroupRatio',
@@ -1554,6 +1557,18 @@ export type SaleRuleWritableOption = (typeof SALE_RULE_WRITE_OPTIONS)[number];
 export async function putSaleRuleOption(key: SaleRuleWritableOption, value: string): Promise<void> {
     if (!(SALE_RULE_WRITE_OPTIONS as readonly string[]).includes(key)) throw new Error('Unsupported sale-rule option');
     await call<unknown>('PUT', '/api/option/', { key, value }, undefined, { timeoutMs: 15_000, requireSuccess: true });
+}
+
+/** The customized rc.51 advertises this contract explicitly. */
+export async function getLLmRoutePricingVersion(): Promise<number | null> {
+    const status = await call<{ llmroute_pricing_version?: unknown }>('GET', '/api/status', undefined, undefined, {
+        anonymous: true,
+        requireSuccess: true,
+        cache: 'no-store',
+        redirect: 'error',
+        timeoutMs: 5_000,
+    });
+    return typeof status?.llmroute_pricing_version === 'number' ? status.llmroute_pricing_version : null;
 }
 
 /**
@@ -1804,6 +1819,27 @@ export async function getOption(key: string, strict = false): Promise<string | n
  */
 export async function putOption(key: string, value: string, timeoutMs?: number): Promise<void> {
     await call<unknown>('PUT', '/api/option/', { key, value }, undefined, { timeoutMs });
+}
+
+export interface LLmRoutePricingScopePatch {
+    section: 'groups' | 'users';
+    key: string;
+    field: 'managed' | 'tier';
+    tier?: string;
+    before: unknown | null;
+    after: unknown | null;
+}
+
+/** Apply pricing-rule changes to selected scope fields without replacing the shared document. */
+export async function patchLLmRoutePricingScopes(
+    changes: LLmRoutePricingScopePatch[],
+    timeoutMs = 15_000,
+): Promise<void> {
+    if (!changes.length) return;
+    await call<unknown>('PATCH', '/api/option/llmroute_pricing/scopes', { changes }, undefined, {
+        requireSuccess: true,
+        timeoutMs,
+    });
 }
 
 // ============================================

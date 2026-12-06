@@ -2,7 +2,7 @@ import 'server-only';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { encode } from 'gpt-tokenizer';
-import { hasCustomerPricingOriginTask } from '@/lib/customer-pricing/request-guard';
+import { fetchWithCustomerPricingAdmission, hasCustomerPricingOriginTask } from '@/lib/customer-pricing/request-guard';
 import { resolveCustomerPricingTokenIdentity } from '@/lib/customer-pricing/identity';
 import { prisma } from '@/lib/db';
 import { loadPartnerMachineCatalog } from '@/lib/models/machine-catalog';
@@ -18,7 +18,7 @@ import {
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { resolvePartnerModelPrice, type PartnerModelPriceQuote } from './model-pricing';
-import { ensurePartnerNativeRoute, PARTNER_SEEDANCE_TASK_PATH } from './native-route';
+import { ensurePartnerNativeRoute, PARTNER_BILLING_GROUP, PARTNER_SEEDANCE_TASK_PATH } from './native-route';
 import { resolvePartnerOwnerRelayIdentity } from './owner-identity';
 import { recordPartnerUpstreamResponse, reservePartnerRequest } from './operating-ledger';
 import { reconcilePartnerRequest } from './reconcile';
@@ -115,6 +115,176 @@ function parseBody(body: BodyInit | null | undefined): Record<string, unknown> {
     return {};
 }
 
+const IMAGE_INPUT_FIELDS = new Set([
+    'image',
+    'images',
+    'image[]',
+    'images[]',
+    'image_url',
+    'image_urls',
+    'imageurl',
+    'imageurls',
+    'input_image',
+    'input_images',
+    'inputimage',
+    'inputimages',
+    'reference_image',
+    'reference_images',
+    'referenceimage',
+    'referenceimages',
+    'start_image',
+    'end_image',
+    'startimage',
+    'endimage',
+    'mask',
+    'mask_image',
+    'maskimage',
+    'cached_content',
+    'cachedcontent',
+]);
+const IMAGE_CONTENT_TYPES = new Set(['image', 'image_url', 'input_image', 'input_image_url', 'input_file']);
+const GEMINI_MEDIA_FIELDS = new Set(['inline_data', 'inlinedata', 'file_data', 'filedata']);
+
+function hasImageReference(value: unknown): boolean {
+    if (typeof value === 'string') return value.trim().length > 0;
+    if (Array.isArray(value)) return value.some(hasImageReference);
+    if (value && typeof value === 'object') return Object.keys(value).length > 0;
+    return false;
+}
+
+function hasImagePayloadInJson(value: unknown): boolean {
+    if (Array.isArray(value)) return value.some(hasImagePayloadInJson);
+    if (!value || typeof value !== 'object') return false;
+
+    const object = value as Record<string, unknown>;
+    const type = typeof object.type === 'string' ? object.type.toLowerCase() : '';
+    if (IMAGE_CONTENT_TYPES.has(type)) return true;
+
+    for (const [rawKey, child] of Object.entries(object)) {
+        const key = rawKey.toLowerCase();
+        if (IMAGE_INPUT_FIELDS.has(key) && hasImageReference(child)) return true;
+        if (GEMINI_MEDIA_FIELDS.has(key) || key === 'mime_type' || key === 'mimetype') {
+            const media = record(child);
+            const mimeType =
+                typeof child === 'string'
+                    ? child
+                    : (media.mime_type ?? media.mimeType ?? object.mime_type ?? object.mimeType);
+            if (typeof mimeType !== 'string' || mimeType.toLowerCase().startsWith('image/')) return true;
+        }
+        if (hasImagePayloadInJson(child)) return true;
+    }
+    return false;
+}
+
+function hasImagePayloadInFormData(form: FormData): boolean {
+    for (const [rawName, value] of form.entries()) {
+        const name = rawName.toLowerCase();
+        if (IMAGE_INPUT_FIELDS.has(name) && hasImageReference(value)) return true;
+        if (typeof value !== 'string') return true;
+    }
+    return false;
+}
+
+function hasUnpriceableImageInput(path: string, body: BodyInit | null | undefined): boolean {
+    if (/^\/v1\/images\/edits\/?$/.test(path)) return true;
+    if (body instanceof FormData) return hasImagePayloadInFormData(body);
+    if (typeof body !== 'string') return true;
+
+    try {
+        const parsed = JSON.parse(body);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+        return hasImagePayloadInJson(parsed);
+    } catch {
+        return true;
+    }
+}
+
+function hasPricedImageInput(quote: PartnerModelPriceQuote): boolean {
+    if (quote.basis !== 'native') return false;
+    return quote.basePrices.some(
+        ({ key, amount }) => (key === 'image_input' || key === 'image_cache_read') && amount > 0,
+    );
+}
+
+type TokenGenerationProtocol = 'chat' | 'completion' | 'responses' | 'messages' | 'gemini';
+
+function tokenGenerationProtocol(path: string): TokenGenerationProtocol | null {
+    path = path.replace(/\/+$/, '');
+    if (path === '/v1/chat/completions') return 'chat';
+    if (path === '/v1/completions') return 'completion';
+    if (path === '/v1/responses') return 'responses';
+    if (path === '/v1/messages') return 'messages';
+    if (/^\/v1beta\/(?:openai\/)?models\/[^/]+:(?:generateContent|streamGenerateContent)$/.test(path)) return 'gemini';
+    return null;
+}
+
+function positiveIntegerField(object: Record<string, unknown>, field: string): number | null {
+    if (!Object.hasOwn(object, field)) return null;
+    const value = object[field];
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : NaN;
+}
+
+function explicitOutputLimit(protocol: TokenGenerationProtocol, body: Record<string, unknown>): number | null {
+    const fields =
+        protocol === 'chat'
+            ? ['max_completion_tokens', 'max_tokens']
+            : protocol === 'completion' || protocol === 'messages'
+              ? ['max_tokens']
+              : protocol === 'responses'
+                ? ['max_output_tokens']
+                : [];
+    const configs = [record(body.generationConfig), record(body.generation_config)];
+    const values =
+        protocol === 'gemini'
+            ? configs.flatMap((config) => [
+                  positiveIntegerField(config, 'maxOutputTokens'),
+                  positiveIntegerField(config, 'max_output_tokens'),
+              ])
+            : fields.map((field) => positiveIntegerField(body, field));
+    const provided = values.filter((value) => value !== null);
+    if (!provided.length || provided.some((value) => !Number.isSafeInteger(value) || value! <= 0)) return null;
+    return Math.max(...(provided as number[]));
+}
+
+function candidatesAreSingle(protocol: TokenGenerationProtocol, body: Record<string, unknown>): boolean {
+    const candidates = protocol === 'gemini' ? [record(body.generationConfig), record(body.generation_config)] : [body];
+    const fields =
+        protocol === 'gemini'
+            ? ['candidateCount', 'candidate_count']
+            : protocol === 'messages'
+              ? []
+              : protocol === 'completion'
+                ? ['n', 'best_of']
+                : ['n'];
+    return candidates.every((candidate) =>
+        fields.every((field) => !Object.hasOwn(candidate, field) || candidate[field] === 1),
+    );
+}
+
+function requestsImageOutput(path: string, body: Record<string, unknown>): boolean {
+    if (/^\/v1\/images\/generations\/?$/.test(path)) return true;
+    const visit = (value: unknown): boolean => {
+        if (Array.isArray(value)) return value.some(visit);
+        if (!value || typeof value !== 'object') return false;
+        const object = value as Record<string, unknown>;
+        if (typeof object.type === 'string' && object.type.toLowerCase() === 'image_generation') return true;
+        for (const [key, child] of Object.entries(object)) {
+            if (['modalities', 'responsemodalities', 'response_modalities'].includes(key.toLowerCase())) {
+                const modalities = Array.isArray(child) ? child : [child];
+                if (modalities.some((modality) => typeof modality === 'string' && modality.toLowerCase() === 'image'))
+                    return true;
+            }
+            if (visit(child)) return true;
+        }
+        return false;
+    };
+    return visit(body);
+}
+
+function isTokenPriced(quote: PartnerModelPriceQuote): boolean {
+    return quote.basis === 'native' && !quote.basePrices.some((price) => price.unit === 'call');
+}
+
 async function verifyOriginalToken(req: NextRequest, partner: Partner, readOnly = false) {
     const { key, user, identity } = partner;
     const tenant = user.tenant;
@@ -176,38 +346,45 @@ function estimatedCny(
     quote: PartnerModelPriceQuote,
     body: Record<string, unknown>,
     plan: ReturnType<typeof partnerSeedancePlan>,
+    outputLimit: number | null,
 ) {
     if (quote.basis === 'fixed_video_second') {
-        if (
-            typeof body.duration !== 'number' ||
-            !Number.isSafeInteger(body.duration) ||
-            body.duration <= 0 ||
-            quote.nativeBaseRateCny === null
-        )
+        const rawDuration = body.duration ?? body.seconds;
+        const duration =
+            typeof rawDuration === 'number' || (typeof rawDuration === 'string' && /^\d+$/.test(rawDuration))
+                ? Number(rawDuration)
+                : NaN;
+        if (!Number.isSafeInteger(duration) || duration <= 0 || quote.nativeBaseRateCny === null)
             throw new PartnerPricingError('无法核对按秒视频的计费条件。', 400);
-        return body.duration * quote.nativeBaseRateCny * quote.wholesaleRatio;
+        return duration * quote.nativeBaseRateCny * quote.wholesaleRatio;
     }
     if (quote.basis === 'official_video_token') {
         if (!plan || quote.officialRateCny === null) throw new PartnerPricingError('无法核对视频计费条件。', 400);
-        return (
-            (estimateTokens(plan.resolution, plan.seconds) / 1e6) *
-            quote.officialRateCny *
-            quote.wholesaleRatio *
-            (plan.hasVideo ? 1.5 : 1)
-        );
+        const submitted =
+            (estimateTokens(plan.resolution, plan.seconds) / 1e6) * quote.officialRateCny * quote.wholesaleRatio;
+        const possible = Object.entries(quote.conditionRates ?? {}).flatMap(([condition, rate]) => {
+            const [resolution, input] = condition.split('·');
+            if (input !== (plan.hasVideo ? 'video' : 'none')) return [];
+            if (resolution !== '480p' && resolution !== '720p' && resolution !== '1080p' && resolution !== '4k')
+                return [];
+            return [(estimateTokens(resolution, plan.seconds) / 1e6) * rate.officialRateCny * rate.wholesaleRatio];
+        });
+        return Math.max(submitted, ...possible) * (plan.hasVideo ? 1.5 : 1);
     }
     const fixed = quote.basePrices.filter((price) => price.unit === 'call');
     if (fixed.length)
         return Math.max(...fixed.map((price) => price.amount)) * (Number(body.n) || 1) * quote.wholesaleRatio;
     const tokenRate = Math.max(0, ...quote.basePrices.map((price) => price.amount));
     if (tokenRate <= 0) throw new PartnerPricingError('无法核对模型计费单位。', 503);
-    const output = Number(
-        body.max_completion_tokens ??
-            body.max_output_tokens ??
-            body.max_tokens ??
-            record(body.generationConfig).maxOutputTokens ??
-            4096,
-    );
+    const output =
+        outputLimit ??
+        Number(
+            body.max_completion_tokens ??
+                body.max_output_tokens ??
+                body.max_tokens ??
+                record(body.generationConfig).maxOutputTokens ??
+                4096,
+        );
     const input = encode(JSON.stringify(body), { disallowedSpecial: new Set() }).length;
     return ((input + Math.max(0, output)) * tokenRate * quote.wholesaleRatio) / 1e6;
 }
@@ -249,7 +426,7 @@ export async function partnerRelayFetch(
     init: RequestInit & { duplex?: 'half' },
 ): Promise<Response> {
     const partner = await partnerForRequest(req);
-    if (!partner) return fetch(url, init);
+    if (!partner) return fetchWithCustomerPricingAdmission(req, url, init);
     const target = new URL(url);
     if (target.origin !== new URL(BASE).origin) throw new Error('Invalid partner relay origin');
     const path = target.pathname;
@@ -272,7 +449,7 @@ export async function partnerRelayFetch(
         )
             throw new PartnerPricingError('任务不可用。', 404);
         const token = await getPartnerRelayToken(auth, task.billing_group, task.model);
-        if (path.startsWith(`${ARK_TASK_PATH}/`) && task.condition)
+        if (path.startsWith(`${ARK_TASK_PATH}/`) && task.condition && PARTNER_BILLING_GROUP.test(task.billing_group))
             target.pathname = `${PARTNER_SEEDANCE_TASK_PATH}/${taskMatch[3]}`;
         target.searchParams.delete('key');
         return fetch(target.href, { ...init, headers: relayHeaders(init, token.key), redirect: 'error' });
@@ -305,19 +482,35 @@ export async function partnerRelayFetch(
         forOwner: owner,
     });
     if (!quote) throw new PartnerPricingError('当前分组未开放此模型或价格条件。', 404);
+    if (hasPricedImageInput(quote) && hasUnpriceableImageInput(path, init.body))
+        throw new PartnerPricingError('当前代理暂不能安全核验图片输入的预留费用。', 503);
+    const tokenPriced = isTokenPriced(quote);
+    const protocol = tokenPriced ? tokenGenerationProtocol(path) : null;
+    const outputLimit = protocol ? explicitOutputLimit(protocol, body) : null;
+    if (tokenPriced && requestsImageOutput(path, body))
+        throw new PartnerPricingError('当前代理暂不能安全预留图片输出费用。', 503);
+    if (tokenPriced && protocol) {
+        if (!candidatesAreSingle(protocol, body))
+            throw new PartnerPricingError('代理暂不支持一次请求生成多个候选结果。', 400);
+        if (outputLimit === null) throw new PartnerPricingError('请提供有效的最大输出 token 数。', 400);
+    }
     if (quote.basis === 'official_video_token' && !submittedTask)
         throw new PartnerPricingError('请使用视频生成接口。', 400);
     if (quote.basis === 'fixed_video_second') {
         if (!submittedTask || !/^\/v1\/(?:videos|video\/generations)\/?$/.test(path))
             throw new PartnerPricingError('请使用视频生成接口。', 400);
         const publicModel = sdSpecialPublicModelForSku(model);
-        if (tier.newapi_group !== SD_SPECIAL_GROUP || !publicModel || !isActiveSdSpecialModel(publicModel))
+        if (publicModel) {
+            if (tier.newapi_group !== SD_SPECIAL_GROUP || !isActiveSdSpecialModel(publicModel))
+                throw new PartnerPricingError('当前分组未开放此视频模型。', 404);
+            const resolved = resolveSdSpecialVideoRequest(body, publicModel);
+            if (resolved.error || resolved.body.model !== model)
+                throw new PartnerPricingError(resolved.error || '无法核对按秒视频的型号规格。', 400);
+        } else if (!quote.policy || !/^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model)) {
             throw new PartnerPricingError('当前分组未开放此视频模型。', 404);
-        const resolved = resolveSdSpecialVideoRequest(body, publicModel);
-        if (resolved.error || resolved.body.model !== model)
-            throw new PartnerPricingError(resolved.error || '无法核对按秒视频的型号规格。', 400);
+        }
     }
-    const estimateCny = estimatedCny(quote, body, plan);
+    const estimateCny = estimatedCny(quote, body, plan, outputLimit);
     if (!Number.isFinite(estimateCny) || estimateCny < 0)
         throw new PartnerPricingError('请求的计费预估超出允许范围。', 400);
     const auth = owner ? await resolvePartnerOwnerRelayIdentity(tenant.id, partner.user.id) : personalAuth;
@@ -356,7 +549,11 @@ export async function partnerRelayFetch(
         estimateCny,
         priceRevision: tenant.price_revision,
     });
-    if (path.replace(/\/$/, '') === ARK_TASK_PATH && quote.basis === 'official_video_token')
+    if (
+        path.replace(/\/$/, '') === ARK_TASK_PATH &&
+        quote.basis === 'official_video_token' &&
+        PARTNER_BILLING_GROUP.test(billingGroup)
+    )
         target.pathname = PARTNER_SEEDANCE_TASK_PATH;
     target.searchParams.delete('key');
     const response = await fetch(target.href, { ...init, headers: relayHeaders(init, token.key), redirect: 'error' });

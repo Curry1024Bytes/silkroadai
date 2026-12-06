@@ -185,9 +185,13 @@ export function OfficialReferenceEditor({
                                 ? en
                                     ? ' / 1M tokens'
                                     : '／百万 token'
-                                : en
-                                  ? ' / call'
-                                  : '／次'}
+                                : cell.unit === 'second'
+                                  ? en
+                                      ? ' / second'
+                                      : '／秒'
+                                  : en
+                                    ? ' / call'
+                                    : '／次'}
                         </span>
                         <input
                             className={`${inputCls(isDark, 'w-full')} h-9`}
@@ -313,9 +317,13 @@ export function OfficialPricingPreviewTable({
                                         ? en
                                             ? 'CNY / 1M tokens'
                                             : '元／百万 token'
-                                        : en
-                                          ? 'CNY / call'
-                                          : '元／次'}
+                                        : cell.unit === 'second'
+                                          ? en
+                                              ? 'CNY / second'
+                                              : '元／秒'
+                                          : en
+                                            ? 'CNY / call'
+                                            : '元／次'}
                                 </div>
                                 {cell.official_multiplier !== null && (
                                     <div className="mt-1 font-medium text-indigo-600">
@@ -420,6 +428,7 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
         modelIds: [],
     });
     const [multiplier, setMultiplier] = useState('');
+    const [condition, setCondition] = useState('');
     const [preview, setPreview] = useState<OfficialPricingPreview | null>(null);
     const [confirmed, setConfirmed] = useState<Confirmations>({ belowCost: false, increases: false });
     const [busy, setBusy] = useState(false);
@@ -436,7 +445,15 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
             ? (selectedTier?.models ?? [])
             : matchingModels.filter((m) => checkedModelIds.includes(m.model_id));
     const ruleModelId = scope === 'tier' ? null : selectedModels.length === 1 ? selectedModels[0].model_id : undefined;
-    const selectedRule = view?.rules.find((rule) => rule.tier_key === tierKey && rule.model_id === ruleModelId);
+    const videoConditions =
+        view?.condition_pricing && scope === 'models' && selectedModels.length === 1
+            ? selectedModels[0].cells.filter((cell) => /^(?:480p|720p|1080p|4k)·(?:none|video)$/.test(cell.key))
+            : [];
+    const activeCondition = videoConditions.some((cell) => cell.key === condition) ? condition : '';
+    const selectedRule = view?.rules.find(
+        (rule) =>
+            rule.tier_key === tierKey && rule.model_id === ruleModelId && (rule.condition ?? '') === activeCondition,
+    );
     const selectedRuleMultiplier = selectedRule?.official_multiplier;
     const unavailable = selectedModels.filter((model) => !model.reference_available);
     const value = parseOfficialMultiplier(multiplier);
@@ -450,6 +467,7 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
     const draftForSelection = (official_multiplier: number | null): OfficialPricingDraft => ({
         tier_key: tierKey,
         official_multiplier,
+        ...(activeCondition && { condition: activeCondition }),
         ...(scope === 'tier' ? { model_id: null } : { model_ids: selectedModels.map((model) => model.model_id) }),
     });
 
@@ -544,6 +562,7 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
         setModelQuery('');
         setCheckedSelection({ tierKey: rule.tier_key, modelIds: rule.model_id ? [rule.model_id] : [] });
         setMultiplier(String(rule.official_multiplier));
+        setCondition(rule.condition ?? '');
     };
 
     const refresh = async () => {
@@ -642,6 +661,7 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                         resetPreview();
                                         setReferenceModelId(null);
                                         setTierKey(event.target.value);
+                                        setCondition('');
                                         setScope('models');
                                         setModelQuery('');
                                         setCheckedSelection({ tierKey: event.target.value, modelIds: [] });
@@ -667,6 +687,7 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                         resetPreview();
                                         setReferenceModelId(null);
                                         setScope(event.target.value === 'tier' ? 'tier' : 'models');
+                                        setCondition('');
                                         setCheckedSelection({ tierKey, modelIds: [] });
                                     }}
                                 >
@@ -689,6 +710,27 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                 />
                             </label>
                         </div>
+                        {videoConditions.length > 0 && (
+                            <label className="block max-w-sm space-y-1 text-xs">
+                                <span>{en ? 'Billing condition' : '计费规格'}</span>
+                                <select
+                                    className={`${inputCls(isDark, 'w-full')} h-10`}
+                                    value={activeCondition}
+                                    disabled={busy}
+                                    onChange={(event) => {
+                                        resetPreview();
+                                        setCondition(event.target.value);
+                                    }}
+                                >
+                                    <option value="">{en ? 'Entire model' : '整模型统一倍率'}</option>
+                                    {videoConditions.map((cell) => (
+                                        <option key={cell.key} value={cell.key}>
+                                            {cell.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
                         {scope === 'models' && selectedTier && (
                             <fieldset className="min-w-0 space-y-2" disabled={busy}>
                                 <label className="block space-y-1 text-xs">
@@ -947,6 +989,12 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                                                               ? 'Entire group'
                                                               : '整个分组'}
                                                         {' · '}
+                                                        {rule.condition && (
+                                                            <>
+                                                                {rule.condition}
+                                                                {' · '}
+                                                            </>
+                                                        )}
                                                         {en ? 'Official price' : '官方价'} ×{' '}
                                                         <strong>{ratio(rule.official_multiplier)}</strong>
                                                     </span>

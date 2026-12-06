@@ -1,6 +1,8 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
+import type { Prisma } from '@prisma/client';
 import type { NativeTokenBinding } from './types';
+import { readCustomerPolicyTier, samePolicyTier } from './policy';
 
 export class CustomerTokenBindingError extends Error {
     readonly status = 503;
@@ -53,12 +55,40 @@ function ordinaryBinding(publicGroup: string): NativeTokenBinding {
     return validateNativeTokenBinding({ group: publicGroup, auto_groups: null, cross_group_retry: false });
 }
 
-type StoredBinding = { public_group: string; model_groups: unknown; status: string };
+type StoredBinding = {
+    public_group: string;
+    model_groups: unknown;
+    status: string;
+    billing_mode?: string;
+    policy_tier?: unknown;
+};
 
-function bindingFromRow(row: StoredBinding | null, publicGroup: string): NativeTokenBinding {
+export async function assertCustomerPolicyBindingCurrent(
+    userId: string,
+    row: Pick<StoredBinding, 'public_group' | 'policy_tier'>,
+    db: Pick<Prisma.TransactionClient, 'user'> = prisma,
+) {
+    if (!row.policy_tier) throw new CustomerTokenBindingError();
+    const user = await db.user.findUnique({ where: { id: userId }, select: { newapi_user_id: true } });
+    if (!user?.newapi_user_id) throw new CustomerTokenBindingError();
+    if (!samePolicyTier(await readCustomerPolicyTier(user.newapi_user_id, row.public_group), row.policy_tier))
+        throw new CustomerTokenBindingError();
+}
+
+async function bindingFromRow(
+    userId: string,
+    row: StoredBinding | null,
+    publicGroup: string,
+): Promise<NativeTokenBinding> {
     const ordinary = ordinaryBinding(publicGroup);
     if (!row) return ordinary;
     if (row.status !== 'active' || row.public_group !== publicGroup) throw new CustomerTokenBindingError();
+    if (row.billing_mode === 'policy') {
+        if (!Array.isArray(row.model_groups) || row.model_groups.length) throw new CustomerTokenBindingError();
+        await assertCustomerPolicyBindingCurrent(userId, row);
+        return ordinary;
+    }
+    if (row.billing_mode && row.billing_mode !== 'private_groups') throw new CustomerTokenBindingError();
     return validateNativeTokenBinding({
         group: 'auto',
         auto_groups: row.model_groups as string[],
@@ -75,9 +105,9 @@ export async function resolveCustomerTokenBinding(
     ordinaryBinding(publicGroup);
     const row = await prisma.customerPricingBinding.findUnique({
         where: { user_id_tier_key: { user_id: userId, tier_key: tierKey } },
-        select: { public_group: true, model_groups: true, status: true },
+        select: { public_group: true, model_groups: true, status: true, billing_mode: true, policy_tier: true },
     });
-    return bindingFromRow(row, publicGroup);
+    return bindingFromRow(userId, row, publicGroup);
 }
 
 /** Provisioning and internal services already resolve a concrete public group before reaching here. */
@@ -88,11 +118,11 @@ export async function resolveCustomerTokenBindingForGroup(
     ordinaryBinding(publicGroup);
     const rows = await prisma.customerPricingBinding.findMany({
         where: { user_id: userId, public_group: publicGroup },
-        select: { public_group: true, model_groups: true, status: true },
+        select: { public_group: true, model_groups: true, status: true, billing_mode: true, policy_tier: true },
         take: 2,
     });
     if (rows.length > 1) throw new CustomerTokenBindingError('客户计费分组存在重复绑定，请联系管理员核对。');
-    return bindingFromRow(rows[0] ?? null, publicGroup);
+    return bindingFromRow(userId, rows[0] ?? null, publicGroup);
 }
 
 /** Preserve token identity and constraints; only this exact routing assignment satisfies the binding. */

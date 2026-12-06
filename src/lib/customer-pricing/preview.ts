@@ -2,24 +2,33 @@ import type { OfficialContext } from './context';
 import type { NativeModelPrice, OfficialCustomerRule, OfficialPricingDraft, OfficialPricingPreview } from './types';
 import {
     compileOfficialRatio,
+    compileOfficialPolicyModel,
     CustomerPricingError,
     fingerprint,
     internalModelGroup,
     officialMultiplierOf,
+    officialVideoCondition,
     roundPrice,
     selectOfficialRule,
 } from './math';
+import type { LLmRoutePricingModel } from '@/lib/newapi/llmroute-pricing';
 
 export function rulesAfterDraft(rules: OfficialCustomerRule[], draft: OfficialPricingDraft): OfficialCustomerRule[] {
     const modelIds = draft.model_ids ?? [draft.model_id ?? null];
-    const next = rules.filter((r) => r.tier_key !== draft.tier_key || !modelIds.includes(r.model_id));
+    const condition = draft.condition ?? '';
+    const next = rules.filter(
+        (r) => r.tier_key !== draft.tier_key || !modelIds.includes(r.model_id) || (r.condition ?? '') !== condition,
+    );
     if (draft.official_multiplier === null) return next;
     for (const modelId of modelIds) {
-        const prior = rules.find((r) => r.tier_key === draft.tier_key && r.model_id === modelId);
+        const prior = rules.find(
+            (r) => r.tier_key === draft.tier_key && r.model_id === modelId && (r.condition ?? '') === condition,
+        );
         next.push({
             id: prior?.id ?? (draft.model_ids ? `draft:${modelId}` : 'draft'),
             tier_key: draft.tier_key,
             model_id: modelId,
+            ...(condition && { condition }),
             official_multiplier: draft.official_multiplier,
             revision: (prior?.revision ?? 0) + 1,
         });
@@ -37,6 +46,16 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
     const modelIds = batchModelIds ?? (draft.model_id ? [draft.model_id] : []);
     if (modelIds.some((id) => !tier.models.some((m) => m.model_id === id)))
         throw new CustomerPricingError('model_missing', '模型不属于所选分组。', 400);
+    const policyMode = context.condition_pricing === true;
+    const condition = draft.condition ?? '';
+    if (
+        condition &&
+        (!policyMode ||
+            modelIds.length !== 1 ||
+            !officialVideoCondition(condition) ||
+            !tier.models.find((model) => model.model_id === modelIds[0])?.cells.some((cell) => cell.key === condition))
+    )
+        throw new CustomerPricingError('invalid_condition', '请选择当前模型实际支持的计费规格。', 400);
     if (
         draft.official_multiplier !== null &&
         (!Number.isFinite(draft.official_multiplier) ||
@@ -50,6 +69,7 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
     const blocked: string[] = [];
     const warnings: string[] = [];
     const models: NativeModelPrice[] = [];
+    const policyModels: Record<string, LLmRoutePricingModel> | undefined = policyMode ? {} : undefined;
     if (!tier.models.length) blocked.push('该分组没有可售模型。');
     if (tier.binding_status && tier.binding_status !== 'active')
         blocked.push('该客户有未核验完成的专属定价，请先恢复发布。');
@@ -59,11 +79,23 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
         names.add(model.model_name);
         const preserveCurrent = checkedModelIds !== null && !checkedModelIds.has(model.model_id);
         const rule = selectOfficialRule(rules, tier.key, model.model_id);
+        const applies = rules.some(
+            (entry) => entry.tier_key === tier.key && (entry.model_id === null || entry.model_id === model.model_id),
+        );
         let ratio = preserveCurrent ? model.current_ratio : (tier.legacy_multiplier ?? tier.public_ratio);
+        let policyModel: LLmRoutePricingModel | undefined;
         try {
             if (!model.source_channel_ids.length)
                 throw new CustomerPricingError('channel_missing', '没有可用来源渠道。');
-            if (preserveCurrent) {
+            if (policyMode) {
+                if (preserveCurrent && model.current_ratio_verified === false)
+                    throw new CustomerPricingError('ratio_unverified', '无法保留未勾选型号的当前价格。');
+                if (applies && policyModels) {
+                    policyModel = compileOfficialPolicyModel(model, rules, tier.legacy_multiplier ?? tier.public_ratio);
+                    policyModels[model.model_name] = policyModel;
+                }
+                ratio = policyModel?.ratio ?? tier.legacy_multiplier ?? tier.public_ratio;
+            } else if (preserveCurrent) {
                 if (model.current_ratio_verified === false || (restoring && ratio !== tier.public_ratio))
                     throw new CustomerPricingError('ratio_unverified', '无法保留未勾选型号的当前价格。');
             } else if (rule) ratio = compileOfficialRatio(model, rule.official_multiplier);
@@ -83,23 +115,35 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
             replica_channel_ids: existing?.replica_channel_ids ?? [],
             ...(existing?.source_fingerprint ? { source_fingerprint: existing.source_fingerprint } : {}),
         });
-        if (preserveCurrent) continue;
-        const scope = rule ? (rule.model_id ? 'model' : 'tier') : tier.legacy_multiplier !== null ? 'legacy' : null;
+        if (preserveCurrent || (condition && !modelIds.includes(model.model_id))) continue;
         for (const cell of model.cells) {
-            const actual = roundPrice(cell.base_cny * ratio);
+            if (condition && cell.key !== condition) continue;
+            const cellRule = policyMode ? selectOfficialRule(rules, tier.key, model.model_id, cell.key) : rule;
+            const scope = cellRule
+                ? cellRule.model_id
+                    ? 'model'
+                    : 'tier'
+                : tier.legacy_multiplier !== null
+                  ? 'legacy'
+                  : null;
+            const cellRatio = policyModel?.conditions?.[cell.key] ?? ratio;
+            const actual = roundPrice(cell.base_cny * cellRatio);
             cells.push({
                 model_id: model.model_id,
                 model_name: model.display_name,
                 label: cell.label,
+                ...(officialVideoCondition(cell.key) && { condition: cell.key }),
                 unit: cell.unit,
                 official_cny: cell.official_cny,
                 cost_cny: cell.cost_cny,
-                before_cny: roundPrice(cell.base_cny * model.current_ratio),
-                target_cny: rule ? roundPrice(cell.official_cny * rule.official_multiplier) : actual,
+                before_cny: roundPrice(
+                    cell.base_cny * (model.current_condition_ratios?.[cell.key] ?? model.current_ratio),
+                ),
+                target_cny: cellRule ? roundPrice(cell.official_cny * cellRule.official_multiplier) : actual,
                 actual_cny: actual,
                 margin: cell.cost_cny === null || actual === 0 ? null : (actual - cell.cost_cny) / actual,
                 rule_scope: scope,
-                official_multiplier: rule?.official_multiplier ?? officialMultiplierOf(model.cells, ratio),
+                official_multiplier: cellRule?.official_multiplier ?? officialMultiplierOf(model.cells, cellRatio),
             });
         }
     }
@@ -111,7 +155,7 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
     warnings.push('仅同步该客户在当前分组的 Key，Key 字符串和其他分组的 Key 保持不变。');
     const preview: OfficialPricingPreview = {
         version: context.version,
-        hash: fingerprint({ version: context.version, draft, models, cells }),
+        hash: fingerprint({ version: context.version, draft, models, cells, ...(policyModels && { policyModels }) }),
         draft,
         cells,
         below_cost: cells.some((c) => c.cost_cny !== null && c.actual_cny < c.cost_cny - 1e-9),
@@ -127,6 +171,7 @@ export function compileCustomerPreview(context: OfficialContext, draft: Official
     return {
         preview,
         models,
+        policyModels,
         rules,
         tier,
         restoring,

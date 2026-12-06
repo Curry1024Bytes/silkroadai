@@ -385,9 +385,13 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                             )}
                                             {row.customerPricing && (
                                                 <span className="mt-1 block rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800">
-                                                    {en
-                                                        ? `Exclusive multiplier: ${formatTieredPrice(row.customerPricing.multiplier)}x`
-                                                        : `专属倍率:${formatTieredPrice(row.customerPricing.multiplier)}x`}
+                                                    {row.customerPricing.condition_overrides
+                                                        ? en
+                                                            ? 'Condition-specific pricing'
+                                                            : '规格专属定价'
+                                                        : en
+                                                          ? `Exclusive multiplier: ${formatTieredPrice(row.customerPricing.multiplier)}x`
+                                                          : `专属倍率:${formatTieredPrice(row.customerPricing.multiplier)}x`}
                                                 </span>
                                             )}
                                             {row.billingDetails && (
@@ -410,11 +414,15 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                             {row.perImageCny != null ? `¥${fmtCny(row.perImageCny)}` : '—'}
                                         </td>
                                         <td className="py-2.5 pl-4 text-right text-navy tabular-nums">
-                                            {row.customerPricing
-                                                ? `${formatTieredPrice(row.customerPricing.multiplier)}x`
-                                                : row.effectiveMultiplier != null
-                                                  ? `${row.effectiveMultiplier}x`
-                                                  : '—'}
+                                            {row.customerPricing?.condition_overrides
+                                                ? en
+                                                    ? 'By condition'
+                                                    : '按规格'
+                                                : row.customerPricing
+                                                  ? `${formatTieredPrice(row.customerPricing.multiplier)}x`
+                                                  : row.effectiveMultiplier != null
+                                                    ? `${row.effectiveMultiplier}x`
+                                                    : '—'}
                                         </td>
                                     </tr>
                                     {row.billingDetails && (

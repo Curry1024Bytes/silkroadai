@@ -18,7 +18,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardHeaders, passthroughResponse } from '@/lib/proxy/forward';
 import { guardSseResponse } from '@/lib/sse/stream-guard';
-import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
+import {
+    rejectUnsupportedCustomerPricingRequest,
+    fetchWithCustomerPricingAdmission,
+} from '@/lib/customer-pricing/request-guard';
 import { partnerForRequest, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
 import {
     beginCapture,
@@ -97,7 +100,9 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
             body: outgoingBody,
             duplex: 'half' as const,
         };
-        upstream = partner ? await partnerRelayFetch(req, url, init) : await fetch(url, init);
+        upstream = partner
+            ? await partnerRelayFetch(req, url, init)
+            : await fetchWithCustomerPricingAdmission(req, url, init);
     } catch (err) {
         if (partner) return partnerRelayError(err);
         // 上游不可达:Gemini native 错误形(客户端 SDK 按 error.status 分支)

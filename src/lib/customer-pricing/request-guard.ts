@@ -3,6 +3,8 @@ import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { resolveCustomerPricingTokenIdentity } from './identity';
+import { assertCustomerPolicyBindingCurrent } from './token-binding';
+import { withCustomerPricingAdmissionLock } from './admission-lock';
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -67,11 +69,13 @@ export async function rejectUnsupportedCustomerPricingRequest(
                 user_id: identity.userId,
                 ...(identity.tierKey ? { tier_key: identity.tierKey } : { public_group: 'default' }),
             },
-            select: { status: true },
+            select: { status: true, billing_mode: true, public_group: true, policy_tier: true },
             take: 2,
         });
         if (!bindings.length) return null;
         if (bindings.length !== 1 || bindings[0].status !== 'active') throw new Error('Unverified pricing binding');
+        if (bindings[0].billing_mode === 'policy')
+            await assertCustomerPolicyBindingCurrent(identity.userId, bindings[0]);
         if (!unsupported) return null;
         return NextResponse.json(
             {
@@ -85,15 +89,64 @@ export async function rejectUnsupportedCustomerPricingRequest(
             { status: 400 },
         );
     } catch {
-        return NextResponse.json(
-            {
-                error: {
-                    code: 'customer_pricing_verification_unavailable',
-                    type: 'server_error',
-                    message: '暂时无法核验此请求的专属计费配置，请稍后重试。',
-                },
+        return verificationUnavailable();
+    }
+}
+
+function verificationUnavailable() {
+    return NextResponse.json(
+        {
+            error: {
+                code: 'customer_pricing_verification_unavailable',
+                type: 'server_error',
+                message: '暂时无法核验此请求的专属计费配置，请稍后重试。',
             },
-            { status: 503 },
-        );
+        },
+        { status: 503 },
+    );
+}
+
+/** Hold the shared pricing admission lock until new-api returns response headers.
+ * Streaming requests keep their captured billing data, and task submissions
+ * persist their billing snapshots before sending their accepted response.
+ * In C, ordinary direct requests participate as well, since the first new
+ * customer pricing rule can otherwise race an already-admitted request. */
+export async function fetchWithCustomerPricingAdmission(
+    req: NextRequest,
+    url: string,
+    init: RequestInit & { duplex?: 'half' },
+): Promise<Response> {
+    if (
+        process.env.NEWAPI_LLMROUTE_PRICING_ENABLED !== 'true' ||
+        ['GET', 'HEAD', 'OPTIONS'].includes(init.method ?? req.method)
+    )
+        return fetch(url, init);
+    const path = new URL(url).pathname;
+    const key = relayKey(req, path);
+    if (!key) return fetch(url, init);
+    let admitted = false;
+    const deadline = AbortSignal.timeout(640_000);
+    try {
+        return await withCustomerPricingAdmissionLock(async (lost) => {
+            const error = await rejectUnsupportedCustomerPricingRequest(req, init.body, path);
+            if (error) return error;
+            lost.throwIfAborted();
+            admitted = true;
+            // Only observe lock loss until headers arrive. Later disconnects must
+            // not terminate a streaming body whose prices are already captured.
+            const controller = new AbortController();
+            const abort = () => controller.abort(lost.reason);
+            lost.addEventListener('abort', abort, { once: true });
+            try {
+                const signals = [controller.signal, deadline];
+                if (init.signal) signals.push(init.signal);
+                return await fetch(url, { ...init, signal: AbortSignal.any(signals) });
+            } finally {
+                lost.removeEventListener('abort', abort);
+            }
+        });
+    } catch (error) {
+        if (admitted) throw error;
+        return verificationUnavailable();
     }
 }

@@ -9,6 +9,15 @@ import { videoQuoteFromCostConfig } from '@/lib/admin/pricing-video-quote';
 import { getPricingPublishOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import { parseNestedRatioMap } from '@/lib/pricing-rules/options';
 import { internalNewApiUserGroup } from '@/lib/newapi/user-tier-multiplier';
+import { llmroutePricingEnabled, llmrouteScopeRatio, parseLLmRoutePricingRules } from '@/lib/newapi/llmroute-pricing';
+import { samePolicyTier } from './policy';
+import {
+    advancedSyncPrice,
+    aigasSecondPrice,
+    isAigasSecondPricePlugin,
+    syncDictionary,
+} from '@/lib/newapi/catalog-sync-advanced';
+import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import {
     CustomerPricingError,
     fingerprint,
@@ -30,6 +39,29 @@ const names = (v: unknown) =>
               .map((x) => x.trim())
               .filter(Boolean)
         : [];
+
+function fixedSecondCoefficient(
+    options: Record<string, unknown>,
+    model: string,
+    channels: Array<Record<string, unknown>>,
+) {
+    const pluginKeys = new Set(
+        channels.map((channel) => {
+            try {
+                const setting = typeof channel.setting === 'string' ? JSON.parse(channel.setting) : channel.setting;
+                return object(setting)?.task_plugin_key;
+            } catch {
+                return undefined;
+            }
+        }),
+    );
+    if (pluginKeys.size !== 1) return null;
+    const key = [...pluginKeys][0];
+    if (typeof key !== 'string' || !isAigasSecondPricePlugin(key)) return null;
+    return aigasSecondPrice(
+        syncDictionary(options['billing_setting.plugin_billing_expr'], 'plugin_billing_expr')[`${key}::${model}`],
+    );
+}
 const CHANNEL_FINGERPRINT_OMISSIONS = new Set([
     'key',
     'channel_info',
@@ -92,12 +124,16 @@ export async function loadOfficialContext(
             overrides.pricingOptions ? Promise.resolve(overrides.pricingOptions) : getPricingPublishOptions(),
             listChannelsForCatalogSync(),
         ]);
+    const conditionPricing = await llmroutePricingEnabled();
+    const policy = conditionPricing ? parseLLmRoutePricingRules(options) : null;
+    const userPolicy = user.newapi_user_id ? policy?.users[String(user.newapi_user_id)] : undefined;
     const topology = new ChannelGroupTopology(tenantId, groups);
     const channelById = new Map(channels.map((c) => [c.id, c]));
     const rules: OfficialCustomerRule[] = storedRules.map((r) => ({
         id: r.id,
         tier_key: r.tier_key,
         model_id: r.model_key === '*' ? null : r.model_key,
+        ...(r.condition ? { condition: r.condition } : {}),
         official_multiplier: Number(r.official_multiplier),
         revision: r.revision,
     }));
@@ -160,7 +196,12 @@ export async function loadOfficialContext(
                 if (!row.source_channel_ids.length)
                     throw new CustomerPricingError('model_unavailable', '该模型没有已启用的来源渠道。');
                 // A published native rate can be verified independently of its official reference.
-                if (binding?.status === 'active') {
+                if (binding?.status === 'active' && binding.billing_mode === 'policy') {
+                    if (!policy || !user.newapi_user_id)
+                        throw new CustomerPricingError('binding_drift', '专属计费扩展尚未就绪。');
+                    if (!samePolicyTier(userPolicy?.tiers[group.newapi_group] ?? null, binding.policy_tier))
+                        throw new CustomerPricingError('binding_drift', '客户当前计费规则与发布记录无法核对。');
+                } else if (binding?.status === 'active') {
                     const native = registry.find((r) => r.tier_key === group.key && r.model_id === model.id);
                     if (
                         !native ||
@@ -178,12 +219,67 @@ export async function loadOfficialContext(
                     row.current_ratio = actualRatio;
                     row.current_ratio_verified = true;
                 }
-                const base = readBasePrice(options, name);
-                if (!base) throw new CustomerPricingError('model_unpriced', 'new-api 未设置模型价格。');
-                const flat = flattenBase(base, BASE_FX);
+                const coefficient = conditionPricing
+                    ? fixedSecondCoefficient(
+                          options,
+                          name,
+                          sources.map((c) => c!),
+                      )
+                    : null;
+                const advanced =
+                    conditionPricing && coefficient == null
+                        ? advancedSyncPrice(syncPricesFromOptions(options), name, 1)?.price?.billing_details
+                        : null;
+                const components =
+                    advanced?.mode === 'component_token' && !advanced.scheduled_discount ? advanced.rates : null;
+                const base = coefficient == null && !components ? readBasePrice(options, name) : null;
+                if (!base && coefficient == null && !components)
+                    throw new CustomerPricingError('model_unpriced', 'new-api 未设置模型价格。');
+                const flat = components
+                    ? {
+                          shape: 'component_token',
+                          cells: Object.entries(components).flatMap(([key, amount]) =>
+                              amount === null
+                                  ? []
+                                  : [
+                                        {
+                                            key,
+                                            label:
+                                                (
+                                                    {
+                                                        input: '输入',
+                                                        output: '输出',
+                                                        cache_read: '缓存读取',
+                                                        image_input: '图片输入',
+                                                        image_cache_read: '图片缓存读取',
+                                                    } as Record<string, string>
+                                                )[key] ?? key,
+                                            unit: 'million_tokens' as const,
+                                            amount,
+                                        },
+                                    ],
+                          ),
+                      }
+                    : coefficient == null
+                      ? flattenBase(base!, BASE_FX)
+                      : {
+                            shape: 'fixed_second',
+                            cells: [
+                                {
+                                    key: 'second',
+                                    label: '每秒',
+                                    unit: 'second' as const,
+                                    amount: roundPrice(coefficient * BASE_FX),
+                                },
+                            ],
+                        };
+                if (coefficient != null) row.fixed_second = true;
+                if (components) row.component_base = components;
                 row.shape = flat.shape;
                 modelStates[`${group.key}/${model.id}`] = {
-                    base,
+                    base:
+                        base ??
+                        (components ? { mode: 'component_token', components } : { mode: 'fixed_second', coefficient }),
                     channels: sources.map((c) => {
                         // A configuration fingerprint must not include live response counters or any secret material.
                         return Object.fromEntries(
@@ -227,7 +323,7 @@ export async function loadOfficialContext(
                     );
                     row.reference_revision = `reference:${explicit.id}:${explicit.revision}`;
                     row.reference_source = explicit.source_note;
-                } else if (videoQuote && base.mode === 'video_token') {
+                } else if (videoQuote && base?.mode === 'video_token') {
                     reference = new Map(videoQuote.official.map((c) => [`${c.resolution}·${c.video_input}`, c.price]));
                     row.reference_revision = `video:${costRow!.revision}:${fingerprint(videoQuote.official)}`;
                     row.reference_source = '已保存的视频官方价格矩阵（人民币／百万 token）';
@@ -253,6 +349,29 @@ export async function loadOfficialContext(
                                 : null,
                     } satisfies OfficialPriceCell;
                 });
+                if (binding?.status === 'active' && binding.billing_mode === 'policy') {
+                    const actualRatio = llmrouteScopeRatio(userPolicy, group.newapi_group, name);
+                    const validRatio =
+                        typeof actualRatio === 'number' && Number.isFinite(actualRatio) && actualRatio > 0;
+                    if (base?.mode === 'video_token') {
+                        const conditionRatios = Object.fromEntries(
+                            row.cells.map((cell) => [
+                                cell.key,
+                                llmrouteScopeRatio(userPolicy, group.newapi_group, name, cell.key),
+                            ]),
+                        );
+                        const validConditions = Object.values(conditionRatios).every(
+                            (ratio) => typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0,
+                        );
+                        if (validConditions) {
+                            row.current_condition_ratios = conditionRatios as Record<string, number>;
+                            row.current_ratio_verified = true;
+                        }
+                    } else if (validRatio) {
+                        row.current_ratio = actualRatio;
+                        row.current_ratio_verified = true;
+                    }
+                }
                 row.reference_available = reference !== null;
                 row.unavailable_reason = reference
                     ? null
@@ -260,10 +379,15 @@ export async function loadOfficialContext(
                 row.public_official_multiplier = reference ? officialMultiplierOf(row.cells, publicRatio) : null;
                 const own = selectOfficialRule(rules, group.key, model.id);
                 if (own) row.current_rule_scope = own.model_id ? 'model' : 'tier';
-                row.current_official_multiplier = reference ? officialMultiplierOf(row.cells, row.current_ratio) : null;
+                const conditionRatios = row.current_condition_ratios ? Object.values(row.current_condition_ratios) : [];
+                row.current_official_multiplier =
+                    reference && new Set(conditionRatios).size <= 1
+                        ? officialMultiplierOf(row.cells, conditionRatios[0] ?? row.current_ratio)
+                        : null;
                 if (binding && binding.status !== 'active')
                     row.unavailable_reason = '该客户定价尚待核验，请先恢复未完成的发布。';
             } catch (error) {
+                row.current_ratio_verified = false;
                 row.reference_available = false;
                 row.unavailable_reason = error instanceof Error ? error.message : '无法核对模型定价。';
             }
@@ -285,11 +409,28 @@ export async function loadOfficialContext(
         modelStates,
         bindings: bindings.map((b) => [b.tier_key, b.status, b.revision]),
         userRatios,
+        ...(conditionPricing && { conditionPricing, userPolicy }),
     });
-    return { version, tiers, rules, user, options, channels, bindings, registry, model_states: modelStates };
+    return {
+        version,
+        tiers,
+        rules,
+        user,
+        options,
+        channels,
+        bindings,
+        registry,
+        model_states: modelStates,
+        ...(conditionPricing && { condition_pricing: true }),
+    };
 }
 
 /** Never send authentication tokens, complete options, or source channel objects to a browser. */
 export function publicOfficialView(context: OfficialContext): OfficialPricingView {
-    return { version: context.version, tiers: context.tiers, rules: context.rules };
+    return {
+        version: context.version,
+        tiers: context.tiers,
+        rules: context.rules,
+        ...(context.condition_pricing && { condition_pricing: true }),
+    };
 }

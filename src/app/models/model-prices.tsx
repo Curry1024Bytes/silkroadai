@@ -19,6 +19,16 @@ export function PriceProvenanceNote({ price }: { price: TierPricing | null }) {
     const provenance = price?.price_provenance;
     const customer = price?.customer_pricing;
     const zh = locale === 'zh';
+    if (customer?.condition_overrides) {
+        return (
+            <p
+                className="m-0 mt-2 rounded-lg border border-brand-accent/60 bg-paper-muted px-3 py-2 text-xs font-medium text-navy"
+                role="note"
+            >
+                {zh ? '规格专属定价，实际单价见计费明细。' : 'Condition-specific pricing. See individual rates.'}
+            </p>
+        );
+    }
     if (customer && Number.isFinite(customer.multiplier) && customer.multiplier > 0) {
         const ratio = formatTieredPrice(customer.multiplier);
         const official = customer.official_multiplier;

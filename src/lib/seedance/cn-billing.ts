@@ -162,11 +162,13 @@ export async function getSeedancePricingSnapshot(
                         id: entry.id,
                         tier_key: entry.tier_key,
                         model_id: entry.model_key === '*' ? null : entry.model_key,
+                        ...(entry.condition && { condition: entry.condition }),
                         official_multiplier: Number(entry.official_multiplier),
                         revision: entry.revision,
                     })),
                     tier,
                     modelRow.id,
+                    videoTokenKey(cell),
                 );
                 if (rule) {
                     if (!binding) throw new Error('Seedance customer pricing binding is missing');
@@ -176,7 +178,7 @@ export async function getSeedancePricingSnapshot(
                     const context = await loadOfficialContext(userId, tx);
                     const officialTier = context.tiers.find((entry) => entry.key === tier);
                     const officialModel = officialTier?.models.find((entry) => entry.model_id === modelRow.id);
-                    const confirmedRule = selectOfficialRule(context.rules, tier, modelRow.id);
+                    const confirmedRule = selectOfficialRule(context.rules, tier, modelRow.id, videoTokenKey(cell));
                     if (
                         (context.user.tenant_id ?? PLATFORM_TENANT_ID) !== resolvedTenant ||
                         officialTier?.binding_status !== 'active' ||
@@ -190,10 +192,21 @@ export async function getSeedancePricingSnapshot(
                         confirmedRule.official_multiplier !== rule.official_multiplier
                     )
                         throw new Error('Seedance customer official pricing could not be verified');
-                    const expectedRatio = compileOfficialRatio(officialModel, rule.official_multiplier);
+                    const policy = binding.billing_mode === 'policy';
+                    const officialCell = officialModel.cells.find((entry) => entry.key === videoTokenKey(cell));
+                    if (!officialCell || !(officialCell.official_cny > 0))
+                        throw new Error('Seedance customer official price cell is unavailable');
+                    const expectedRatio = compileOfficialRatio(
+                        policy ? { ...officialModel, cells: [officialCell] } : officialModel,
+                        rule.official_multiplier,
+                    );
+                    const billedRatio = policy
+                        ? officialModel.current_condition_ratios?.[officialCell.key]
+                        : officialModel.current_ratio;
                     if (
-                        !Number.isFinite(officialModel.current_ratio) ||
-                        Math.abs(expectedRatio - officialModel.current_ratio) > 1e-12 + Math.abs(expectedRatio) * 1e-12
+                        billedRatio === undefined ||
+                        !Number.isFinite(billedRatio) ||
+                        Math.abs(expectedRatio - billedRatio) > 1e-12 + Math.abs(expectedRatio) * 1e-12
                     )
                         throw new Error('Seedance customer native pricing no longer matches its official rule');
                     const officialKeys = officialModel.cells.map((entry) => entry.key);
@@ -204,13 +217,11 @@ export async function getSeedancePricingSnapshot(
                         officialModel.cells.some((entry) => entry.unit !== 'million_tokens')
                     )
                         throw new Error('Seedance customer official price matrix does not match this model');
-                    const officialCell = officialModel.cells.find((entry) => entry.key === videoTokenKey(cell));
-                    if (!officialCell || !(officialCell.official_cny > 0))
-                        throw new Error('Seedance customer official price cell is unavailable');
                     actualRate = scalePricingAmount(officialCell.official_cny, rule.official_multiplier);
                     customerPricing = {
                         basis: 'official',
                         scope: rule.model_id ? 'model' : 'tier',
+                        ...(rule.condition && { condition: rule.condition }),
                         official_rate: officialCell.official_cny,
                         official_multiplier: rule.official_multiplier,
                         official_reference_revision: officialModel.reference_revision,

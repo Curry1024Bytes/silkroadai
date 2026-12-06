@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({ findUnique: vi.fn(), findMany: vi.fn() }));
-vi.mock('@/lib/db', () => ({ prisma: { customerPricingBinding: db } }));
+const m = vi.hoisted(() => ({ user: vi.fn(), policy: vi.fn() }));
+vi.mock('@/lib/db', () => ({ prisma: { customerPricingBinding: db, user: { findUnique: m.user } } }));
+vi.mock('../policy', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../policy')>()),
+    readCustomerPolicyTier: m.policy,
+}));
 import {
     nativeTokenBindingMatches,
     resolveCustomerTokenBinding,
@@ -54,6 +59,29 @@ describe('scoped native token assignment', () => {
             await expect(resolveCustomerTokenBinding('user-1', 'sd-tier', 'SD官转')).rejects.toThrow();
         },
     );
+
+    it('keeps the ordinary group only when the policy binding is verified', async () => {
+        const tier = { models: { 'model-a': { ratio: 0.2 } } };
+        db.findUnique.mockResolvedValue({
+            public_group: 'public',
+            status: 'active',
+            billing_mode: 'policy',
+            model_groups: [],
+            policy_tier: tier,
+        });
+        m.user.mockResolvedValue({ newapi_user_id: 42 });
+        m.policy.mockResolvedValue(tier);
+        await expect(resolveCustomerTokenBinding('user-1', 'sd-tier', 'public')).resolves.toEqual({
+            group: 'public',
+            auto_groups: null,
+            cross_group_retry: false,
+        });
+        expect(m.policy).toHaveBeenCalledWith(42, 'public');
+        m.policy.mockResolvedValue({ models: { 'model-a': { ratio: 0.25 } } });
+        await expect(resolveCustomerTokenBinding('user-1', 'sd-tier', 'public')).rejects.toMatchObject({ status: 503 });
+        m.policy.mockResolvedValue(null);
+        await expect(resolveCustomerTokenBinding('user-1', 'sd-tier', 'public')).rejects.toMatchObject({ status: 503 });
+    });
 
     it('rejects an out-of-date public-group association', async () => {
         db.findUnique.mockResolvedValue({

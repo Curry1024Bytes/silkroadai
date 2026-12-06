@@ -13,8 +13,11 @@ import { prisma } from '@/lib/db';
 import { getPricingPublishOptions, getSaleRuleOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
+import { scaleCatalogBillingDetails, type CatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
+import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import {
     AIGAS_TASK_PLUGIN_KEY,
+    advancedSyncPrice,
     aigasSecondPrice,
     catalogScheduledDiscount,
     syncDictionary,
@@ -28,11 +31,17 @@ import type { PartnerModelGroupDefault, PartnerModelPricingRow, PartnerPriceCell
 import {
     loadProvisionedPartnerRoutes,
     PARTNER_AIGAS_TASK_PLUGIN_KEY,
+    PARTNER_OWNER_SHARED_GROUP_RATIO,
+    partnerGroupPermitted,
     partnerNativeRouteMatches,
+    partnerPolicyRatioMatches,
+    partnerPolicyRouteMatches,
     partnerRouteKey,
+    partnerSharedGroupMatches,
 } from './native-route';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { markupWholesaleRatio, quotePurchaseMarkup } from './purchase-markup';
+import { llmroutePricingEnabled, parseLLmRoutePricingRules } from '@/lib/newapi/llmroute-pricing';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
 
 const partnerRateEditIdentity = {
@@ -140,15 +149,24 @@ interface EligibleModel {
     model: string;
     displayName: string;
     channelIds: number[];
-    base: BasePrice | { mode: 'video_second'; rateCny: number; privatePriceReady: boolean; spec: SdSpecialSpec };
+    base:
+        | BasePrice
+        | { mode: 'component'; details: Extract<CatalogBillingDetails, { mode: 'component_token' }> }
+        | {
+              mode: 'video_second';
+              rateCny: number;
+              publicCoefficient: number;
+              privatePriceReady: boolean;
+              spec?: SdSpecialSpec;
+          };
     basePrices: PartnerModelPricingRow['base_prices'];
     videoCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
     supportsGroupDefault: boolean;
 }
 
-async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<EligibleModel[]> {
-    const [groups, models, options, refs, costRules] = await Promise.all([
+async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled?: boolean): Promise<EligibleModel[]> {
+    const [groups, models, options, refs, costRules, policy] = await Promise.all([
         db.channelGroup.findMany({
             where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, key: filter.groupKey },
             orderBy: { tier_level: 'asc' },
@@ -166,6 +184,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                 model: { tenant_id: PLATFORM_TENANT_ID, enabled: true, slug: filter.model },
             },
         }),
+        policyEnabled ?? llmroutePricingEnabled(),
     ]);
     const references = new Map(
         refs.map((reference) => [groupModelKey(reference.tier_key, reference.model_id), reference]),
@@ -188,27 +207,35 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
             try {
                 if (catalogScheduledDiscount(options['billing_setting.scheduled_discount'], model.slug)) continue;
                 const sdModel = sdSpecialPublicModelForSku(model.slug);
-                if (group.newapi_group === SD_SPECIAL_GROUP && sdModel) {
-                    const spec = activeSdSpecialSpec(model.slug, sdModel);
+                const sdSpecial = group.newapi_group === SD_SPECIAL_GROUP && sdModel;
+                const wan = /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model.slug);
+                if (sdSpecial || wan) {
+                    const spec = sdSpecial ? activeSdSpecialSpec(model.slug, sdModel) : undefined;
                     const publicCoefficient = aigasCoefficient(
-                        pluginExpressions[`${AIGAS_TASK_PLUGIN_KEY}::${model.slug}`],
+                        pluginExpressions[`${sdSpecial ? AIGAS_TASK_PLUGIN_KEY : 'aigas-wan'}::${model.slug}`],
                     );
-                    if (!spec || !positive(BASE_FX) || publicCoefficient === null) continue;
+                    if ((sdSpecial && !spec) || !positive(BASE_FX) || publicCoefficient === null) continue;
 
                     // Save absolute yuan/second against the fixed private coefficient. Quote only once new-api has it.
                     const rateCny = BASE_FX;
-                    const privateCoefficient = aigasCoefficient(
-                        pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`],
-                    );
+                    const privateCoefficient = sdSpecial
+                        ? aigasCoefficient(pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`])
+                        : null;
                     priced.push({
                         groupKey: group.key,
                         groupName: group.display_name,
                         billingGroup: group.newapi_group,
                         publicRatio,
                         model: model.slug,
-                        displayName: sdModel,
+                        displayName: sdSpecial ? sdModel : model.display_name,
                         channelIds: [mapping.channel_id],
-                        base: { mode: 'video_second', rateCny, privatePriceReady: privateCoefficient === 1, spec },
+                        base: {
+                            mode: 'video_second',
+                            rateCny,
+                            publicCoefficient,
+                            privatePriceReady: privateCoefficient === 1,
+                            ...(spec && { spec }),
+                        },
                         basePrices: [{ key: 'second', label: '', unit: 'second', amount: rateCny }],
                         videoCells: [],
                         referenceSource: null,
@@ -217,6 +244,43 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                     continue;
                 }
                 if (Object.keys(pluginExpressions).some((key) => key.endsWith(`::${model.slug}`))) continue;
+                // The native component-token expression bills text and image tokens independently.
+                // A single group multiplier scales all verified components.
+                if (policy) {
+                    const advanced = advancedSyncPrice(syncPricesFromOptions(options), model.slug, 1)?.price
+                        ?.billing_details;
+                    if (advanced?.mode === 'component_token' && !advanced.scheduled_discount) {
+                        const labels: Record<string, string> = {
+                            input: '输入',
+                            output: '输出',
+                            cache_read: '缓存读取',
+                            image_input: '图片输入',
+                            image_cache_read: '图片缓存读取',
+                        };
+                        const basePrices: PartnerModelPricingRow['base_prices'] = Object.entries(
+                            advanced.rates,
+                        ).flatMap(([key, amount]) =>
+                            amount == null ? [] : [{ key, label: labels[key], amount, unit: 'million_tokens' }],
+                        );
+                        if (basePrices.some((cell) => positive(cell.amount))) {
+                            priced.push({
+                                groupKey: group.key,
+                                groupName: group.display_name,
+                                billingGroup: group.newapi_group,
+                                publicRatio,
+                                model: model.slug,
+                                displayName: model.display_name,
+                                channelIds: group.newapi_channel_ids,
+                                base: { mode: 'component', details: advanced },
+                                basePrices,
+                                videoCells: [],
+                                referenceSource: null,
+                                supportsGroupDefault: true,
+                            });
+                        }
+                        continue;
+                    }
+                }
                 const base = readBasePrice(options, model.slug);
                 if (!base) continue;
                 const flat = flattenBase(base, BASE_FX);
@@ -282,7 +346,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}): Promise<Elig
                     videoCells,
                     referenceSource,
                     supportsGroupDefault:
-                        model.modality === 'chat' && (base.mode === 'token' || base.mode === 'tiered'),
+                        policy || (model.modality === 'chat' && (base.mode === 'token' || base.mode === 'tiered')),
                 });
             } catch {
                 // The model cannot be offered until its active pricing formula is understood.
@@ -391,7 +455,10 @@ function pricingRow(model: EligibleModel, cells: PartnerPriceCell[]): PartnerMod
                   : 'native',
         reference_source: model.referenceSource,
         supports_group_default: model.supportsGroupDefault,
-        ...(model.base.mode === 'video_second' && { sd_special_spec: model.base.spec }),
+        ...(model.base.mode === 'video_second' && {
+            ...(model.base.spec && { sd_special_spec: model.base.spec }),
+            fixed_second_platform_base_cny: model.base.rateCny * model.base.publicCoefficient,
+        }),
         base_prices: model.videoCells.length ? [] : model.basePrices,
         cells,
     };
@@ -424,32 +491,63 @@ function markupSnapshot(
         .sort((a, b) => a.model.localeCompare(b.model) || a.condition.localeCompare(b.condition));
 }
 
-export async function loadPartnerNativePriceCells(tenantId: string) {
+/**
+ * 公共分组计费：档次的 newapi_group 本身就是一个公开计费分组时，不再要求预置 pp- 私有分组。
+ * 客户侧倍率只能是该档次的统一零售倍率（GroupGroupRatio 一行只能一个价），由同步按档次选定，
+ * 与之不同的单模型零售价需要私有分组，判为未发布（fail closed）。
+ * 自用侧与零售价解耦：new-api 里恒为 1（只是余额闸门），真实采购成本由账本按 quote 记录。
+ */
+function sharedCandidate(model: EligibleModel, routes: ReturnType<typeof loadProvisionedPartnerRoutes>): boolean {
+    return (
+        model.supportsGroupDefault &&
+        !model.videoCells.length &&
+        !routes.has(partnerRouteKey(model.groupKey, model.model, ''))
+    );
+}
+
+/** Convert the Portal tariff to the actual new-api formula coefficient. */
+function nativePriceFactor(model: EligibleModel, condition: string, policy: boolean): number {
+    if (model.base.mode === 'video_second') return policy ? 1 / model.base.publicCoefficient : 1;
+    const video = model.videoCells.find((cell) => cell.condition === condition);
+    return video ? video.official / video.native : 1;
+}
+
+export async function loadPartnerNativePriceCells(tenantId: string, policyEnabled?: boolean) {
     const stored = await loadRates(prisma, tenantId);
     if (!stored.models.size && !stored.groups.size) return [];
-    const routes = loadProvisionedPartnerRoutes();
-    return (await loadEligibleModels(prisma)).flatMap((model) => {
+    const policy = policyEnabled ?? (await llmroutePricingEnabled());
+    const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
+    return (await loadEligibleModels(prisma, {}, policy)).flatMap((model) => {
         if (
+            !policy &&
             model.base.mode === 'video_second' &&
             (!model.base.privatePriceReady || !routes.has(partnerRouteKey(model.groupKey, model.model, '')))
         )
             return [];
+        const shared = !policy && sharedCandidate(model, routes);
         const conditions = model.videoCells.length ? model.videoCells.map((cell) => cell.condition) : [''];
         return conditions.flatMap((condition) => {
             const cell = cellRates(model, condition, stored);
             const owner = effectiveCallRates(cell, true);
             const customer = effectiveCallRates(cell, false);
             if (!owner && !customer) return [];
-            const video = model.videoCells.find((cell) => cell.condition === condition);
-            const factor = video ? video.official / video.native : 1;
+            const factor = nativePriceFactor(model, condition, policy);
             return [
                 {
                     groupKey: model.groupKey,
                     model: model.model,
                     condition,
+                    shared,
+                    ...(policy && { policy: true }),
+                    /** 零售价来自档次设置（默认零售价或零售加价），而不是单模型零售价。 */
+                    inherited: cell.retail_ratio == null,
                     sourceGroup: model.billingGroup,
                     sourceChannelIds: model.channelIds,
-                    owner: owner ? nativeRatio(factor * owner.charge) : null,
+                    owner: owner
+                        ? shared
+                            ? PARTNER_OWNER_SHARED_GROUP_RATIO
+                            : nativeRatio(factor * owner.charge)
+                        : null,
                     retail: customer ? nativeRatio(factor * customer.charge) : null,
                 },
             ];
@@ -471,19 +569,34 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     const openTiers = new Set<string>();
     const result = { prices, ratios, configured, openTiers };
     if (!stored.models.size && !stored.groups.size) return result;
-    const routes = loadProvisionedPartnerRoutes();
-    if (!routes.size) return result;
+    const policy = await llmroutePricingEnabled();
+    const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
     const [models, options, channels, tenant] = await Promise.all([
-        loadEligibleModels(prisma),
+        loadEligibleModels(prisma, {}, policy),
         getSaleRuleOptions(),
         listChannelsForCatalogSync(),
         prisma.tenant.findUnique({ where: { id: tenantId }, select: { partner_price_sync_pending: true } }),
     ]);
     const live = parseLiveSaleOptions(options);
     if (!tenant || tenant.partner_price_sync_pending || live.diagnostics.length) return result;
+    const rules = policy ? parseLLmRoutePricingRules(options) : null;
     const nativeUserGroup = forOwner ? partnerOwnerUserGroup(tenantId) : partnerUserGroup(tenantId);
     const permissions = live.specialUsable[nativeUserGroup] ?? {};
     const published = (model: EligibleModel, condition: string, ratio: number) => {
+        if (rules) {
+            return (
+                partnerPolicyRatioMatches(rules, nativeUserGroup, model.billingGroup, model.model, condition, ratio) &&
+                partnerGroupPermitted(permissions, live.usableGroups, model.billingGroup) &&
+                partnerPolicyRouteMatches({
+                    group: model.billingGroup,
+                    model: model.model,
+                    condition,
+                    channelIds: model.channelIds,
+                    channels,
+                    groupRatio: live.groupRatio,
+                })
+            );
+        }
         const route = routes.get(partnerRouteKey(model.groupKey, model.model, condition));
         if (!route) return false;
         const { billingGroup } = route;
@@ -501,14 +614,30 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
             })
         );
     };
+    const publishedShared = (model: EligibleModel, ratio: number) =>
+        live.groupGroupRatio[nativeUserGroup]?.[model.billingGroup] === ratio &&
+        partnerGroupPermitted(permissions, live.usableGroups, model.billingGroup) &&
+        partnerSharedGroupMatches({
+            group: model.billingGroup,
+            model: model.model,
+            channelIds: model.channelIds,
+            channels,
+            groupRatio: live.groupRatio,
+        });
     for (const model of models) {
         const key = groupModelKey(model.model, model.groupKey);
-        if (model.supportsGroupDefault && stored.groups.has(model.groupKey)) configured.add(key);
+        if (
+            (model.supportsGroupDefault || policy || stored.markups.has(model.groupKey)) &&
+            stored.groups.has(model.groupKey)
+        )
+            configured.add(key);
         if (!configured.has(key)) continue;
+        const shared = !policy && sharedCandidate(model, routes);
         if (model.base.mode === 'video_second') {
-            if (!model.base.privatePriceReady) continue;
+            if (!policy && !model.base.privatePriceReady) continue;
             const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
-            if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
+            if (!rates || !published(model, '', nativeRatio(nativePriceFactor(model, '', policy) * rates.charge)))
+                continue;
             prices.set(key, {
                 input_cny_per_1m: null,
                 output_cny_per_1m: null,
@@ -520,6 +649,21 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
                     default_price: scalePricingAmount(model.base.rateCny, rates.charge),
                     resolution_prices: {},
                 },
+            });
+            ratios.set(key, rates.charge);
+            openTiers.add(model.groupKey);
+            continue;
+        }
+        if (model.base.mode === 'component') {
+            const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
+            if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
+            const details = scaleCatalogBillingDetails(model.base.details, rates.charge);
+            if (details.mode !== 'component_token') continue;
+            prices.set(key, {
+                input_cny_per_1m: details.rates.input,
+                output_cny_per_1m: details.rates.output,
+                per_image_cny: null,
+                billing_details: details,
             });
             ratios.set(key, rates.charge);
             openTiers.add(model.groupKey);
@@ -549,7 +693,11 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
             });
         } else {
             const rates = effectiveCallRates(cellRates(model, '', stored), forOwner);
-            if (!rates || !published(model, '', nativeRatio(rates.charge))) continue;
+            if (!rates) continue;
+            const ready = shared
+                ? publishedShared(model, forOwner ? PARTNER_OWNER_SHARED_GROUP_RATIO : nativeRatio(rates.charge))
+                : published(model, '', nativeRatio(rates.charge));
+            if (!ready) continue;
             const { billing_details: details, ...amounts } = customerPrice(model.base, rates.charge);
             prices.set(key, { ...amounts, ...(details ? { billing_details: details } : {}) });
             ratios.set(key, rates.charge);
@@ -560,30 +708,78 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
 }
 
 export async function listPartnerModelPrices(tenantId: string, side: 'wholesale' | 'retail') {
-    const routes = loadProvisionedPartnerRoutes();
+    const policy = await llmroutePricingEnabled();
+    const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
     const [models, stored, channels, options] = await Promise.all([
-        loadEligibleModels(prisma),
+        loadEligibleModels(prisma, {}, policy),
         loadRates(prisma, tenantId),
-        routes.size ? listChannelsForCatalogSync() : Promise.resolve([]),
-        routes.size ? getSaleRuleOptions() : Promise.resolve({}),
+        listChannelsForCatalogSync(),
+        getSaleRuleOptions(),
     ]);
     const live = parseLiveSaleOptions(options);
+    const rules = policy ? parseLLmRoutePricingRules(options) : null;
+    const nativeUserGroup = side === 'retail' ? partnerUserGroup(tenantId) : partnerOwnerUserGroup(tenantId);
+    const permissions = live.specialUsable[nativeUserGroup] ?? {};
     return models.flatMap((model): PartnerModelPricingRow[] => {
+        const shared = !policy && sharedCandidate(model, routes);
         const cells = listCells(model, stored).map((cell) => {
             if (!cell.condition && model.videoCells.length) return cell;
             const route = routes.get(partnerRouteKey(model.groupKey, model.model, cell.condition));
-            const route_ready = Boolean(
-                route &&
-                (model.base.mode !== 'video_second' || model.base.privatePriceReady) &&
-                !live.diagnostics.length &&
-                partnerNativeRouteMatches({
-                    route,
-                    sourceGroup: model.billingGroup,
-                    sourceChannelIds: model.channelIds,
+            const sharedCell = shared && !cell.condition;
+            const expected =
+                side === 'retail'
+                    ? cell.effective_retail_ratio == null
+                        ? null
+                        : nativeRatio(cell.effective_retail_ratio)
+                    : cell.effective_owner_ratio == null
+                      ? null
+                      : PARTNER_OWNER_SHARED_GROUP_RATIO;
+            const effective = side === 'retail' ? effectiveCallRates(cell, false) : effectiveCallRates(cell, true);
+            const routeReadyByPolicy =
+                rules &&
+                effective &&
+                partnerPolicyRatioMatches(
+                    rules,
+                    nativeUserGroup,
+                    model.billingGroup,
+                    model.model,
+                    cell.condition,
+                    nativeRatio(nativePriceFactor(model, cell.condition, policy) * effective.charge),
+                ) &&
+                partnerGroupPermitted(permissions, live.usableGroups, model.billingGroup) &&
+                partnerPolicyRouteMatches({
+                    group: model.billingGroup,
+                    model: model.model,
+                    condition: cell.condition,
+                    channelIds: model.channelIds,
                     channels,
                     groupRatio: live.groupRatio,
-                    usableGroups: live.usableGroups,
-                }),
+                });
+            const route_ready = Boolean(
+                !live.diagnostics.length &&
+                (policy
+                    ? routeReadyByPolicy
+                    : sharedCell
+                      ? expected != null &&
+                        live.groupGroupRatio[nativeUserGroup]?.[model.billingGroup] === expected &&
+                        partnerGroupPermitted(permissions, live.usableGroups, model.billingGroup) &&
+                        partnerSharedGroupMatches({
+                            group: model.billingGroup,
+                            model: model.model,
+                            channelIds: model.channelIds,
+                            channels,
+                            groupRatio: live.groupRatio,
+                        })
+                      : route &&
+                        (model.base.mode !== 'video_second' || model.base.privatePriceReady) &&
+                        partnerNativeRouteMatches({
+                            route,
+                            sourceGroup: model.billingGroup,
+                            sourceChannelIds: model.channelIds,
+                            channels,
+                            groupRatio: live.groupRatio,
+                            usableGroups: live.usableGroups,
+                        })),
             );
             const automaticRate = stored.markups
                 .get(model.groupKey)
@@ -672,16 +868,16 @@ export async function savePartnerModelPriceChanges(
                 const eligible = new Map(
                     (await loadEligibleModels(tx)).map((model) => [groupModelKey(model.groupKey, model.model), model]),
                 );
-                const textGroups = new Map<string, EligibleModel[]>();
+                const defaultGroups = new Map<string, EligibleModel[]>();
                 const eligibleGroups = new Map<string, EligibleModel[]>();
                 for (const model of eligible.values()) {
                     const group = eligibleGroups.get(model.groupKey);
                     if (group) group.push(model);
                     else eligibleGroups.set(model.groupKey, [model]);
                     if (!model.supportsGroupDefault) continue;
-                    const members = textGroups.get(model.groupKey);
+                    const members = defaultGroups.get(model.groupKey);
                     if (members) members.push(model);
-                    else textGroups.set(model.groupKey, [model]);
+                    else defaultGroups.set(model.groupKey, [model]);
                 }
                 const edited = new Map<string, ModelRateEdit>();
                 const editedGroups = new Set<string>();
@@ -697,9 +893,8 @@ export async function savePartnerModelPriceChanges(
                     for (const { group_key, ratio } of groupChanges[side] ?? []) {
                         if (seenGroups.has(group_key)) throw new PartnerPricingError('同一档次只能设置一次默认倍率。');
                         seenGroups.add(group_key);
-                        const members = textGroups.get(group_key);
-                        if (!members && ratio != null)
-                            throw new PartnerPricingError('该档次没有支持默认倍率的文本模型。');
+                        const members = defaultGroups.get(group_key);
+                        if (!members && ratio != null) throw new PartnerPricingError('该档次没有支持默认倍率的模型。');
                         if (!members && !stored.groups.has(group_key)) continue;
                         const defaults = stored.groups.get(group_key) ?? EMPTY_RATES;
                         stored.groups.set(group_key, { ...defaults, [`${side}_ratio`]: ratio });
@@ -796,11 +991,17 @@ export async function savePartnerModelPriceChanges(
                     const editedRetail = groupChanges.retail?.find((edit) => edit.group_key === groupKey);
                     if (
                         editedRetail?.ratio != null &&
-                        !textGroups
+                        !defaultGroups
                             .get(groupKey)
-                            ?.some((model) => cellRates(model, '', stored).effective_wholesale_ratio != null)
+                            ?.some((model) =>
+                                listCells(model, stored).some(
+                                    (cell) =>
+                                        (!model.videoCells.length || cell.condition !== '') &&
+                                        cell.effective_wholesale_ratio != null,
+                                ),
+                            )
                     )
-                        throw new PartnerPricingError('该档次还没有开放文本模型的批发价。');
+                        throw new PartnerPricingError('该档次还没有开放模型的批发价。');
                 }
                 for (const model of affected) {
                     const cells = listCells(model, stored);
@@ -949,12 +1150,24 @@ export async function refreshPartnerPurchaseMarkups() {
     }
 }
 
+export interface PartnerConditionRate {
+    wholesaleRatio: number;
+    retailRatio: number;
+    nativeRetailGroupRatio: number;
+    officialRateCny: number;
+}
+
 export interface PartnerModelPriceQuote {
     groupKey: string;
     billingGroup: string;
     model: string;
     condition: string;
     basis: PartnerModelPricingRow['basis'];
+    /** 直接按公开计费分组结算，不依赖预置的 pp- 私有分组。 */
+    shared: boolean;
+    /** Uses the native model/condition pricing policy on the original billing group. */
+    policy?: true;
+    conditionRates?: Record<string, PartnerConditionRate>;
     wholesaleRatio: number;
     retailRatio: number;
     nativeRetailGroupRatio: number;
@@ -975,13 +1188,15 @@ export async function resolvePartnerModelPrice(args: {
     forOwner?: boolean;
 }): Promise<PartnerModelPriceQuote | null> {
     const filter = { groupKey: args.groupKey, model: args.model };
+    const policy = await llmroutePricingEnabled();
     const [models, stored] = await Promise.all([
-        loadEligibleModels(prisma, filter),
+        loadEligibleModels(prisma, filter, policy),
         loadRates(prisma, args.tenantId, filter),
     ]);
     const model = models[0];
     if (!model) return null;
     if (
+        !policy &&
         model.base.mode === 'video_second' &&
         (!model.base.privatePriceReady ||
             !loadProvisionedPartnerRoutes().has(partnerRouteKey(model.groupKey, model.model, '')))
@@ -993,18 +1208,54 @@ export async function resolvePartnerModelPrice(args: {
     const cell = cellRates(model, condition, stored);
     const rates = effectiveCallRates(cell, args.forOwner ?? false);
     if (!rates) return null;
+    const shared = !policy && !condition && sharedCandidate(model, loadProvisionedPartnerRoutes());
     // Snapshots use the amount charged to the operating balance, including owner calls.
-    const { cost: wholesaleRatio, charge: retailRatio } = rates;
-    const factor = video ? video.official / video.native : 1;
-    const nativeRetailGroupRatio = nativeRatio(retailRatio * factor);
+    // 公共分组计费时自用身份在 new-api 恒为 1（只是余额闸门）：除数写 1，账本仍按真实自用倍率记账。
+    const { cost } = rates;
+    const wholesaleRatio = cost;
+    const retailRatio = shared && args.forOwner ? PARTNER_OWNER_SHARED_GROUP_RATIO : rates.charge;
+    const factor = nativePriceFactor(model, condition, policy);
+    const nativeRetailGroupRatio =
+        shared && args.forOwner ? PARTNER_OWNER_SHARED_GROUP_RATIO : nativeRatio(retailRatio * factor);
     const nativeWholesaleGroupRatio = nativeRatio(wholesaleRatio * factor);
     if (!positive(nativeRetailGroupRatio) || !positive(nativeWholesaleGroupRatio)) return null;
+    const conditionRates =
+        policy && model.videoCells.length
+            ? (Object.fromEntries(
+                  model.videoCells.flatMap((cell) => {
+                      const rates = effectiveCallRates(
+                          cellRates(model, cell.condition, stored),
+                          args.forOwner ?? false,
+                      );
+                      // A delivery may settle at a different supported output resolution. Freeze all prices that
+                      // can settle this request, including its native coefficient, before accepting it.
+                      if (!rates || !positive(rates.charge) || !positive(rates.cost)) return [];
+                      return [
+                          [
+                              cell.condition,
+                              {
+                                  wholesaleRatio: rates.cost,
+                                  retailRatio: rates.charge,
+                                  officialRateCny: cell.official,
+                                  nativeRetailGroupRatio: nativeRatio(
+                                      nativePriceFactor(model, cell.condition, policy) * rates.charge,
+                                  ),
+                              },
+                          ],
+                      ];
+                  }),
+              ) as Record<string, PartnerConditionRate>)
+            : undefined;
+    if (conditionRates && !Object.hasOwn(conditionRates, condition)) return null;
     return {
         groupKey: args.groupKey,
         billingGroup: model.billingGroup,
         model: model.model,
         condition,
         basis: model.base.mode === 'video_second' ? 'fixed_video_second' : video ? 'official_video_token' : 'native',
+        shared,
+        ...(policy && { policy: true }),
+        ...(conditionRates && { conditionRates }),
         wholesaleRatio,
         retailRatio,
         nativeRetailGroupRatio,

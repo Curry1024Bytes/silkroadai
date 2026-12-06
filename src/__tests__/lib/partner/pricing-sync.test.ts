@@ -4,11 +4,13 @@ const mocks = vi.hoisted(() => ({
     live: vi.fn(),
     channels: vi.fn(),
     write: vi.fn(),
+    patchPolicy: vi.fn(),
     tenant: vi.fn(),
     markPending: vi.fn(),
     clearPending: vi.fn(),
     unsettled: vi.fn(),
     tasks: vi.fn(),
+    policyVersion: vi.fn(),
     prices: vi.fn(),
 }));
 
@@ -26,7 +28,9 @@ vi.mock('@/lib/db', () => {
 vi.mock('@/lib/newapi/client', () => ({
     getSaleRuleOptions: mocks.live,
     listChannelsForCatalogSync: mocks.channels,
+    patchLLmRoutePricingScopes: mocks.patchPolicy,
     putOption: mocks.write,
+    getLLmRoutePricingVersion: mocks.policyVersion,
 }));
 vi.mock('@/lib/newapi/user-tier-multiplier', () => ({
     withOptionSyncLock: (work: () => Promise<unknown>) => work(),
@@ -72,6 +76,8 @@ let live: Record<string, string>;
 
 beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'false');
+    mocks.policyVersion.mockResolvedValue(1);
     vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', JSON.stringify([ROUTE]));
     live = {
         GroupRatio: JSON.stringify({ SD官转: 0.1, Claude: 0.12, [ROUTE.billingGroup]: 1 }),
@@ -83,6 +89,40 @@ beforeEach(() => {
     mocks.write.mockImplementation(async (key: string, value: string) => {
         live[key] = value;
     });
+    mocks.patchPolicy.mockImplementation(
+        async (
+            changes: Array<{
+                section: 'groups' | 'users';
+                key: string;
+                field: 'managed' | 'tier';
+                tier?: string;
+                before: unknown | null;
+                after: unknown | null;
+            }>,
+        ) => {
+            const optionKey = 'llmroute_pricing.rules';
+            const rules = JSON.parse(live[optionKey] ?? '{"version":1,"groups":{},"users":{}}');
+            for (const change of changes) {
+                const scope = rules[change.section][change.key] ?? { tiers: {} };
+                const current =
+                    change.field === 'managed' ? (scope.managed ?? null) : (scope.tiers[change.tier!] ?? null);
+                if (
+                    JSON.stringify(current) !== JSON.stringify(change.before) &&
+                    JSON.stringify(current) !== JSON.stringify(change.after)
+                )
+                    throw new Error('pricing scope conflict');
+                if (JSON.stringify(current) === JSON.stringify(change.after)) continue;
+                if (change.field === 'managed') {
+                    if (change.after == null) delete scope.managed;
+                    else scope.managed = change.after;
+                } else if (change.after == null) delete scope.tiers[change.tier!];
+                else scope.tiers[change.tier!] = change.after;
+                if (!Object.keys(scope.tiers).length && scope.managed == null) delete rules[change.section][change.key];
+                else rules[change.section][change.key] = scope;
+            }
+            live[optionKey] = JSON.stringify(rules);
+        },
+    );
     mocks.channels.mockResolvedValue([PUBLIC_CHANNEL, PRIVATE_CHANNEL]);
     mocks.tenant.mockResolvedValue({ partner_price_sync_pending: true });
     mocks.markPending.mockResolvedValue({ price_revision: 7 });
@@ -101,6 +141,111 @@ beforeEach(() => {
 });
 
 describe('resyncPartnerPricing', () => {
+    it('makes both partner scopes managed and publishes exact video condition and text ratios on public groups', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');
+        const previous = {
+            version: 1,
+            groups: { vip: { tiers: { Claude: { ratio: 0.9 } } } },
+            users: { 99: { tiers: {} } },
+        };
+        live['llmroute_pricing.rules'] = JSON.stringify(previous);
+        mocks.prices.mockResolvedValue([
+            { ...ROUTE, sourceGroup: 'SD官转', sourceChannelIds: [13], owner: 0.085, retail: 0.09, policy: true },
+            {
+                ...ROUTE,
+                condition: '720p·video',
+                sourceGroup: 'SD官转',
+                sourceChannelIds: [13],
+                owner: 0.11,
+                retail: 0.13,
+                policy: true,
+            },
+            {
+                groupKey: 'text',
+                model: 'claude',
+                condition: '',
+                sourceGroup: 'Claude',
+                sourceChannelIds: [42],
+                owner: 0.12,
+                retail: 0.2,
+                policy: true,
+            },
+            {
+                groupKey: 'text',
+                model: 'sonnet',
+                condition: '',
+                sourceGroup: 'Claude',
+                sourceChannelIds: [42],
+                owner: 0.13,
+                retail: 0.23,
+                policy: true,
+            },
+        ]);
+        mocks.channels.mockResolvedValue([
+            PUBLIC_CHANNEL,
+            { id: 42, status: 1, group: 'Claude', models: 'claude,sonnet' },
+        ]);
+        await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+        expect(JSON.parse(live['llmroute_pricing.rules'])).toEqual({
+            version: 1,
+            users: previous.users,
+            groups: {
+                ...previous.groups,
+                [CUSTOMER]: {
+                    managed: true,
+                    tiers: {
+                        SD官转: { models: { flash: { conditions: { '480p·none': 0.09, '720p·video': 0.13 } } } },
+                        Claude: { models: { claude: { ratio: 0.2 }, sonnet: { ratio: 0.23 } } },
+                    },
+                },
+                [OWNER]: {
+                    managed: true,
+                    tiers: {
+                        SD官转: { models: { flash: { conditions: { '480p·none': 0.085, '720p·video': 0.11 } } } },
+                        Claude: { models: { claude: { ratio: 0.12 }, sonnet: { ratio: 0.13 } } },
+                    },
+                },
+            },
+        });
+        expect(mocks.patchPolicy).toHaveBeenCalled();
+        expect(mocks.write).not.toHaveBeenCalledWith('llmroute_pricing.rules', expect.any(String));
+        expect(JSON.parse(live.GroupGroupRatio)).toEqual({ vip: { Claude: 0.9 } });
+        expect(mocks.prices).toHaveBeenCalledWith(TENANT, true);
+    });
+
+    it('reconciles an inherited model price when the existing group settings are unchanged', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        live['llmroute_pricing.rules'] = JSON.stringify({ version: 1, groups: {}, users: {} });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: 'Claude', models: 'claude,sonnet' }]);
+        const existingPrice = {
+            groupKey: 'text',
+            model: 'claude',
+            condition: '',
+            sourceGroup: 'Claude',
+            sourceChannelIds: [42],
+            owner: 0.12,
+            retail: 0.2,
+            policy: true,
+        };
+        mocks.prices.mockResolvedValue([existingPrice]);
+        await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: false });
+        mocks.prices.mockResolvedValue([existingPrice, { ...existingPrice, model: 'sonnet' }]);
+        mocks.write.mockClear();
+        mocks.patchPolicy.mockClear();
+        await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+        expect(mocks.write).not.toHaveBeenCalled();
+        expect(mocks.patchPolicy).toHaveBeenCalledTimes(1);
+        const { groups } = JSON.parse(live['llmroute_pricing.rules']);
+        expect(groups[CUSTOMER].tiers.Claude.models).toEqual({ claude: { ratio: 0.2 }, sonnet: { ratio: 0.2 } });
+        expect(groups[OWNER].tiers.Claude.models).toEqual({ claude: { ratio: 0.12 }, sonnet: { ratio: 0.12 } });
+
+        await expect(resyncPartnerPricing(TENANT)).resolves.toBe(false);
+        expect(mocks.patchPolicy).toHaveBeenCalledTimes(1);
+    });
+
     it('writes distinct self-use and customer retail rates, preserves unrelated rows and verifies both mirrors', async () => {
         live[MIRROR] = live.GroupGroupRatio;
         expect(await resyncPartnerPricing(TENANT)).toBe(true);
@@ -203,6 +348,109 @@ describe('resyncPartnerPricing', () => {
             [OWNER]: { [ROUTE.billingGroup]: 0.08 },
         });
         expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual({ '-:Claude': '', '-:SD官转': '' });
+    });
+
+    it('bills a shared text cell in its public tier group, with the owner gate fixed at 1', async () => {
+        const sharedGroup = 'Claude-Kiro';
+        live.GroupRatio = JSON.stringify({
+            SD官转: 0.1,
+            Claude: 0.12,
+            [ROUTE.billingGroup]: 1,
+            [sharedGroup]: 0.1,
+        });
+        live.UserUsableGroups = JSON.stringify({ SD官转: 'SD 官转', Claude: 'Claude' });
+        live.GroupGroupRatio = JSON.stringify({ vip: { Claude: 0.9 } });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: sharedGroup, models: 'claude-kiro' }]);
+        mocks.prices.mockResolvedValue([
+            {
+                groupKey: 'kiro99',
+                model: 'claude-kiro',
+                condition: '',
+                shared: true,
+                inherited: true,
+                sourceGroup: sharedGroup,
+                sourceChannelIds: [42],
+                owner: 1,
+                retail: 0.1,
+            },
+        ]);
+        await resyncPartnerPricing(TENANT);
+        expect(JSON.parse(live.GroupGroupRatio)).toEqual({
+            vip: { Claude: 0.9 },
+            [CUSTOMER]: { [sharedGroup]: 0.1 },
+            [OWNER]: { [sharedGroup]: 1 },
+        });
+        const special = JSON.parse(live[SPECIAL]);
+        expect(special[CUSTOMER]).toEqual({
+            '-:Claude': '',
+            '-:SD官转': '',
+            [`+:${sharedGroup}`]: sharedGroup,
+        });
+        expect(special[OWNER]).toEqual(special[CUSTOMER]);
+    });
+
+    it('publishes one customer rate per public group from inherited tier prices and withholds differing overrides', async () => {
+        const sharedGroup = 'Claude-Kiro';
+        live.GroupRatio = JSON.stringify({ SD官转: 0.1, Claude: 0.12, [sharedGroup]: 0.1 });
+        live.UserUsableGroups = JSON.stringify({ SD官转: 'SD 官转', Claude: 'Claude', [sharedGroup]: 'Kiro' });
+        live.GroupGroupRatio = JSON.stringify({ vip: { Claude: 0.9 } });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: sharedGroup, models: 'a,b,c' }]);
+        const cell = (model: string, retail: number, inherited: boolean) => ({
+            groupKey: 'kiro99',
+            model,
+            condition: '',
+            shared: true,
+            inherited,
+            sourceGroup: sharedGroup,
+            sourceChannelIds: [42],
+            owner: 1,
+            retail,
+        });
+        mocks.prices.mockResolvedValue([cell('a', 0.2, false), cell('b', 0.13, true), cell('c', 0.13, true)]);
+        await resyncPartnerPricing(TENANT);
+        expect(JSON.parse(live.GroupGroupRatio)).toMatchObject({ [CUSTOMER]: { [sharedGroup]: 0.13 } });
+        expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual({ '-:Claude': '', '-:SD官转': '' });
+
+        mocks.prices.mockResolvedValue([cell('a', 0.2, false), cell('b', 0.13, true), cell('c', 0.14, true)]);
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: true });
+        await resyncPartnerPricing(TENANT);
+        expect(JSON.parse(live.GroupGroupRatio)).toEqual({ vip: { Claude: 0.9 }, [OWNER]: { [sharedGroup]: 1 } });
+        expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual({
+            '-:Claude': '',
+            '-:SD官转': '',
+            [`-:${sharedGroup}`]: '',
+        });
+        expect(JSON.parse(live[SPECIAL])[OWNER]).toEqual({ '-:Claude': '', '-:SD官转': '' });
+
+        mocks.prices.mockResolvedValue([cell('a', 0.2, false), cell('b', 0.2, false)]);
+        await resyncPartnerPricing(TENANT);
+        expect(JSON.parse(live.GroupGroupRatio)).toMatchObject({ [CUSTOMER]: { [sharedGroup]: 0.2 } });
+    });
+
+    it('closes a shared cell when no enabled tier channel serves it in the public group', async () => {
+        const sharedGroup = 'Claude-Kiro';
+        live.GroupRatio = JSON.stringify({ SD官转: 0.1, Claude: 0.12, [sharedGroup]: 0.1 });
+        live.UserUsableGroups = JSON.stringify({ SD官转: 'SD 官转', Claude: 'Claude', [sharedGroup]: 'Kiro' });
+        live.GroupGroupRatio = JSON.stringify({ vip: { Claude: 0.9 } });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: sharedGroup, models: 'other-model' }]);
+        mocks.prices.mockResolvedValue([
+            {
+                groupKey: 'kiro99',
+                model: 'claude-kiro',
+                condition: '',
+                shared: true,
+                inherited: true,
+                sourceGroup: sharedGroup,
+                sourceChannelIds: [42],
+                owner: 1,
+                retail: 0.1,
+            },
+        ]);
+        await resyncPartnerPricing(TENANT);
+        expect(JSON.parse(live.GroupGroupRatio)).toEqual({ vip: { Claude: 0.9 } });
+        const hidden = { '-:Claude': '', '-:SD官转': '', [`-:${sharedGroup}`]: '' };
+        expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual(hidden);
+        expect(JSON.parse(live[SPECIAL])[OWNER]).toEqual(hidden);
     });
 
     it('leaves the partner pending if readback fails and retries the same revision', async () => {

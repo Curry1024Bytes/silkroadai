@@ -271,7 +271,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             size,
             systemToken,
             userId: user.id,
-            baseUrl: partner ? PORTAL_SELF_V1_BASE : NEWAPI_PROXY_URL,
+            baseUrl:
+                partner || process.env.NEWAPI_LLMROUTE_PRICING_ENABLED === 'true'
+                    ? PORTAL_SELF_V1_BASE
+                    : NEWAPI_PROXY_URL,
         });
     } catch (err) {
         const latencyMs = Date.now() - startedAt;

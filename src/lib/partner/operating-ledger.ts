@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { Prisma, type PartnerRequest } from '@prisma/client';
+import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import type { NewApiUsageLog } from '@/lib/newapi/client';
 import { QUOTA_PER_USD, USD_TO_CNY_RATE } from '@/lib/newapi/quota-units';
@@ -69,6 +70,11 @@ export async function reservePartnerRequest(args: {
                 wholesale_ratio: quote.wholesaleRatio,
                 retail_ratio: quote.retailRatio,
                 native_retail_ratio: quote.nativeRetailGroupRatio,
+                ...(quote.conditionRates && {
+                    condition_rate_snapshot: Object.fromEntries(
+                        Object.entries(quote.conditionRates).map(([condition, rate]) => [condition, { ...rate }]),
+                    ),
+                }),
                 quota_per_cny: QUOTA_PER_CNY,
                 reserved_cny: reservedCny,
                 next_check_at: new Date(Date.now() + 60_000),
@@ -133,8 +139,25 @@ export function partnerTaskId(log: NewApiUsageLog): string | null {
     return typeof id === 'string' && id.length > 0 && id.length <= 191 ? id : null;
 }
 
+const conditionRateSchema = z.object({
+    wholesaleRatio: z.number().finite().positive(),
+    retailRatio: z.number().finite().positive(),
+    nativeRetailGroupRatio: z.number().finite().positive(),
+});
+const conditionSnapshotSchema = z.record(z.string(), conditionRateSchema);
+
+export function partnerTaskSettlement(log: NewApiUsageLog) {
+    return partnerLogOther(log).llmroute_task_settlement;
+}
+
 export function partnerLogPriceMatches(row: PartnerRequest, log: NewApiUsageLog) {
     const other = partnerLogOther(log);
+    if (row.condition_rate_snapshot != null) {
+        return (
+            other.llmroute_submitted_condition === row.condition &&
+            Number(other.llmroute_submitted_group_ratio) === Number(row.native_retail_ratio)
+        );
+    }
     if (Number(other.user_group_ratio ?? other.group_ratio) !== Number(row.native_retail_ratio)) return false;
     if (!row.condition) return true;
     const facts = other.usage_facts;
@@ -143,10 +166,34 @@ export function partnerLogPriceMatches(row: PartnerRequest, log: NewApiUsageLog)
     return `${resolution}·${videoInput}` === row.condition;
 }
 
-export function partnerAmounts(row: PartnerRequest, quota: bigint) {
+function settlementRates(row: PartnerRequest, log: NewApiUsageLog) {
+    if (row.condition_rate_snapshot == null) return undefined;
+    const other = partnerLogOther(log);
+    const state = other.llmroute_task_settlement;
+    if (state === 'review_required') throw new Error('Native task settlement requires verification');
+    if (state !== 'settled') return undefined;
+    const facts = other.usage_facts;
+    if (!facts || typeof facts !== 'object') throw new Error('Native task settlement did not report its condition');
+    const { resolution, video_input: videoInput } = facts as Record<string, unknown>;
+    const snapshot = conditionSnapshotSchema.parse(row.condition_rate_snapshot);
+    const rate = snapshot[`${resolution}·${videoInput}`];
+    if (!rate || Number(other.group_ratio) !== rate.nativeRetailGroupRatio)
+        throw new Error('Native task settlement price did not match the frozen condition');
+    return rate;
+}
+
+export function partnerAmounts(
+    row: PartnerRequest,
+    quota: bigint,
+    condition?: { wholesaleRatio: number; retailRatio: number },
+) {
     const nativeCharge = new Prisma.Decimal(quota.toString()).div(row.quota_per_cny);
     return {
-        wholesale: money(nativeCharge.mul(row.wholesale_ratio).div(row.retail_ratio)),
+        wholesale: money(
+            nativeCharge
+                .mul(condition?.wholesaleRatio ?? row.wholesale_ratio)
+                .div(condition?.retailRatio ?? row.retail_ratio),
+        ),
         retail: row.owner_call ? ZERO : money(nativeCharge),
     };
 }
@@ -187,7 +234,10 @@ export async function applyPartnerRequestLogs(args: {
             const delta = BigInt(log.type === 6 ? -log.quota : log.quota);
             net += delta;
             if (net < 0n) throw new Error('Partner refund exceeds original charge');
-            const next = partnerAmounts(row, net);
+            const condition = settlementRates(row, log);
+            if (row.condition_rate_snapshot != null && !initial && net > 0n && !condition)
+                throw new Error('Native task adjustment is missing its frozen condition');
+            const next = partnerAmounts(row, net, condition);
             await tx.partnerRequestEvent.create({
                 data: {
                     newapi_log_id: log.id,
@@ -203,7 +253,11 @@ export async function applyPartnerRequestLogs(args: {
             wholesale = next.wholesale;
             retail = next.retail;
         }
-        const done = args.done && (args.expectedQuota === undefined || net === args.expectedQuota);
+        const snapshotVerified =
+            row.condition_rate_snapshot == null ||
+            net === 0n ||
+            args.logs.some((log) => partnerTaskSettlement(log) === 'settled' && partnerLogMatches(row, log));
+        const done = args.done && snapshotVerified && (args.expectedQuota === undefined || net === args.expectedQuota);
         const remaining = done
             ? ZERO
             : Prisma.Decimal.max(ZERO, row.reserved_cny.minus(wholesale.minus(row.wholesale_cny)));

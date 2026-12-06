@@ -21,6 +21,7 @@ vi.mock('@/lib/partner/relay', () => ({
 // These fixtures exercise ordinary forwarding; dedicated pricing-guard tests cover
 // binding verification and fail-closed behavior independently of stream/capture mocks.
 vi.mock('@/lib/customer-pricing/request-guard', () => ({
+    fetchWithCustomerPricingAdmission: (_req: unknown, url: string, init: RequestInit) => fetch(url, init),
     rejectUnsupportedCustomerPricingRequest: vi.fn(async () => null),
 }));
 

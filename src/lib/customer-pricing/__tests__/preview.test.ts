@@ -93,6 +93,49 @@ const draft = (
 });
 
 describe('customer official-price publication previews', () => {
+    it('compiles distinct video conditions and a model override on public billing groups using the C policy', () => {
+        const video = model();
+        video.cells = [
+            {
+                key: '480p·none',
+                label: '480p',
+                unit: 'million_tokens',
+                official_cny: 46,
+                public_cny: 6.2,
+                base_cny: 6.2,
+                cost_cny: 20,
+            },
+            {
+                key: '720p·video',
+                label: '720p with video',
+                unit: 'million_tokens',
+                official_cny: 28,
+                public_cny: 3.8,
+                base_cny: 3.8,
+                cost_cny: 10,
+            },
+        ];
+        const source = { ...context([video, model('model-b')], [groupRule]), condition_pricing: true };
+        const plan = compileCustomerPreview(
+            source,
+            {
+                tier_key: 'sd',
+                model_ids: ['model-a'],
+                condition: '720p·video',
+                official_multiplier: 0.5,
+            },
+            1,
+        );
+        expect(plan.preview.blocked).toEqual([]);
+        expect(plan.policyModels?.['model-a'].conditions?.['480p·none']).toBeCloseTo(9.2 / 6.2, 10);
+        expect(plan.policyModels?.['model-a'].conditions?.['720p·video']).toBeCloseTo(14 / 3.8, 10);
+        expect(plan.policyModels?.['model-b'].ratio).toBeCloseTo(2 / 3, 10);
+        expect(plan.preview.cells).toEqual([
+            expect.objectContaining({ condition: '720p·video', target_cny: 14, actual_cny: expect.closeTo(14, 10) }),
+        ]);
+        expect(plan.rules).toContainEqual(expect.objectContaining({ model_id: 'model-a', condition: '720p·video' }));
+    });
+
     it('prices a customer group directly at official ×0.2, independent of the public 0.3 factor', () => {
         const { preview } = compileCustomerPreview(context(), draft(), 2);
         expect(preview.blocked).toEqual([]);
@@ -159,6 +202,27 @@ describe('customer official-price publication previews', () => {
         for (const model_ids of [[], ['model-a', 'model-a'], ['other-group']])
             expect(() => compileCustomerPreview(source, { ...selection, model_ids }, 1)).toThrow();
         expect(compileCustomerPreview(source, selection, 1).preview.blocked.join(' ')).toContain('未勾选型号');
+    });
+
+    it('allows setting a newly unpriced model while blocking publication that would preserve another unknown rate', () => {
+        const existing = model('model-a');
+        const newlyAdded = { ...model('model-b'), current_ratio_verified: false };
+        const source = { ...context([existing, newlyAdded], [groupRule]), condition_pricing: true };
+        source.tiers[0].binding_status = 'active';
+
+        const settingNewModel = compileCustomerPreview(
+            source,
+            { tier_key: 'sd', model_ids: ['model-b'], official_multiplier: 0.25 },
+            1,
+        );
+        const changingAnotherModel = compileCustomerPreview(
+            source,
+            { tier_key: 'sd', model_ids: ['model-a'], official_multiplier: 0.25 },
+            1,
+        );
+
+        expect(settingNewModel.preview.blocked).toEqual([]);
+        expect(changingAnotherModel.preview.blocked.join(' ')).toContain('未勾选型号');
     });
 
     it('removes the last rule and reports the restored public official factor, rather than the old factor', () => {

@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { assertPricingCatalogWritable } from '@/lib/admin/pricing-publish-lock';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { loadOfficialContext, publicOfficialView } from './context';
-import { CustomerPricingError, officialBaseScale, roundPrice } from './math';
+import { CustomerPricingError, officialBaseScale, officialVideoCondition, roundPrice } from './math';
 
 export const officialReferenceSchema = z.object({
     action: z.literal('reference'),
@@ -54,7 +54,11 @@ export async function saveOfficialReference(
             )
                 throw new CustomerPricingError('reference_cells', '官方基准必须完整覆盖当前模型的全部计费档位。', 400);
             const cells = model.cells.map((c) => ({ ...c, official_cny: amounts.get(c.key)! }));
-            officialBaseScale(cells);
+            if (ctx.condition_pricing && cells.every((cell) => officialVideoCondition(cell.key))) {
+                for (const cell of cells) officialBaseScale([cell]);
+            } else {
+                officialBaseScale(cells);
+            }
             const data = {
                 tenant_id: ctx.user.tenant_id ?? PLATFORM_TENANT_ID,
                 shape: model.shape,

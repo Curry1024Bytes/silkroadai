@@ -13,7 +13,7 @@ import type {
     PartnerModelPricingRow,
     PartnerPriceCell,
 } from '@/lib/partner/model-pricing-types';
-import { markupWholesaleRatio, purchaseMarkupRatio } from '@/lib/partner/purchase-markup';
+import { markupWholesaleRatio, purchaseMarkupRatio, sellsBelowPurchaseCost } from '@/lib/partner/purchase-markup';
 
 type Side = 'wholesale' | 'retail';
 type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
@@ -355,7 +355,24 @@ export function PartnerModelPrices({
         return !Number.isFinite(rounded) || rounded <= 0 || rounded > 100;
     });
 
+    const belowCostOwnerChanges = ownerChanges.filter(({ ratio, payload }) => {
+        const row = rows.find((entry) => entry.group_key === payload.group_key && entry.model === payload.model);
+        const purchases = comparisonsByCell.get(
+            cellId(payload.group_key, payload.model, payload.condition),
+        )?.purchase_prices;
+        return row !== undefined && sellsBelowPurchaseCost(row, payload.condition, purchases ?? [], ratio);
+    });
+
     async function save() {
+        if (
+            belowCostOwnerChanges.length > 0 &&
+            !window.confirm(
+                en
+                    ? `${belowCostOwnerChanges.length} self-use price(s) are below the upstream purchase price, so the partner's own calls will lose money. Save anyway?`
+                    : `有 ${belowCostOwnerChanges.length} 项自用价低于上游采购价，代理本人调用会亏本。确定保存吗？`,
+            )
+        )
+            return;
         setSaving(true);
         setError('');
         setSaved(false);
@@ -492,6 +509,12 @@ export function PartnerModelPrices({
                                     const autoRatio = automaticPrice(row, cell);
                                     const inherited =
                                         (cell.condition ? modelRatio : null) ?? (markupEnabled ? null : groupRatio);
+                                    const inheritedSource =
+                                        cell.condition && modelRatio !== null
+                                            ? 'model'
+                                            : !markupEnabled && groupRatio !== null
+                                              ? 'group'
+                                              : null;
                                     const manualPrice = draftRatio(draft, ratio);
                                     const priceRatio =
                                         secondBase === null ? (manualPrice ?? inherited ?? autoRatio) : null;
@@ -634,13 +657,17 @@ export function PartnerModelPrices({
                                                         setSaved(false);
                                                     }}
                                                 />
-                                                {groupRate &&
-                                                    draftRatio(draft, ratio) === null &&
-                                                    inherited !== null && (
-                                                        <span className="mt-1 block whitespace-nowrap text-xs">
-                                                            {en ? 'Group default' : '继承分组'}
-                                                        </span>
-                                                    )}
+                                                {draftRatio(draft, ratio) === null && inheritedSource !== null && (
+                                                    <span className="mt-1 block whitespace-nowrap text-xs">
+                                                        {inheritedSource === 'model'
+                                                            ? en
+                                                                ? 'Model price'
+                                                                : '继承整模型'
+                                                            : en
+                                                              ? 'Group default'
+                                                              : '继承分组'}
+                                                    </span>
+                                                )}
                                                 {autoRatio !== null && manualPrice === null && inherited === null && (
                                                     <span className="mt-1 block whitespace-nowrap text-xs">
                                                         {pendingPriceGroups.has(row.group_key)
@@ -783,6 +810,13 @@ export function PartnerModelPrices({
                         : '请输入大于 0 且不超过基准价 100 倍的单价，或大于 0 且不超过 100 的倍率。'}
                 </p>
             )}
+            {belowCostOwnerChanges.length > 0 && (
+                <p role="alert" className="text-sm text-amber-600 dark:text-amber-400">
+                    {en
+                        ? `${belowCostOwnerChanges.length} self-use price(s) are below the upstream purchase price. The partner's own calls will lose money; you will be asked to confirm when saving.`
+                        : `有 ${belowCostOwnerChanges.length} 项自用价低于上游采购价，代理本人调用会亏本，保存时需要确认。`}
+                </p>
+            )}
             {invalidMarkupGroups.size > 0 && (
                 <p role="alert" className="text-sm text-red-600">
                     {en
@@ -808,8 +842,8 @@ export function PartnerModelPrices({
                     {groupDefaults.length > 0 && (
                         <p id={groupHelpId} className="text-xs">
                             {en
-                                ? 'Set a default multiplier for text models in each group. Model-level prices take precedence.'
-                                : '文本分组可填写默认倍率。单模型设价优先，单模型留空时继承分组设置。'}
+                                ? 'Set a default multiplier for supported models in each group. Model and condition prices take precedence.'
+                                : '支持默认倍率的模型可按分组填写。单模型及计费条件设价优先，留空时继承分组设置。'}
                         </p>
                     )}
                     <p id={markupHelpId} className="text-xs">

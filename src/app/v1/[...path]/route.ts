@@ -535,7 +535,7 @@ async function forwardToNewApi(
             requestId: upstream.headers.get('x-oneapi-request-id'),
         });
         void upstream.body?.cancel().catch(() => {});
-        upstream = await fetch(url, init);
+        upstream = await partnerRelayFetch(req, url, init);
         const h = new Headers(upstream.headers);
         h.set('X-Silkroadai-Failover', upstream.status < 500 ? 'attempt=2' : 'exhausted=2');
         upstream = new Response(upstream.body, { status: upstream.status, headers: h });

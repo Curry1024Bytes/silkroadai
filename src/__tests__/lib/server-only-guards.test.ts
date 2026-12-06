@@ -42,6 +42,7 @@ const NEWAPI_DIR = path.join(process.cwd(), 'src/lib/newapi');
  */
 const REQUIRES_GUARD = [
     'client.ts',
+    'llmroute-pricing.ts',
     'customer-key-mutation.ts',
     'customer-log-query.ts',
     'token-revocation.ts',

@@ -9,6 +9,7 @@ import {
     partnerLogOther,
     partnerLogPriceMatches,
     partnerTaskId,
+    partnerTaskSettlement,
 } from './operating-ledger';
 
 const PAGE_SIZE = 100;
@@ -115,10 +116,13 @@ export async function reconcilePartnerRequest(id: string) {
             (log.type === 2 || log.type === 6) &&
             partnerTaskId(log) === taskId,
     );
+    const verifiedTaskSettlement =
+        row.condition_rate_snapshot == null || unique.some((log) => partnerTaskSettlement(log) === 'settled');
     const terminal =
         task &&
         ((task.status === 'FAILURE' && task.quota === 0) ||
             (task.status === 'SUCCESS' &&
+                verifiedTaskSettlement &&
                 (hasFinalEvent ||
                     (task.finish_time > 0 && Date.now() - task.finish_time * 1_000 >= TASK_BILLING_LOG_WAIT_MS))));
     await applyPartnerRequestLogs({

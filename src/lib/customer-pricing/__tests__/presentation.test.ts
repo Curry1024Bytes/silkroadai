@@ -33,6 +33,8 @@ function context(): OfficialContext {
                 user_id: 'customer-a',
                 tier_key: 'sd',
                 public_group: 'SD官转',
+                billing_mode: 'private_groups',
+                policy_tier: null,
                 model_groups: [],
                 token_snapshots: [],
                 original_user_group: 'default',

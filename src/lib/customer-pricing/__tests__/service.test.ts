@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NewApiToken, NewApiUser } from '@/lib/newapi/client';
+import type { LLmRoutePricingScopePatch, NewApiToken, NewApiUser } from '@/lib/newapi/client';
 import type { OfficialContext } from '../context';
 import type { NativeModelPrice } from '../types';
 import type { NativeJournal, NativePublishArgs, NativeRestoreArgs, NativeSnapshot, SafeTokenSnapshot } from '../native';
@@ -40,6 +40,8 @@ const m = vi.hoisted(() => ({
         copyChannelStrict: vi.fn(),
         getChannelStrict: vi.fn(),
         getOption: vi.fn(),
+        getLLmRoutePricingVersion: vi.fn(),
+        patchLLmRoutePricingScopes: vi.fn(),
         getTokenForCustomer: vi.fn(),
         getUser: vi.fn(),
         putOption: vi.fn(),
@@ -184,6 +186,8 @@ function binding(tier = 'sd', groups = [GA, GB]): OfficialContext['bindings'][nu
         tier_key: tier,
         public_group: tier === 'sd' ? 'SD官转' : 'Kiro',
         model_groups: groups,
+        billing_mode: 'private_groups',
+        policy_tier: null,
         token_snapshots: JSON.parse(JSON.stringify([safe(token(11))])),
         original_user_group: 'default',
         original_auto_permissions: AUTO_BEFORE,
@@ -206,6 +210,7 @@ const args = (patch: Partial<SaveOfficialPricingArgs> = {}): SaveOfficialPricing
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     commitMode = 'normal';
     txCalls = 0;
     markerStatus = 'missing';
@@ -261,6 +266,7 @@ beforeEach(() => {
         model_states: {},
     };
     plan = {
+        policyModels: undefined,
         preview: {
             version: 'v1',
             hash: 'preview-v1',
@@ -336,6 +342,28 @@ beforeEach(() => {
     m.api.getOption.mockImplementation(async (key: string) => options[key] ?? null);
     m.api.putOption.mockImplementation(async (key: string, value: string) => {
         options[key] = value;
+    });
+    m.api.patchLLmRoutePricingScopes.mockImplementation(async (changes: LLmRoutePricingScopePatch[]) => {
+        const key = 'llmroute_pricing.rules';
+        const rules = JSON.parse(options[key] ?? '{"version":1,"groups":{},"users":{}}');
+        for (const change of changes) {
+            const scope = rules[change.section][change.key] ?? { tiers: {} };
+            const current = change.field === 'managed' ? (scope.managed ?? null) : (scope.tiers[change.tier!] ?? null);
+            if (
+                JSON.stringify(current) !== JSON.stringify(change.before) &&
+                JSON.stringify(current) !== JSON.stringify(change.after)
+            )
+                throw new Error('pricing scope conflict');
+            if (JSON.stringify(current) === JSON.stringify(change.after)) continue;
+            if (change.field === 'managed') {
+                if (change.after == null) delete scope.managed;
+                else scope.managed = change.after;
+            } else if (change.after == null) delete scope.tiers[change.tier!];
+            else scope.tiers[change.tier!] = change.after;
+            if (!Object.keys(scope.tiers).length && scope.managed == null) delete rules[change.section][change.key];
+            else rules[change.section][change.key] = scope;
+        }
+        options[key] = JSON.stringify(rules);
     });
     m.api.getUser.mockImplementation(async () => structuredClone(user));
     m.api.updateUser.mockImplementation(async (next: NewApiUser) => {
@@ -415,6 +443,113 @@ beforeEach(() => {
             progress: (j: NativeJournal) => Promise<void>,
         ) => m.realRollback!(snapshot, auth, progress),
     );
+});
+
+describe('LLmRoute direct customer rule publication', () => {
+    const key = 'llmroute_pricing.rules';
+    function enablePolicy() {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        m.api.getLLmRoutePricingVersion.mockResolvedValue(1);
+        options[key] = JSON.stringify({
+            version: 1,
+            groups: { partner: { managed: true, tiers: {} } },
+            users: { '99': { tiers: { other: { ratio: 0.9 } } } },
+        });
+        plan.policyModels = { 'model-a': { conditions: { '480p·none': 0.25, '720p·video': 0.4 } } };
+    }
+    it('writes only the selected customer tier and keeps original token routing', async () => {
+        enablePolicy();
+        await saveCustomerOfficialPricing(
+            args({ draft: { tier_key: 'sd', model_id: 'model-a', condition: '480p·none', official_multiplier: 0.25 } }),
+        );
+        expect(JSON.parse(options[key])).toEqual({
+            version: 1,
+            groups: { partner: { managed: true, tiers: {} } },
+            users: {
+                '99': { tiers: { other: { ratio: 0.9 } } },
+                '7': {
+                    tiers: {
+                        SD官转: { ratio: 0.8, require_model: true, models: plan.policyModels },
+                    },
+                },
+            },
+        });
+        expect(m.api.patchLLmRoutePricingScopes).toHaveBeenCalledWith([
+            {
+                section: 'users',
+                key: '7',
+                field: 'tier',
+                tier: 'SD官转',
+                before: null,
+                after: { ratio: 0.8, require_model: true, models: plan.policyModels },
+            },
+        ]);
+        expect(m.api.putOption).not.toHaveBeenCalledWith(key, expect.any(String), expect.any(Number));
+        expect(m.prepare).not.toHaveBeenCalled();
+        expect(m.publish).not.toHaveBeenCalled();
+        expect(m.api.updateTokenForCustomer).not.toHaveBeenCalled();
+        expect(m.tx.bindingUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    billing_mode: 'policy',
+                    policy_tier: { ratio: 0.8, require_model: true, models: plan.policyModels },
+                    model_groups: [],
+                }),
+            }),
+        );
+        expect(m.tx.ruleUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    user_id_tier_key_model_key_condition: {
+                        user_id: USER,
+                        tier_key: 'sd',
+                        model_key: 'model-a',
+                        condition: '480p·none',
+                    },
+                },
+            }),
+        );
+        expect(journals.some((j) => j.policy?.attempted === true)).toBe(true);
+    });
+    it('migrates a legacy private-group binding by publishing the new price and restoring only its Keys', async () => {
+        enablePolicy();
+        context.bindings = [binding(), binding('kiro', [GC])];
+        user.group = INTERNAL;
+        for (const id of [11, 13, 15]) tokens.set(id, { ...tokens.get(id)!, group: 'auto', auto_groups: [GA, GB] });
+        for (const id of [12, 14]) tokens.set(id, { ...tokens.get(id)!, group: 'auto', auto_groups: [GC] });
+        options.GroupGroupRatio = JSON.stringify({ [INTERNAL]: { [GA]: 0.6, [GB]: 0.4, [GC]: 0.3, SD官转: 0.8 } });
+        options[SPECIAL] = JSON.stringify({ [INTERNAL]: { auto: 'Auto', [GA]: 'A', [GB]: 'B', [GC]: 'C' } });
+        const unchanged = structuredClone(tokens.get(12));
+        const beforeTokens = structuredClone(tokens);
+        const beforeOptions = structuredClone(options);
+        await saveCustomerOfficialPricing(args());
+        expect(m.prepare).not.toHaveBeenCalled();
+        expect(m.publish).not.toHaveBeenCalled();
+        expect(tokens.get(11)?.group).toBe('SD官转');
+        expect(tokens.get(12)).toEqual(unchanged);
+        expect(user.group).toBe(INTERNAL);
+        expect(JSON.parse(options.GroupGroupRatio)[INTERNAL]).toEqual({ [GC]: 0.3, SD官转: 0.8 });
+        expect(JSON.parse(options[key]).users['7'].tiers.SD官转.models).toEqual(plan.policyModels);
+        expect(journals.some((j) => j.policy?.attempted && j.tokens.some((t) => t.attempted))).toBe(true);
+        // When the local commit cannot complete, the same journal covers old
+        // native assignments and the new per-user option tier.
+        const snapshot = journals.at(-1)!;
+        await m.realRollback!(snapshot, { userId: 7, accessToken: 'fixture' }, async () => {});
+        expect(tokens).toEqual(beforeTokens);
+        expect(JSON.parse(options[key])).toEqual(JSON.parse(beforeOptions[key]));
+        expect(JSON.parse(options.GroupGroupRatio)).toEqual(JSON.parse(beforeOptions.GroupGroupRatio));
+        expect(JSON.parse(options[SPECIAL])).toEqual(JSON.parse(beforeOptions[SPECIAL]));
+    });
+
+    it('restores the original tier after local rule save fails, preserving another customer scope', async () => {
+        enablePolicy();
+        m.rollback.mockImplementation((snapshot, auth, onProgress) => m.realRollback!(snapshot, auth, onProgress));
+        const original = JSON.parse(options[key]);
+        m.tx.ruleUpsert.mockRejectedValue(new Error('local write failed'));
+        await expect(saveCustomerOfficialPricing(args())).rejects.toThrow('local write failed');
+        expect(JSON.parse(options[key])).toEqual(original);
+        expect(markerStatus).toBe('compensated');
+    });
 });
 
 describe('official customer price publication failure contracts', () => {
@@ -507,16 +642,18 @@ describe('official customer price publication failure contracts', () => {
         );
         expect(m.restore).not.toHaveBeenCalled();
         expect(m.tx.ruleDelete).toHaveBeenCalledWith({
-            where: { user_id: USER, tier_key: 'sd', model_key: '*' },
+            where: { user_id: USER, tier_key: 'sd', model_key: '*', condition: '' },
         });
     });
 
     it('writes only the confirmed model overrides in a batch publication', async () => {
         const draft = { tier_key: 'sd', model_ids: ['model-a', 'model-c'], official_multiplier: 0.7 };
         await saveCustomerOfficialPricing(args({ draft }));
-        expect(m.tx.ruleUpsert.mock.calls.map(([request]) => request.where.user_id_tier_key_model_key)).toEqual([
-            { user_id: USER, tier_key: 'sd', model_key: 'model-a' },
-            { user_id: USER, tier_key: 'sd', model_key: 'model-c' },
+        expect(
+            m.tx.ruleUpsert.mock.calls.map(([request]) => request.where.user_id_tier_key_model_key_condition),
+        ).toEqual([
+            { user_id: USER, tier_key: 'sd', model_key: 'model-a', condition: '' },
+            { user_id: USER, tier_key: 'sd', model_key: 'model-c', condition: '' },
         ]);
         expect(m.tx.ruleDelete).not.toHaveBeenCalled();
         expect(markerStatus).toBe('applied');

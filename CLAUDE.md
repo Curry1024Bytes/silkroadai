@@ -23,7 +23,7 @@
 
 ## 项目核心定位 — **必读**
 
-这是一个**给 new-api 套客户层**的项目。new-api 本身**一个字不改**(AGPL),我们只在前面套一层:
+这是一个**给 new-api 套客户层**的项目。2026-12-05 operator 确认完善版方案 C，在独立 new-api 定制分支中扩展计费规则；模型路由继续由 new-api 负责。
 
 - 客户在 portal 注册 / 登录 / 充值 / 拿 API Key / 看用量
 - portal 在背后调 new-api Admin API:创建 user → login as user → rotate access_token → create token → 拿 sk-xxx
@@ -34,7 +34,7 @@
 
 **禁止做的事**:
 
-- ❌ 不要建议 fork 或修改 new-api 源码(AGPL,改了就要开源全部)
+- new-api 定制开发仅限已确认的计费扩展：基于官方 rc.51（c9c6da27），独立目录 `../new-api-llmroute`，遵循 AGPLv3 的相应源码提供要求；计费回归与兼容性验收通过后安排发布。
 - ❌ 不要在 portal 里实现"模型路由"逻辑(new-api 已经做了)
 - ❌ 不要尝试调 SiliconFlow / Anthropic / OpenAI 上游(走 new-api)
 - ❌ 不要再调 LiteLLM(W3 D1 在 VPS 关停)— 任何 `@/lib/litellm/client` import 都是 R3 stub,不是真后端
@@ -225,7 +225,7 @@ SSE 两件套在 `src/lib/sse/stream-guard.ts`:上游静默 >15s 注 `: keep-ali
 
 ### 七、运维口径
 
-- 生产 new-api 跑 `new-api-custom-full` 的 `main@8c02661`。二进制不含提交号(`.dockerignore` 排除 `.git`,`VERSION` 空),靠**特征字符串**比对认版本:含 `decode image request for model mapping` 则 ≥ `8c02661`,含 `content is not supported; use prompt, images, videos, and audios` 则 ≥ `289febd`。
+- 生产 new-api 自 2026-11-17 起运行官方 `v1.0.0-rc.51@c9c6da27` 固定镜像。旧定制版 `8c02661` 属于历史回滚参考。方案 C 的定制源码在独立目录开发。
 - 只读查生产库:复用 operator 现有的 `llmroute-prod` ControlMaster,加 `-o ClearAllForwardings=yes -o BatchMode=yes`,`PGOPTIONS` 带 `default_transaction_read_only=on`。**永不 select `channels.key`、`setting.proxy`、`header_override`、`param_override`、`tasks.private_data`**。
 - 渠道改动或上游扩容后必须跑 `scripts/rebuild-channel-model-mapping.ts`,否则 W1 时代的短名静默 503。
 - `pnpm lint` 在有 worktree 时会崩,用 `--ignore-pattern '.claude/**'`。
@@ -458,7 +458,7 @@ LiteLLM 同时支持 user-level 和 key-level 预算。我们只用 key-level(�
 - ❌ 不要把 `NEWAPI_ADMIN_TOKEN` 或 `PORTAL_JWT_SECRET` hardcode 进任何代码,只能在 .env 里
 - ❌ 不要在测试里调真实的 new-api(除了 `src/lib/newapi/__tests__/client.smoke.test.ts`),用 mock
 - ❌ 不要直接写 SQL,所有数据库操作走 Prisma
-- ❌ 不要建议改 new-api 源码(AGPL)
+- 2026-12-05 确认按完善版方案 C 定制 new-api 计费，遵循本文件「项目核心定位」的独立开发约定。
 - ❌ 不要从 API rotate `NEWAPI_ADMIN_TOKEN`(`GET /api/user/token` 是 rotate,会让 .env 当前值失效)— 见 gotcha #13
 - ❌ 不要尝试 admin 直接给客户改 access_token(PUT 静默丢)— 见 gotcha #10
 

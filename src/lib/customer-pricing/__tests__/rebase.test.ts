@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LLmRoutePricingScopePatch } from '@/lib/newapi/client';
 import type { Prisma } from '@prisma/client';
 import type { OptionWrite } from '@/lib/admin/pricing-simple-core';
 
@@ -13,8 +14,12 @@ const m = vi.hoisted(() => ({
     context: vi.fn(),
     writer: vi.fn(),
     txBinding: vi.fn(),
+    txPolicy: vi.fn(),
+    policy: vi.fn(),
+    statusVersion: vi.fn(),
     txChanges: vi.fn(),
     directOption: vi.fn(),
+    patchPolicy: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -29,13 +34,16 @@ vi.mock('@/lib/newapi/client', () => ({
     setChannelStatusStrict: m.status,
     putSaleRuleOption: m.matrix,
     putOption: m.directOption,
+    getOption: m.policy,
+    patchLLmRoutePricingScopes: m.patchPolicy,
+    getLLmRoutePricingVersion: m.statusVersion,
 }));
 vi.mock('@/lib/newapi/user-tier-multiplier', () => ({ internalNewApiUserGroup: (user: string) => `user-${user}` }));
 vi.mock('../context', () => ({ loadOfficialContext: m.context }));
 import { withCustomerPricingRebase, assertLegacyPriceWriteAllowed, recoverCustomerPricingRebase } from '../rebase';
 
 const tx = {
-    customerPricingBinding: { findMany: m.binding.findMany, updateMany: m.txBinding },
+    customerPricingBinding: { findMany: m.binding.findMany, updateMany: m.txBinding, update: m.txPolicy },
     customerPricingChange: { updateMany: m.txChanges },
 } as unknown as Prisma.TransactionClient;
 const binding = {
@@ -54,6 +62,7 @@ const decode = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : (v as Re
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     options = {
         ModelPrice: { 'model-a': 0.3, unrelated: 3 },
         GroupRatio: { public: 1 },
@@ -77,6 +86,32 @@ beforeEach(() => {
     m.matrix.mockImplementation(async (key, value) => {
         events.push('matrix');
         options[key] = JSON.parse(value);
+    });
+    m.policy.mockImplementation(async (key) => JSON.stringify(options[key]));
+    m.patchPolicy.mockImplementation(async (changes: LLmRoutePricingScopePatch[]) => {
+        const key = 'llmroute_pricing.rules';
+        const rules = copy(options[key] ?? { version: 1, groups: {}, users: {} }) as {
+            groups: Record<string, { managed?: boolean; tiers: Record<string, unknown> }>;
+            users: Record<string, { managed?: boolean; tiers: Record<string, unknown> }>;
+        };
+        for (const change of changes) {
+            const scope = rules[change.section][change.key] ?? { tiers: {} };
+            const current = change.field === 'managed' ? (scope.managed ?? null) : (scope.tiers[change.tier!] ?? null);
+            if (
+                JSON.stringify(current) !== JSON.stringify(change.before) &&
+                JSON.stringify(current) !== JSON.stringify(change.after)
+            )
+                throw new Error('pricing scope conflict');
+            if (JSON.stringify(current) === JSON.stringify(change.after)) continue;
+            if (change.field === 'managed') {
+                if (change.after == null) delete scope.managed;
+                else scope.managed = change.after as boolean;
+            } else if (change.after == null) delete scope.tiers[change.tier!];
+            else scope.tiers[change.tier!] = change.after;
+            if (!Object.keys(scope.tiers).length && scope.managed == null) delete rules[change.section][change.key];
+            else rules[change.section][change.key] = scope;
+        }
+        options[key] = rules;
     });
     m.directOption.mockImplementation(async (key, value) => {
         options[key] = JSON.parse(value);
@@ -160,6 +195,46 @@ describe('public price changes preserve customer official prices', () => {
         expect(m.binding.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'applying' } }));
         expect(m.txBinding).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'active' } }));
         expect(m.changes.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rebases the policy tier in place and restores its exact previous value without touching private replicas', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        m.statusVersion.mockResolvedValue(1);
+        const key = 'llmroute_pricing.rules';
+        const prior = { models: { 'model-a': { ratio: 0.666666666667 } } };
+        const others = { partner: { managed: true, tiers: { public: { models: { 'model-b': { ratio: 0.5 } } } } } };
+        options[key] = {
+            version: 1,
+            groups: others,
+            users: { '7': { tiers: { public: prior, other: { ratio: 0.3 } } } },
+        };
+        m.binding.findMany.mockResolvedValue([
+            { ...binding, billing_mode: 'policy', policy_tier: prior, model_groups: [] },
+        ]);
+        const context = m.context.getMockImplementation()!;
+        m.context.mockImplementation(async (...a) => {
+            const c = await context(...a);
+            c.user = { newapi_user_id: 7 };
+            c.condition_pricing = true;
+            c.tiers[0].models[0].tier_key = 'tier-a';
+            return c;
+        });
+        await withCustomerPricingRebase(tx, reprice(), m.writer);
+        const current = decode(options[key]);
+        expect(current.groups).toEqual(others);
+        expect(current.users['7'].tiers).toEqual({
+            public: { models: { 'model-a': { ratio: 0.5 } } },
+            other: { ratio: 0.3 },
+        });
+        expect(m.status).not.toHaveBeenCalled();
+        expect(m.txPolicy).toHaveBeenCalledWith({
+            where: { id: binding.id },
+            data: { policy_tier: { models: { 'model-a': { ratio: 0.5 } } }, revision: { increment: 1 } },
+        });
+        const persisted = m.changes.create.mock.calls[0][0].data;
+        await recoverCustomerPricingRebase(persisted.before, persisted.after);
+        expect(decode(options[key]).users['7'].tiers).toEqual({ public: prior, other: { ratio: 0.3 } });
+        expect(decode(options.ModelPrice)['model-a']).toBe(0.3);
     });
 
     it('selects the model rule before the customer tier rule', async () => {

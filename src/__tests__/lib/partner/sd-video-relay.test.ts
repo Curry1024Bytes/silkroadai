@@ -18,7 +18,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/customer-pricing/identity', () => ({ resolveCustomerPricingTokenIdentity: mocks.identify }));
-vi.mock('@/lib/customer-pricing/request-guard', () => ({ hasCustomerPricingOriginTask: () => false }));
+vi.mock('@/lib/customer-pricing/request-guard', () => ({
+    hasCustomerPricingOriginTask: () => false,
+    fetchWithCustomerPricingAdmission: (_req: unknown, url: string, init: RequestInit) => fetch(url, init),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: { user: { findUnique: mocks.user }, partnerRequest: { findFirst: mocks.task } },
 }));

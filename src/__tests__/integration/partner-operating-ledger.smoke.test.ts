@@ -33,6 +33,7 @@ const customerQuote: PartnerModelPriceQuote = {
     model: 'ledger-model',
     condition: '',
     basis: 'native',
+    shared: false,
     wholesaleRatio: 0.12,
     retailRatio: 0.2,
     nativeWholesaleGroupRatio: 0.12,
@@ -212,6 +213,90 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
             expect(row.retail_cny.minus(row.wholesale_cny).toNumber()).toBe(4);
             const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
             expect(balance.prepaid_balance_cny.toNumber()).toBe(1_994);
+            expect(balance.partner_reserved_cny.toNumber()).toBe(0);
+        });
+
+        it('reconciles a delivered condition from frozen wholesale and retail rates, including zero-delta final logs', async () => {
+            const { tenant, first } = await fixture(100);
+            const quote: PartnerModelPriceQuote = {
+                ...first.quote,
+                basis: 'official_video_token',
+                policy: true,
+                condition: '480p·none',
+                conditionRates: {
+                    '480p·none': {
+                        wholesaleRatio: 0.12,
+                        retailRatio: 0.2,
+                        nativeRetailGroupRatio: 0.2,
+                        officialRateCny: 46,
+                    },
+                    '720p·none': {
+                        wholesaleRatio: 0.25,
+                        retailRatio: 0.5,
+                        nativeRetailGroupRatio: 0.4,
+                        officialRateCny: 40,
+                    },
+                },
+            };
+            const actor = { ...first, quote };
+            const id = await reservePartnerRequest({ ...actor, estimateCny: 20 });
+            const taskId = 'task_policy_actual_condition';
+            const initial = consumption(actor, 10);
+            initial.other = JSON.stringify({
+                task_id: taskId,
+                llmroute_submitted_condition: '480p·none',
+                llmroute_submitted_group_ratio: 0.2,
+                usage_facts: { resolution: '480p', video_input: 'none' },
+                group_ratio: 0.2,
+            });
+            await recordPartnerUpstreamResponse(
+                id,
+                new Response(JSON.stringify({ id: taskId }), {
+                    headers: { 'content-type': 'application/json', 'x-oneapi-request-id': initial.request_id },
+                }),
+                true,
+            );
+            await applyPartnerRequestLogs({ id, logs: [initial], taskId, done: true });
+            const provisional = await prisma.partnerRequest.findUniqueOrThrow({ where: { id } });
+            expect(provisional.status).not.toBe('settled');
+            expect(provisional.wholesale_cny.toNumber()).toBe(6);
+            const delivered = {
+                ...consumption(actor, 0),
+                other: JSON.stringify({
+                    task_id: taskId,
+                    llmroute_task_settlement: 'settled',
+                    group_ratio: 0.4,
+                    usage_facts: { resolution: '720p', video_input: 'none' },
+                }),
+            };
+            const badFinal = {
+                ...delivered,
+                other: JSON.stringify({
+                    task_id: taskId,
+                    llmroute_task_settlement: 'settled',
+                    group_ratio: 0.4,
+                    usage_facts: { resolution: '1080p', video_input: 'none' },
+                }),
+            };
+            await expect(
+                applyPartnerRequestLogs({ id, logs: [initial, badFinal], taskId, done: true }),
+            ).rejects.toThrow('frozen condition');
+            const finish = () =>
+                applyPartnerRequestLogs({
+                    id,
+                    logs: [initial, delivered],
+                    taskId,
+                    done: true,
+                    expectedQuota: BigInt(initial.quota),
+                });
+            await Promise.all([finish(), finish()]);
+            const result = await prisma.partnerRequest.findUniqueOrThrow({ where: { id }, include: { events: true } });
+            expect(result.status).toBe('settled');
+            expect(result.wholesale_cny.toNumber()).toBe(5);
+            expect(result.retail_cny.toNumber()).toBe(10);
+            expect(result.events).toHaveLength(2);
+            const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+            expect(balance.prepaid_balance_cny.toNumber()).toBe(95);
             expect(balance.partner_reserved_cny.toNumber()).toBe(0);
         });
 

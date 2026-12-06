@@ -20,6 +20,7 @@ vi.mock('@/lib/partner/relay', () => ({
 
 // Ordinary-customer relay fixtures; dedicated-price verification has its own tests.
 vi.mock('@/lib/customer-pricing/request-guard', () => ({
+    fetchWithCustomerPricingAdmission: (_req: unknown, url: string, init: RequestInit) => fetch(url, init),
     rejectUnsupportedCustomerPricingRequest: vi.fn(async () => null),
 }));
 

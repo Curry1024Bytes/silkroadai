@@ -9,6 +9,7 @@ import { invalidateEffectiveRatioCache } from '@/lib/newapi/effective-group-rati
 import { CustomerPricingError } from './math';
 import { rollbackNativeSnapshot, type NativeSnapshot } from './native';
 import { recoverCustomerPricingRebase } from './rebase';
+import { parseLLmRoutePricingRules, LLMROUTE_PRICING_RULES_KEY } from '@/lib/newapi/llmroute-pricing';
 
 const object = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -29,6 +30,15 @@ const journalSchema = z.object({
     version: z.literal(1),
     operation: z.enum(['prepare', 'publish', 'restore']),
     phase: z.string(),
+    policy: z
+        .object({
+            user_id: id,
+            public_group: z.string().min(1),
+            before: z.unknown(),
+            after: z.unknown(),
+            attempted: z.boolean(),
+        })
+        .optional(),
     options: z.array(
         z.object({
             key: z.enum([
@@ -70,7 +80,7 @@ const journalSchema = z.object({
         .nullable(),
 });
 
-function journal(value: unknown, nativeUserId: number): NativeSnapshot {
+function journal(value: unknown, nativeUserId: number, publicGroup?: string): NativeSnapshot {
     const parsed = journalSchema.safeParse(value);
     if (
         !parsed.success ||
@@ -78,6 +88,21 @@ function journal(value: unknown, nativeUserId: number): NativeSnapshot {
         parsed.data.tokens.some((entry) => entry.before.user_id !== nativeUserId)
     )
         throw new CustomerPricingError('recovery_invalid', '原生发布恢复记录不完整。');
+    const policy = parsed.data.policy;
+    if (policy) {
+        if (policy.user_id !== nativeUserId || policy.public_group !== publicGroup)
+            throw new CustomerPricingError('recovery_invalid', '客户计费规则恢复归属不符。');
+        for (const tier of [policy.before, policy.after]) {
+            if (tier === null) continue;
+            parseLLmRoutePricingRules({
+                [LLMROUTE_PRICING_RULES_KEY]: {
+                    version: 1,
+                    groups: {},
+                    users: { [String(nativeUserId)]: { tiers: { [policy.public_group]: tier } } },
+                },
+            });
+        }
+    }
     return parsed.data as unknown as NativeSnapshot;
 }
 
@@ -145,7 +170,14 @@ export async function recoverCustomerOfficialPricing(args: {
                 const progress = object(change.progress);
                 // A crash before the first journal has not made any remote write.
                 if (Object.keys(progress).length) {
-                    const snapshot = journal(progress, user.newapi_user_id);
+                    const priorBinding = before.binding ? object(before.binding) : null;
+                    const after = object(change.after);
+                    const policyPublicGroup = priorBinding?.public_group ?? after.policy_public_group;
+                    const snapshot = journal(
+                        progress,
+                        user.newapi_user_id,
+                        typeof policyPublicGroup === 'string' ? policyPublicGroup : undefined,
+                    );
                     if (snapshot.operation === 'prepare') {
                         await stopPreparedCopies(snapshot);
                         const createdGroups = [...new Set(snapshot.created_channels.map((c) => c.group))];
@@ -165,7 +197,7 @@ export async function recoverCustomerOfficialPricing(args: {
                                 });
                             },
                         );
-                    if (snapshot.operation !== 'prepare') {
+                    if (snapshot.operation !== 'prepare' && !snapshot.policy) {
                         const groups = await tx.customerModelBillingGroup.findMany({
                             where: { tier_key: change.tier_key },
                         });
@@ -192,6 +224,10 @@ export async function recoverCustomerOfficialPricing(args: {
                         throw new CustomerPricingError('recovery_invalid', '原计费绑定不能核对。');
                     const data = {
                         public_group: String(row.public_group),
+                        ...(row.billing_mode === 'policy' && {
+                            billing_mode: 'policy',
+                            policy_tier: json(row.policy_tier),
+                        }),
                         model_groups: json(row.model_groups),
                         token_snapshots: json(row.token_snapshots),
                         original_user_group: String(row.original_user_group),

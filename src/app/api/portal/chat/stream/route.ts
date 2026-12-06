@@ -181,7 +181,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     // Forward to the customer-facing /v1/chat/completions with streaming.
     let upstream: Response;
     try {
-        const base = partner ? PORTAL_SELF_V1_BASE : NEWAPI_PROXY_URL;
+        const base =
+            partner || process.env.NEWAPI_LLMROUTE_PRICING_ENABLED === 'true' ? PORTAL_SELF_V1_BASE : NEWAPI_PROXY_URL;
         upstream = await fetch(`${base}/v1/chat/completions`, {
             method: 'POST',
             headers: {

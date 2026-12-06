@@ -1,12 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const m = vi.hoisted(() => ({ identity: vi.fn(), bindings: vi.fn() }));
+const m = vi.hoisted(() => ({
+    identity: vi.fn(),
+    bindings: vi.fn(),
+    policyBinding: vi.fn(),
+    admission: vi.fn(),
+}));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/db', () => ({ prisma: { customerPricingBinding: { findMany: m.bindings } } }));
 vi.mock('../identity', () => ({ resolveCustomerPricingTokenIdentity: m.identity }));
+vi.mock('../token-binding', () => ({ assertCustomerPolicyBindingCurrent: m.policyBinding }));
+vi.mock('../admission-lock', () => ({ withCustomerPricingAdmissionLock: m.admission }));
 
-import { rejectUnsupportedCustomerPricingRequest } from '../request-guard';
+import { rejectUnsupportedCustomerPricingRequest, fetchWithCustomerPricingAdmission } from '../request-guard';
 
 const request = (path = '/v1/chat/completions', headers: Record<string, string> = {}) =>
     new NextRequest(`https://api.example.com${path}`, {
@@ -17,8 +24,58 @@ const request = (path = '/v1/chat/completions', headers: Record<string, string> 
 describe('customer pricing request verification', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
         m.identity.mockResolvedValue({ tokenId: 1, userId: 'customer', tierKey: 'standard', source: 'customer_key' });
         m.bindings.mockResolvedValue([{ status: 'active' }]);
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+    it('takes the shared admission lock and keeps it until the upstream accepts the call', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        let lockHeld = false;
+        let releaseFetch!: (r: Response) => void;
+        let fetchStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            fetchStarted = resolve;
+        });
+        const fetchMock = vi.fn(async () => {
+            expect(lockHeld).toBe(true);
+            fetchStarted();
+            return new Promise<Response>((resolve) => {
+                releaseFetch = resolve;
+            });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        m.admission.mockImplementation(async (work) => {
+            lockHeld = true;
+            try {
+                return await work(new AbortController().signal);
+            } finally {
+                lockHeld = false;
+            }
+        });
+        const pending = fetchWithCustomerPricingAdmission(request(), 'http://newapi.test/v1/chat/completions', {
+            method: 'POST',
+        });
+        await started;
+        expect(lockHeld).toBe(true);
+        expect(m.admission).toHaveBeenCalledTimes(1);
+        releaseFetch(new Response('accepted'));
+        expect((await pending).status).toBe(200);
+        expect(lockHeld).toBe(false);
+        m.bindings.mockResolvedValue([{ status: 'applying' }]);
+        expect(
+            (
+                await fetchWithCustomerPricingAdmission(request(), 'http://newapi.test/v1/chat/completions', {
+                    method: 'POST',
+                })
+            ).status,
+        ).toBe(503);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it.each(['applying', 'failed', 'restoring', 'unknown'])(
@@ -32,7 +89,7 @@ describe('customer pricing request verification', () => {
             });
             expect(m.bindings).toHaveBeenCalledWith({
                 where: { user_id: 'customer', tier_key: 'standard' },
-                select: { status: true },
+                select: { status: true, billing_mode: true, public_group: true, policy_tier: true },
                 take: 2,
             });
         },
@@ -40,6 +97,21 @@ describe('customer pricing request verification', () => {
 
     it('allows normal consumption for a verified binding', async () => {
         expect(await rejectUnsupportedCustomerPricingRequest(request())).toBeNull();
+    });
+
+    it('verifies the live policy before admitting a direct policy-priced request', async () => {
+        const row = {
+            status: 'active',
+            billing_mode: 'policy',
+            public_group: 'standard',
+            policy_tier: { models: { 'model-a': { ratio: 0.2 } } },
+        };
+        m.bindings.mockResolvedValue([row]);
+        m.policyBinding.mockResolvedValue(undefined);
+        expect(await rejectUnsupportedCustomerPricingRequest(request())).toBeNull();
+        expect(m.policyBinding).toHaveBeenCalledWith('customer', row);
+        m.policyBinding.mockRejectedValue(new Error('policy changed'));
+        expect((await rejectUnsupportedCustomerPricingRequest(request()))?.status).toBe(503);
     });
 
     it('allows ordinary customers with no pricing binding', async () => {

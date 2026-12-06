@@ -50,7 +50,7 @@ const RATE_LABELS: Record<string, string> = {
 export interface BaseCell {
     key: string;
     label: string;
-    unit: 'million_tokens' | 'call';
+    unit: 'million_tokens' | 'call' | 'second';
     amount: number;
 }
 
@@ -119,14 +119,45 @@ export function selectOfficialRule(
     rules: OfficialCustomerRule[],
     tier: string,
     modelId: string,
+    condition = '',
 ): OfficialCustomerRule | null {
-    const applicable = rules.filter((r) => r.tier_key === tier && (r.model_id === modelId || r.model_id === null));
-    if (
-        applicable.filter((r) => r.model_id === modelId).length > 1 ||
-        applicable.filter((r) => r.model_id === null).length > 1
-    )
+    const applicable = rules.filter(
+        (r) =>
+            r.tier_key === tier &&
+            (r.model_id === modelId || r.model_id === null) &&
+            (!(r.condition ?? '') || (r.model_id === modelId && r.condition === condition)),
+    );
+    const conditional = applicable.filter((r) => r.model_id === modelId && r.condition === condition && condition);
+    const model = applicable.filter((r) => r.model_id === modelId && !r.condition);
+    const group = applicable.filter((r) => r.model_id === null && !r.condition);
+    if (conditional.length > 1 || model.length > 1 || group.length > 1)
         throw new CustomerPricingError('ambiguous_rule', '客户定价规则重复，拒绝猜测生效价格。');
-    return applicable.find((r) => r.model_id === modelId) ?? applicable.find((r) => r.model_id === null) ?? null;
+    return conditional[0] ?? model[0] ?? group[0] ?? null;
+}
+
+/** SD official rate conditions are resolved separately by the task meter. */
+export function officialVideoCondition(key: string): boolean {
+    return /^(?:480p|720p|1080p|4k)·(?:none|video)$/.test(key);
+}
+
+/** Compile each condition independently against its verified base price. */
+export function compileOfficialPolicyModel(
+    model: OfficialModelContext,
+    rules: OfficialCustomerRule[],
+    fallback: number,
+): { ratio?: number; conditions?: Record<string, number> } {
+    if (model.cells.length && model.cells.every((cell) => officialVideoCondition(cell.key))) {
+        const conditions: Record<string, number> = {};
+        for (const cell of model.cells) {
+            const rule = selectOfficialRule(rules, model.tier_key, model.model_id, cell.key);
+            conditions[cell.key] = rule
+                ? compileOfficialRatio({ ...model, cells: [cell] }, rule.official_multiplier)
+                : fallback;
+        }
+        return { conditions };
+    }
+    const rule = selectOfficialRule(rules, model.tier_key, model.model_id);
+    return { ratio: rule ? compileOfficialRatio(model, rule.official_multiplier) : fallback };
 }
 
 /** A native model group has one factor. All rates must be proportional to the official reference. */

@@ -3,7 +3,14 @@ import { prisma } from '@/lib/db';
 import { customerPrice, readBasePrice } from '@/lib/admin/pricing-simple-core';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import { loadOfficialContext } from './context';
-import { compileOfficialRatio, CustomerPricingError, exactOfficialAmounts, selectOfficialRule } from './math';
+import {
+    compileOfficialPolicyModel,
+    compileOfficialRatio,
+    CustomerPricingError,
+    exactOfficialAmounts,
+    roundPrice,
+    selectOfficialRule,
+} from './math';
 
 type Amounts = ReturnType<typeof customerPrice>;
 
@@ -77,19 +84,76 @@ function verifiedQuotes(context: Awaited<ReturnType<typeof loadOfficialContext>>
     const result = new Map<string, TierPricing>();
     for (const tier of context.tiers) {
         for (const model of tier.models) {
-            const rule = selectOfficialRule(context.rules, tier.key, model.model_id);
+            const policy = context.bindings.find((binding) => binding.tier_key === tier.key)?.billing_mode === 'policy';
+            const modelRule = selectOfficialRule(context.rules, tier.key, model.model_id);
+            const rule =
+                modelRule ??
+                (policy
+                    ? context.rules.find((r) => r.tier_key === tier.key && r.model_id === model.model_id && r.condition)
+                    : null);
             if (!rule) continue;
             if (tier.binding_status !== 'active')
                 throw new CustomerPricingError('unverified_customer_price', '客户价格尚未核验完成。');
-            const expected = compileOfficialRatio(model, rule.official_multiplier);
-            if (Math.abs(expected - model.current_ratio) > 1e-12 + Math.abs(expected) * 1e-12)
-                throw new CustomerPricingError('customer_price_drift', '实际扣费倍率与客户专属价格不一致。');
-            const base = readBasePrice(context.options, model.model_name);
-            if (!base) throw new CustomerPricingError('customer_price_missing', '该模型实际价格无法核对。');
-            const actual = withExactAmounts(
-                customerPrice(base, model.current_ratio),
-                exactOfficialAmounts(model, rule.official_multiplier, model.current_ratio),
-            );
+            const base =
+                model.fixed_second || model.component_base ? null : readBasePrice(context.options, model.model_name);
+            if (!base && !model.fixed_second && !model.component_base)
+                throw new CustomerPricingError('customer_price_missing', '该模型实际价格无法核对。');
+            const expected = policy
+                ? compileOfficialPolicyModel(model, context.rules, tier.legacy_multiplier ?? tier.public_ratio)
+                : { ratio: compileOfficialRatio(model, rule.official_multiplier) };
+            const amounts = new Map<string, number>();
+            for (const cell of model.cells) {
+                const expectedRatio = expected.conditions?.[cell.key] ?? expected.ratio;
+                const billedRatio = model.current_condition_ratios?.[cell.key] ?? model.current_ratio;
+                if (
+                    expectedRatio === undefined ||
+                    Math.abs(expectedRatio - billedRatio) > 1e-12 + Math.abs(expectedRatio) * 1e-12
+                )
+                    throw new CustomerPricingError('customer_price_drift', '实际扣费倍率与客户专属价格不一致。');
+                const cellRule = selectOfficialRule(context.rules, tier.key, model.model_id, cell.key);
+                amounts.set(
+                    cell.key,
+                    cellRule
+                        ? exactOfficialAmounts(
+                              { ...model, cells: [cell] },
+                              cellRule.official_multiplier,
+                              billedRatio,
+                          ).get(cell.key)!
+                        : roundPrice(cell.base_cny * billedRatio),
+                );
+            }
+            const actual: Amounts = model.fixed_second
+                ? {
+                      input_cny_per_1m: null,
+                      output_cny_per_1m: null,
+                      per_image_cny: null,
+                      billing_details: {
+                          version: 1,
+                          mode: 'media',
+                          unit: 'cny_per_second',
+                          default_price: amounts.get('second') ?? null,
+                          resolution_prices: {},
+                      },
+                  }
+                : model.component_base
+                  ? {
+                        input_cny_per_1m: amounts.get('input') ?? null,
+                        output_cny_per_1m: amounts.get('output') ?? null,
+                        per_image_cny: null,
+                        billing_details: {
+                            version: 1,
+                            mode: 'component_token',
+                            unit: 'cny_per_million_tokens',
+                            rates: {
+                                input: amounts.get('input')!,
+                                output: amounts.get('output')!,
+                                cache_read: amounts.get('cache_read') ?? null,
+                                image_input: amounts.get('image_input')!,
+                                image_cache_read: amounts.get('image_cache_read') ?? null,
+                            },
+                        },
+                    }
+                  : withExactAmounts(customerPrice(base!, model.current_ratio), amounts);
             result.set(`${model.model_name}\u0000${tier.key}`, {
                 input_cny_per_1m: actual.input_cny_per_1m,
                 output_cny_per_1m: actual.output_cny_per_1m,
@@ -99,6 +163,9 @@ function verifiedQuotes(context: Awaited<ReturnType<typeof loadOfficialContext>>
                     basis: 'official',
                     multiplier: rule.official_multiplier,
                     scope: rule.model_id ? 'model' : 'tier',
+                    ...(context.rules.some(
+                        (entry) => entry.tier_key === tier.key && entry.model_id === model.model_id && entry.condition,
+                    ) && { condition_overrides: true }),
                     public_official_multiplier: model.public_official_multiplier,
                     official_multiplier: rule.official_multiplier,
                 },

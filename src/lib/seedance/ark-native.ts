@@ -26,7 +26,10 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardHeaders, STRIP_RESPONSE_HEADERS } from '@/lib/proxy/forward';
-import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
+import {
+    rejectUnsupportedCustomerPricingRequest,
+    fetchWithCustomerPricingAdmission,
+} from '@/lib/customer-pricing/request-guard';
 import { partnerForRequest, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
 import {
     beginCapture,
@@ -259,7 +262,9 @@ export async function handleArkNativeVideo(req: NextRequest, route: ArkNativeVid
     let upstream: Response;
     try {
         const init = { method: req.method, headers: forwardHeaders(req), body };
-        upstream = partner ? await partnerRelayFetch(req, upstreamUrl, init) : await fetch(upstreamUrl, init);
+        upstream = partner
+            ? await partnerRelayFetch(req, upstreamUrl, init)
+            : await fetchWithCustomerPricingAdmission(req, upstreamUrl, init);
     } catch (err) {
         if (partner) return partnerRelayError(err);
         console.warn('[ark-native] new-api unreachable', { err: err instanceof Error ? err.message : String(err) });
