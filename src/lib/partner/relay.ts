@@ -85,6 +85,10 @@ async function identifyPartner(req: NextRequest) {
         },
     });
     if (!user || !isPartnerTenant(user.tenant_id)) return null;
+    // Portal retains revoked keys for audit after deleting the native token.
+    // Reject their known status before a native lookup can fail as unavailable.
+    if (identity.source === 'customer_key' && identity.keyStatus && identity.keyStatus !== 'active')
+        throw new PartnerPricingError('API Key 已停用或过期。', 401);
     return { identity, key, user };
 }
 
@@ -411,7 +415,12 @@ export function partnerRelayError(error: unknown) {
     return NextResponse.json(
         {
             error: {
-                code: code === 402 ? 'partner_insufficient_balance' : 'partner_relay_unavailable',
+                code:
+                    code === 401
+                        ? 'invalid_api_key'
+                        : code === 402
+                          ? 'partner_insufficient_balance'
+                          : 'partner_relay_unavailable',
                 type: code >= 500 ? 'server_error' : 'invalid_request_error',
                 message: error instanceof PartnerPricingError ? error.message : '暂时无法核验代理调用，请稍后重试。',
             },

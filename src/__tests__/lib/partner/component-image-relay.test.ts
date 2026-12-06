@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     identify: vi.fn(),
+    keys: vi.fn(),
     user: vi.fn(),
     token: vi.fn(),
     nativeUser: vi.fn(),
@@ -22,7 +23,11 @@ vi.mock('@/lib/customer-pricing/request-guard', () => ({
     fetchWithCustomerPricingAdmission: (_req: unknown, url: string, init: RequestInit) => fetch(url, init),
 }));
 vi.mock('@/lib/db', () => ({
-    prisma: { user: { findUnique: mocks.user }, partnerRequest: { findFirst: vi.fn() } },
+    prisma: {
+        newApiToken: { findMany: mocks.keys },
+        user: { findUnique: mocks.user },
+        partnerRequest: { findFirst: vi.fn() },
+    },
 }));
 vi.mock('@/lib/newapi/client', () => ({
     getTokenForCustomer: mocks.token,
@@ -47,7 +52,7 @@ vi.mock('@/lib/partner/reconcile', () => ({ reconcilePartnerRequest: mocks.recon
 vi.mock('@/lib/partner/owner-identity', () => ({ resolvePartnerOwnerRelayIdentity: vi.fn() }));
 
 import { partnerUserGroup } from '@/lib/partner/group';
-import { partnerRelayFetch } from '@/lib/partner/relay';
+import { partnerModelResponse, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
 
 const tenantId = '11111111-2222-3333-4444-555555555555';
 const model = 'vision-model';
@@ -154,7 +159,13 @@ const imageRequests = [
 beforeEach(() => {
     vi.resetAllMocks();
     vi.stubGlobal('fetch', mocks.fetch);
-    mocks.identify.mockResolvedValue({ tokenId: 2, userId: 'customer', tierKey });
+    mocks.identify.mockResolvedValue({
+        tokenId: 2,
+        userId: 'customer',
+        tierKey,
+        source: 'customer_key',
+        keyStatus: 'active',
+    });
     mocks.user.mockResolvedValue({
         id: 'customer',
         status: 'active',
@@ -192,6 +203,42 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.unstubAllGlobals();
+});
+
+describe('partner API key authentication', () => {
+    it.each(['disabled', 'expired'])(
+        'returns 401 for a locally %s key without reading the native token',
+        async (status) => {
+            const { resolveCustomerPricingTokenIdentity } = await vi.importActual<
+                typeof import('@/lib/customer-pricing/identity')
+            >('@/lib/customer-pricing/identity');
+            mocks.identify.mockImplementation(resolveCustomerPricingTokenIdentity);
+            mocks.keys.mockResolvedValue([{ user_id: 'customer', tier: tierKey, newapi_token_id: 2, status }]);
+            const req = new NextRequest(new URL('/v1/models', base), {
+                headers: { authorization: 'Bearer sk-customer' },
+            });
+            const response = await partnerModelResponse(req).catch(partnerRelayError);
+            expect(response?.status).toBe(401);
+            expect(await response?.json()).toMatchObject({ error: { code: 'invalid_api_key' } });
+            expect(mocks.keys).toHaveBeenCalledWith(
+                expect.objectContaining({ select: expect.objectContaining({ status: true }) }),
+            );
+            await expect(relay('/v1/messages', { model, max_tokens: 64, messages: [] })).rejects.toMatchObject({
+                status: 401,
+            });
+            expect(mocks.token).not.toHaveBeenCalled();
+            expect(mocks.reserve).not.toHaveBeenCalled();
+            expect(mocks.fetch).not.toHaveBeenCalled();
+        },
+    );
+
+    it('keeps a native token lookup failure as 503 for an active key', async () => {
+        mocks.token.mockRejectedValue(new Error('Native token service unavailable'));
+        const req = new NextRequest(new URL('/v1/models', base), { headers: { authorization: 'Bearer sk-customer' } });
+        const response = await partnerModelResponse(req).catch(partnerRelayError);
+        expect(response?.status).toBe(503);
+        expect(await response?.json()).toMatchObject({ error: { code: 'partner_relay_unavailable' } });
+    });
 });
 
 describe('partner component-token image input guard', () => {

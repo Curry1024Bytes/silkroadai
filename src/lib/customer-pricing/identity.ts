@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { createHash } from 'node:crypto';
+import type { KeyStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { listCustomerTierGroups } from '@/lib/partner/tiers';
@@ -10,6 +11,7 @@ export interface CustomerPricingTokenIdentity {
     userId: string;
     tierKey: string | null;
     source: 'customer_key' | 'system_hash' | 'legacy_system';
+    keyStatus?: KeyStatus;
 }
 
 /** Canonical wire and stored representations share one hash. Never log the input value. */
@@ -49,7 +51,7 @@ export async function resolveCustomerPricingTokenIdentity(
     const candidates = [...new Set([bare, `sk-${bare}`])];
     const keys = await prisma.newApiToken.findMany({
         where: { newapi_token_value: { in: candidates } },
-        select: { user_id: true, tier: true, newapi_token_id: true },
+        select: { user_id: true, tier: true, newapi_token_id: true, status: true },
         take: 2,
     });
     if (keys.length > 1) throw new Error('Ambiguous customer pricing key ownership');
@@ -59,6 +61,7 @@ export async function resolveCustomerPricingTokenIdentity(
             userId: keys[0].user_id,
             tierKey: keys[0].tier,
             source: 'customer_key',
+            keyStatus: keys[0].status,
         };
     const indexed = await prisma.customerPricingTokenIdentity.findUnique({
         where: { key_hash: customerPricingKeyHash(bare) },
