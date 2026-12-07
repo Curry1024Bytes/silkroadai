@@ -1,5 +1,6 @@
 'use client';
 
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 interface RateTier {
@@ -82,7 +83,6 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
     const tierByKey = useMemo(() => new Map(tiers.map((tier) => [tier.key, tier])), [tiers]);
     const selected = tierByKey.get(selectedTier);
     const selectedName = selected?.newapi_group ?? selectedTier;
-    const selectedDescription = selected?.display_name !== selectedName && selected?.display_name;
     const activeOverride = overrides.find((override) => override.tier_key === selectedTier);
     const managedTier = !!selected?.sale_rules_managed;
     const draft = Number(multiplier);
@@ -284,20 +284,18 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
                     <div className="space-y-4">
                         <label className="block">
                             <span className={`mb-1 block text-xs ${muted}`}>{zh ? '查看分组' : 'View group'}</span>
-                            <select
+                            <BillingGroupSelect
+                                dark={isDark}
+                                ariaLabel={zh ? '查看分组' : 'View group'}
                                 value={selectedTier}
-                                onChange={(event) => setSelectedTier(event.target.value)}
-                                className={`h-10 w-full rounded-lg border px-3 text-sm ${input}`}
-                            >
-                                {tiers.map((tier) => (
-                                    <option key={tier.key} value={tier.key}>
-                                        {tier.newapi_group}
-                                    </option>
-                                ))}
-                            </select>
-                            {selectedDescription && (
-                                <span className={`mt-1 block text-xs ${muted}`}>{selectedDescription}</span>
-                            )}
+                                onValueChange={setSelectedTier}
+                                className={`w-full rounded-lg border px-3 text-sm ${input}`}
+                                options={tiers.map((tier) => ({
+                                    value: tier.key,
+                                    name: tier.newapi_group,
+                                    description: tier.display_name,
+                                }))}
+                            />
                         </label>
                         <LegacyRateSnapshot tier={selected} override={activeOverride} isDark={isDark} locale={locale} />
                     </div>
@@ -308,21 +306,19 @@ export function RateOverridesPanel({ customerId, isDark, locale, readOnly = fals
                                 <span className={`mb-1 block text-xs ${muted}`}>
                                     {zh ? 'Portal 档次' : 'Portal tier'}
                                 </span>
-                                <select
+                                <BillingGroupSelect
+                                    dark={isDark}
+                                    ariaLabel={zh ? 'Portal 档次' : 'Portal tier'}
                                     value={selectedTier}
-                                    onChange={(event) => setSelectedTier(event.target.value)}
-                                    className={`h-10 w-full rounded-lg border px-3 text-sm ${input}`}
+                                    onValueChange={setSelectedTier}
+                                    className={`w-full rounded-lg border px-3 text-sm ${input}`}
                                     disabled={saving || migrating}
-                                >
-                                    {tiers.map((tier) => (
-                                        <option key={tier.key} value={tier.key}>
-                                            {tier.newapi_group}
-                                        </option>
-                                    ))}
-                                </select>
-                                {selectedDescription && (
-                                    <span className={`mt-1 block text-xs ${muted}`}>{selectedDescription}</span>
-                                )}
+                                    options={tiers.map((tier) => ({
+                                        value: tier.key,
+                                        name: tier.newapi_group,
+                                        description: tier.display_name,
+                                    }))}
+                                />
                             </label>
                             <label className="block">
                                 <span className={`mb-1 block text-xs ${muted}`}>

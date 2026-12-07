@@ -17,6 +17,8 @@ import { getTokenUsageWithCache } from '@/lib/newapi/token-usage';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { restrictGroupsForUser } from '@/lib/channel-group';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { isPartnerTenant } from '@/lib/partner/group';
 import { listCustomerTierGroups } from '@/lib/partner/tiers';
 import { getVerifiedEffectiveGroupRatios } from '@/lib/newapi/effective-group-ratios';
 import { getTokenMetaForCustomer, expiredTimeToIso } from '@/lib/newapi/token-meta';
@@ -121,6 +123,27 @@ export default async function KeysPage() {
     ]);
 
     const newApiGroupByTier = new Map(tierGroupsRaw.map((group) => [group.key, group.newapi_group]));
+    const groupLabels = new Map(
+        tierGroupsRaw.map((group) => [
+            group.key,
+            { newapi_group: group.newapi_group, display_name: group.display_name },
+        ]),
+    );
+    const historicalTiers = [...new Set(tokens.map((token) => token.tier).filter((tier) => !groupLabels.has(tier)))];
+    if (historicalTiers.length) {
+        const groups = await prisma.channelGroup
+            .findMany({
+                where: {
+                    tenant_id: isPartnerTenant(user.tenant_id)
+                        ? PLATFORM_TENANT_ID
+                        : (user.tenant_id ?? PLATFORM_TENANT_ID),
+                    key: { in: historicalTiers },
+                },
+                select: { key: true, newapi_group: true, display_name: true },
+            })
+            .catch(() => []);
+        for (const group of groups) groupLabels.set(group.key, group);
+    }
 
     const rows: KeyRow[] = tokens.map((t, i) => {
         const snap = usageSnaps[i];
@@ -144,6 +167,8 @@ export default async function KeysPage() {
             usedCny: snap ? quotaToCny(Number(snap.used_quota)) : null,
             last_used_at: snap?.last_used_at ? snap.last_used_at.toISOString() : null,
             tier: t.tier,
+            group_name: groupLabels.get(t.tier)?.newapi_group,
+            group_description: groupLabels.get(t.tier)?.display_name,
             effective_ratio:
                 officialPricing === null || officialPricing.has(t.tier)
                     ? null

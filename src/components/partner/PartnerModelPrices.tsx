@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import { ChevronDown, Save, Search } from 'lucide-react';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import type {
     PartnerAdminGroupComparison,
     PartnerAdminModelComparison,
@@ -210,11 +211,8 @@ export function PartnerModelPrices({
         if (!groups.has(key)) groups.set(key, key);
     }
     const groupNames = new Map(groups);
-    if (adminEdit) {
-        for (const row of rows) groupNames.set(row.group_key, row.billing_group);
-        for (const comparison of group_comparisons ?? [])
-            groupNames.set(comparison.group_key, comparison.billing_group);
-    }
+    for (const row of rows) groupNames.set(row.group_key, row.billing_group);
+    for (const comparison of group_comparisons ?? []) groupNames.set(comparison.group_key, comparison.billing_group);
     const groupsWithWholesale = new Set(
         rows
             .filter((row) => row.supports_group_default && row.cells[0].effective_wholesale_ratio !== null)
@@ -753,19 +751,21 @@ export function PartnerModelPrices({
                 className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 py-2 ${adminEdit ? (dark ? 'bg-slate-800' : 'bg-white') : 'bg-portal-canvas'}`}
             >
                 <div className="flex flex-wrap gap-2">
-                    <select
-                        aria-label={en ? 'Tier' : '档次'}
+                    <BillingGroupSelect
+                        ariaLabel={en ? 'Tier' : '档次'}
                         value={group}
-                        onChange={(event) => setGroup(event.target.value)}
+                        onValueChange={setGroup}
                         className={inputClass}
-                    >
-                        <option value="">{en ? 'All tiers' : '全部档次'}</option>
-                        {[...groupNames].map(([key, name]) => (
-                            <option key={key} value={key}>
-                                {name}
-                            </option>
-                        ))}
-                    </select>
+                        dark={dark}
+                        options={[
+                            { value: '', name: en ? 'All tiers' : '全部档次' },
+                            ...[...groupNames].map(([key, name]) => ({
+                                value: key,
+                                name,
+                                description: groups.get(key),
+                            })),
+                        ]}
+                    />
                     <label className="relative">
                         <Search
                             size={15}

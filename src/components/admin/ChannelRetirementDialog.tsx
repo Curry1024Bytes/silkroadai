@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import type { Locale } from '@/lib/locale';
 import type {
     ChannelGroupRetirementPreview,
@@ -591,19 +592,22 @@ export function ChannelRetirementPreviewDetails({
                     {preview.default_candidates.length > 1 ? (
                         <label className="block text-sm font-medium">
                             {en ? 'Replacement default tier' : '删除后的默认档次'}
-                            <select
+                            <BillingGroupSelect
+                                dark={isDark}
+                                ariaLabel={en ? 'Replacement default tier' : '删除后的默认档次'}
                                 value={replacementDefaultId ?? ''}
                                 disabled={disabled}
-                                onChange={(event) => onDefaultChange(event.target.value || null)}
+                                onValueChange={(value) => onDefaultChange(value || null)}
                                 className={`mt-2 min-h-11 w-full rounded-lg border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60 ${isDark ? 'border-slate-600 bg-slate-800 text-slate-100' : 'border-slate-300 bg-white text-slate-900'}`}
-                            >
-                                <option value="">{en ? 'Choose an enabled tier' : '请选择一个启用档次'}</option>
-                                {preview.default_candidates.map((candidate) => (
-                                    <option key={candidate.id} value={candidate.id}>
-                                        {candidate.newapi_group ?? candidate.display_name}
-                                    </option>
-                                ))}
-                            </select>
+                                options={[
+                                    { value: '', name: en ? 'Choose an enabled tier' : '请选择一个启用档次' },
+                                    ...preview.default_candidates.map((candidate) => ({
+                                        value: candidate.id,
+                                        name: candidate.newapi_group ?? candidate.display_name,
+                                        description: candidate.display_name,
+                                    })),
+                                ]}
+                            />
                         </label>
                     ) : (
                         replacement && (

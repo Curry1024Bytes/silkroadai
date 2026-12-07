@@ -25,6 +25,7 @@ import {
   StaticDataTable,
   staticDataTableClassNames as tableStyles,
 } from '@newapi/components/data-table'
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
 import { GroupBadge } from '@newapi/components/group-badge'
 import { getPerfMetrics } from '@newapi/features/performance-metrics/api'
 import {
@@ -78,6 +79,7 @@ function StatCard(props: {
 
 type PerformanceRow = {
   group: string
+  portalGroupKey?: string
   avg_ttft_ms: number
   avg_latency_ms: number
   success_rate: number
@@ -142,6 +144,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
     () =>
       groups.map((group) => ({
         group: group.group,
+        portalGroupKey: group.portal_group_key,
         avg_ttft_ms: group.avg_ttft_ms,
         avg_latency_ms: group.avg_latency_ms,
         success_rate: group.success_rate,
@@ -154,7 +157,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
   const uptimeByGroup = useMemo<Record<string, UptimeDayPoint[]>>(() => {
     const map: Record<string, UptimeDayPoint[]> = {}
     for (const group of groups) {
-      map[group.group] = toGroupUptimeSeries(group)
+      map[group.portal_group_key ?? group.group] = toGroupUptimeSeries(group)
     }
     return map
   }, [groups])
@@ -212,14 +215,21 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           tableClassName='text-sm'
           headerRowClassName={tableStyles.compactHeaderRow}
           data={performances}
-          getRowKey={(perf) => perf.group}
+          getRowKey={(perf) => perf.portalGroupKey ?? perf.group}
           columns={[
             {
               id: 'group',
               header: t('Group'),
               className: tableStyles.compactHeaderCell,
               cellClassName: tableStyles.compactCell,
-              cell: (perf) => <GroupBadge group={perf.group} size='sm' />,
+              cell: (perf) => {
+                const tier = props.model.portal?.tiers.find((tier) => tier.key === perf.portalGroupKey)
+                return tier ? (
+                  <BillingGroupLabel name={tier.label} description={tier.description} />
+                ) : (
+                  <GroupBadge group={perf.group} size='sm' />
+                )
+              },
             },
             {
               id: 'tps',
@@ -250,7 +260,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               cell: (perf) => (
                 <UptimeSparkline
                   size='sm'
-                  series={uptimeByGroup[perf.group] ?? []}
+                  series={uptimeByGroup[perf.portalGroupKey ?? perf.group] ?? []}
                   overallSuccessRate={perf.success_rate}
                 />
               ),

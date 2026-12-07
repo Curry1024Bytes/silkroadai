@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import PricingReferencePicker, { type PricingReferenceSelection } from '@/components/admin/PricingReferencePicker';
 import CatalogTieredPriceDetails from '@/components/admin/CatalogTieredPriceDetails';
@@ -1899,21 +1900,21 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
             <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1 text-xs">
                     <span>{en ? 'Tier' : '档次'}</span>
-                    <select
-                        aria-label="tier"
+                    <BillingGroupSelect
+                        dark={isDark}
+                        ariaLabel="tier"
                         className={selectCls}
                         value={tierKey}
-                        onChange={(event) => {
-                            setTierKey(event.target.value);
+                        onValueChange={(value) => {
+                            setTierKey(value);
                             setModelName('');
                         }}
-                    >
-                        {view.tiers.map((row) => (
-                            <option key={row.id} value={row.key}>
-                                {row.newapi_group}
-                            </option>
-                        ))}
-                    </select>
+                        options={view.tiers.map((row) => ({
+                            value: row.key,
+                            name: row.newapi_group,
+                            description: row.display_name,
+                        }))}
+                    />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
                     <span>{en ? 'Model' : '模型'}</span>

@@ -19,12 +19,13 @@
  *    (ChannelGroup.enabled) — retired tiers vanish without catalog surgery;
  *  - HIDDEN_MODELS (same denylist as /models & chat picker) are skipped —
  *    models slated for removal don't get a public price;
- *  - tier labels come from ChannelGroup.display_name, ordered by tier_level.
+ *  - tier labels show ChannelGroup.newapi_group and display_name, ordered by tier_level.
  */
 import Link from 'next/link';
 import { Fragment } from 'react';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { BackButton } from '@/components/BackButton';
 import { Logo } from '@/components/brand/Logo';
 import { FormError } from '@/components/ui/FormError';
@@ -74,6 +75,7 @@ async function getPricingSheetViewer(): Promise<{ userId?: string; tenantId: str
 interface PriceCell {
     tierKey: string;
     tierLabel: string;
+    tierDescription: string;
     inputCny: number | null;
     outputCny: number | null;
     perImageCny: number | null;
@@ -179,7 +181,8 @@ async function loadPricingSheet(
                 if (!partnerQuote) continue;
                 rows.push({
                     tierKey: group.key,
-                    tierLabel: group.display_name,
+                    tierLabel: group.newapi_group,
+                    tierDescription: group.display_name,
                     inputCny: partnerQuote.input_cny_per_1m,
                     outputCny: partnerQuote.output_cny_per_1m,
                     perImageCny: partnerQuote.per_image_cny,
@@ -216,7 +219,8 @@ async function loadPricingSheet(
             const personal = officialQuotes.get(`${m.slug}\u0000${p.tier}`);
             rows.push({
                 tierKey: p.tier,
-                tierLabel: tierLabel.get(p.tier)!,
+                tierLabel: billingGroup,
+                tierDescription: tierLabel.get(p.tier)!,
                 inputCny:
                     tokenRates?.input ??
                     (p.input_cny_per_1m == null
@@ -379,7 +383,11 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                             </td>
                                         )}
                                         <td className="py-2.5 pr-4 text-muted-ink">
-                                            {row.tierLabel}
+                                            <BillingGroupLabel
+                                                name={row.tierLabel}
+                                                description={row.tierDescription}
+                                                className="text-navy"
+                                            />
                                             {row.special && !row.customerPricing && (
                                                 <span className="ml-2 text-xs">{m.table.specialBadge}</span>
                                             )}

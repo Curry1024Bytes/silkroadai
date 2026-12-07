@@ -75,6 +75,7 @@ export function usePricingData(initialData?: PricingData) {
     vendors: current?.vendors ?? [],
     groupRatio: current?.group_ratio ?? {},
     usableGroup: current?.usable_group ?? {},
+    portalGroups: current?.portal_tiers ?? [],
     endpointMap: current?.supported_endpoint ?? {},
     autoGroups: current?.auto_groups ?? [],
     portalTariffs: Boolean(initialData?.portal_tiers || current?.portal_tiers),

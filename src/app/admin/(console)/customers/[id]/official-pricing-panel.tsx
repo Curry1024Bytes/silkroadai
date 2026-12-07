@@ -10,6 +10,7 @@ import type {
     OfficialPricingView,
 } from '@/lib/customer-pricing/types';
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { buttonCls, errorText, inputCls, Notice } from '@/components/admin/sale-rules-ui';
 
@@ -653,29 +654,27 @@ export function OfficialPricingPanel({ customerId, isDark, locale, onChanged }: 
                         <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(12rem,1fr)]">
                             <label className="space-y-1 text-xs">
                                 <span>{en ? 'Group' : '分组'}</span>
-                                <select
-                                    className={`${inputCls(isDark, 'w-full')} h-10`}
+                                <BillingGroupSelect
+                                    dark={isDark}
+                                    ariaLabel={en ? 'Group' : '分组'}
+                                    className={inputCls(isDark, 'w-full')}
                                     value={tierKey}
                                     disabled={busy}
-                                    onChange={(event) => {
+                                    onValueChange={(value) => {
                                         resetPreview();
                                         setReferenceModelId(null);
-                                        setTierKey(event.target.value);
+                                        setTierKey(value);
                                         setCondition('');
                                         setScope('models');
                                         setModelQuery('');
-                                        setCheckedSelection({ tierKey: event.target.value, modelIds: [] });
+                                        setCheckedSelection({ tierKey: value, modelIds: [] });
                                     }}
-                                >
-                                    {view.tiers.map((tier) => (
-                                        <option key={tier.key} value={tier.key}>
-                                            {tier.public_group}
-                                        </option>
-                                    ))}
-                                </select>
-                                {selectedTier?.display_name !== selectedTier?.public_group && (
-                                    <span className={`block ${muted}`}>{selectedTier?.display_name}</span>
-                                )}
+                                    options={view.tiers.map((tier) => ({
+                                        value: tier.key,
+                                        name: tier.public_group,
+                                        description: tier.display_name,
+                                    }))}
+                                />
                             </label>
                             <label className="space-y-1 text-xs">
                                 <span>{en ? 'Apply to' : '适用范围'}</span>

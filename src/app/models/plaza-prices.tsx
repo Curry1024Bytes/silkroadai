@@ -1,6 +1,7 @@
 'use client';
 
 import { Tag } from 'lucide-react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import type { TieredPricingDetails } from '@/lib/admin/pricing-publish-types';
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
@@ -79,7 +80,11 @@ export function PlazaPriceSummary({
             ) : (
                 <p className="text-muted-foreground m-0 text-sm">{m.prices.unpriced}</p>
             )}
-            {quote?.tier && <p className="m-0 text-xs leading-5 font-medium break-words">{quote.tier.label}</p>}
+            {quote?.tier && (
+                <p className="m-0 text-xs leading-5 font-medium break-words">
+                    <BillingGroupLabel name={quote.tier.label} description={quote.tier.description} />
+                </p>
+            )}
         </div>
     );
 }
@@ -288,7 +293,7 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                         >
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-3 py-2.5">
                                 <h4 className="text-success m-0 min-w-0 text-sm font-semibold break-words">
-                                    {tier.label}
+                                    <BillingGroupLabel name={tier.label} description={tier.description} />
                                 </h4>
                                 {exclusiveMultiplier != null ? (
                                     <span
@@ -378,7 +383,11 @@ export function PlazaCachedPrice({
                         : translateSummaryLabel(m, quote.summary.condition)}
                 </p>
             )}
-            {quote?.tier && <p className="m-0">{quote.tier.label}</p>}
+            {quote?.tier && (
+                <p className="m-0">
+                    <BillingGroupLabel name={quote.tier.label} description={quote.tier.description} />
+                </p>
+            )}
         </div>
     );
 }

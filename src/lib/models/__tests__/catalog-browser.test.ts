@@ -288,8 +288,8 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         const plazaCatalog = await loadBrowserCatalog(undefined, { useNewApiGroupNames: true });
         expect(defaultCatalog.tiers.map(({ label }) => label)).toEqual(['按秒计费', '企业专用，先测后用']);
         expect(plazaCatalog.tiers).toEqual([
-            { key: 'sale', label: 'SD特惠', isDefault: true },
-            { key: 'premium', label: 'Claude-Kiro高智商99缓', isDefault: false },
+            { key: 'sale', label: 'SD特惠', description: '按秒计费', isDefault: true },
+            { key: 'premium', label: 'Claude-Kiro高智商99缓', description: '企业专用，先测后用', isDefault: false },
         ]);
         expect(plazaCatalog.models).toEqual(defaultCatalog.models);
     });

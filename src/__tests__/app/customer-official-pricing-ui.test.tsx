@@ -373,7 +373,7 @@ describe('unfinished customer-price publications', () => {
         expect(html).toContain('尚未提交时');
         expect(html).toContain('核验并恢复');
         expect(html).toContain('change-a');
-        expect(html).toMatch(/SD特惠<span[^>]*>按秒计费<\/span>/);
+        expect(html).toMatch(/SD特惠<\/span><span[^>]*>按秒计费<\/span>/);
     });
 
     it('disables another recovery while a publication operation is running', () => {

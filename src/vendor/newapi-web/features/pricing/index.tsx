@@ -49,6 +49,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     vendors,
     groupRatio,
     usableGroup,
+    portalGroups,
     endpointMap,
     autoGroups,
     isLoading,
@@ -89,6 +90,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
 
   const showRechargePrice = false
   const groupLabels = Object.fromEntries(Object.entries(usableGroup).map(([key, value]) => [key, value.desc]))
+  const groupDescriptions = Object.fromEntries(portalGroups.map((tier) => [tier.key, tier.description]))
 
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)
@@ -234,6 +236,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
               groups={availableGroups}
               groupRatios={groupRatio}
               groupLabels={groupLabels}
+              groupDescriptions={groupDescriptions}
               tags={availableTags}
               models={models || []}
               hasActiveFilters={hasActiveFilters}
@@ -268,6 +271,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                 groups={availableGroups}
                 groupRatios={groupRatio}
                 groupLabels={groupLabels}
+              groupDescriptions={groupDescriptions}
                 tags={availableTags}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}

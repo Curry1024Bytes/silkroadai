@@ -10,6 +10,8 @@ import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { listPartnerActivity, readPartnerActivityFilters } from '@/lib/partner/operating-activity';
 import { BIZ_TZ_NAME } from '@/lib/time/biz-day';
 import { Button } from '@/components/ui/Button';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import { prisma } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -34,6 +36,14 @@ export default async function PartnerEarningsPage({
     for (const [key, value] of Object.entries(query)) if (typeof value === 'string') params.set(key, value);
     const filters = readPartnerActivityFilters(params);
     const data = filters ? await listPartnerActivity(user.tenant_id, filters) : null;
+    const groupKeys = [...new Set(data?.rows.map((row) => row.request.group_key) ?? [])];
+    const groups = groupKeys.length
+        ? await prisma.channelGroup.findMany({
+              where: { tenant_id: PLATFORM_TENANT_ID, key: { in: groupKeys } },
+              select: { key: true, newapi_group: true, display_name: true },
+          })
+        : [];
+    const groupsByKey = new Map(groups.map((group) => [group.key, group]));
     const fmt = new Intl.DateTimeFormat(intlLocale(locale), {
         timeZone: BIZ_TZ_NAME,
         dateStyle: 'short',
@@ -137,11 +147,17 @@ export default async function PartnerEarningsPage({
                                         </td>
                                         <td className="min-w-36 max-w-60 break-all px-3 py-2">
                                             {row.request.model}
-                                            <p className="text-xs text-portal-muted">
-                                                {[row.request.group_key, row.request.condition]
-                                                    .filter(Boolean)
-                                                    .join(' · ')}
-                                            </p>
+                                            <BillingGroupLabel
+                                                name={
+                                                    groupsByKey.get(row.request.group_key)?.newapi_group ??
+                                                    row.request.group_key
+                                                }
+                                                description={groupsByKey.get(row.request.group_key)?.display_name}
+                                                className="mt-1 block text-xs"
+                                            />
+                                            {row.request.condition && (
+                                                <p className="text-xs text-portal-muted">{row.request.condition}</p>
+                                            )}
                                         </td>
                                         <td className="min-w-40 max-w-64 break-all px-3 py-2 text-xs">
                                             <p className="mb-1 text-portal-muted">

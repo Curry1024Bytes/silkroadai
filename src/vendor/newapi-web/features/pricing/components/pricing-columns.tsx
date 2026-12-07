@@ -29,6 +29,7 @@ import { StatusBadge } from '@newapi/components/status-badge'
 import { getLobeIcon } from '@newapi/lib/lobe-icon'
 
 import { parseTags } from '../lib/filters'
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
 import { plazaGroupLabel } from '@/lib/models/plaza-pricing'
 import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
@@ -192,7 +193,11 @@ export function usePricingColumns(
         return (
           <BadgeListCell
             items={groups.map((group) => (
-              <GroupBadge key={group} group={group} label={plazaGroupLabel(row.original, group)} size='sm' />
+              row.original.portal ? (
+                <BillingGroupLabel key={group} name={plazaGroupLabel(row.original, group)} description={row.original.portal.tiers.find((tier) => tier.key === group)?.description} className='min-w-0 whitespace-normal break-words text-xs' />
+              ) : (
+                <GroupBadge key={group} group={group} size='sm' />
+              )
             ))}
             tooltipClassName='max-w-[280px] p-2'
           />

@@ -1,5 +1,6 @@
 'use client';
 
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { useState } from 'react';
 import type { BoardModel, BoardRule, PresentedImpact } from '@/lib/pricing-rules/board';
 
@@ -281,7 +282,7 @@ export function RuleForm({
     onPreview,
     onCancel,
 }: {
-    tiers: Array<{ key: string; newapi_group: string }>;
+    tiers: Array<{ key: string; newapi_group: string; display_name?: string }>;
     models: BoardModel[];
     customerId: string | null;
     initial: BoardRule | null;
@@ -331,21 +332,22 @@ export function RuleForm({
             <div className="grid gap-3 md:grid-cols-3">
                 {field(
                     '档次（已纳管）',
-                    <select
+                    <BillingGroupSelect
+                        dark={isDark}
+                        ariaLabel="档次（已纳管）"
                         value={tier}
                         disabled={busy || !!initial}
-                        onChange={(event) => {
-                            setTier(event.target.value);
+                        onValueChange={(value) => {
+                            setTier(value);
                             setModel('');
                         }}
                         className={inputCls(isDark, 'w-full')}
-                    >
-                        {tiers.map((item) => (
-                            <option key={item.key} value={item.key}>
-                                {item.newapi_group}
-                            </option>
-                        ))}
-                    </select>,
+                        options={tiers.map((item) => ({
+                            value: item.key,
+                            name: item.newapi_group,
+                            description: item.display_name,
+                        }))}
+                    />,
                 )}
                 {field(
                     '模型',

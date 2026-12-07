@@ -5,7 +5,7 @@ import { RuleForm } from '../sale-rules-ui';
 it('shows the billing group name while selecting the Portal tier key', () => {
     const html = renderToStaticMarkup(
         <RuleForm
-            tiers={[{ key: 'tier-key', newapi_group: 'SD特惠' }]}
+            tiers={[{ key: 'tier-key', newapi_group: 'SD特惠', display_name: '按秒计费' }]}
             models={[]}
             customerId={null}
             initial={null}
@@ -15,5 +15,7 @@ it('shows the billing group name while selecting the Portal tier key', () => {
             onCancel={vi.fn()}
         />,
     );
-    expect(html).toContain('<option value="tier-key" selected="">SD特惠</option>');
+    expect(html).toMatch(/role="combobox"[^>]*aria-label="档次（已纳管）"/);
+    expect(html).toMatch(/>SD特惠<\/span><span[^>]*>按秒计费<\/span>/);
+    expect(html).toMatch(/<input[^>]*aria-hidden="true"[^>]*value="tier-key"/);
 });

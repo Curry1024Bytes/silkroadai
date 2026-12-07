@@ -463,6 +463,8 @@ export async function loadBrowserCatalog(
             .map((group) => ({
                 key: group.key,
                 label: useNewApiGroupNames ? group.newapi_group : group.display_name,
+                ...(useNewApiGroupNames &&
+                    group.display_name !== group.newapi_group && { description: group.display_name }),
                 isDefault: group.is_default,
             })),
         models: publicModels,

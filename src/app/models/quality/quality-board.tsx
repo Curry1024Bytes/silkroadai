@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { Activity, RefreshCw, X } from 'lucide-react';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { FormError } from '@/components/ui/FormError';
@@ -166,7 +167,9 @@ function RoundDetail({
         <>
             <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-brand-border bg-surface p-4 sm:p-5">
                 <div className="min-w-0">
-                    <h2 className="text-lg font-semibold text-navy">{item.groupLabel}</h2>
+                    <h2 className="text-lg font-semibold text-navy">
+                        <BillingGroupLabel name={item.groupName ?? item.groupLabel} description={item.groupLabel} />
+                    </h2>
                     <p className="mt-1 break-words text-sm text-muted-ink">
                         {item.modelLabel} · {copy[round.source]}
                     </p>
@@ -238,7 +241,7 @@ export function QualityBoard({ locale }: { locale: Locale }) {
     const groups = new Map<string, QualityItem[]>();
     for (const item of data?.items ?? []) {
         if (
-            ![item.groupLabel, item.modelLabel, item.modelSlug].some((label) =>
+            ![item.groupName ?? item.groupLabel, item.groupLabel, item.modelLabel, item.modelSlug].some((label) =>
                 label.toLowerCase().includes(normalized),
             )
         )

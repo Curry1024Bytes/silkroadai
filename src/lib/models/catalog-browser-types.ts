@@ -4,6 +4,7 @@ import type { TierPricing } from '@/lib/models/machine-catalog';
 export interface BrowserTier {
     key: string;
     label: string;
+    description?: string;
     isDefault: boolean;
 }
 

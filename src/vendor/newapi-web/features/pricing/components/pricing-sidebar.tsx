@@ -38,6 +38,7 @@ import {
   getQuotaTypeLabels,
 } from '../constants'
 import { hasTaskUsageSchema } from '../lib/dynamic-price'
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
 import { plazaBillingKind } from '@/lib/models/plaza-pricing'
 import { parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
@@ -45,6 +46,7 @@ import type { PricingModel, PricingVendor } from '../types'
 type FilterOption = {
   value: string
   label: string
+  description?: string
   count?: number
   suffix?: string
   icon?: ReactNode
@@ -72,6 +74,7 @@ export interface PricingSidebarProps {
   groups: string[]
   groupRatios?: Record<string, number>
   groupLabels?: Record<string, string>
+  groupDescriptions?: Record<string, string | undefined>
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -105,7 +108,11 @@ function FilterChip(props: {
       {props.option.icon && (
         <span className='shrink-0'>{props.option.icon}</span>
       )}
-      <span className='truncate'>{props.option.label}</span>
+      {props.option.description ? (
+        <BillingGroupLabel name={props.option.label} description={props.option.description} className='min-w-0 whitespace-normal break-words text-left' />
+      ) : (
+        <span className='truncate'>{props.option.label}</span>
+      )}
       {(props.option.suffix || props.option.count != null) && (
         <span
           className={cn(
@@ -213,6 +220,7 @@ export const PricingSidebar = memo(function PricingSidebar(
     ...props.groups.map((group) => ({
       value: group,
       label: props.groupLabels?.[group] ?? group,
+      description: props.groupDescriptions?.[group],
       suffix: formatGroupRatio(props.groupRatios?.[group]),
     })),
   ]

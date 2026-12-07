@@ -79,6 +79,7 @@ import {
 import { parseTags } from '../lib/filters'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import { PlazaPriceDetails } from '@/app/models/plaza-prices'
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
 import { plazaGroupLabel } from '@/lib/models/plaza-pricing'
 import { withPluginPricing } from '../lib/plugin-pricing'
 import { formatFixedPrice, formatGroupPrice } from '../lib/price'
@@ -518,7 +519,7 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
 function ModelBackendProviderSection(props: { model: PricingModel }) {
   const { t } = useTranslation()
   const model = props.model
-  const groups = normalizeCatalogItems(model.enable_groups).map((group) => plazaGroupLabel(model, group))
+  const groups = normalizeCatalogItems(model.enable_groups)
   const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
   const tags = parseTags(model.tags)
   const cells: React.ReactNode[] = []
@@ -540,7 +541,15 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   if (groups.length > 0) {
     cells.push(
       <CatalogInfoCell key='groups' label={t('Groups')}>
-        <CatalogPillList items={groups} />
+        {model.portal ? (
+          <div className='flex flex-wrap gap-2'>
+            {groups.map((group) => (
+              <BillingGroupLabel key={group} name={plazaGroupLabel(model, group)} description={model.portal?.tiers.find((tier) => tier.key === group)?.description} className='break-words text-xs' />
+            ))}
+          </div>
+        ) : (
+          <CatalogPillList items={groups} />
+        )}
       </CatalogInfoCell>
     )
   }

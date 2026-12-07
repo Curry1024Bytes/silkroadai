@@ -739,7 +739,7 @@ describe('retirement impact and confirmation content', () => {
         'shows the recovered group and its source without an editable override (dark=%s)',
         (isDark) => {
             const history = render(orphanPreview('CCMax（外接）'), isDark);
-            expect(history).toMatch(/>CCMax（外接）<span[^>]*>GPT 特惠<\/span>/);
+            expect(history).toMatch(/>CCMax（外接）<\/span><span[^>]*>GPT 特惠<\/span>/);
             expect(history).toContain('识别来源：历史分组记录');
             expect(history).toContain('已从历史记录恢复');
             expect(history).not.toContain('<input');
@@ -777,18 +777,20 @@ describe('retirement impact and confirmation content', () => {
     it('shows the sole replacement automatically and asks for a choice only when multiple defaults are available', () => {
         const one = preview({
             group: { ...preview().group, is_default: true },
-            default_candidates: [{ id: 'pro', key: 'pro', display_name: '企业级' }],
+            default_candidates: [{ id: 'pro', key: 'pro', display_name: '企业级', newapi_group: 'Enterprise' }],
             replacement_default_id: 'pro',
         });
         expect(render(one)).toContain('默认档次将自动改为：');
-        expect(render(one)).not.toContain('<select');
+        expect(render(one)).not.toContain('role="combobox"');
         const two = {
             ...one,
             default_candidates: [...one.default_candidates, { id: 'other', key: 'other', display_name: '其他档' }],
         };
         expect(render(two)).toContain('删除后的默认档次');
-        expect(render(two)).toMatch(/<option value="pro" selected="">企业级/);
-        expect(render(two, false, true)).toMatch(/<select disabled=""/);
+        expect(render(two)).toMatch(/role="combobox"[^>]*aria-label="删除后的默认档次"/);
+        expect(render(two)).toMatch(/>Enterprise<\/span><span[^>]*>企业级<\/span>/);
+        expect(render(two)).toMatch(/<input[^>]*aria-hidden="true"[^>]*value="pro"/);
+        expect(render(two, false, true)).toMatch(/<button(?=[^>]*role="combobox")(?=[^>]*disabled="")[^>]*>/);
     });
 
     it('reports exact deletion counts and default reassignment without promising keys still work', () => {

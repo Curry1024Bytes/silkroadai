@@ -88,8 +88,8 @@ describe('model quality settings', () => {
         expect(html).toContain('<option value="monitor">Dedicated test account</option>');
         expect(html).toContain('Checks use the selected account balance.');
         expect(html).toContain('Save monitoring settings');
-        expect(html).toContain('<option value="group">Canonical sample group</option>');
-        expect(html).toMatch(/>Canonical sample group<span[^>]*>Sample group<\/span>/);
+        expect(html).toMatch(/role="combobox"[^>]*aria-label="[^"]+"[^>]*>/);
+        expect(html).toMatch(/>Canonical sample group<\/span><span[^>]*>Sample group<\/span>/);
         expect(html).not.toContain('Select a dedicated API key');
         expect(html).not.toContain('Daily budget');
         expect(html).not.toContain('Reserve per check');

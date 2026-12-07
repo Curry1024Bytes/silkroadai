@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatCny } from '@/lib/format/number';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { Input } from '@/components/ui/Input';
 import { intlLocale, type Locale } from '@/lib/i18n';
 import { useLocale, useMessages } from '@/lib/i18n/client';
@@ -52,6 +53,8 @@ export interface KeyRow {
     last_used_at: string | null;
     /** P3: tenant-scoped dynamic ChannelGroup.key. */
     tier: string;
+    group_name?: string;
+    group_description?: string;
     /** Effective GroupGroupRatio for the signed-in customer, if configured. */
     effective_ratio?: number | null;
     official_pricing?: OfficialKeyPricing;
@@ -69,7 +72,7 @@ export interface TierOption {
     display_name: string;
     description: string | null;
     is_default: boolean;
-    /** new-api group name, shown as the selector's secondary label. */
+    /** Real new-api billing group name. */
     newapi_group: string;
     /** Group multiplier; null when new-api cannot be reached. */
     ratio: number | null;
@@ -402,7 +405,11 @@ export function TierSelect({
             >
                 {selected ? (
                     <span className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="truncate text-portal-ink">{selected.display_name}</span>
+                        <BillingGroupLabel
+                            name={selected.newapi_group}
+                            description={selected.display_name}
+                            className="min-w-0 break-words text-portal-ink"
+                        />
                         <KeyPricingBadge
                             ratio={selected.ratio}
                             special={!!selected.special}
@@ -442,14 +449,11 @@ export function TierSelect({
                                         tier.key === value ? 'bg-portal-soft' : ''
                                     }`}
                                 >
-                                    <span className="min-w-0">
-                                        <span className="block truncate text-sm text-portal-ink">
-                                            {tier.display_name}
-                                        </span>
-                                        <span className="mt-0.5 block truncate text-xs text-portal-subtle">
-                                            {[tier.newapi_group, tier.description].filter(Boolean).join(' · ')}
-                                        </span>
-                                    </span>
+                                    <BillingGroupLabel
+                                        name={tier.newapi_group}
+                                        description={tier.display_name}
+                                        className="min-w-0 break-words text-sm text-portal-ink"
+                                    />
                                     <KeyPricingBadge
                                         ratio={tier.ratio}
                                         special={!!tier.special}
@@ -612,7 +616,15 @@ export function KeysList({
     // is an operator error; never invent a legacy `pool` tier in the browser.
     const initialTier: string | null = tiers.length === 1 ? tiers[0].key : null;
     const showTierChoice = tiers.length > 1;
-    const tierLabel = (key: string) => tiers.find((t) => t.key === key)?.display_name ?? key;
+    const tierLabel = (row: KeyRow) => {
+        const tier = tiers.find((t) => t.key === row.tier);
+        return (
+            <BillingGroupLabel
+                name={tier?.newapi_group ?? row.group_name ?? row.tier}
+                description={tier?.display_name ?? row.group_description}
+            />
+        );
+    };
     const m = useMessages(keysMessages);
     const t = m.list;
     const c = useMessages(commonMessages).auth;
@@ -1198,7 +1210,7 @@ export function KeysList({
                                                         </h3>
                                                     )}
                                                     <span className="rounded bg-portal-gold-soft px-2 py-0.5 text-[10px] font-semibold text-portal-gold">
-                                                        {tierLabel(row.tier)}
+                                                        {tierLabel(row)}
                                                     </span>
                                                     <KeyPricingBadge
                                                         ratio={row.effective_ratio ?? null}
@@ -1309,7 +1321,7 @@ export function KeysList({
                                                             <span className="font-medium">{row.key_alias}</span>
                                                         )}
                                                         <span className="rounded bg-portal-gold-soft px-2 py-0.5 text-[10px] font-semibold text-portal-gold">
-                                                            {tierLabel(row.tier)}
+                                                            {tierLabel(row)}
                                                         </span>
                                                         <KeyPricingBadge
                                                             ratio={row.effective_ratio ?? null}

@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowUpRight, ImageIcon } from 'lucide-react';
 import useSWR from 'swr';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { Button } from '@/components/ui/Button';
 import type { qualityMessages } from './messages';
 
@@ -17,6 +18,7 @@ export type QualityItem = {
     id: string;
     groupId: string;
     groupLabel: string;
+    groupName?: string;
     modelSlug: string;
     modelLabel: string;
     protocol: string;
@@ -252,7 +254,7 @@ export function QualityCard({
             <header className="grid content-start gap-4 border-b border-brand-border p-4 sm:p-5 lg:border-r lg:border-b-0">
                 <div className="min-w-0 space-y-1">
                     <h2 id={headingId} className="break-words text-lg font-semibold text-navy">
-                        {item.groupLabel}
+                        <BillingGroupLabel name={item.groupName ?? item.groupLabel} description={item.groupLabel} />
                     </h2>
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-ink">
                         <span className="break-words">{item.modelLabel}</span>

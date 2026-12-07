@@ -10,6 +10,8 @@ import {
     VENDOR_ORDER,
     filterEntries,
 } from '@/lib/models/categorize';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import type { BrowserModelPricing, BrowserTier } from '@/lib/models/catalog-browser-types';
@@ -141,19 +143,17 @@ export function ModelsBrowser({ entries, tiers, pricing, embedded = false }: Pro
                 </label>
                 <label htmlFor="model-tier-filter" className="flex min-w-0 flex-col gap-1.5 text-xs text-muted-ink">
                     API Key 分组
-                    <select
+                    <BillingGroupSelect
                         id="model-tier-filter"
                         value={tier}
-                        onChange={(event) => setTier(event.target.value)}
+                        onValueChange={setTier}
+                        ariaLabel="API Key 分组"
                         className={`${FIELD_CLASS} cursor-pointer`}
-                    >
-                        <option value="">全部分组</option>
-                        {tiers.map((row) => (
-                            <option key={row.key} value={row.key}>
-                                {row.label}
-                            </option>
-                        ))}
-                    </select>
+                        options={[
+                            { value: '', name: '全部分组' },
+                            ...tiers.map((row) => ({ value: row.key, name: row.label, description: row.description })),
+                        ]}
+                    />
                 </label>
             </div>
             <div className="my-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-ink">
@@ -310,7 +310,9 @@ function ModelCard({
                     <p className="m-0 py-2 text-sm text-muted-ink">未定价</p>
                 )}
                 {displayTier && (
-                    <p className="m-0 mt-3 break-words text-xs font-medium text-navy">{displayTier.label}</p>
+                    <p className="m-0 mt-3 break-words text-xs font-medium text-navy">
+                        <BillingGroupLabel name={displayTier.label} description={displayTier.description} />
+                    </p>
                 )}
             </div>
             <div className="flex items-center justify-between gap-3">

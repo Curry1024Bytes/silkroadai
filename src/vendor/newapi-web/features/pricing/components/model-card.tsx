@@ -40,6 +40,7 @@ import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { PlazaPriceSummary } from '@/app/models/plaza-prices'
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
 import { plazaGroupLabel } from '@/lib/models/plaza-pricing'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
@@ -66,7 +67,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
-  const groups = (props.model.enable_groups || []).map((group) => plazaGroupLabel(props.model, group))
+  const groups = props.model.enable_groups || []
+  const groupLabels = groups.map((group) => plazaGroupLabel(props.model, group))
+  const firstTier = props.model.portal?.tiers.find((tier) => tier.key === groups[0])
   const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
@@ -357,13 +360,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                   {t('Groups')}
                 </dt>
                 <dd className='flex min-w-0 flex-1 items-baseline gap-1'>
-                  <span className='truncate' title={groups.join(', ')}>
-                    {groups[0]}
-                  </span>
+                  <BillingGroupLabel name={groupLabels[0]} description={firstTier?.description} className='min-w-0 break-words' />
                   {groups.length > 1 && (
                     <span
                       className='text-muted-foreground shrink-0'
-                      title={groups.slice(1).join(', ')}
+                      title={groupLabels.slice(1).join(', ')}
                     >
                       +{groups.length - 1}
                     </span>

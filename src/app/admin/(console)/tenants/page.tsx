@@ -763,10 +763,11 @@ function TenantsContent() {
                                                 ) : (
                                                     <BillingGroupLabel
                                                         name={c.group || '（空）'}
-                                                        description={c.assigned ? '✓ 已归组' : c.group_description}
+                                                        description={c.group_description}
                                                         className="ml-2 inline-block align-top"
                                                     />
                                                 )}
+                                                {c.assigned && <span className="ml-2">✓ 已归组</span>}
                                                 {result && result.problems.length > 0 && (
                                                     <span className="ml-2 text-red-500">
                                                         {result.problems.join('；')}

@@ -6,6 +6,7 @@ import useSWR from 'swr';
 import { ArrowUpRight, Play, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { intlLocale, pickMessages, type Locale } from '@/lib/i18n';
@@ -220,7 +221,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
     const accountEligible = monitoring?.accounts.some((account) => account.id === monitoringAccountId);
     const monitoringChanged =
         monitoring && (monitoringEnabled !== monitoring.enabled || monitoringAccountId !== monitoring.accountId);
-    const groups = new Map(data?.targets.map((target) => [target.groupId, target.newapiGroup ?? target.groupLabel]));
+    const groups = new Map(data?.targets.map((target) => [target.groupId, target]));
     const models = data?.targets.filter((target) => target.groupId === draft.groupId) ?? [];
     const selectedModel = models.find((model) => model.modelId === draft.modelId);
     const editing = data?.items.find((item) => item.id === editingId);
@@ -535,31 +536,38 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                             <div className="grid gap-3 md:grid-cols-3">
                                 <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
                                     {t.group}
-                                    <select
+                                    <BillingGroupSelect
+                                        dark={dark}
+                                        ariaLabel={t.group}
                                         className={selectStyle}
                                         value={draft.groupId}
                                         required
                                         disabled={Boolean(editingId) || busy !== null}
-                                        onChange={(event) =>
+                                        onValueChange={(value) =>
                                             setDraft({
                                                 ...draft,
-                                                groupId: event.target.value,
+                                                groupId: value,
                                                 modelId: '',
                                             })
                                         }
-                                    >
-                                        <option value="">{t.chooseGroup}</option>
-                                        {editing && !groups.has(editing.groupId) ? (
-                                            <option value={editing.groupId}>
-                                                {editing.newapiGroup ?? editing.groupLabel}
-                                            </option>
-                                        ) : null}
-                                        {Array.from(groups, ([id, label]) => (
-                                            <option key={id} value={id}>
-                                                {label}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={[
+                                            { value: '', name: t.chooseGroup },
+                                            ...(editing && !groups.has(editing.groupId)
+                                                ? [
+                                                      {
+                                                          value: editing.groupId,
+                                                          name: editing.newapiGroup ?? editing.groupLabel,
+                                                          description: editing.groupLabel,
+                                                      },
+                                                  ]
+                                                : []),
+                                            ...Array.from(groups, ([id, group]) => ({
+                                                value: id,
+                                                name: group.newapiGroup ?? group.groupLabel,
+                                                description: group.groupLabel,
+                                            })),
+                                        ]}
+                                    />
                                 </label>
                                 <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
                                     {t.model}

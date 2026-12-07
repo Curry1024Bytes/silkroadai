@@ -121,6 +121,7 @@ export async function listPublicQuality(request: NextRequest, now = new Date()) 
             id: config.id,
             groupId: target.groupId,
             groupLabel: target.groupLabel,
+            groupName: target.newapiGroup,
             modelSlug: target.modelSlug,
             modelLabel: target.modelLabel,
             protocol: target.protocol,

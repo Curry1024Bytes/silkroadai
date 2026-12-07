@@ -9,8 +9,10 @@ export function BillingGroupLabel({ name, description, className }: BillingGroup
 
     return (
         <span className={className}>
-            {name}
-            {detail && detail !== name.trim() && <span className="block text-xs font-normal opacity-75">{detail}</span>}
+            <span className="block font-medium">{name}</span>
+            {detail && detail !== name.trim() && (
+                <span className="block text-xs font-normal text-current opacity-65">{detail}</span>
+            )}
         </span>
     );
 }

@@ -70,7 +70,15 @@ export function filterPlazaPerformance(
         const group = row && typeof row.group === 'string' ? groups.get(row.group) : undefined;
         const measured = metrics(row);
         return row && group && Object.hasOwn(model.pricesByTier, group.key) && measured && finite(row.avg_ttft_ms)
-            ? [{ group: group.label, ...measured, avg_ttft_ms: row.avg_ttft_ms, series: series(row.series) }]
+            ? [
+                  {
+                      group: group.label,
+                      portal_group_key: group.key,
+                      ...measured,
+                      avg_ttft_ms: row.avg_ttft_ms,
+                      series: series(row.series),
+                  },
+              ]
             : [];
     });
     // An aggregate that contains excluded groups must not be attributed to the visible groups.

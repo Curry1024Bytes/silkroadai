@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { ModelEntry, TypeName } from '@/lib/models/categorize';
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { BrowserTier } from '@/lib/models/catalog-browser-types';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import {
@@ -139,7 +140,9 @@ export function ModelPriceDialog({
                         .filter((row) => Object.hasOwn(prices, row.key))
                         .map((row) => (
                             <section key={row.key} aria-label={`${row.label}价格`}>
-                                <h3 className="m-0 mb-3 break-words text-sm font-semibold text-navy">{row.label}</h3>
+                                <h3 className="m-0 mb-3 break-words text-sm font-semibold text-navy">
+                                    <BillingGroupLabel name={row.label} description={row.description} />
+                                </h3>
                                 <ModelTierPrices price={prices[row.key]} type={entry.type} />
                             </section>
                         ))}
