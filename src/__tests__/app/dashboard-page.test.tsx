@@ -37,6 +37,10 @@ const mockGetCurrentUser = vi.fn();
 vi.mock('@/lib/auth/session', () => ({
     getCurrentUser: (...a: unknown[]) => mockGetCurrentUser(...a),
 }));
+const mockProvisioningStatus = vi.fn();
+vi.mock('@/lib/auth/customer-provisioning-queue', () => ({
+    getCustomerProvisioningStatus: (...a: unknown[]) => mockProvisioningStatus(...a),
+}));
 
 // i18n: default zh (matches the no-cookie site default); the English describe
 // flips this to 'en'. Client islands read <LocaleProvider>, so the English
@@ -69,6 +73,7 @@ vi.mock('@/lib/newapi/client', () => ({
 
 const mockRechargeLogFindMany = vi.fn();
 const mockFindBalanceTenant = vi.fn();
+const mockFindLinkedUser = vi.fn();
 const mockVideoMetadata = vi.fn();
 const mockVideoTimings = vi.fn();
 const mockVideoTasks = vi.fn<(...args: unknown[]) => Promise<Map<string, unknown>>>(async () => new Map());
@@ -79,6 +84,7 @@ vi.mock('@/lib/db', () => ({
     prisma: {
         rechargeLog: { findMany: (...a: unknown[]) => mockRechargeLogFindMany(...a) },
         tenant: { findUnique: (...a: unknown[]) => mockFindBalanceTenant(...a) },
+        user: { findUnique: (...a: unknown[]) => mockFindLinkedUser(...a) },
         sdVideoTaskMetadata: { findMany: (...a: unknown[]) => mockVideoMetadata(...a) },
     },
 }));
@@ -151,6 +157,7 @@ const SAMPLE_USER = {
     nickname: null,
     newapi_user_id: NEWAPI_USER_ID,
     newapi_username: NEWAPI_USERNAME,
+    billing_mode: 'newapi',
     balance_alert_threshold_cny: 10,
 };
 
@@ -229,6 +236,8 @@ beforeEach(() => {
     mockLocale.mockResolvedValue('zh');
     mockHeadersGet.mockReturnValue('silkroad_session=fake-jwt');
     mockGetCurrentUser.mockResolvedValue(SAMPLE_USER);
+    mockProvisioningStatus.mockResolvedValue(null);
+    mockFindLinkedUser.mockResolvedValue(SAMPLE_USER);
     mockGetCustomerBalance.mockResolvedValue(newapiBal());
     mockGetUsageAggregate.mockResolvedValue(aggSnap());
     mockRechargeLogFindMany.mockResolvedValue([]);
@@ -668,6 +677,38 @@ describe('<DashboardPage /> period filter (gotcha #15)', () => {
 });
 
 describe('<DashboardPage /> graceful degradation', () => {
+    it.each(['queued', 'running', 'retry_wait', 'failed'])(
+        'renders a single setup notice while provisioning is %s without loading missing upstream data',
+        async (status) => {
+            mockGetCurrentUser.mockResolvedValue({ ...SAMPLE_USER, newapi_user_id: null, newapi_username: null });
+            mockProvisioningStatus.mockResolvedValue({ status, nextAttemptAt: null });
+            const html = await renderPage({});
+            expect(html).toContain('模型服务账号开通状态');
+            expect(html).not.toContain('当前无法获取余额');
+            expect(html).not.toContain('账户尚未关联到上游');
+            expect(mockGetCustomerBalance).not.toHaveBeenCalled();
+            expect(mockGetUsageAggregate).not.toHaveBeenCalled();
+            expect(mockQueryLogs).not.toHaveBeenCalled();
+            if (status === 'failed') {
+                expect(html).toContain('请联系客服');
+                expect(html).not.toContain('页面会自动更新');
+            } else {
+                expect(html).toContain('页面会自动更新');
+            }
+        },
+    );
+
+    it('loads the refreshed account linkage when the setup completes after the session read', async () => {
+        mockGetCurrentUser.mockResolvedValue({ ...SAMPLE_USER, newapi_user_id: null, newapi_username: null });
+        mockProvisioningStatus.mockResolvedValue({ status: 'completed', nextAttemptAt: null });
+        const html = await renderPage({});
+        expect(mockFindLinkedUser).toHaveBeenCalledWith(expect.objectContaining({ where: { id: PORTAL_USER_ID } }));
+        expect(html).not.toContain('模型服务账号开通状态');
+        expect(html).not.toContain('账户尚未关联到上游');
+        expect(mockGetCustomerBalance).toHaveBeenCalledWith(PORTAL_USER_ID);
+        expect(mockQueryLogs).toHaveBeenCalled();
+    });
+
     it('balErr → banner + 暂无数据 on balance cards, usage still renders', async () => {
         mockGetCustomerBalance.mockRejectedValue(new Error('account fetch failed'));
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -5,7 +5,8 @@ export const provisioningMessages = defineMessages(
     {
         heading: '模型服务账号开通状态',
         queued: '已收到开通请求，正在排队处理。开通完成前暂时无法创建或管理 API Key，请勿重复注册。',
-        running: '正在自动开通模型服务账号，请稍后刷新查看。请勿重复注册。',
+        running: '正在自动开通模型服务账号，请勿重复注册。',
+        autoRefresh: '页面会自动更新，开通完成后即可使用。',
         retryWait: '开通遇到临时问题，系统会自动重试。',
         retryAt: (time: string) => `预计下次重试：${time}`,
         retrySoon: '系统将在稍后自动重试。',
@@ -16,8 +17,8 @@ export const provisioningMessages = defineMessages(
     {
         heading: 'Model service account setup',
         queued: 'Your setup request is queued. API key creation and management will be available after setup; please do not register again.',
-        running:
-            'Your model service account is being set up automatically. Refresh this page in a little while, and please do not register again.',
+        running: 'Your model service account is being set up automatically. Please do not register again.',
+        autoRefresh: 'This page updates automatically. You can start using the service when setup is complete.',
         retryWait: 'A temporary issue interrupted setup. The system will retry automatically.',
         retryAt: (time: string) => `Next retry is scheduled for ${time}.`,
         retrySoon: 'The system will retry automatically shortly.',

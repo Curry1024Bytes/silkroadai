@@ -195,6 +195,7 @@ export default async function KeysPage() {
                 <p className="m-0 mt-2 max-w-3xl text-sm leading-relaxed text-portal-muted">{m.subtitle}</p>
             </div>
             <KeysList
+                key={provisioning.ready ? 'ready' : 'provisioning'}
                 initialRows={rows}
                 tiers={tiers}
                 quotaLimitsEnabled={keyQuotaLimitsEnabled()}

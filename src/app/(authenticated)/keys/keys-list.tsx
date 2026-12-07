@@ -7,7 +7,8 @@ import { intlLocale, type Locale } from '@/lib/i18n';
 import { useLocale, useMessages } from '@/lib/i18n/client';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { keysMessages, type KeysMessages } from '@/lib/i18n/messages/keys';
-import { provisioningMessages, type ProvisioningQueueStatus } from '@/lib/i18n/messages/provisioning';
+import type { ProvisioningQueueStatus } from '@/lib/i18n/messages/provisioning';
+import { CustomerProvisioningNotice } from '@/components/CustomerProvisioningNotice';
 import {
     buildQuotaExpiryPayload,
     EXPIRY_PRESETS,
@@ -18,7 +19,6 @@ import {
     type ExpiryPreset,
 } from '@/lib/keys/quota-expiry';
 import { Check, Clipboard, Eye, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 // NOTE: this 'use client' island does NOT convert quota→¥ itself. quotaToCny
 // reads NEWAPI_QUOTA_PER_USD / USD_TO_CNY_RATE — server-only env that is
 // undefined in the browser bundle, so quota-units would fall back to stale
@@ -616,34 +616,8 @@ export function KeysList({
     const m = useMessages(keysMessages);
     const t = m.list;
     const c = useMessages(commonMessages).auth;
-    const provisioningCopy = useMessages(provisioningMessages);
     const locale: Locale = useLocale();
-    const router = useRouter();
     const actionsDisabled = !provisioning.ready;
-
-    const provisioningBody = (() => {
-        switch (provisioning.status) {
-            case 'queued':
-                return provisioningCopy.queued;
-            case 'running':
-                return provisioningCopy.running;
-            case 'retry_wait': {
-                const time = provisioning.nextAttemptAt ? new Date(provisioning.nextAttemptAt) : null;
-                if (!time || Number.isNaN(time.getTime())) {
-                    return `${provisioningCopy.retryWait} ${provisioningCopy.retrySoon}`;
-                }
-                return `${provisioningCopy.retryWait} ${provisioningCopy.retryAt(
-                    time.toLocaleString(intlLocale(locale), { timeZone: 'Asia/Shanghai' }),
-                )}`;
-            }
-            case 'failed':
-                return provisioningCopy.failed;
-            case 'completed':
-                return provisioningCopy.completedMissingLink;
-            default:
-                return provisioningCopy.unknown;
-        }
-    })();
 
     const [rows, setRows] = useState<KeyRow[]>(initialRows);
     const [reveal, setReveal] = useState<RevealMap>({});
@@ -655,12 +629,6 @@ export function KeysList({
     const [budgetEdit, setBudgetEdit] = useState<BudgetEditState | null>(null);
 
     const isOnlyKey = rows.length === 1;
-
-    useEffect(() => {
-        if (provisioning.ready || provisioning.status === null || provisioning.status === 'failed') return;
-        const timer = window.setInterval(() => router.refresh(), 5_000);
-        return () => window.clearInterval(timer);
-    }, [provisioning.ready, provisioning.status, router]);
 
     // Auto-hide revealed keys after REVEAL_AUTOHIDE_MS so a forgotten tab
     // doesn't leave the sk- visible indefinitely.
@@ -1021,14 +989,7 @@ export function KeysList({
     return (
         <div className="space-y-4">
             {actionsDisabled && (
-                <section
-                    role="status"
-                    aria-live="polite"
-                    className="rounded-lg border border-status-warning-border bg-status-warning-bg px-4 py-3 text-sm text-status-warning-text"
-                >
-                    <h2 className="m-0 text-sm font-semibold">{provisioningCopy.heading}</h2>
-                    <p className="m-0 mt-1 leading-relaxed">{provisioningBody}</p>
-                </section>
+                <CustomerProvisioningNotice status={provisioning.status} nextAttemptAt={provisioning.nextAttemptAt} />
             )}
             {officialPricingUnavailable && (
                 <section

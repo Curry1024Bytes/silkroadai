@@ -41,6 +41,8 @@ import { fetchResellerStatus, type ResellerStatusSnap } from '@/lib/reseller/fet
 import { ResellerPromoCard } from '@/components/reseller/ResellerPromoCard';
 import { getCustomerMenuSettings, isReferralProgramEnabled } from '@/lib/partner-programs';
 import { getOwnedPartnerOperatingBalance } from '@/lib/partner/operating-activity';
+import { getCustomerProvisioningStatus } from '@/lib/auth/customer-provisioning-queue';
+import { CustomerProvisioningNotice } from '@/components/CustomerProvisioningNotice';
 import { parsePeriod } from './period';
 import { PeriodTabs } from './period-tabs';
 import { BalanceAlertForm } from './balance-alert-form';
@@ -76,6 +78,43 @@ export default async function DashboardPage({
     const period = parsePeriod(params.period);
     const periodLabel = m.periods[period];
     const ownerBalance = await getOwnedPartnerOperatingBalance(user);
+    const displayName = user.nickname || user.email.split('@')[0];
+    let newapiUserId = user.newapi_user_id;
+    let newapiUsername = user.newapi_username;
+
+    if (!ownerBalance && user.billing_mode === 'newapi' && (newapiUserId == null || newapiUsername == null)) {
+        const provisioning = await getCustomerProvisioningStatus(user.id).catch((err) => {
+            console.warn(`[dashboard] provisioning status fetch failed for user ${user.id}:`, err);
+            return null;
+        });
+        // The background worker commits the account linkage and completed job
+        // together. Re-read the linkage if our session snapshot preceded that commit.
+        if (provisioning?.status === 'completed') {
+            const linked = await prisma.user.findUnique({
+                where: { id: user.id },
+                select: { newapi_user_id: true, newapi_username: true },
+            });
+            newapiUserId = linked?.newapi_user_id ?? null;
+            newapiUsername = linked?.newapi_username ?? null;
+        }
+        if (provisioning && (newapiUserId == null || newapiUsername == null)) {
+            return (
+                <section className="space-y-8">
+                    <div>
+                        <p className="m-0 mb-2 text-xs font-semibold text-brand-accent">{m.portal.overview}</p>
+                        <h1 className="m-0 font-display text-[28px] font-semibold leading-tight text-portal-ink">
+                            {m.welcome(displayName)}
+                        </h1>
+                        <p className="m-0 mt-2 text-sm text-portal-muted">{m.portal.subtitle}</p>
+                    </div>
+                    <CustomerProvisioningNotice
+                        status={provisioning.status}
+                        nextAttemptAt={provisioning.nextAttemptAt?.toISOString() ?? null}
+                    />
+                </section>
+            );
+        }
+    }
 
     // Kick off 慢请求但【不 await】—— 壳只等下面的本地 DB;两个共享
     // promise 分别喂给多个 <Suspense> 区块(一次 fetch,多处消费),数据到
@@ -84,8 +123,8 @@ export default async function DashboardPage({
     const balanceData = ownerBalance ? null : loadBalanceData(user.id);
     const usageData = loadUsageData({
         portalUserId: user.id,
-        newapiUserId: user.newapi_user_id,
-        newapiUsername: user.newapi_username,
+        newapiUserId,
+        newapiUsername,
         period,
         locale,
     });
@@ -113,7 +152,6 @@ export default async function DashboardPage({
         console.warn(`[dashboard] fetchResellerStatus failed for user ${user.id}:`, resellerSettled.reason);
     }
 
-    const displayName = user.nickname || user.email.split('@')[0];
     return (
         <section className="space-y-8">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
