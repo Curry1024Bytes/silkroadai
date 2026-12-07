@@ -32,7 +32,15 @@ export interface PartnerModelPricingRow {
 export interface PartnerModelGroupDefault {
     group_key: string;
     group_name: string;
+    billing_group: string;
     wholesale_ratio: number | null;
     retail_ratio: number | null;
     owner_ratio: number | null;
+}
+
+export interface PartnerGroupPricingMarkup {
+    group_key: string;
+    group_name: string;
+    billing_group: string;
+    markup_percent: number | null;
 }

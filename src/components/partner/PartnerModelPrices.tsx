@@ -10,6 +10,7 @@ import type {
     PartnerAdminPriceAmount,
 } from '@/lib/partner/admin-price-comparison';
 import type {
+    PartnerGroupPricingMarkup,
     PartnerModelGroupDefault,
     PartnerModelPricingRow,
     PartnerPriceCell,
@@ -21,8 +22,8 @@ type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
 interface PricingResponse {
     prices: PartnerModelPricingRow[];
     group_defaults?: PartnerModelGroupDefault[];
-    group_purchase_markups?: Array<{ group_key: string; markup_percent: number | null }>;
-    group_retail_markups?: Array<{ group_key: string; markup_percent: number | null }>;
+    group_purchase_markups?: PartnerGroupPricingMarkup[];
+    group_retail_markups?: PartnerGroupPricingMarkup[];
     group_comparisons?: PartnerAdminGroupComparison[];
     model_comparisons?: PartnerAdminModelComparison[];
     comparison_unavailable?: boolean;
@@ -197,7 +198,8 @@ export function PartnerModelPrices({
 
     const defaultsByGroup = new Map(groupDefaults.map((row) => [row.group_key, row]));
     const markupField = adminEdit ? 'group_purchase_markups' : 'group_retail_markups';
-    const markupsByGroup = new Map(pricing[markupField]?.map((row) => [row.group_key, row.markup_percent]));
+    const groupMarkups = pricing[markupField] ?? [];
+    const markupsByGroup = new Map(groupMarkups.map((row) => [row.group_key, row.markup_percent]));
     const comparisonsByGroup = new Map(group_comparisons?.map((row) => [row.group_key, row]));
     const comparisonsByCell = new Map(
         model_comparisons?.flatMap((row) =>
@@ -205,14 +207,16 @@ export function PartnerModelPrices({
         ),
     );
     const groups = new Map(
-        [...(group_comparisons ?? []), ...groupDefaults, ...rows].map((row) => [row.group_key, row.group_name]),
+        [...(group_comparisons ?? []), ...groupDefaults, ...rows].map((row) => [
+            row.group_key,
+            { name: row.billing_group ?? row.group_key, description: row.group_name },
+        ]),
     );
-    for (const key of markupsByGroup.keys()) {
-        if (!groups.has(key)) groups.set(key, key);
+    for (const row of groupMarkups) {
+        if (!groups.has(row.group_key)) {
+            groups.set(row.group_key, { name: row.billing_group ?? row.group_key, description: row.group_name });
+        }
     }
-    const groupNames = new Map(groups);
-    for (const row of rows) groupNames.set(row.group_key, row.billing_group);
-    for (const comparison of group_comparisons ?? []) groupNames.set(comparison.group_key, comparison.billing_group);
     const groupsWithWholesale = new Set(
         rows
             .filter((row) => row.supports_group_default && row.cells[0].effective_wholesale_ratio !== null)
@@ -473,7 +477,7 @@ export function PartnerModelPrices({
                         </tr>
                     </thead>
                     {groupRows.map((row) => {
-                        const groupName = groupNames.get(row.group_key) ?? row.group_name;
+                        const groupName = row.billing_group;
                         const spec = row.sd_special_spec;
                         const specLabel = spec
                             ? `${spec.resolution} · ${
@@ -759,10 +763,10 @@ export function PartnerModelPrices({
                         dark={dark}
                         options={[
                             { value: '', name: en ? 'All tiers' : '全部档次' },
-                            ...[...groupNames].map(([key, name]) => ({
+                            ...[...groups].map(([key, { name, description }]) => ({
                                 value: key,
                                 name,
-                                description: groups.get(key),
+                                description,
                             })),
                         ]}
                     />
@@ -894,8 +898,7 @@ export function PartnerModelPrices({
                                 </tr>
                             </thead>
                             <tbody>
-                                {groupOverview.map(([key, description]) => {
-                                    const name = groupNames.get(key) ?? description;
+                                {groupOverview.map(([key, { name, description }]) => {
                                     const rates = defaultsByGroup.get(key);
                                     const comparison = comparisonsByGroup.get(key);
                                     const groupRows = rowsByGroup.get(key) ?? [];

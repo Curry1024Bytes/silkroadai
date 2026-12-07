@@ -8,6 +8,7 @@ import {
     buttonCls,
     callApi,
     ChangeTable,
+    diagnosticLabel,
     discountToPercent,
     errorText,
     formatTime,
@@ -112,6 +113,7 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
         );
     const managed = data.tiers.filter((tier) => tier.managed);
     const tiersByKey = new Map(data.tiers.map((tier) => [tier.key, tier]));
+    const groupDescriptions = new Map(data.tiers.map((tier) => [tier.newapi_group, tier.display_name]));
     return (
         <div>
             <div className="mb-2 text-sm font-semibold">售卖折扣</div>
@@ -128,12 +130,16 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                 <Notice
                     tone="red"
                     isDark={isDark}
-                    items={data.diagnostics.filter((item) => item.level === 'block').map((item) => item.message)}
+                    items={data.diagnostics
+                        .filter((item) => item.level === 'block')
+                        .map((item) => diagnosticLabel(item, groupDescriptions))}
                 />
                 <Notice
                     tone="amber"
                     isDark={isDark}
-                    items={data.diagnostics.filter((item) => item.level === 'warn').map((item) => item.message)}
+                    items={data.diagnostics
+                        .filter((item) => item.level === 'warn')
+                        .map((item) => diagnosticLabel(item, groupDescriptions))}
                 />
                 {managed.length === 0 ? (
                     <p className={muted}>该客户所属主体还没有纳管的计费分组，请先在定价页的「售卖规则」中纳管。</p>
@@ -259,6 +265,7 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                 {pending && (
                     <ImpactView
                         impact={pending.impact}
+                        groupDescriptions={groupDescriptions}
                         isDark={isDark}
                         busy={busy}
                         onApply={(confirm) => void apply(confirm)}
@@ -270,7 +277,7 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                         <Notice
                             tone={checked.held ? 'red' : 'amber'}
                             isDark={isDark}
-                            items={checked.diagnostics.map((item) => item.message)}
+                            items={checked.diagnostics.map((item) => diagnosticLabel(item, groupDescriptions))}
                         />
                         {!checked.held && !checked.diagnostics.length && (
                             <p className="text-xs text-emerald-600">账号与 Key 核对正常。</p>
@@ -278,6 +285,7 @@ export function SaleRulesPanel({ customerId, isDark }: { customerId: string; isD
                         {checked.changes.length > 0 && (
                             <ChangeTable
                                 changes={checked.changes.map((item) => ({ ...item, customer_email: null }))}
+                                groupDescriptions={groupDescriptions}
                                 isDark={isDark}
                             />
                         )}

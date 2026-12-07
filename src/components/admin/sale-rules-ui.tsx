@@ -1,7 +1,8 @@
 'use client';
 
+import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { BoardModel, BoardRule, PresentedImpact } from '@/lib/pricing-rules/board';
 
 /** Shared pieces of the sale-rule UI (pricing page tab and customer page panel). */
@@ -97,7 +98,15 @@ export const STATE_LABEL: Record<BoardRule['state'], string> = {
 };
 type Change = Omit<PresentedImpact['changes'][number], 'at'> & { at?: string | null };
 
-export function ChangeTable({ changes, isDark }: { changes: Change[]; isDark: boolean }) {
+export function ChangeTable({
+    changes,
+    groupDescriptions,
+    isDark,
+}: {
+    changes: Change[];
+    groupDescriptions: ReadonlyMap<string, string>;
+    isDark: boolean;
+}) {
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     if (!changes.length) return <p className={`text-xs ${muted}`}>没有价格变化。</p>;
     return (
@@ -115,7 +124,12 @@ export function ChangeTable({ changes, isDark }: { changes: Change[]; isDark: bo
                 {changes.map((change, index) => (
                     <tr key={index} className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}>
                         <td className="py-1 pr-3">{change.at ? formatTime(change.at) : '立即'}</td>
-                        <td className="py-1 pr-3 font-mono">{change.newapiGroup}</td>
+                        <td className="py-1 pr-3">
+                            <BillingGroupLabel
+                                name={change.newapiGroup}
+                                description={groupDescriptions.get(change.newapiGroup)}
+                            />
+                        </td>
                         <td className="py-1 pr-3">
                             {change.userId ? (change.customer_email ?? change.userId) : '未享折扣的客户（分组价）'}
                         </td>
@@ -131,7 +145,7 @@ export function ChangeTable({ changes, isDark }: { changes: Change[]; isDark: bo
     );
 }
 
-export function Notice({ tone, items, isDark }: { tone: 'red' | 'amber'; items: string[]; isDark: boolean }) {
+export function Notice({ tone, items, isDark }: { tone: 'red' | 'amber'; items: ReactNode[]; isDark: boolean }) {
     if (!items.length) return null;
     const cls =
         tone === 'red'
@@ -149,6 +163,21 @@ export function Notice({ tone, items, isDark }: { tone: 'red' | 'amber'; items: 
         </ul>
     );
 }
+
+export function diagnosticLabel(
+    item: { newapiGroup?: string; customer_email?: string | null; message: string },
+    groupDescriptions: ReadonlyMap<string, string>,
+) {
+    return (
+        <>
+            {item.newapiGroup && (
+                <BillingGroupLabel name={item.newapiGroup} description={groupDescriptions.get(item.newapiGroup)} />
+            )}
+            {[item.customer_email, item.message].filter(Boolean).join(' · ')}
+        </>
+    );
+}
+
 export interface ConfirmInput {
     impact_hash: string;
     confirm_increases: boolean;
@@ -158,6 +187,7 @@ export interface ConfirmInput {
 /** Preview of a pending change with the confirmations spec §6 requires before it is saved. */
 export function ImpactView({
     impact,
+    groupDescriptions,
     isDark,
     busy,
     extra,
@@ -165,6 +195,7 @@ export function ImpactView({
     onCancel,
 }: {
     impact: PresentedImpact;
+    groupDescriptions: ReadonlyMap<string, string>;
     isDark: boolean;
     busy: boolean;
     extra?: React.ReactNode;
@@ -176,8 +207,6 @@ export function ImpactView({
     const blocked = impact.blocks.length > 0 || impact.holds.length > 0;
     const ready =
         !blocked && (!impact.increases.length || increases) && (!impact.belowCost.length || reason.trim().length > 0);
-    const where = (item: { newapiGroup?: string; customer_email: string | null }) =>
-        [item.newapiGroup, item.customer_email].filter(Boolean).join(' · ');
     return (
         <div
             className={`mt-3 space-y-3 rounded-lg border p-3 text-sm ${isDark ? 'border-slate-600 bg-slate-900/40' : 'border-slate-200 bg-slate-50'}`}
@@ -187,21 +216,26 @@ export function ImpactView({
                 {impact.increases.length ? `，其中 ${impact.increases.length} 处涨价` : ''}
             </p>
             {extra}
-            <ChangeTable changes={impact.changes} isDark={isDark} />
+            <ChangeTable changes={impact.changes} groupDescriptions={groupDescriptions} isDark={isDark} />
             <Notice
                 tone="red"
                 isDark={isDark}
-                items={[...impact.blocks, ...impact.holds].map((item) => `${where(item)} ${item.message}`)}
+                items={[...impact.blocks, ...impact.holds].map((item) => diagnosticLabel(item, groupDescriptions))}
             />
             <Notice
                 tone="amber"
                 isDark={isDark}
                 items={[
-                    ...impact.belowCost.map(
-                        (item) =>
-                            `${item.newapiGroup} · ${item.model}：倍率 ${item.ratio} 低于成本线 ${item.floor.toFixed(6)}`,
+                    ...impact.belowCost.map((item) =>
+                        diagnosticLabel(
+                            {
+                                newapiGroup: item.newapiGroup,
+                                message: `${item.model}：倍率 ${item.ratio} 低于成本线 ${item.floor.toFixed(6)}`,
+                            },
+                            groupDescriptions,
+                        ),
                     ),
-                    ...impact.warnings.map((item) => `${where(item)} ${item.message}`),
+                    ...impact.warnings.map((item) => diagnosticLabel(item, groupDescriptions)),
                 ]}
             />
             {impact.increases.length > 0 && (

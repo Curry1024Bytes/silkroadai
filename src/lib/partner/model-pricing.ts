@@ -27,7 +27,12 @@ import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku, sdSpecialSpecs } from '@/
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { ratioSchema } from './ratio';
-import type { PartnerModelGroupDefault, PartnerModelPricingRow, PartnerPriceCell } from './model-pricing-types';
+import type {
+    PartnerGroupPricingMarkup,
+    PartnerModelGroupDefault,
+    PartnerModelPricingRow,
+    PartnerPriceCell,
+} from './model-pricing-types';
 import {
     loadProvisionedPartnerRoutes,
     PARTNER_AIGAS_TASK_PLUGIN_KEY,
@@ -808,37 +813,68 @@ export async function listPartnerModelGroupDefaults(
         prisma.partnerModelGroupDefault.findMany({ where: { tenant_id: tenantId } }),
     ]);
     const groups = new Map(
-        models.filter((model) => model.supportsGroupDefault).map((model) => [model.groupKey, model.groupName]),
+        models
+            .filter((model) => model.supportsGroupDefault)
+            .map((model) => [model.groupKey, { group_name: model.groupName, billing_group: model.billingGroup }]),
     );
     const rates = new Map<string, Rates>();
+    const remainingKeys: string[] = [];
     for (const row of stored) {
         const defaults = numericRates(row);
         if (side === 'retail' && row.purchase_markup_percent != null) defaults.wholesale_ratio = null;
         rates.set(row.group_key, defaults);
         if (!groups.has(row.group_key) && Object.values(defaults).some((rate) => rate != null))
-            groups.set(row.group_key, row.group_key);
+            remainingKeys.push(row.group_key);
     }
-    return [...groups].map(([group_key, group_name]) => ({
+    const savedGroups = await loadPartnerPricingGroupLabels(remainingKeys);
+    for (const key of remainingKeys) {
+        groups.set(key, savedGroups.get(key) ?? { group_name: key, billing_group: key });
+    }
+    return [...groups].map(([group_key, group]) => ({
         group_key,
-        group_name,
+        ...group,
         ...(rates.get(group_key) ?? EMPTY_RATES),
     }));
 }
 
-export async function listPartnerPurchaseMarkups(tenantId: string): Promise<GroupMarkupEdit[]> {
+async function loadPartnerPricingGroupLabels(keys: string[]) {
+    const groups = keys.length
+        ? await prisma.channelGroup.findMany({
+              where: { tenant_id: PLATFORM_TENANT_ID, key: { in: keys } },
+              select: { key: true, newapi_group: true, display_name: true },
+          })
+        : [];
+    return new Map(
+        groups.map((group) => [group.key, { group_name: group.display_name, billing_group: group.newapi_group }]),
+    );
+}
+
+async function describePartnerMarkupGroups(markups: GroupMarkupEdit[]): Promise<PartnerGroupPricingMarkup[]> {
+    const groups = await loadPartnerPricingGroupLabels(markups.map((markup) => markup.group_key));
+    return markups.map((markup) => ({
+        ...markup,
+        ...(groups.get(markup.group_key) ?? { group_name: markup.group_key, billing_group: markup.group_key }),
+    }));
+}
+
+export async function listPartnerPurchaseMarkups(tenantId: string): Promise<PartnerGroupPricingMarkup[]> {
     const rows = await prisma.partnerModelGroupDefault.findMany({
         where: { tenant_id: tenantId, purchase_markup_percent: { not: null } },
         select: { group_key: true, purchase_markup_percent: true },
     });
-    return rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.purchase_markup_percent) }));
+    return describePartnerMarkupGroups(
+        rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.purchase_markup_percent) })),
+    );
 }
 
-export async function listPartnerRetailMarkups(tenantId: string): Promise<GroupMarkupEdit[]> {
+export async function listPartnerRetailMarkups(tenantId: string): Promise<PartnerGroupPricingMarkup[]> {
     const rows = await prisma.partnerModelGroupDefault.findMany({
         where: { tenant_id: tenantId, retail_markup_percent: { not: null } },
         select: { group_key: true, retail_markup_percent: true },
     });
-    return rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.retail_markup_percent) }));
+    return describePartnerMarkupGroups(
+        rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.retail_markup_percent) })),
+    );
 }
 
 export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits: ModelRateEdit[]) {

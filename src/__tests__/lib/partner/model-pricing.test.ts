@@ -62,6 +62,8 @@ import {
     loadPartnerModelQuotes,
     listPartnerModelGroupDefaults,
     listPartnerModelPrices,
+    listPartnerPurchaseMarkups,
+    listPartnerRetailMarkups,
     partnerRateEditSchema,
     refreshPartnerPurchaseMarkups,
     resolvePartnerModelPrice,
@@ -957,7 +959,9 @@ describe('partner text group defaults', () => {
             retailRatio: 0.6,
         });
         expect(await resolvePartnerModelPrice({ ...textArgs, model: imageModel })).toBeNull();
-        expect(await listPartnerModelGroupDefaults(tenantId)).toEqual([{ ...defaults, group_name: 'Text' }]);
+        expect(await listPartnerModelGroupDefaults(tenantId)).toEqual([
+            { ...defaults, group_name: 'Text', billing_group: source },
+        ]);
         expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
             {
                 model: textModel,
@@ -1224,6 +1228,31 @@ describe('partner text group defaults', () => {
         expect(await listPartnerModelGroupDefaults(tenantId, 'retail')).toMatchObject([
             { ...defaults, wholesale_ratio: null },
         ]);
+    });
+
+    it('keeps the group name and description on saved prices without model rows', async () => {
+        mocks.models.mockResolvedValue([]);
+        mocks.groupDefaults.mockResolvedValue([defaults, { ...defaults, group_key: 'removed-group' }]);
+
+        expect(await listPartnerModelPrices(tenantId, 'retail')).toEqual([]);
+        expect(await listPartnerModelGroupDefaults(tenantId, 'retail')).toEqual([
+            { ...defaults, billing_group: source, group_name: 'Text' },
+            { ...defaults, group_key: 'removed-group', billing_group: 'removed-group', group_name: 'removed-group' },
+        ]);
+    });
+
+    it('keeps the group name and description on standalone purchase and retail markups', async () => {
+        mocks.groupDefaults.mockResolvedValue([
+            {
+                group_key: textGroup,
+                purchase_markup_percent: new Prisma.Decimal(12.5),
+                retail_markup_percent: new Prisma.Decimal(18),
+            },
+        ]);
+
+        const group = { group_key: textGroup, billing_group: source, group_name: 'Text' };
+        expect(await listPartnerPurchaseMarkups(tenantId)).toEqual([{ ...group, markup_percent: 12.5 }]);
+        expect(await listPartnerRetailMarkups(tenantId)).toEqual([{ ...group, markup_percent: 18 }]);
     });
 
     it('restores the manual text group retail price when the retail markup is cleared', async () => {

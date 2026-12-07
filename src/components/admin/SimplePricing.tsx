@@ -748,7 +748,7 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
     const [query, setQuery] = useState('');
     const [selected, setSelected] = useState<string | null>(null);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
-    const groupNames = new Map(view.tiers.map((tier) => [tier.key, tier.newapi_group]));
+    const tiersByKey = new Map(view.tiers.map((tier) => [tier.key, tier]));
     const models = view.upstream_models.filter((model) => {
         const q = query.trim().toLowerCase();
         return (
@@ -785,7 +785,7 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                                 className={[
                                     'w-full rounded-lg px-3 py-2 text-left',
                                     selected === model.name
-                                        ? 'bg-indigo-600 text-white'
+                                        ? 'bg-indigo-800 text-white'
                                         : isDark
                                           ? 'hover:bg-slate-700/50'
                                           : 'hover:bg-slate-100',
@@ -811,12 +811,20 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                                             : baseSummary(model.base, en, model.name)}
                                     </span>
                                 </div>
-                                <div className="truncate text-xs opacity-70">
-                                    {model.name} ·{' '}
-                                    {[
-                                        ...new Set(model.used_by.map((use) => groupNames.get(use.tier) ?? use.tier)),
-                                    ].join(' / ')}
-                                </div>
+                                <span className="block truncate text-xs opacity-70">{model.name}</span>
+                                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                                    {[...new Set(model.used_by.map((use) => use.tier))].map((key) => {
+                                        const tier = tiersByKey.get(key);
+                                        return (
+                                            <BillingGroupLabel
+                                                key={key}
+                                                name={tier?.newapi_group ?? key}
+                                                description={tier?.display_name}
+                                                className="min-w-0 wrap-anywhere"
+                                            />
+                                        );
+                                    })}
+                                </span>
                             </button>
                         </li>
                     ))}
@@ -851,6 +859,39 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                     </p>
                 )}
             </div>
+        </div>
+    );
+}
+
+function ModelUses({
+    model,
+    tiers,
+    en,
+    muted,
+}: {
+    model: SimpleUpstreamModel;
+    tiers: SimpleTier[];
+    en: boolean;
+    muted: string;
+}) {
+    const tiersByKey = new Map(tiers.map((tier) => [tier.key, tier]));
+    return (
+        <div className="text-xs">
+            <p className={muted}>{en ? 'Used by' : '使用它的模型'}</p>
+            <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                {model.used_by.map((use) => {
+                    const tier = tiersByKey.get(use.tier);
+                    return (
+                        <li
+                            key={`${use.model_id}:${use.tier}`}
+                            className="flex min-w-0 items-start gap-2 wrap-anywhere"
+                        >
+                            <span>{use.display_name}</span>
+                            <BillingGroupLabel name={tier?.newapi_group ?? use.tier} description={tier?.display_name} />
+                        </li>
+                    );
+                })}
+            </ul>
         </div>
     );
 }
@@ -985,15 +1026,7 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
         <div className="space-y-3 text-sm">
             <div>
                 <h3 className="text-base font-semibold">{model.name}</h3>
-                <p className={`text-xs ${muted}`}>
-                    {en ? 'Used by' : '使用它的模型'}:{' '}
-                    {model.used_by
-                        .map(
-                            (use) =>
-                                `${use.display_name}（${ratios.find((tier) => tier.key === use.tier)?.newapi_group ?? use.tier}）`,
-                        )
-                        .join('、')}
-                </p>
+                <ModelUses model={model} tiers={ratios} en={en} muted={muted} />
                 {model.error && <p className="mt-1 text-xs text-red-500">{model.error}</p>}
                 {model.notes.map((note) => (
                     <p key={note} className="mt-1 text-xs text-amber-600">
@@ -1172,10 +1205,17 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
                 </div>
             )}
             {ratios.length > 0 && (
-                <p className={`text-xs ${muted}`}>
-                    {en ? 'Tier ratios' : '所在档次倍率'}:{' '}
-                    {ratios.map((tier) => `${tier.newapi_group} ×${tier.ratio ?? '?'}`).join('、')}
-                </p>
+                <div className="text-xs">
+                    <p className={muted}>{en ? 'Tier ratios' : '所在档次倍率'}</p>
+                    <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                        {ratios.map((tier) => (
+                            <li key={tier.key} className="flex min-w-0 items-start gap-2 wrap-anywhere">
+                                <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
+                                <span className="whitespace-nowrap">×{tier.ratio ?? '?'}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
             )}
             <button
                 type="button"
@@ -1253,7 +1293,6 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
     const [busy, setBusy] = useState(false);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     const ratio = quote.group_ratio;
-    const groupNames = new Map(view.tiers.map((tier) => [tier.key, tier.newapi_group]));
     const live = useMemo(
         () =>
             new Map(
@@ -1324,12 +1363,7 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
         <div className="space-y-3 text-sm">
             <div>
                 <h3 className="text-base font-semibold">{model.name}</h3>
-                <p className={`text-xs ${muted}`}>
-                    {en ? 'Used by' : '使用它的模型'}:{' '}
-                    {model.used_by
-                        .map((use) => `${use.display_name}（${groupNames.get(use.tier) ?? use.tier}）`)
-                        .join('、')}
-                </p>
+                <ModelUses model={model} tiers={view.tiers} en={en} muted={muted} />
                 <BillingGroupLabel name={quote.newapi_group} description={quote.tier_name} className="mt-1" />
                 <p className={`mt-1 text-xs ${muted}`}>
                     {en

@@ -147,7 +147,16 @@ describe('partner model self-use prices', () => {
 
     it('saves a group default with model overrides and returns procurement only to the superadmin', async () => {
         const group = { group_key: 'text', ratio: 0.12 };
-        const defaults = [{ ...group, wholesale_ratio: 0.12, retail_ratio: null, owner_ratio: null }];
+        const defaults = [
+            {
+                group_key: group.group_key,
+                billing_group: 'chat-group',
+                group_name: 'Text',
+                wholesale_ratio: 0.12,
+                retail_ratio: null,
+                owner_ratio: null,
+            },
+        ];
         const comparison = {
             group_comparisons: [{ group_key: 'text', purchase_ratio: 0.1, platform_ratio: 0.15 }],
             model_comparisons: [],
@@ -200,6 +209,7 @@ describe('partner model self-use prices', () => {
     it('shows a group to the partner when a text model already has wholesale pricing', async () => {
         const group = {
             group_key: 'text',
+            billing_group: 'chat-group',
             group_name: 'Text',
             wholesale_ratio: null,
             retail_ratio: null,
@@ -284,10 +294,11 @@ describe('partner group retail markup API', () => {
 
     it('reads the tenant rule and saves markup with model overrides and clear operations', async () => {
         mockResolveAdmin.mockResolvedValue({ role: 'staff', tenant_id: TENANT });
-        mockListRetailMarkups.mockResolvedValue([markup]);
+        const retailMarkup = { ...markup, billing_group: 'chat-group', group_name: 'Text' };
+        mockListRetailMarkups.mockResolvedValue([retailMarkup]);
         const read = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
         expect(read.status).toBe(200);
-        expect(await read.json()).toMatchObject({ group_retail_markups: [markup] });
+        expect(await read.json()).toMatchObject({ group_retail_markups: [retailMarkup] });
         expect(mockListRetailMarkups).toHaveBeenCalledWith(TENANT);
         expect(mockListPurchaseMarkups).not.toHaveBeenCalled();
 

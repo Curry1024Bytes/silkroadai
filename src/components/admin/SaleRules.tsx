@@ -14,6 +14,7 @@ import {
     buttonCls,
     callApi,
     ChangeTable,
+    diagnosticLabel,
     discountToPercent,
     errorText,
     formatTime,
@@ -64,17 +65,24 @@ type Snapshot = Record<string, { ratio: number | null; customers?: Record<string
 const rowText = (value: number | null | undefined) =>
     value === null || value === undefined ? '分组价' : String(value);
 
-function historyLines(row: BoardPublication, emails: Record<string, string>): string[] {
+function historyLines(row: BoardPublication, emails: Record<string, string>) {
     const before = (row.before ?? {}) as Snapshot;
     const after = (row.after ?? {}) as Snapshot;
-    const lines: string[] = [];
+    const lines: Array<{ group: string; customerId?: string; text: string }> = [];
     for (const [group, next] of Object.entries(after)) {
         const prev = before[group];
-        if (prev?.ratio !== next.ratio) lines.push(`${group}：${ratioText(prev?.ratio)} → ${ratioText(next.ratio)}`);
+        if (prev?.ratio !== next.ratio) {
+            lines.push({ group, text: `${ratioText(prev?.ratio)} → ${ratioText(next.ratio)}` });
+        }
         for (const [userId, value] of Object.entries(next.customers ?? {})) {
             const old = prev?.customers?.[userId] ?? null;
-            if (old !== value)
-                lines.push(`${group} · ${emails[userId] ?? userId}：${rowText(old)} → ${rowText(value)}`);
+            if (old !== value) {
+                lines.push({
+                    group,
+                    customerId: userId,
+                    text: `${emails[userId] ?? userId}：${rowText(old)} → ${rowText(value)}`,
+                });
+            }
         }
     }
     return lines;
@@ -212,10 +220,11 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
 
     const managedTiers = board.tiers.filter((tier) => tier.managed);
     const tiersByKey = new Map(board.tiers.map((tier) => [tier.key, tier]));
+    const groupDescriptions = new Map(board.tiers.map((tier) => [tier.newapi_group, tier.display_name]));
     const blocks = board.plan.diagnostics.filter((item) => item.level === 'block');
     const warns = board.plan.diagnostics.filter((item) => item.level === 'warn');
     const label = (item: { newapiGroup?: string; customer_email: string | null; message: string }) =>
-        [item.newapiGroup, item.customer_email, item.message].filter(Boolean).join(' · ');
+        diagnosticLabel(item, groupDescriptions);
     const tierImpact = pending && pending.kind !== 'rule' ? pending : null;
     const adoptExtra =
         tierImpact?.kind === 'adopt' ? (
@@ -346,6 +355,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                 {tierImpact && (
                     <ImpactView
                         impact={tierImpact.impact}
+                        groupDescriptions={groupDescriptions}
                         isDark={isDark}
                         busy={busy}
                         extra={adoptExtra}
@@ -457,6 +467,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                 {pending?.kind === 'rule' && (
                     <ImpactView
                         impact={pending.impact}
+                        groupDescriptions={groupDescriptions}
                         isDark={isDark}
                         busy={busy}
                         onApply={(confirm) => void apply(confirm)}
@@ -482,7 +493,7 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                 </p>
                 {plan && (
                     <div className="mt-3 space-y-3">
-                        <ChangeTable changes={plan.changes} isDark={isDark} />
+                        <ChangeTable changes={plan.changes} groupDescriptions={groupDescriptions} isDark={isDark} />
                         <Notice
                             tone="red"
                             isDark={isDark}
@@ -560,10 +571,14 @@ export default function SaleRules({ isDark }: { isDark: boolean }) {
                                     </span>
                                     {row.moves ? ` · 移动 ${row.moves} 位客户` : ''}
                                 </p>
-                                {historyLines(row, board.emails).map((line) => (
-                                    <p key={line} className={muted}>
-                                        {line}
-                                    </p>
+                                {historyLines(row, board.emails).map(({ group, customerId, text }) => (
+                                    <div
+                                        key={JSON.stringify([group, customerId])}
+                                        className="flex flex-wrap items-center gap-x-2"
+                                    >
+                                        <BillingGroupLabel name={group} description={groupDescriptions.get(group)} />
+                                        <span className={muted}>{text}</span>
+                                    </div>
                                 ))}
                                 {row.error && <p className="text-red-600">{row.error}</p>}
                             </li>
