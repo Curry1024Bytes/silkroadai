@@ -1,0 +1,73 @@
+# Single operator pilot with no external network. Nginx reaches the isolated
+# network namespace through the relay's Unix socket.
+services:
+    studio:
+        image: ${TOONFLOW_IMAGE:-llmroute/toonflow:v2.0.12-2112d7c}
+        pull_policy: never
+        container_name: toonflow-${TOONFLOW_TENANT:?set the tenant label}
+        network_mode: none
+        init: true
+        restart: unless-stopped
+        environment:
+            TOONFLOW_DATA_DIR: /app/data
+            TOONFLOW_SERVER_PORT: '3000'
+        volumes:
+            - type: bind
+              source: ${TOONFLOW_PILOT_DIR:?set the tenant path}/data
+              target: /app/data
+              bind:
+                  create_host_path: false
+        tmpfs:
+            - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+        user: '1000:1000'
+        read_only: true
+        cap_drop: [ALL]
+        security_opt:
+            - no-new-privileges:true
+        cpus: '${TOONFLOW_CPUS:-2}'
+        mem_limit: '${TOONFLOW_MEMORY:-2g}'
+        pids_limit: 256
+        logging:
+            driver: json-file
+            options:
+                max-size: 10m
+                max-file: '3'
+
+    relay:
+        image: ${TOONFLOW_IMAGE:-llmroute/toonflow:v2.0.12-2112d7c}
+        pull_policy: never
+        container_name: toonflow-${TOONFLOW_TENANT:?set the tenant label}-relay
+        network_mode: service:studio
+        init: true
+        restart: unless-stopped
+        depends_on:
+            studio:
+                condition: service_started
+                restart: true
+        entrypoint: ['bun', '/etc/toonflow/pilot-relay.cjs']
+        command: []
+        volumes:
+            - type: bind
+              source: ./pilot-relay.cjs
+              target: /etc/toonflow/pilot-relay.cjs
+              read_only: true
+              bind:
+                  create_host_path: false
+            - type: bind
+              source: ${TOONFLOW_PILOT_DIR:?set the tenant path}/gateway
+              target: /run/toonflow
+              bind:
+                  create_host_path: false
+        user: '1000:1000'
+        read_only: true
+        cap_drop: [ALL]
+        security_opt:
+            - no-new-privileges:true
+        cpus: '0.25'
+        mem_limit: 128m
+        pids_limit: 32
+        logging:
+            driver: json-file
+            options:
+                max-size: 5m
+                max-file: '2'
