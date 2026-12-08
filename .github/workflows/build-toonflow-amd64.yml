@@ -1,0 +1,98 @@
+name: Build verified Toonflow image (native amd64)
+
+on:
+    push:
+        branches: [dev]
+        paths:
+            - '.github/workflows/build-toonflow-amd64.yml'
+
+permissions:
+    contents: read
+
+concurrency:
+    group: llmroute-toonflow-native-amd64-image
+    cancel-in-progress: false
+
+jobs:
+    image:
+        if: github.repository == 'Curry1024Bytes/silkroadai' && github.ref == 'refs/heads/dev'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        defaults:
+            run:
+                shell: bash
+        env:
+            SOURCE_URL: 'https://github.com/HBAI-Ltd/Toonflow-app.git'
+            SOURCE_TAG: 'v2.0.12'
+            SOURCE_SHA: '2112d7cd65374d11ce67f64790705618c261f597'
+            BUILD_IMAGE: 'llmroute/toonflow:v2.0.12-2112d7c'
+            DOCKER_BUILDKIT: '1'
+
+        steps:
+            - name: Verify native Linux amd64 runner and clone official source
+              run: |
+                  set -euo pipefail
+                  [[ "$(uname -s)" == 'Linux' && "$(uname -m)" == 'x86_64' ]]
+                  [[ "$(docker info --format '{{.OSType}}')" == 'linux' ]]
+                  case "$(docker info --format '{{.Architecture}}')" in
+                    x86_64|amd64) ;;
+                    *) echo 'A native amd64 Docker daemon is required.' >&2; exit 1 ;;
+                  esac
+                  git clone --depth 1 --branch "$SOURCE_TAG" "$SOURCE_URL" "$RUNNER_TEMP/toonflow-source"
+                  [[ "$(git -C "$RUNNER_TEMP/toonflow-source" rev-parse HEAD)" == "$SOURCE_SHA" ]]
+                  printf 'Toonflow source: %s\n' "$SOURCE_SHA"
+                  docker version --format 'Docker server: {{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+
+            - name: Build the official Dockerfile
+              run: |
+                  set -euo pipefail
+                  docker build --pull --platform linux/amd64 --progress=plain \
+                    --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+                    --label "org.opencontainers.image.source=$SOURCE_URL" \
+                    --label "org.opencontainers.image.version=$SOURCE_TAG" \
+                    --tag "$BUILD_IMAGE" "$RUNNER_TEMP/toonflow-source"
+
+            - name: Verify architecture, native runtime and server build
+              run: |
+                  set -euo pipefail
+                  [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$BUILD_IMAGE")" == 'linux/amd64' ]]
+                  [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$BUILD_IMAGE")" == "$SOURCE_SHA" ]]
+                  docker run --rm --platform linux/amd64 --network none --read-only \
+                    --entrypoint bun "$BUILD_IMAGE" -e '
+                    if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Wrong Bun target");
+                    if (process.getuid() === 0) throw new Error("Expected the upstream non-root runtime");
+                    if (!(await Bun.file("/app/build/server/index.js").exists())) throw new Error("Missing standalone server build");
+                    console.log("Native linux/x64 Bun and standalone server build verified");
+                  '
+                  docker run --rm --platform linux/amd64 --network none --read-only \
+                    --entrypoint ffmpeg "$BUILD_IMAGE" -version
+
+            - name: Export the verified image and checksums
+              run: |
+                  set -euo pipefail
+                  artifact_dir="$RUNNER_TEMP/toonflow-image-artifact"
+                  mkdir -p "$artifact_dir"
+                  docker image save --output "$artifact_dir/llmroute-toonflow-linux-amd64.tar" "$BUILD_IMAGE"
+                  printf '%s\n' "$SOURCE_SHA" > "$artifact_dir/SOURCE_SHA.txt"
+                  docker image inspect --format '{{.Id}}' "$BUILD_IMAGE" > "$artifact_dir/IMAGE_ID.txt"
+                  (
+                    cd "$artifact_dir"
+                    sha256sum llmroute-toonflow-linux-amd64.tar SOURCE_SHA.txt IMAGE_ID.txt > SHA256SUMS
+                    sha256sum -c SHA256SUMS
+                  )
+
+            # actions/upload-artifact v7.0.2, pinned to the official release commit.
+            - name: Upload the verified Docker archive
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                  name: toonflow-linux-amd64-${{ env.SOURCE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      ${{ runner.temp }}/toonflow-image-artifact/llmroute-toonflow-linux-amd64.tar
+                      ${{ runner.temp }}/toonflow-image-artifact/SOURCE_SHA.txt
+                      ${{ runner.temp }}/toonflow-image-artifact/IMAGE_ID.txt
+                      ${{ runner.temp }}/toonflow-image-artifact/SHA256SUMS
+                  if-no-files-found: error
+                  retention-days: 1
+                  compression-level: 1
+                  include-hidden-files: false
+                  overwrite: false
