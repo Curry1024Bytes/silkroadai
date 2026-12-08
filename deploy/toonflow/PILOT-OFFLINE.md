@@ -85,3 +85,7 @@ nginx -t
 - Studio/relay 仍无 Docker 网桥与公开端口，使用非 root 用户和只读根文件系统。宿主 Nginx 经 `studio.sock` 提供入口，经 `model-api.sock` 转发工作台私有 loopback 的模型请求。Nginx 配置检查、源站、内部路径拒绝及隔离模型目录 GET 200 已通过。
 - 12:16 的目录修正发布验收记录显示 16 个已定价文本模型和公开 SD 视频模型 `sd-2-mini`，后续以真实登录账号的当前目录为准。图片适配器已实现，实际目录可用性及真实生成、媒体交付和扣费闭环待专项验收。
 - 于本次生产只读核查时，Portal、Studio、relay 均运行且 restart count 为 0。允许名单仅一个平台试点账号，尚无白标账号登记，两个租户行的服务授权开关均关闭。白标实例配置、真实跨租户访问与真实模型计费验收仍待完成。
+
+- 12:45 发布 Portal `45e586ec80717efb88ad40036e251f37feebe291`，修复高频模型目录查询触发 native Key reveal 限流的问题。保留实时 native TokenAuth、归属、状态及分组核验。完整 CI 477 files / 7331 passed / 1 skipped，typecheck、lint（0 errors）及变更文件格式检查通过。
+- 同一运行账号在候选和正式 Portal 各连续查询 6 次模型目录，均返回 16 个带价格文本模型和 `sd-2-mini`（带价格）。主站与白标登录页公网 200，未登录 Studio 入口 307 至登录，公开内部账号路由 404，API 假 Key 401，Nginx 检查通过。Portal、new-api、Studio、relay 均 running、restart count 0，候选已删除。
+- 最终发布前备份 `release-20261208T043019Z-c2acaf9c` 在 VPS 和 Mac 两端 SHA256 清单校验一致。旧 Portal `ea5b1dfc5015fc2609ccab066c711008992e0e8b` 保留用于回滚。此次未发起收费调用，图片目录暂未提供已启用模型，实际生成及扣费仍待专门验收。
