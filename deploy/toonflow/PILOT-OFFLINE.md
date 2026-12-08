@@ -64,3 +64,12 @@ nginx -t
 预期 studio 的网络模式为 none，relay 的网络模式为 container，二者均无发布端口。IPv4 没有路由，IPv6 仅有 loopback。Unix socket 访问返回 200，且经实际 Nginx worker 和 TLS 网关验证主站授权之后，再启用入口。首次登录使用 Toonflow 的「稍后配置」打开本地工作区。
 
 升级或恢复工作台时，确保两个容器一起重建，以使 relay 使用 studio 的新网络命名空间。先核对独占文件系统已挂载、备份试点数据，然后通过 Compose 更新镜像。停用时先撤销 Portal 允许名单和 Nginx 主机配置，再停止这两个服务，按租户保留数据目录及备份。
+
+## 2026-12-08 生产试点配置记录
+
+- 已在现有 VPS 部署固定版 Toonflow v2.0.12 和 Portal 源码 `35de5169ddcdb273c81f212f4968248ef6cd39f1`，两份镜像均通过 GitHub Actions 原生 linux/amd64 构建与归档校验。试点仅允许 operator 指定的自有账号。
+- 发布备份已在 VPS 和 Mac 两端校验一致，批次为 `release-20261208T013708Z-6efb6f65`。旧 Portal 镜像已保留，较早的闲置镜像已校验并转存至数据盘。
+- 备份数据库预演与生产迁移均完成，已应用 migration 共 119 条。Portal 通过临时实例切换，正式实例及依赖运行正常，临时实例已清理。
+- 主站已启用 host-only 登录 Cookie。源站和主站/白标站公网登录页面、OAuth start、API 假 Key、内部授权接口隔离均通过检查。工作台匿名请求源站返回 401，跨子域请求返回 403。
+- 单独的 4 GiB ext4 数据文件系统已挂载，试点容器和本地 Unix Socket relay 均已启动。容器无外部网桥或发布端口，Nginx worker 可通过 socket 获取真实 Toonflow 页面。当前使用完全隔离的网络配置，模型调用暂未接通。
+- Cloudflare DNS 待重新登录后添加两条 Proxied A 记录，分别为 `studio.llmroute.club` 和允许账号对应的一级工作台域名，目标为现役 VPS。源站使用已有通配证书；公网工作台及真实账号进入画布的验证仍待完成。
