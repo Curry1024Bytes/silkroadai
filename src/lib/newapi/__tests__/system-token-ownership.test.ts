@@ -7,6 +7,7 @@ import { resolveVerifiedSystemTokenOwner } from '../system-token-ownership';
 const mocks = vi.hoisted(() => ({
     findIdentity: vi.fn(),
     findUser: vi.fn(),
+    findPrimaryUser: vi.fn(),
     listCustomerTierGroups: vi.fn(),
     getTokenForCustomer: vi.fn(),
     getTokenKey: vi.fn(),
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
     prisma: {
         customerPricingTokenIdentity: { findUnique: mocks.findIdentity },
-        user: { findUnique: mocks.findUser },
+        user: { findUnique: mocks.findUser, findFirst: mocks.findPrimaryUser },
     },
 }));
 vi.mock('@/lib/partner/tiers', () => ({ listCustomerTierGroups: mocks.listCustomerTierGroups }));
@@ -33,7 +34,7 @@ const tenant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const user = {
     id: 'owner',
     tenant_id: tenant,
-    tenant: { status: 'active' },
+    tenant: { status: 'active', partner_owner_id: 'owner' },
     status: 'active',
     newapi_user_id: 21,
     newapi_access_token: 'fixture-pat',
@@ -68,7 +69,14 @@ beforeEach(() => {
 
 describe('verified hidden group system token owner', () => {
     it('supports an indexed partner system key without revealing its raw value', async () => {
-        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({ id: user.id, tenant_id: tenant });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({
+            id: user.id,
+            tenant_id: tenant,
+            tierKey: 'image-tier',
+            publicGroup: 'image',
+            nativeGroup: 'image',
+            forOwner: true,
+        });
         expect(mocks.findIdentity).toHaveBeenCalledWith({
             where: { key_hash: createHash('sha256').update(raw).digest('hex') },
             select: { token_id: true, user_id: true, tier_key: true },
@@ -79,7 +87,40 @@ describe('verified hidden group system token owner', () => {
     it('also verifies an ordinary platform group token', async () => {
         mocks.findUser.mockResolvedValueOnce({ ...user, tenant_id: PLATFORM_TENANT_ID });
         mocks.getTokenForCustomer.mockResolvedValueOnce({ ...token, name: 'portal-internal-image' });
-        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({ id: user.id, tenant_id: PLATFORM_TENANT_ID });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({
+            id: user.id,
+            tenant_id: PLATFORM_TENANT_ID,
+            tierKey: 'image-tier',
+            publicGroup: 'image',
+            nativeGroup: 'image',
+            forOwner: false,
+        });
+    });
+
+    it('verifies a legacy primary key only for the platform catalog fallback', async () => {
+        mocks.findIdentity.mockResolvedValue(null);
+        mocks.findPrimaryUser.mockResolvedValue({
+            ...user,
+            tenant_id: PLATFORM_TENANT_ID,
+            newapi_system_token_id: '2',
+        });
+        mocks.listCustomerTierGroups.mockResolvedValue([{ key: 'default-tier', newapi_group: 'default' }]);
+        mocks.resolveCustomerTokenBindingForGroup.mockResolvedValue({
+            group: 'default',
+            auto_groups: null,
+            cross_group_retry: false,
+        });
+        mocks.getTokenForCustomer.mockResolvedValue({ ...token, group: 'default', name: 'portal-internal' });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
+        expect(await resolveVerifiedSystemTokenOwner(raw, true)).toMatchObject({
+            id: user.id,
+            tenant_id: PLATFORM_TENANT_ID,
+            tierKey: 'default-tier',
+            nativeGroup: 'default',
+        });
+        expect(mocks.findPrimaryUser).toHaveBeenCalledTimes(1);
+        mocks.findPrimaryUser.mockResolvedValueOnce({ ...user, newapi_system_token_id: '2' });
+        expect(await resolveVerifiedSystemTokenOwner(raw, true)).toBeNull();
     });
 
     it('rejects a tenant transfer even if the group still exists in the destination', async () => {

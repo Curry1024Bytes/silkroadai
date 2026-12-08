@@ -11,6 +11,10 @@ const mockFindGroup = vi.fn();
 const mockMultipliers = vi.fn();
 const mockGetOption = vi.fn();
 const mockLiveToken = vi.fn();
+const mockSystemOwner = vi.fn();
+vi.mock('@/lib/newapi/system-token-ownership', () => ({
+    resolveVerifiedSystemTokenOwner: (...args: unknown[]) => mockSystemOwner(...args),
+}));
 vi.mock('@/lib/newapi/client', () => ({
     getOption: (...args: unknown[]) => mockGetOption(...args),
     getTokenForCustomer: (...args: unknown[]) => mockLiveToken(...args),
@@ -45,6 +49,7 @@ import {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockSystemOwner.mockReset().mockResolvedValue(null);
     mockFindRevision.mockReset().mockResolvedValue({ revision: 1 });
     mockFindGroup.mockReset().mockResolvedValue({ newapi_group: 'Enterprise' });
     mockMultipliers.mockReset().mockResolvedValue([]);
@@ -278,6 +283,43 @@ describe('customer-specific catalog pricing', () => {
             }),
         );
     });
+    it('resolves the verified group system key to the exact platform price tier', async () => {
+        mockFindUniqueToken.mockResolvedValue(null);
+        mockSystemOwner.mockResolvedValue({
+            id: 'studio-account',
+            tenant_id: '00000000-0000-0000-0000-000000000001',
+            tierKey: 'enterprise',
+            publicGroup: 'Enterprise',
+            nativeGroup: 'Enterprise',
+            forOwner: false,
+        });
+        mockMultipliers.mockResolvedValue([
+            { tier_key: 'enterprise', newapi_billing_group: 'Enterprise', multiplier: 0.18 },
+        ]);
+        await expect(resolveCatalogPricingContextFromAuthHeader('Bearer sk-system')).resolves.toEqual({
+            tier: 'enterprise',
+            multiplierScale: 1.125,
+        });
+        expect(mockSystemOwner).toHaveBeenCalledWith('system', true);
+        expect(mockMultipliers).toHaveBeenCalledWith('studio-account');
+        expect(mockFindGroup).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    key: 'enterprise',
+                    newapi_group: 'Enterprise',
+                    enabled: true,
+                    tenant_id: '00000000-0000-0000-0000-000000000001',
+                },
+            }),
+        );
+    });
+
+    it('does not fall back to a hidden system key identity for an inactive ordinary customer key', async () => {
+        mockFindUniqueToken.mockResolvedValue({ tier: 'enterprise', user_id: 'customer-b', status: 'expired' });
+        await expect(resolveCatalogPricingContextFromAuthHeader('Bearer customer')).rejects.toThrow('active Portal');
+        expect(mockSystemOwner).not.toHaveBeenCalled();
+    });
+
     it('does not query upstream multiplier options for customers with no dedicated price', async () => {
         mockFindUniqueToken.mockResolvedValue({ tier: 'enterprise', user_id: 'customer-b', status: 'active' });
         await expect(resolveCatalogPricingContextFromAuthHeader('Bearer customer')).resolves.toEqual({
@@ -318,6 +360,40 @@ describe('customer-specific catalog pricing', () => {
         });
         expect(mockMultipliers).not.toHaveBeenCalled();
         expect(mockGetOption).not.toHaveBeenCalled();
+    });
+
+    it('uses the partner owner wholesale quote for a verified partner system key', async () => {
+        mockFindUniqueToken.mockResolvedValue(null);
+        mockSystemOwner.mockResolvedValue({
+            id: 'owner-p',
+            tenant_id: 'partner-tenant',
+            tierKey: 'enterprise',
+            publicGroup: 'Enterprise',
+            nativeGroup: 'Enterprise',
+            forOwner: true,
+        });
+        mockFindGroup.mockResolvedValue({ key: 'enterprise', newapi_group: 'Enterprise' });
+        const wholesaleQuote = { input_cny_per_1m: 0.4, output_cny_per_1m: null, per_image_cny: null };
+        mockPartnerDisplay.mockResolvedValue({
+            models: { prices: new Map([['live-model\u0000enterprise', wholesaleQuote]]) },
+        });
+        await expect(resolveCatalogPricingContextFromAuthHeader('Bearer sk-system')).resolves.toMatchObject({
+            tier: 'enterprise',
+            multiplierScale: 1,
+            modelPrices: new Map([['live-model', wholesaleQuote]]),
+        });
+        expect(mockPartnerDisplay).toHaveBeenCalledWith('partner-tenant', { forOwner: true });
+        expect(mockFindGroup).toHaveBeenCalledTimes(1);
+        expect(mockFindGroup).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    tenant_id: '00000000-0000-0000-0000-000000000001',
+                    key: 'enterprise',
+                    enabled: true,
+                    newapi_group: 'Enterprise',
+                },
+            }),
+        );
     });
 
     it('advertises only quoted SD specifications the partner key is allowed to call', async () => {
@@ -568,6 +644,30 @@ describe('SD special catalog discovery', () => {
             ],
         });
         expect(hideSdSpecialInternalModels(input)).toEqual({ data: [{ id: 'kling-video' }] });
+    });
+
+    it('publishes the SD alias with exact prices for the verified unbounded system key on an empty native catalog', async () => {
+        mockFindUniqueToken.mockResolvedValue(null);
+        mockSystemOwner.mockResolvedValue({
+            id: 'studio-account',
+            tenant_id: '00000000-0000-0000-0000-000000000001',
+            tierKey: 'sd',
+            publicGroup: 'SD特惠',
+            nativeGroup: 'SD特惠',
+            forOwner: false,
+        });
+        mockFindGroup.mockResolvedValueOnce({ newapi_group: 'SD特惠' });
+        const context = await resolveCatalogPricingContextFromAuthHeader('Bearer studio-key', true);
+        expect(context).toEqual({ tier: 'sd', multiplierScale: 1, sdSpecial: true, sdSpecialFallbackSkus: null });
+        expect(enrichModelList({ data: [] }, context, sdMeta())).toMatchObject({
+            data: expect.arrayContaining([
+                expect.objectContaining({
+                    id: 'sd-2-mini',
+                    silkroadai: expect.objectContaining({ pricing: expect.any(Object) }),
+                }),
+            ]),
+        });
+        expect(mockLiveToken).not.toHaveBeenCalled();
     });
 
     it('uses live key limits for a successful empty list and does not guess when limits are unknown', async () => {

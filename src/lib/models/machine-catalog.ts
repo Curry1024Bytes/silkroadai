@@ -25,6 +25,7 @@ import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { categorizeByType, categorizeByVendor, type TypeName, type VendorName } from '@/lib/models/categorize';
 import { getOption, getTokenForCustomer } from '@/lib/newapi/client';
+import { resolveVerifiedSystemTokenOwner } from '@/lib/newapi/system-token-ownership';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
@@ -165,18 +166,25 @@ async function resolvePartnerCatalogContext(
     partnerTierKey: string,
     tenantId: string,
     forOwner = false,
+    verifiedPublicGroup?: string,
 ): Promise<CatalogPricingContext> {
     const [partnerTier, display] = await Promise.all([
-        prisma.channelGroup.findFirst({
-            where: { tenant_id: tenantId, key: partnerTierKey, enabled: true },
-            select: { newapi_group: true },
-        }),
+        verifiedPublicGroup
+            ? Promise.resolve(null)
+            : prisma.channelGroup.findFirst({
+                  where: { tenant_id: tenantId, key: partnerTierKey, enabled: true },
+                  select: { newapi_group: true },
+              }),
         loadPartnerPriceDisplay(tenantId, { forOwner }),
     ]);
     const platformTier = await prisma.channelGroup.findFirst({
         where: {
             tenant_id: PLATFORM_TENANT_ID,
-            ...(partnerTier ? { newapi_group: partnerTier.newapi_group } : { key: partnerTierKey }),
+            ...(verifiedPublicGroup
+                ? { key: partnerTierKey, newapi_group: verifiedPublicGroup }
+                : partnerTier
+                  ? { newapi_group: partnerTier.newapi_group }
+                  : { key: partnerTierKey }),
             enabled: true,
         },
         select: { key: true, newapi_group: true },
@@ -233,29 +241,47 @@ export async function resolveCatalogPricingContextFromAuthHeader(
         where: { newapi_token_value: raw },
         select: { tier: true, user_id: true, status: true, user: { select: { tenant_id: true } } },
     });
-    if (!token || token.status !== 'active') throw new Error('bearer token is not an active Portal customer token');
-    // 代理客户按代理零售率出价：价格快照仍取平台档次，再乘零售率 ÷ 平台倍率。
-    const tenantId = token.user?.tenant_id ?? null;
-    if (isPartnerTenant(tenantId)) return await resolvePartnerCatalogContext(token.tier, tenantId);
+    const system = token ? null : await resolveVerifiedSystemTokenOwner(raw, true);
+    if (token ? token.status !== 'active' : !system)
+        throw new Error('bearer token is not an active Portal customer token');
+    const tenantId = token ? (token.user?.tenant_id ?? null) : system!.tenant_id;
+    const tier = token ? token.tier : system!.tierKey;
+    const userId = token ? token.user_id : system!.id;
+    // 代理客户按代理零售率,已验证的代理所有者系统 Key 按本人批发价。
+    if (isPartnerTenant(tenantId)) {
+        const context = await resolvePartnerCatalogContext(tier, tenantId, system?.forOwner, system?.publicGroup);
+        if (context.sdSpecial && upstreamListIsEmpty && system?.nativeGroup === SD_SPECIAL_GROUP) {
+            context.sdSpecialFallbackSkus = context.partnerModels;
+        }
+        return context;
+    }
     const [group, overrides, officialQuotes] = await Promise.all([
         prisma.channelGroup.findFirst({
-            where: { tenant_id: PLATFORM_TENANT_ID, key: token.tier, enabled: true },
+            where: {
+                tenant_id: PLATFORM_TENANT_ID,
+                key: tier,
+                enabled: true,
+                ...(system ? { newapi_group: system.publicGroup } : {}),
+            },
             select: { newapi_group: true },
         }),
-        listUserTierMultipliers(token.user_id),
-        loadCustomerOfficialQuotes(token.user_id),
+        listUserTierMultipliers(userId),
+        loadCustomerOfficialQuotes(userId),
     ]);
     if (!group) throw new Error('catalog tier is unavailable');
     const matches = overrides.filter(
-        (rule) => rule.tier_key === token.tier && rule.newapi_billing_group === group.newapi_group,
+        (rule) => rule.tier_key === tier && rule.newapi_billing_group === group.newapi_group,
     );
     const modelPrices = new Map(
         [...officialQuotes]
-            .filter(([key]) => key.endsWith(`\u0000${token.tier}`))
+            .filter(([key]) => key.endsWith(`\u0000${tier}`))
             .map(([key, price]) => [key.split('\u0000')[0], price]),
     );
     let fallbackSkus: ReadonlySet<string> | null | undefined;
-    if (group.newapi_group === SD_SPECIAL_GROUP && upstreamListIsEmpty) {
+    if (group.newapi_group === SD_SPECIAL_GROUP && upstreamListIsEmpty && system?.nativeGroup === SD_SPECIAL_GROUP) {
+        // The verified managed token is unlimited and carries no model restriction.
+        fallbackSkus = null;
+    } else if (group.newapi_group === SD_SPECIAL_GROUP && upstreamListIsEmpty && token) {
         const binding = await prisma.newApiToken.findUnique({
             where: { newapi_token_value: raw },
             select: {
@@ -278,7 +304,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
         }
     }
     const context = (multiplierScale: number): CatalogPricingContext => {
-        const value: CatalogPricingContext = { tier: token.tier, multiplierScale };
+        const value: CatalogPricingContext = { tier: tier, multiplierScale };
         if (group.newapi_group === SD_SPECIAL_GROUP) value.sdSpecial = true;
         if (fallbackSkus !== undefined) value.sdSpecialFallbackSkus = fallbackSkus;
         if (modelPrices.size > 0) value.modelPrices = modelPrices;
