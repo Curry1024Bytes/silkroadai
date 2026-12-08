@@ -50,6 +50,8 @@ const REQUIRES_GUARD = [
     'usage-aggregate.ts',
     'quota-cache.ts',
     'system-token.ts',
+    'system-token-name.ts',
+    'system-token-ownership.ts',
     'pricing-sync.ts',
     // P2.5: pure logic, but imports server-only pricing-sync → guarded too.
     'import-catalog.ts',

@@ -92,6 +92,7 @@ export async function registerCustomerPricingSystemToken(args: {
     userId: string;
     publicGroup: string;
     tenantId?: string | null;
+    includeOrdinary?: boolean;
 }): Promise<void> {
     if (isPartnerTenant(args.tenantId)) {
         const tiers = (await listCustomerTierGroups(args.tenantId, args.userId)).filter(
@@ -106,7 +107,16 @@ export async function registerCustomerPricingSystemToken(args: {
         select: { tier_key: true, status: true },
         take: 2,
     });
-    if (bindings.length === 0) return;
+    if (bindings.length === 0) {
+        if (args.includeOrdinary) {
+            const tiers = (await listCustomerTierGroups(args.tenantId ?? null, args.userId)).filter(
+                (group) => group.newapi_group === args.publicGroup,
+            );
+            if (tiers.length !== 1) throw new Error('System token tier is unavailable');
+            await registerCustomerPricingTokenIdentity({ ...args, tierKey: tiers[0].key });
+        }
+        return;
+    }
     if (bindings.length !== 1 || bindings[0].status !== 'active')
         throw new Error('System token customer pricing binding is not active');
     await registerCustomerPricingTokenIdentity({ ...args, tierKey: bindings[0].tier_key });

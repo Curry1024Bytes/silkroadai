@@ -29,7 +29,6 @@
  * standard `import 'server-only'` guard.
  */
 import 'server-only';
-import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import {
     createTokenForCustomer,
@@ -44,11 +43,12 @@ import { nativeTokenBindingMatches, resolveCustomerTokenBindingForGroup } from '
 import type { NativeTokenBinding } from '@/lib/customer-pricing/types';
 import { registerCustomerPricingSystemToken } from '@/lib/customer-pricing/identity';
 import { isPartnerTenant } from '@/lib/partner/group';
+import { PORTAL_INTERNAL_TOKEN_NAME, systemTokenName } from './system-token-name';
 
 /** Reserved token name on new-api side. Must match the filter applied
  *  in /api/portal/keys list/reveal/delete to avoid customer interaction
  *  with the system token. */
-export const PORTAL_INTERNAL_TOKEN_NAME = 'portal-internal';
+export { PORTAL_INTERNAL_TOKEN_NAME };
 
 /** Error code surfaced when the user has no new-api linkage yet. The
  *  caller (e.g. POST /api/portal/image/generate) should map to a 4xx
@@ -90,6 +90,7 @@ export async function getOrCreateSystemToken(
     userId: string,
     group?: string,
     tenantId?: string | null,
+    registerOwnership = false,
 ): Promise<string> {
     const g = (group ?? '').trim();
     if (!g) {
@@ -99,11 +100,17 @@ export async function getOrCreateSystemToken(
         );
     }
     if (isPartnerTenant(tenantId)) {
-        return getGroupSystemToken(userId, g, { group: g, auto_groups: null, cross_group_retry: false }, tenantId);
+        return getGroupSystemToken(
+            userId,
+            g,
+            { group: g, auto_groups: null, cross_group_retry: false },
+            tenantId,
+            registerOwnership,
+        );
     }
     const binding = await resolveCustomerTokenBindingForGroup(userId, g);
-    if (g === 'default') return getPrimarySystemToken(userId, binding);
-    return getGroupSystemToken(userId, g, binding);
+    if (g === 'default') return getPrimarySystemToken(userId, binding, registerOwnership);
+    return getGroupSystemToken(userId, g, binding, undefined, registerOwnership);
 }
 
 /** Process-local cache of group-pinned tokens: `${userId}:${group}` → wire
@@ -131,14 +138,21 @@ async function getGroupSystemToken(
     group: string,
     binding: NativeTokenBinding,
     partnerTenantId?: string,
+    registerOwnership = false,
 ): Promise<string> {
     const cacheKey = `${userId}:${group}:${JSON.stringify(binding)}:${partnerTenantId ?? ''}`;
     const hit = groupTokenCache.get(cacheKey);
     const user = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, tenant_id: true, newapi_user_id: true, newapi_access_token: true },
+        select: { id: true, status: true, tenant_id: true, newapi_user_id: true, newapi_access_token: true },
     });
     if (!user) throw new PortalSystemTokenError(`user ${userId} not found`, 'user_not_found');
+    if (
+        registerOwnership &&
+        (user.status !== 'active' || (partnerTenantId == null && isPartnerTenant(user.tenant_id)))
+    ) {
+        throw new PortalSystemTokenError('System token tenant or account changed', 'pricing_binding_mismatch');
+    }
     if (partnerTenantId && user.tenant_id !== partnerTenantId) {
         throw new PortalSystemTokenError('System token tenant changed', 'pricing_binding_mismatch');
     }
@@ -150,7 +164,25 @@ async function getGroupSystemToken(
     }
     const customerAuth = { accessToken: user.newapi_access_token, userId: user.newapi_user_id };
     if (hit) {
-        if (isPartnerTenant(user.tenant_id) && hit.indexedTenantId !== user.tenant_id) {
+        if (registerOwnership) {
+            const token = await getTokenForCustomer(customerAuth, hit.tokenId);
+            verifySystemBinding(token, binding, user.newapi_user_id);
+            if (token.id !== hit.tokenId || token.name !== systemTokenName(group, partnerTenantId)) {
+                throw new PortalSystemTokenError('System token identity changed', 'pricing_binding_mismatch');
+            }
+            const liveKey = await getTokenKey(customerAuth, hit.tokenId);
+            if (formatTokenForDisplay(liveKey) !== hit.wire)
+                throw new PortalSystemTokenError('System token credential changed', 'pricing_binding_mismatch');
+            await registerCustomerPricingSystemToken({
+                tokenId: hit.tokenId,
+                tokenValue: hit.wire,
+                userId,
+                publicGroup: group,
+                tenantId: user.tenant_id,
+                includeOrdinary: true,
+            });
+            hit.indexedTenantId = user.tenant_id;
+        } else if (isPartnerTenant(user.tenant_id) && hit.indexedTenantId !== user.tenant_id) {
             await registerCustomerPricingSystemToken({
                 tokenId: hit.tokenId,
                 tokenValue: hit.wire,
@@ -162,12 +194,7 @@ async function getGroupSystemToken(
         }
         return hit.wire;
     }
-    const tokenName = partnerTenantId
-        ? `${PORTAL_INTERNAL_TOKEN_NAME}-p-${createHash('sha256')
-              .update(JSON.stringify([partnerTenantId, group]))
-              .digest('hex')
-              .slice(0, 24)}`
-        : `${PORTAL_INTERNAL_TOKEN_NAME}-${group}`;
+    const tokenName = systemTokenName(group, partnerTenantId);
 
     let realKey: string;
     let tokenId: number;
@@ -189,18 +216,19 @@ async function getGroupSystemToken(
             token = await find();
             if (token == null) throw new Error(`token ${tokenName} not found after create`);
         }
-        if (binding.group === 'auto' || isPartnerTenant(user.tenant_id)) {
+        if (registerOwnership || binding.group === 'auto' || isPartnerTenant(user.tenant_id)) {
             verifySystemBinding(token, binding, user.newapi_user_id);
         }
         tokenId = token.id;
         realKey = await getTokenKey(customerAuth, token.id);
-        if (binding.group === 'auto' || isPartnerTenant(user.tenant_id))
+        if (registerOwnership || binding.group === 'auto' || isPartnerTenant(user.tenant_id))
             await registerCustomerPricingSystemToken({
                 tokenId,
                 tokenValue: realKey,
                 userId,
                 publicGroup: group,
                 tenantId: user.tenant_id,
+                ...(registerOwnership ? { includeOrdinary: true } : {}),
             });
     } catch (err) {
         throw new PortalSystemTokenError(
@@ -238,7 +266,11 @@ export function invalidateSystemTokenCache(userId: string): void {
  * 500). Call sites that can degrade gracefully (e.g. eager-provision at
  * register) should `.catch()` and fall back to lazy.
  */
-async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding): Promise<string> {
+async function getPrimarySystemToken(
+    userId: string,
+    binding: NativeTokenBinding,
+    registerOwnership = false,
+): Promise<string> {
     const user = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -254,6 +286,9 @@ async function getPrimarySystemToken(userId: string, binding: NativeTokenBinding
 
     if (!user) {
         throw new PortalSystemTokenError(`user ${userId} not found`, 'user_not_found');
+    }
+    if (registerOwnership && (user.status !== 'active' || isPartnerTenant(user.tenant_id))) {
+        throw new PortalSystemTokenError('System token tenant or account changed', 'pricing_binding_mismatch');
     }
     const indexToken = binding.group === 'auto' || isPartnerTenant(user.tenant_id);
 

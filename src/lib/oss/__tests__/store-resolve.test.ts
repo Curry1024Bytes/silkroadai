@@ -10,6 +10,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockTokenFindUnique = vi.fn();
 const mockUserFindFirst = vi.fn();
+const mockGroupOwner = vi.fn();
+vi.mock('@/lib/newapi/system-token-ownership', () => ({
+    resolveVerifiedSystemTokenOwner: (...args: unknown[]) => mockGroupOwner(...args),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: {
         newApiToken: {
@@ -27,6 +31,7 @@ const RAW = 'Bc4UOPZdTYBS56MMFE1XrOXf5ILtXXXDPsWgqqgecvS5dezb';
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockGroupOwner.mockResolvedValue(null);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
@@ -56,6 +61,13 @@ describe('resolveUserIdFromAuthHeader — header 形状', () => {
 
         mockUserFindFirst.mockResolvedValueOnce(null);
         await expect(resolveUserIdFromAuthHeader(`Bearer ${RAW}`)).resolves.toBeNull();
+    });
+    it('resolves a verified indexed group system token for async image task authorization', async () => {
+        mockTokenFindUnique.mockResolvedValue(null);
+        mockUserFindFirst.mockResolvedValue(null);
+        mockGroupOwner.mockResolvedValueOnce({ id: 'group-owner', tenant_id: 'tenant-a' });
+        await expect(resolveUserIdFromAuthHeader(`Bearer sk-${RAW}`)).resolves.toBe('group-owner');
+        expect(mockGroupOwner).toHaveBeenCalledWith(RAW);
     });
 });
 

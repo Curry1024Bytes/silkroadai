@@ -70,7 +70,7 @@ describe('managed Studio model relay', () => {
         const data = (await result.json()).data;
         expect(data.map((item: { id: string }) => item.id)).toEqual(['gpt-6.1-sol', 'gpt-image-2-1k', 'sd-2-mini']);
         expect(data[1].price_label).toBe('¥1.25/张');
-        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id);
+        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(JSON.stringify(data)).not.toContain('sk-test');
     });
     it('rejects unsupported models/endpoints with zero relay calls', async () => {
@@ -135,7 +135,7 @@ describe('managed Studio model relay', () => {
                 },
             }),
         );
-        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'original-group', account.tenant_id);
+        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'original-group', account.tenant_id, true);
     });
     it('refuses unapproved media redirects with zero secondary fetches', async () => {
         tasks.findUnique.mockResolvedValue({ group: 'original-group' });

@@ -1,0 +1,109 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { systemTokenName } from '../system-token-name';
+import { resolveVerifiedSystemTokenOwner } from '../system-token-ownership';
+
+const mocks = vi.hoisted(() => ({
+    findIdentity: vi.fn(),
+    findUser: vi.fn(),
+    listCustomerTierGroups: vi.fn(),
+    getTokenForCustomer: vi.fn(),
+    getTokenKey: vi.fn(),
+    resolveCustomerTokenBindingForGroup: vi.fn(),
+}));
+vi.mock('@/lib/db', () => ({
+    prisma: {
+        customerPricingTokenIdentity: { findUnique: mocks.findIdentity },
+        user: { findUnique: mocks.findUser },
+    },
+}));
+vi.mock('@/lib/partner/tiers', () => ({ listCustomerTierGroups: mocks.listCustomerTierGroups }));
+vi.mock('../client', () => ({
+    getTokenForCustomer: mocks.getTokenForCustomer,
+    getTokenKey: mocks.getTokenKey,
+}));
+vi.mock('@/lib/customer-pricing/token-binding', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/customer-pricing/token-binding')>()),
+    resolveCustomerTokenBindingForGroup: mocks.resolveCustomerTokenBindingForGroup,
+}));
+
+const raw = 'a'.repeat(48);
+const tenant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const user = {
+    id: 'owner',
+    tenant_id: tenant,
+    tenant: { status: 'active' },
+    status: 'active',
+    newapi_user_id: 21,
+    newapi_access_token: 'fixture-pat',
+};
+const token = {
+    id: 2,
+    user_id: 21,
+    name: systemTokenName('image', tenant),
+    status: 1,
+    expired_time: -1,
+    unlimited_quota: true,
+    group: 'image',
+    auto_groups: null,
+    cross_group_retry: false,
+    allow_ips: null,
+    model_limits_enabled: false,
+};
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.findIdentity.mockResolvedValue({ token_id: 2, user_id: user.id, tier_key: 'image-tier' });
+    mocks.findUser.mockResolvedValue(user);
+    mocks.listCustomerTierGroups.mockResolvedValue([{ key: 'image-tier', newapi_group: 'image' }]);
+    mocks.getTokenForCustomer.mockResolvedValue(token);
+    mocks.getTokenKey.mockResolvedValue(raw);
+    mocks.resolveCustomerTokenBindingForGroup.mockResolvedValue({
+        group: 'image',
+        auto_groups: null,
+        cross_group_retry: false,
+    });
+});
+
+describe('verified hidden group system token owner', () => {
+    it('supports an indexed partner system key without revealing its raw value', async () => {
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({ id: user.id, tenant_id: tenant });
+        expect(mocks.findIdentity).toHaveBeenCalledWith({
+            where: { key_hash: createHash('sha256').update(raw).digest('hex') },
+            select: { token_id: true, user_id: true, tier_key: true },
+        });
+        expect(mocks.getTokenForCustomer).toHaveBeenCalledWith({ userId: 21, accessToken: 'fixture-pat' }, 2);
+    });
+
+    it('also verifies an ordinary platform group token', async () => {
+        mocks.findUser.mockResolvedValueOnce({ ...user, tenant_id: PLATFORM_TENANT_ID });
+        mocks.getTokenForCustomer.mockResolvedValueOnce({ ...token, name: 'portal-internal-image' });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toEqual({ id: user.id, tenant_id: PLATFORM_TENANT_ID });
+    });
+
+    it('rejects a tenant transfer even if the group still exists in the destination', async () => {
+        mocks.findUser.mockResolvedValueOnce({ ...user, tenant_id: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
+        expect(mocks.getTokenKey).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { status: 2 },
+        { user_id: 22 },
+        { id: 3 },
+        { expired_time: 1 },
+        { allow_ips: '127.0.0.1' },
+        { model_limits_enabled: true },
+        { group: 'other' },
+    ])('rejects a native credential that no longer meets system-key restrictions: %o', async (change) => {
+        mocks.getTokenForCustomer.mockResolvedValueOnce({ ...token, ...change });
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
+        expect(mocks.getTokenKey).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale ownership index after key rotation', async () => {
+        mocks.getTokenKey.mockResolvedValueOnce('b'.repeat(48));
+        expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
+    });
+});

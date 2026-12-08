@@ -13,6 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockTokenFindUnique = vi.fn();
 const mockUserFindFirst = vi.fn();
+const mockGroupOwner = vi.fn();
+vi.mock('@/lib/newapi/system-token-ownership', () => ({
+    resolveVerifiedSystemTokenOwner: (...args: unknown[]) => mockGroupOwner(...args),
+}));
 
 vi.mock('@/lib/db', () => ({
     prisma: {
@@ -25,6 +29,7 @@ import { resolveLogIdentity, hashToken } from '@/lib/reqlog/identity';
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockGroupOwner.mockResolvedValue(null);
     mockTokenFindUnique.mockResolvedValue(null);
     mockUserFindFirst.mockResolvedValue(null);
 });
@@ -77,6 +82,17 @@ describe('resolveLogIdentity', () => {
             tenant_id: 'tenant-2',
             newapi_token_hash: sha('SYS'),
         });
+    });
+
+    it('indexes the verified group system token in video metadata and request logs', async () => {
+        mockGroupOwner.mockResolvedValueOnce({ id: 'group-user', tenant_id: 'tenant-3' });
+        expect(await resolveLogIdentity('Bearer sk-SYSTEM')).toEqual({
+            user_id: 'group-user',
+            token_id: null,
+            tenant_id: 'tenant-3',
+            newapi_token_hash: sha('SYSTEM'),
+        });
+        expect(mockGroupOwner).toHaveBeenCalledWith('SYSTEM');
     });
 
     it('unknown token → all ids null but hash present', async () => {

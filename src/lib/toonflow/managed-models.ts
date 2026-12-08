@@ -82,7 +82,7 @@ function routesFor(map: Map<string, ModelGroupInfo>) {
 }
 
 async function token(account: Account, group: string) {
-    return getOrCreateSystemToken(account.id, group, account.tenant_id);
+    return getOrCreateSystemToken(account.id, group, account.tenant_id, true);
 }
 
 async function relay(path: string, key: string, method: string, body?: JsonObject, signal?: AbortSignal) {

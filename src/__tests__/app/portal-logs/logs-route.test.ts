@@ -36,6 +36,7 @@ vi.mock('@/lib/sd-special-video-delivery', () => ({
     readSdSpecialTaskTimings: (...args: unknown[]) => mockVideoTimings(...args),
 }));
 vi.mock('@/lib/newapi/quota-units', () => ({ QUOTA_PER_USD: 500000, USD_TO_CNY_RATE: 5 }));
+vi.mock('@/lib/newapi/system-token-ownership', () => ({ resolveVerifiedSystemTokenOwner: vi.fn(async () => null) }));
 vi.mock('@/lib/newapi/client', () => ({
     queryLogs: (...a: unknown[]) => mockQueryLogs(...a),
     quotaToCny: (q: number) => q / 100000, // 简化;测试不深究金额

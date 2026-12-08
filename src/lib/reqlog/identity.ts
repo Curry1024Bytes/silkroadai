@@ -17,6 +17,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/db';
+import { resolveVerifiedSystemTokenOwner } from '@/lib/newapi/system-token-ownership';
 
 export interface LogIdentity {
     user_id: string | null;
@@ -69,6 +70,10 @@ export async function resolveLogIdentity(authHeader: string | null): Promise<Log
         });
         if (sys) {
             return { user_id: sys.id, token_id: null, tenant_id: sys.tenant_id ?? null, newapi_token_hash };
+        }
+        const groupSystem = await resolveVerifiedSystemTokenOwner(raw);
+        if (groupSystem) {
+            return { user_id: groupSystem.id, token_id: null, tenant_id: groupSystem.tenant_id, newapi_token_hash };
         }
         return { ...EMPTY, newapi_token_hash };
     } catch (e) {

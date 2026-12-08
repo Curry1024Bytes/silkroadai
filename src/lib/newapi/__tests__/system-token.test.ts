@@ -389,6 +389,38 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
         expect(mockGetTokenKey).toHaveBeenCalledWith(expect.anything(), 7);
     });
 
+    it('indexes ordinary group ownership when a Studio caller requests it', async () => {
+        const stored = {
+            id: 42,
+            user_id: 99,
+            name: OFFICIAL_NAME,
+            status: 1,
+            group: 'official',
+            unlimited_quota: true,
+            expired_time: -1,
+        };
+        mockUserFindUnique.mockResolvedValue(userBase({ tenant_id: null }));
+        mockListTokens.mockResolvedValue({ items: [stored], total: 1 });
+        mockListCustomerTierGroups.mockResolvedValue([{ key: 'official-tier', newapi_group: 'official' }]);
+        mockGetTokenKey.mockResolvedValue('g'.repeat(48));
+        mockGetToken.mockResolvedValue(stored);
+
+        await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
+        expect(mockIdentityUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { token_id: 42 },
+                create: expect.objectContaining({ user_id: USER_ID, tier_key: 'official-tier' }),
+            }),
+        );
+
+        await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
+        expect(mockGetToken).toHaveBeenCalledWith(expect.anything(), 42);
+        mockGetToken.mockResolvedValueOnce({ ...stored, status: 2 });
+        await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).rejects.toMatchObject({
+            code: 'pricing_binding_mismatch',
+        });
+    });
+
     it('process-caches the group token (no second lookup)', async () => {
         mockUserFindUnique.mockResolvedValue(groupUser());
         mockListTokens.mockResolvedValueOnce({ items: [{ id: 9, name: OFFICIAL_NAME }], total: 1 });

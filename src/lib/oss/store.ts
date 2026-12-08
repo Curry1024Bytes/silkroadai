@@ -9,6 +9,7 @@
  */
 import 'server-only';
 import { prisma } from '@/lib/db';
+import { resolveVerifiedSystemTokenOwner } from '@/lib/newapi/system-token-ownership';
 
 export interface UserOssConfigRow {
     id: string;
@@ -104,7 +105,8 @@ export async function resolveUserIdFromAuthHeader(authHeader: string | null): Pr
                 where: { newapi_system_token_value: raw },
                 select: { id: true },
             });
-            return sys?.id ?? null;
+            if (sys) return sys.id;
+            return (await resolveVerifiedSystemTokenOwner(raw))?.id ?? null;
         } catch (e) {
             if (attempt >= 1) throw e;
             console.warn('[oss-store] token→user 反查瞬时失败,重试一次', e);
