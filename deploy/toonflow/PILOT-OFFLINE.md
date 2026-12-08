@@ -72,4 +72,4 @@ nginx -t
 - 备份数据库预演与生产迁移均完成，已应用 migration 共 119 条。Portal 通过临时实例切换，正式实例及依赖运行正常，临时实例已清理。
 - 主站已启用 host-only 登录 Cookie。源站和主站/白标站公网登录页面、OAuth start、API 假 Key、内部授权接口隔离均通过检查。工作台匿名请求源站返回 401，跨子域请求返回 403。
 - 单独的 4 GiB ext4 数据文件系统已挂载，试点容器和本地 Unix Socket relay 均已启动。容器无外部网桥或发布端口，Nginx worker 可通过 socket 获取真实 Toonflow 页面。当前使用完全隔离的网络配置，模型调用暂未接通。
-- Cloudflare DNS 待重新登录后添加两条 Proxied A 记录，分别为 `studio.llmroute.club` 和允许账号对应的一级工作台域名，目标为现役 VPS。源站使用已有通配证书；公网工作台及真实账号进入画布的验证仍待完成。
+- Cloudflare 两条 Proxied A 记录已生效，分别为 `studio.llmroute.club` 和允许账号对应的一级工作台域名，目标为现役 VPS。公网 HTTPS 返回预期入口跳转；匿名工作台访问 401、跨子域请求 403、公开内部授权路由 404。Google OAuth 真实登录、Portal 一次性票据进入 Toonflow、创建并打开「试点项目」画布均通过，已确认项目目录持久化于独立数据文件系统。
