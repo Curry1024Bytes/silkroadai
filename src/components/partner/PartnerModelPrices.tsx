@@ -43,12 +43,23 @@ const formatCny = new Intl.NumberFormat('en', { maximumFractionDigits: 6 });
 function priceUnit(unit: PartnerModelPricingRow['base_prices'][number]['unit'], en: boolean): string {
     if (unit === 'call') return en ? 'request' : '次';
     if (unit === 'second') return en ? 'second' : '秒';
+    if (unit === 'image') return en ? 'image' : '张';
     return en ? '1M tokens' : '百万 token';
 }
 
 function inputValue(ratio: number | null, secondBase: number | null): string {
     if (ratio === null) return '';
     return secondBase === null ? String(ratio) : String(Number((ratio * secondBase).toFixed(12)));
+}
+
+function usesConditionPrices(row: PartnerModelPricingRow) {
+    return row.basis === 'official_video_token' || row.basis === 'image_resolution';
+}
+
+function fixedCellBase(row: PartnerModelPricingRow, cell: PartnerPriceCell): number | null {
+    return row.basis === 'image_resolution'
+        ? cell.base_cny
+        : (row.base_prices.find((price) => price.unit === 'second')?.amount ?? null);
 }
 
 function GroupRatio({ value }: { value: number | null | undefined }) {
@@ -84,7 +95,13 @@ function ModelPriceSummary({
         return en ? 'By model' : '按模型';
     const min = Math.min(...amounts);
     const max = Math.max(...amounts);
-    if (basis === 'fixed_video_second') return <GroupSecondRange range={[min, max]} unit={priceUnit('second', en)} />;
+    if (basis === 'fixed_video_second' || basis === 'image_resolution')
+        return (
+            <GroupSecondRange
+                range={[min, max]}
+                unit={priceUnit(basis === 'image_resolution' ? 'image' : 'second', en)}
+            />
+        );
     if (min === max) return <GroupRatio value={min} />;
     return (
         <span className="whitespace-nowrap font-mono">
@@ -125,7 +142,7 @@ function PriceAmounts({
     en: boolean;
 }) {
     if (ratio === null || !Number.isFinite(ratio) || ratio <= 0) return null;
-    const tokenUnit = en ? '1M tokens' : '百万 token';
+    const tokenUnit = priceUnit(row.basis === 'image_resolution' ? 'image' : 'million_tokens', en);
     if (conditionBase !== null) {
         return (
             <div className="mt-1 text-xs opacity-80">
@@ -236,7 +253,7 @@ export function PartnerModelPrices({
             row.cells.flatMap((cell) => {
                 const id = cellId(row.group_key, row.model, cell.condition);
                 if (edited[id] === undefined) return [];
-                const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
+                const secondBase = fixedCellBase(row, cell);
                 const saved = cell[rateField];
                 const current = draftRatio(edited[id], null);
                 const ratio = current === null || secondBase === null ? current : current / secondBase;
@@ -248,7 +265,9 @@ export function PartnerModelPrices({
                         payload:
                             secondBase === null
                                 ? { ...identity, ratio }
-                                : { ...identity, price_cny_per_second: current },
+                                : row.basis === 'image_resolution'
+                                  ? { ...identity, price_cny_per_image: current }
+                                  : { ...identity, price_cny_per_second: current },
                     },
                 ];
             }),
@@ -290,7 +309,7 @@ export function PartnerModelPrices({
 
     function automaticPrice(row: PartnerModelPricingRow, cell: PartnerPriceCell) {
         const percent = groupMarkup(row.group_key);
-        if (percent == null || (row.basis === 'official_video_token' && cell.condition === '')) return null;
+        if (percent == null || (usesConditionPrices(row) && cell.condition === '')) return null;
         if (!adminEdit) {
             return pendingMarkups.has(row.group_key)
                 ? markupWholesaleRatio(cell.effective_wholesale_ratio, percent)
@@ -335,15 +354,16 @@ export function PartnerModelPrices({
                   : modelDraftPrice / (secondBase ?? 1);
         const prices = pricesByGroup.get(row.group_key) ?? [];
         for (const cell of row.cells) {
-            if (!cell.condition && row.basis === 'official_video_token') continue;
+            if (!cell.condition && usesConditionPrices(row)) continue;
+            const cellBase = fixedCellBase(row, cell);
+            const cellDraft = drafts[cellId(row.group_key, row.model, cell.condition)];
+            const cellPrice = draftRatio(cellDraft, cell[field]);
+            const cellRatio = cellDraft !== undefined && cellPrice !== null ? cellPrice / (cellBase ?? 1) : cellPrice;
             prices.push({
                 ratio: cell.condition
-                    ? (draftRatio(drafts[cellId(row.group_key, row.model, cell.condition)], cell[field]) ??
-                      modelRatio ??
-                      automaticPrice(row, cell) ??
-                      previousGroupRatio)
+                    ? (cellRatio ?? modelRatio ?? automaticPrice(row, cell) ?? previousGroupRatio)
                     : (modelRatio ?? automaticPrice(row, cell) ?? previousGroupRatio),
-                secondBase,
+                secondBase: cellBase,
                 basis: row.basis,
             });
         }
@@ -410,7 +430,6 @@ export function PartnerModelPrices({
     const retailLabel = en ? 'Retail price' : '零售价';
     const primaryLabel = adminEdit ? wholesaleLabel : retailLabel;
     const ownerLabel = en ? 'Self-use price' : '自用价';
-    const secondUnit = en ? 'CNY/s' : '元/秒';
     const purchaseLabel = en ? 'Purchase price' : '采购价';
     const markupLabel = adminEdit ? (en ? 'Purchase markup' : '采购加价') : en ? 'Retail markup' : '零售加价';
     const markupPreviewLabel = adminEdit
@@ -490,7 +509,6 @@ export function PartnerModelPrices({
                             : null;
                         const modelCell = row.cells[0];
                         const modelId = cellId(row.group_key, row.model, '');
-                        const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
                         const groupRate = row.supports_group_default ? defaultsByGroup.get(row.group_key) : null;
                         const groupRatio = groupRate ? draftRatio(groupDrafts[row.group_key], groupRate[field]) : null;
                         const groupOwnerRatio = groupRate
@@ -505,6 +523,15 @@ export function PartnerModelPrices({
                                 className="border-b border-portal-line last:border-0"
                             >
                                 {row.cells.map((cell, index) => {
+                                    const secondBase = fixedCellBase(row, cell);
+                                    const secondUnit =
+                                        row.basis === 'image_resolution'
+                                            ? en
+                                                ? 'CNY/image'
+                                                : '元/张'
+                                            : en
+                                              ? 'CNY/s'
+                                              : '元/秒';
                                     const id = cellId(row.group_key, row.model, cell.condition);
                                     const ratio = cell[field];
                                     const draft = drafts[id];
@@ -518,13 +545,21 @@ export function PartnerModelPrices({
                                               ? 'group'
                                               : null;
                                     const manualPrice = draftRatio(draft, ratio);
-                                    const priceRatio =
-                                        secondBase === null ? (manualPrice ?? inherited ?? autoRatio) : null;
+                                    const manualRatio =
+                                        draft !== undefined && manualPrice !== null
+                                            ? manualPrice / (secondBase ?? 1)
+                                            : manualPrice;
+                                    const priceRatio = manualRatio ?? inherited ?? autoRatio;
                                     const ownerDraft = ownerDrafts[id];
                                     const ownerInherited =
                                         (cell.condition ? modelOwnerRatio : null) ?? groupOwnerRatio ?? priceRatio;
+                                    const ownerDraftPrice = draftRatio(ownerDraft, cell.owner_ratio);
+                                    const ownerRatio =
+                                        ownerDraft !== undefined && ownerDraftPrice !== null
+                                            ? ownerDraftPrice / (secondBase ?? 1)
+                                            : ownerDraftPrice;
                                     const ownerPrice = adminEdit
-                                        ? (draftRatio(ownerDraft, cell.owner_ratio) ?? ownerInherited)
+                                        ? (ownerRatio ?? ownerInherited)
                                         : cell.effective_owner_ratio;
                                     const comparison = comparisonsByCell.get(id);
                                     const conditionLabel = specLabel ?? cell.label;
@@ -539,7 +574,7 @@ export function PartnerModelPrices({
                                         (cell.condition === '' &&
                                             row.cells.some((variant) => variant.effective_wholesale_ratio !== null));
                                     const salePaused =
-                                        (row.basis !== 'official_video_token' || cell.condition !== '') &&
+                                        (!usesConditionPrices(row) || cell.condition !== '') &&
                                         cell.effective_retail_ratio != null &&
                                         (cell.effective_wholesale_ratio == null ||
                                             cell.effective_retail_ratio < cell.effective_wholesale_ratio);
@@ -583,10 +618,16 @@ export function PartnerModelPrices({
                                             </td>
                                             <td className="p-3 text-xs">
                                                 {cell.base_cny !== null ? (
-                                                    `${en ? 'Official' : '官价'} ¥${cell.base_cny} / ${en ? '1M tokens' : '百万 token'}`
-                                                ) : row.basis === 'official_video_token' ? (
+                                                    `${row.basis === 'image_resolution' ? (en ? 'Base' : '基础价') : en ? 'Official' : '官价'} ¥${cell.base_cny} / ${priceUnit(row.basis === 'image_resolution' ? 'image' : 'million_tokens', en)}`
+                                                ) : usesConditionPrices(row) ? (
                                                     en ? (
-                                                        'Official by condition'
+                                                        row.basis === 'image_resolution' ? (
+                                                            'By resolution'
+                                                        ) : (
+                                                            'Official by condition'
+                                                        )
+                                                    ) : row.basis === 'image_resolution' ? (
+                                                        '各分辨率基础价'
                                                     ) : (
                                                         '各条件官价'
                                                     )
@@ -702,9 +743,11 @@ export function PartnerModelPrices({
                                                         placeholder={
                                                             secondBase === null
                                                                 ? (ownerInherited?.toString() ?? '—')
-                                                                : (draft ??
-                                                                      inputValue(ratio ?? autoRatio, secondBase)) ||
-                                                                  '—'
+                                                                : row.basis === 'image_resolution'
+                                                                  ? inputValue(ownerInherited, secondBase) || '—'
+                                                                  : (draft ??
+                                                                        inputValue(ratio ?? autoRatio, secondBase)) ||
+                                                                    '—'
                                                         }
                                                         onChange={(event) => {
                                                             setOwnerDrafts((current) => ({
@@ -1030,7 +1073,12 @@ export function PartnerModelPrices({
                                                 {adminEdit && (
                                                     <>
                                                         <td className="p-3">
-                                                            {comparison?.purchase_second_range ? (
+                                                            {comparison?.purchase_image_range ? (
+                                                                <GroupSecondRange
+                                                                    range={comparison.purchase_image_range}
+                                                                    unit={priceUnit('image', en)}
+                                                                />
+                                                            ) : comparison?.purchase_second_range ? (
                                                                 <GroupSecondRange
                                                                     range={comparison.purchase_second_range}
                                                                     unit={priceUnit('second', en)}
@@ -1054,7 +1102,12 @@ export function PartnerModelPrices({
                                                         </td>
                                                         <td className="p-3">{markupInput}</td>
                                                         <td className="p-3">
-                                                            {comparison?.platform_second_range ? (
+                                                            {comparison?.platform_image_range ? (
+                                                                <GroupSecondRange
+                                                                    range={comparison.platform_image_range}
+                                                                    unit={priceUnit('image', en)}
+                                                                />
+                                                            ) : comparison?.platform_second_range ? (
                                                                 <GroupSecondRange
                                                                     range={comparison.platform_second_range}
                                                                     unit={priceUnit('second', en)}

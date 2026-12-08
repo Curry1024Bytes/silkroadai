@@ -2,18 +2,30 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import {
+    getModelPricingConfigs,
     getPricingPublishOptions,
     getPricingRuntimeModels,
+    NewApiError,
+    patchModelPricingConfigs,
     putPricingPublishOption,
     queryLogs,
+    type NewApiModelPricingConfig,
 } from '@/lib/newapi/client';
 import { QUOTA_PER_USD } from '@/lib/newapi/quota-units';
 import { parseCatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
 import { advancedSyncPrice } from '@/lib/newapi/catalog-sync-advanced';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
+import { readNewApiSyncSource } from './newapi-sync-source';
+import { promotePendingCatalogModels } from './newapi-sync';
+import { completeImagePublication, prepareImagePublication, recoverImagePublication } from './image-price-publication';
 import { assertPricingCatalogWritable, PricingPublishError } from './pricing-publish-lock';
 import { assertGroupsUnmanaged } from '@/lib/pricing-rules/guards';
 import { withCustomerPricingRebase } from '@/lib/customer-pricing/rebase';
+import { fingerprint } from '@/lib/customer-pricing/math';
+import {
+    finishPartnerImagePricePublication,
+    stagePartnerImagePricePublication,
+} from '@/lib/partner/image-price-publication';
 import { tenantForInsert } from './tenant-scope';
 import { tierOrder } from './pricing-tiers';
 import type { AdminPrincipal } from './auth';
@@ -49,6 +61,7 @@ import {
     planVideoTokenWrites,
     readBasePrice,
     hasStructuredMediaPrice,
+    canConvertImageComponentPrice,
     hasTimeOfDayPrice,
     hasRequestRulePrice,
     sameNumber,
@@ -176,7 +189,7 @@ async function loadCatalog(tenantId: string, db: Prisma.TransactionClient | type
             },
         }),
         db.catalogModel.findMany({
-            where: { tenant_id: tenantId, enabled: true },
+            where: { tenant_id: tenantId, archived: false, OR: [{ enabled: true }, { pricing_draft: true }] },
             orderBy: [{ sort_order: 'asc' }, { slug: 'asc' }],
             select: {
                 id: true,
@@ -185,6 +198,7 @@ async function loadCatalog(tenantId: string, db: Prisma.TransactionClient | type
                 vendor: true,
                 modality: true,
                 upstream_map: true,
+                pending_upstream_map: true,
                 prices: {
                     where: { effective_from: { lte: now } },
                     orderBy: [{ effective_from: 'desc' }, { id: 'desc' }],
@@ -229,8 +243,17 @@ function latestCatalog(model: CatalogRow, tier: string) {
 }
 
 /** Enabled tier → upstream model name, from the model's upstream_map. */
-function mappings(model: CatalogRow, tierKeys: Set<string>): Array<{ tier: string; upstream_model: string }> {
-    const map = model.upstream_map;
+function mappings(
+    model: CatalogRow,
+    tierKeys: Set<string>,
+    includePending = true,
+): Array<{ tier: string; upstream_model: string }> {
+    const active = model.upstream_map;
+    const pending = model.pending_upstream_map;
+    const map =
+        includePending && pending && typeof pending === 'object' && !Array.isArray(pending)
+            ? { ...pending, ...(active && typeof active === 'object' && !Array.isArray(active) ? active : {}) }
+            : active;
     if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
     return Object.entries(map as Record<string, unknown>).flatMap(([tier, entry]) => {
         if (!tierKeys.has(tier) || !entry || typeof entry !== 'object') return [];
@@ -294,14 +317,19 @@ function buildView(
                 let entry = upstream.get(upstream_model);
                 if (!entry) {
                     const { base, error } = safeBase(options, upstream_model);
+                    const convertibleImage =
+                        model.modality === 'image' && canConvertImageComponentPrice(options, upstream_model);
                     const meta = optionDict(options, 'CompletionRatioMeta', true)[upstream_model] as
                         { ratio?: unknown; locked?: unknown } | undefined;
                     entry = {
                         name: upstream_model,
                         base,
-                        error,
+                        error: convertibleImage ? null : error,
                         read_only:
-                            hasStructuredMediaPrice(options, upstream_model) ||
+                            (hasStructuredMediaPrice(options, upstream_model) &&
+                                !(
+                                    model.modality === 'image' && canConvertImageComponentPrice(options, upstream_model)
+                                )) ||
                             hasTimeOfDayPrice(options, upstream_model) ||
                             hasRequestRulePrice(options, upstream_model),
                         read_only_kind: hasTimeOfDayPrice(options, upstream_model)
@@ -313,7 +341,10 @@ function buildView(
                                 : undefined,
                         state: modelOptionState(options, upstream_model),
                         locked_completion: meta?.locked === true && typeof meta.ratio === 'number' ? meta.ratio : null,
-                        notes: notesFor(options, upstream_model),
+                        notes: [
+                            ...notesFor(options, upstream_model),
+                            ...(convertibleImage ? ['当前按 Token 计费，可切换为图片分辨率按张计费。'] : []),
+                        ],
                         used_by: [],
                     };
                     upstream.set(upstream_model, entry);
@@ -397,6 +428,12 @@ export async function loadSimplePricing(admin: AdminPrincipal): Promise<SimplePr
         loadCounts(tenantId),
     ]);
     const view = buildView(catalog, options, counts);
+    const imageModels = view.upstream_models.filter((model) => model.used_by.some((use) => use.modality === 'image'));
+    const configs = imageModels.length ? await getModelPricingConfigs(imageModels.map((model) => model.name)) : [];
+    for (const model of imageModels) {
+        const config = configs.find((item) => item.model_name === model.name)!;
+        model.state = imagePricingState(options, model.name, config.version);
+    }
     await attachVideoQuotes(view, catalog, options, counts);
     return view;
 }
@@ -643,8 +680,11 @@ export async function previewModel(
 ): Promise<SimplePreview> {
     const tenantId = tenantForInsert(admin);
     const [catalog, options] = await Promise.all([loadCatalog(tenantId), getPricingPublishOptions()]);
-    modelUsers(catalog, name);
-    const writes = planModelWrites(options, name, basePriceSchema.parse(base));
+    const users = modelUsers(catalog, name);
+    const parsed = basePriceSchema.parse(base);
+    if (parsed.mode === 'image_resolution' && users.some((model) => model.modality !== 'image'))
+        throw new SimplePricingError('pricing_image_modality', '按分辨率计价只能用于图片模型。', 400);
+    const writes = planModelWrites(options, name, parsed);
     const after = applyWrites(options, writes);
     return {
         unchanged: writes.length === 0,
@@ -658,6 +698,96 @@ export async function previewModel(
 
 const TX_OPTIONS = { timeout: 120_000, maxWait: 5_000 };
 const WRITE_DEADLINE_MS = 90_000;
+
+function imagePricingState(options: Record<string, unknown>, name: string, version: string): string {
+    return JSON.stringify({ options: modelOptionState(options, name), version });
+}
+
+async function readModelConfig(name: string): Promise<NewApiModelPricingConfig> {
+    return (await getModelPricingConfigs([name]))[0];
+}
+
+/** The per-model PATCH compares the complete saved configuration's version.
+ * Retain fields outside the pricing form and never overwrite other models.
+ */
+function atomicImageWriter(initial: NewApiModelPricingConfig, initialOptions: Record<string, unknown>) {
+    let confirmed = initial;
+    let attempted: Record<string, unknown> | null = null;
+    const name = initial.model_name;
+    async function assertCurrent() {
+        const current = await readModelConfig(name);
+        if (current.version !== confirmed.version || fingerprint(current.pricing) !== fingerprint(confirmed.pricing))
+            throw new PricingPublishError('pricing_stale', 'new-api 模型计费配置已变化，请刷新后重试。');
+        return current;
+    }
+    async function patch(current: NewApiModelPricingConfig, pricing: Record<string, unknown>) {
+        if (fingerprint(current.pricing) === fingerprint(pricing)) return current;
+        attempted = pricing;
+        try {
+            await patchModelPricingConfigs([{ model_name: name, expected_version: current.version, pricing }]);
+        } catch (error) {
+            if (error instanceof NewApiError && error.status === 409)
+                throw new PricingPublishError('pricing_stale', 'new-api 模型计费配置已变化，请刷新后重试。');
+            if (error instanceof NewApiError && error.status >= 400 && error.status < 500 && error.status !== 408)
+                throw new PricingPublishError(
+                    'pricing_write_failed',
+                    'new-api 拒绝保存图片计费规则，请刷新后核对。',
+                    502,
+                );
+            // A lost acknowledgement may arrive after the new-api transaction commits.
+        }
+        const saved = await readModelConfig(name);
+        if (fingerprint(saved.pricing) !== fingerprint(pricing))
+            throw new PricingPublishError('pricing_verify_failed', 'new-api 图片计费配置回读不一致，请刷新核对。', 502);
+        confirmed = saved;
+        return saved;
+    }
+    return {
+        async write(writes: OptionWrite[]) {
+            const current = await assertCurrent();
+            const pricing = { ...current.pricing };
+            for (const write of writes) {
+                if (write.entry !== name) throw new Error('Unexpected image pricing edit');
+                if (write.target === undefined) delete pricing[write.key];
+                else pricing[write.key] = write.target;
+            }
+            await patch(current, pricing);
+            const readback = await getPricingPublishOptions();
+            if (unverifiedWrites(readback, writes).length)
+                throw new PricingPublishError(
+                    'pricing_verify_failed',
+                    'new-api 运行计费配置与图片售价回读不一致。',
+                    502,
+                );
+            return readback;
+        },
+        async restore() {
+            if (!attempted) return;
+            try {
+                const live = await readModelConfig(name);
+                const initialFingerprint = fingerprint(initial.pricing);
+                if (fingerprint(live.pricing) !== initialFingerprint) {
+                    // Retain independent changes made after publication. Restore
+                    // only a configuration verified to be from this operation.
+                    if (fingerprint(live.pricing) !== fingerprint(attempted)) throw new Error('configuration changed');
+                    await patch(live, initial.pricing);
+                }
+                const restored = await readModelConfig(name);
+                if (
+                    fingerprint(restored.pricing) !== initialFingerprint ||
+                    modelOptionState(await getPricingPublishOptions(), name) !== modelOptionState(initialOptions, name)
+                )
+                    throw new Error('rollback mismatch');
+            } catch {
+                throw new PricingPublishError(
+                    'pricing_image_unconfirmed',
+                    '图片改价状态待核对，无法确认原价已恢复，请核对 new-api 和代理定价。',
+                    502,
+                );
+            }
+        },
+    };
+}
 
 function toPricingError(error: unknown): never {
     if (error instanceof SimplePricingError) throw new PricingPublishError(error.code, error.message, error.status);
@@ -710,7 +840,7 @@ export async function snapshotCatalog(
     const now = new Date();
     let written = 0;
     for (const model of catalog.models) {
-        for (const mapping of mappings(model, tierKeys)) {
+        for (const mapping of mappings(model, tierKeys, false)) {
             if (!filter(mapping)) continue;
             const { expected } = expectedFor(
                 options,
@@ -769,6 +899,8 @@ export interface SaveResult {
     unchanged: boolean;
     written_keys: string[];
     catalog_rows: number;
+    partner_sync_pending?: number;
+    pending_catalog_mappings?: number;
 }
 
 export async function saveTier(
@@ -822,39 +954,140 @@ export async function saveModel(
 ): Promise<SaveResult> {
     const tenantId = tenantForInsert(context.admin);
     const parsed = basePriceSchema.parse(base);
-    return prisma.$transaction(async (tx) => {
-        await assertPricingCatalogWritable(tx);
-        const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
-        try {
-            modelUsers(catalog, name);
-        } catch (error) {
-            toPricingError(error);
-        }
-        if (modelOptionState(options, name) !== expectedState)
-            throw new PricingPublishError('pricing_stale', '该模型的计费配置已被其他人修改，请刷新后重新确认。');
-        const before = safeBase(options, name).base;
-        let writes: OptionWrite[];
-        try {
-            writes = planModelWrites(options, name, parsed);
-        } catch (error) {
-            toPricingError(error);
-        }
-        const readback = writes.length
-            ? await withCustomerPricingRebase(tx, writes, writeAndVerifyRaw, {
-                  beforeOptions: options,
-                  actorId: context.admin.user?.id ?? null,
-              })
-            : options;
-        const rows = await snapshotCatalog(
-            tx,
-            tenantId,
-            readback,
-            context.admin.user?.id ?? null,
-            ({ upstream_model }) => upstream_model === name,
-        );
-        await audit(tx, context, 'pricing_model_base', name, { before, after: parsed, catalog_rows: rows });
-        return { unchanged: writes.length === 0, written_keys: writes.map((write) => write.key), catalog_rows: rows };
-    }, TX_OPTIONS);
+    let writer: ReturnType<typeof atomicImageWriter> | null = null;
+    let affectedPartners: string[] = [];
+    // An image form carries the complete model version alongside its ordinary
+    // option state. Prepare the durable admission gate before any remote write.
+    const journal =
+        parsed.mode === 'image_resolution' || expectedState.startsWith('{')
+            ? await prisma.$transaction(async (tx) => {
+                  await assertPricingCatalogWritable(tx);
+                  const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
+                  const users = modelUsers(catalog, name);
+                  const atomic =
+                      parsed.mode === 'image_resolution' || safeBase(options, name).base?.mode === 'image_resolution';
+                  if (!atomic) return null;
+                  if (users.some((model) => model.modality !== 'image'))
+                      throw new PricingPublishError('pricing_image_modality', '按分辨率计价只能用于图片模型。', 400);
+                  const config = await readModelConfig(name);
+                  if (imagePricingState(options, name, config.version) !== expectedState)
+                      throw new PricingPublishError(
+                          'pricing_stale',
+                          '该模型的计费配置已被其他人修改，请刷新后重新确认。',
+                      );
+                  const writes = planModelWrites(options, name, parsed);
+                  return prepareImagePublication(tx, config, options, writes);
+              }, TX_OPTIONS)
+            : null;
+    const result = await prisma
+        .$transaction(async (tx) => {
+            await assertPricingCatalogWritable(tx, journal ? { imagePublicationJobId: journal.id } : {});
+            const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
+            let users: CatalogRow[];
+            try {
+                users = modelUsers(catalog, name);
+            } catch (error) {
+                toPricingError(error);
+            }
+            const before = safeBase(options, name).base;
+            const image = users.some((model) => model.modality === 'image');
+            const atomic = parsed.mode === 'image_resolution' || before?.mode === 'image_resolution';
+            if (parsed.mode === 'image_resolution' && users.some((model) => model.modality !== 'image'))
+                throw new PricingPublishError('pricing_image_modality', '按分辨率计价只能用于图片模型。', 400);
+            const config = image ? await readModelConfig(name) : null;
+            const state = config ? imagePricingState(options, name, config.version) : modelOptionState(options, name);
+            if (state !== expectedState)
+                throw new PricingPublishError('pricing_stale', '该模型的计费配置已被其他人修改，请刷新后重新确认。');
+            if (atomic && (!config || !journal))
+                throw new PricingPublishError('pricing_image_modality', '按分辨率计价只能用于图片模型。', 400);
+            let writes: OptionWrite[];
+            try {
+                writes = planModelWrites(options, name, parsed);
+            } catch (error) {
+                toPricingError(error);
+            }
+            const pendingCount = users.reduce((count, model) => {
+                const pending = model.pending_upstream_map;
+                return (
+                    count +
+                    (pending && typeof pending === 'object' && !Array.isArray(pending)
+                        ? Object.values(pending).filter(
+                              (entry) =>
+                                  entry &&
+                                  typeof entry === 'object' &&
+                                  'upstream_model' in entry &&
+                                  entry.upstream_model === name,
+                          ).length
+                        : 0)
+                );
+            }, 0);
+            if (atomic) {
+                writer = atomicImageWriter(config!, options);
+                affectedPartners = await stagePartnerImagePricePublication(tx, name, parsed, journal!.gates);
+            }
+            try {
+                const readback = writes.length
+                    ? await withCustomerPricingRebase(tx, writes, writer?.write ?? writeAndVerifyRaw, {
+                          beforeOptions: options,
+                          actorId: context.admin.user?.id ?? null,
+                      })
+                    : options;
+                const rows = await snapshotCatalog(
+                    tx,
+                    tenantId,
+                    readback,
+                    context.admin.user?.id ?? null,
+                    ({ upstream_model }) => upstream_model === name,
+                );
+                let promoted = 0;
+                if (pendingCount) {
+                    const fresh = await readNewApiSyncSource();
+                    const verified = syncPricesFromOptions(readback);
+                    if (fingerprint(fresh.prices) !== fingerprint(verified)) {
+                        // Only use prices from a synchronized read immediately before publication.
+                        throw new PricingPublishError(
+                            'pricing_verify_failed',
+                            'new-api 目录价格在发布期间发生变化，请重新核对。',
+                            502,
+                        );
+                    }
+                    promoted = await promotePendingCatalogModels(
+                        tx,
+                        tenantId,
+                        fresh,
+                        context.admin.user?.id ?? null,
+                        ({ upstream_model }) => upstream_model === name,
+                    );
+                }
+                await audit(tx, context, 'pricing_model_base', name, {
+                    before,
+                    after: parsed,
+                    catalog_rows: rows + promoted,
+                });
+                if (journal) await completeImagePublication(tx, journal.id);
+                return {
+                    unchanged: writes.length === 0 && promoted === 0,
+                    written_keys: writes.map((write) => write.key),
+                    catalog_rows: rows + promoted,
+                    ...(pendingCount > promoted ? { pending_catalog_mappings: pendingCount - promoted } : {}),
+                };
+            } catch (error) {
+                // Restore the confirmed base while tenant/request locks remain held.
+                if (writer) await writer.restore();
+                throw error;
+            }
+        }, TX_OPTIONS)
+        .catch(async (error) => {
+            // If the commit outcome is uncertain, the durable journal itself
+            // determines whether the old contract still needs to be recovered.
+            if (journal) {
+                const row = await prisma.pricingPublishCoordinator.findUnique({ where: { id: 'newapi' } });
+                if (row?.active_job_id === journal.id) await recoverImagePublication(journal.id);
+            }
+            throw error;
+        });
+    const pendingPartners = await finishPartnerImagePricePublication(affectedPartners);
+    return { ...result, ...(pendingPartners.length ? { partner_sync_pending: pendingPartners.length } : {}) };
 }
 
 function videoQuoteWarnings(
@@ -1075,7 +1308,7 @@ export async function verifyRuntime(names: string[]): Promise<{ models: RuntimeC
         if (!base) diffs.push('Portal 读不到该模型的基础价。');
         else if (base.mode === 'per_call') {
             if (row.quota_type !== 1 || !sameNumber(row.model_price, base.price)) diffs.push('按次价与配置不一致。');
-        } else if (base.mode === 'tiered' || base.mode === 'video_token') {
+        } else if (base.mode === 'tiered' || base.mode === 'video_token' || base.mode === 'image_resolution') {
             const expression = optionDict(options, EXPR_KEY, true)[row.model_name];
             if (row.billing_mode !== 'tiered_expr' || row.billing_expr !== expression)
                 diffs.push('阶梯公式与配置不一致。');

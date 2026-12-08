@@ -68,6 +68,8 @@ export async function readSyncState(db: SyncDb, tenantId: string): Promise<SyncS
                 archived: true,
                 sort_order: true,
                 upstream_map: true,
+                pending_upstream_map: true,
+                pricing_draft: true,
                 updated_at: true,
             },
         }),
@@ -98,6 +100,7 @@ export async function readSyncState(db: SyncDb, tenantId: string): Promise<SyncS
         models: models.map((row) => ({
             ...row,
             upstream_map: checkedMap(row.upstream_map),
+            pending_upstream_map: checkedMap(row.pending_upstream_map),
             updated_at: row.updated_at.toISOString(),
         })),
         prices: prices.map((row) => ({
@@ -143,6 +146,71 @@ function publicPreview(plan: SyncPlan, token: string): NewApiSyncPreview {
         blocked: plan.blocked,
         unchanged: plan.unchanged,
     };
+}
+
+/**
+ * Finish only the pending mappings selected by the current verified price publication.
+ * The caller holds the pricing catalog write guard and supplies fresh channel metadata
+ * with the verified new-api price readback. Other changes remain for a catalog sync.
+ */
+export async function promotePendingCatalogModels(
+    tx: SyncDb,
+    tenantId: string,
+    source: NewApiSyncSource,
+    userId: string | null,
+    matches: (mapping: { upstream_model: string; tier: string }) => boolean,
+): Promise<number> {
+    const state = await readSyncState(tx, tenantId);
+    const plan = buildNewApiSyncPlan(state, source, Date.now());
+    if (plan.blocked) throw new NewApiSyncError('sync_blocked', plan.blocked);
+    let promoted = 0;
+    for (const { current, next } of plan.models) {
+        if (!current || current.archived || (!current.enabled && !current.pricing_draft)) continue;
+        const map = { ...current.upstream_map };
+        const pending = { ...current.pending_upstream_map };
+        let changed = false;
+        for (const [tier, candidate] of Object.entries(current.pending_upstream_map)) {
+            if (!matches({ tier, upstream_model: candidate.upstream_model })) continue;
+            const live = next.upstream_map[tier];
+            // A concurrent topology change requires an explicit catalog sync.
+            if (!live || !next.enabled || !equalMapping(candidate, live)) continue;
+            const price = plan.prices.find((change) => change.slug === current.slug && change.tier === tier);
+            if (price) {
+                await tx.catalogPrice.create({
+                    data: {
+                        model_id: current.id,
+                        tier,
+                        ...price.next,
+                        billing_details: price.next.billing_details
+                            ? (price.next.billing_details as unknown as Prisma.InputJsonValue)
+                            : undefined,
+                        cost_cny_per_1m: price.current?.cost_cny_per_1m ?? null,
+                        created_by: userId,
+                    },
+                });
+            }
+            map[tier] = live;
+            delete pending[tier];
+            promoted++;
+            changed = true;
+        }
+        if (!changed) continue;
+        await tx.catalogModel.update({
+            where: { id: current.id, tenant_id: tenantId, updated_at: new Date(current.updated_at) },
+            data: {
+                upstream_map: map as unknown as Prisma.InputJsonValue,
+                pending_upstream_map: pending as unknown as Prisma.InputJsonValue,
+                enabled: true,
+                pricing_draft: false,
+                modality: next.modality,
+            },
+        });
+    }
+    return promoted;
+}
+
+function equalMapping(a: UpstreamMapLike[string], b: UpstreamMapLike[string]) {
+    return a.channel_id === b.channel_id && a.upstream_model === b.upstream_model;
 }
 export async function previewNewApiSync(tenantId: string) {
     if (mirrorsNewApiGroups(tenantId)) {
@@ -204,7 +272,14 @@ export async function applyNewApiSync(tenantId: string, userId: string | null, t
                 if (current)
                     await tx.catalogModel.update({
                         where: { id: current.id, tenant_id: tenantId, updated_at: new Date(current.updated_at) },
-                        data: { upstream_map: upstreamMap, enabled: next.enabled, archived: next.archived },
+                        data: {
+                            upstream_map: upstreamMap,
+                            pending_upstream_map: next.pending_upstream_map as unknown as Prisma.InputJsonValue,
+                            pricing_draft: next.pricing_draft,
+                            enabled: next.enabled,
+                            archived: next.archived,
+                            modality: next.modality,
+                        },
                     });
                 else {
                     const created = await tx.catalogModel.create({
@@ -216,6 +291,8 @@ export async function applyNewApiSync(tenantId: string, userId: string | null, t
                             modality: next.modality,
                             sort_order: next.sort_order,
                             upstream_map: upstreamMap,
+                            pending_upstream_map: next.pending_upstream_map as unknown as Prisma.InputJsonValue,
+                            pricing_draft: next.pricing_draft,
                             enabled: next.enabled,
                             archived: next.archived,
                         },

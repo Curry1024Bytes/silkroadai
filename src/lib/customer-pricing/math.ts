@@ -58,6 +58,24 @@ export interface BaseCell {
 export function flattenBase(base: BasePrice, fx: number): { shape: string; cells: BaseCell[] } {
     if (!(fx > 0) || !Number.isFinite(fx)) throw new CustomerPricingError('invalid_fx', '计价单位换算无效。');
     const cells: BaseCell[] = [];
+    if (base.mode === 'image_resolution') {
+        for (const cell of base.cells) {
+            cells.push({
+                key: cell.resolution.toLowerCase(),
+                label: cell.resolution,
+                unit: 'call',
+                amount: roundPrice(cell.price * fx),
+            });
+        }
+        return {
+            shape: fingerprint({
+                mode: base.mode,
+                keys: cells.map((cell) => cell.key),
+                fallback: base.fallbackResolution,
+            }),
+            cells,
+        };
+    }
     if (base.mode === 'video_token') {
         for (const c of base.cells)
             cells.push({

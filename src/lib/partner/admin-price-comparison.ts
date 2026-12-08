@@ -24,6 +24,8 @@ export interface PartnerAdminGroupComparison {
     platform_ratio: number | null;
     purchase_second_range?: [min: number, max: number];
     platform_second_range?: [min: number, max: number];
+    purchase_image_range?: [min: number, max: number];
+    platform_image_range?: [min: number, max: number];
 }
 
 export interface PartnerAdminModelComparison {
@@ -85,6 +87,14 @@ function purchaseAmounts(
     recorded: RecordedCost,
     groupRate: number | null,
 ): PartnerAdminPriceAmount[] {
+    if (row.basis === 'image_resolution') {
+        const cell = row.cells.find((c) => c.condition === condition);
+        if (!condition || cell?.base_cny == null) return [];
+        if (!recorded || recorded.config.basis !== 'image') return [];
+        const variants = recorded.config.variants.filter((variant) => variant.resolution.toLowerCase() === condition);
+        const amount = variants.length === 1 ? recorded.lines.find((line) => line.key === variants[0].key)?.cost : null;
+        return amount == null ? [] : [{ key: condition, label: '', unit: 'image', amount }];
+    }
     if (row.basis === 'official_video_token') {
         if (!recorded || recorded.config.basis !== 'video' || recorded.config.video_unit !== 'million_tokens')
             return [];
@@ -130,6 +140,19 @@ function readPurchaseRatio(group: Groups[number] | undefined): number | null {
 
 function platformAmounts(row: PartnerModelPricingRow, options: Record<string, unknown>, ratio: number | null) {
     if (ratio === null) return [];
+    if (row.basis === 'image_resolution')
+        return row.cells.flatMap((cell): PartnerAdminPriceAmount[] =>
+            cell.condition && cell.base_cny != null
+                ? [
+                      {
+                          key: cell.condition,
+                          label: cell.label,
+                          unit: 'image',
+                          amount: scalePricingAmount(cell.base_cny, ratio),
+                      },
+                  ]
+                : [],
+        );
     if (row.basis === 'fixed_video_second')
         return sdPriceAmounts(
             row.fixed_second_platform_base_cny == null
@@ -155,6 +178,17 @@ function sdPriceAmounts(amount: number | null | undefined): PartnerAdminPriceAmo
 function sdPriceRange(rows: SdPrices, key: 'purchase' | 'retail'): [min: number, max: number] | undefined {
     const prices = rows.flatMap((row) => (row.ready && row[key] !== null ? [row[key]] : []));
     return prices.length ? [Math.min(...prices), Math.max(...prices)] : undefined;
+}
+
+function imagePriceRange(
+    cells: PartnerAdminModelComparison['cells'],
+    side: 'purchase_prices' | 'platform_prices',
+): [number, number] | undefined {
+    const conditions = cells.filter((cell) => Boolean(cell.condition));
+    if (!conditions.length || conditions.some((cell) => cell[side].length !== 1 || cell[side][0].unit !== 'image'))
+        return undefined;
+    const amounts = conditions.map((cell) => cell[side][0].amount);
+    return [Math.min(...amounts), Math.max(...amounts)];
 }
 
 export async function loadPartnerAdminPriceComparison(
@@ -228,7 +262,7 @@ export async function loadPartnerAdminPriceComparison(
                     condition,
                     purchase_prices: purchaseAmounts(row, condition, cost, purchaseRatio),
                     platform_prices:
-                        row.basis === 'official_video_token'
+                        row.basis === 'official_video_token' || row.basis === 'image_resolution'
                             ? platform.filter((amount) => amount.key === condition)
                             : platform,
                 };
@@ -241,14 +275,25 @@ export async function loadPartnerAdminPriceComparison(
     );
     const group_comparisons: PartnerAdminGroupComparison[] = groups.map((group) => {
         const special = group.newapi_group === SD_SPECIAL_GROUP;
+        const members = prices.filter((row) => row.group_key === group.key);
+        const imageOnly = members.length > 0 && members.every((row) => row.basis === 'image_resolution');
+        const imageCells = imageOnly
+            ? model_comparisons.filter((row) => row.group_key === group.key).flatMap((row) => row.cells)
+            : [];
         const perCondition =
-            group.newapi_group === 'SD官转' || (conditionalGroups.has(group.key) && !nativeGroups.has(group.key));
+            group.newapi_group === 'SD官转' ||
+            members.some((row) => row.basis === 'image_resolution') ||
+            (conditionalGroups.has(group.key) && !nativeGroups.has(group.key));
         return {
             group_key: group.key,
             group_name: group.display_name,
             billing_group: group.newapi_group,
             purchase_ratio: special || perCondition ? null : readPurchaseRatio(group),
             platform_ratio: special || perCondition ? null : readPlatformRatio(group.newapi_group, options),
+            ...(imageOnly && {
+                purchase_image_range: imagePriceRange(imageCells, 'purchase_prices'),
+                platform_image_range: imagePriceRange(imageCells, 'platform_prices'),
+            }),
             ...(special && {
                 purchase_second_range: sdPriceRange(activeSdPrices, 'purchase'),
                 platform_second_range: sdPriceRange(activeSdPrices, 'retail'),

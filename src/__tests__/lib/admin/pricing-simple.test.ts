@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NewApiSyncSource } from '@/lib/admin/newapi-sync-source';
+import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 
 vi.mock('server-only', () => ({}));
 // Native customer repricing has its own failure/recovery suite; this suite preserves the legacy writer contract.
@@ -29,22 +31,90 @@ const state = vi.hoisted(() => ({
     costRevisions: [] as unknown[],
     hasOfficialRule: false,
     officialRuleReads: [] as unknown[],
+    source: null as NewApiSyncSource | null,
+    patchCalls: [] as unknown[],
+    dropPatch: false,
+    configExtra: {} as Record<string, unknown>,
+    partnerPending: [] as string[],
+    partnerStageCalls: [] as unknown[],
+    partnerFinishCalls: [] as unknown[],
+    failCatalogSnapshot: false,
+    coordinator: { active_job_id: null as string | null, image_publication: null as unknown },
 }));
 
-vi.mock('@/lib/newapi/client', () => ({
-    getPricingPublishOptions: vi.fn(async () => ({ ...state.options })),
-    putPricingPublishOption: vi.fn(async (key: string, value: string) => {
-        if (state.failPut === key) throw new Error('boom');
-        state.puts.push([key, value]);
-        if (state.dropPut !== key) state.options[key] = value;
+vi.mock('@/lib/admin/newapi-sync-source', () => ({
+    readNewApiSyncSource: vi.fn(async () => {
+        if (!state.source) throw new Error('unexpected catalog sync source read');
+        return { ...structuredClone(state.source), prices: syncPricesFromOptions(state.options) };
     }),
-    getPricingRuntimeModels: vi.fn(),
-    queryLogs: vi.fn(async () => ({ items: state.logs, total: state.logs.length })),
 }));
+vi.mock('@/lib/partner/image-price-publication', () => ({
+    preparePartnerImagePricePublication: vi.fn(async () => []),
+    stagePartnerImagePricePublication: vi.fn(async (_tx: unknown, model: string, base: unknown) => {
+        state.partnerStageCalls.push({ model, base });
+        return state.partnerPending;
+    }),
+    finishPartnerImagePricePublication: vi.fn(async (ids: string[]) => {
+        state.partnerFinishCalls.push(ids);
+        return state.partnerPending;
+    }),
+}));
+
+vi.mock('@/lib/newapi/client', () => {
+    const keys = [
+        'ModelPrice',
+        'ModelRatio',
+        'CompletionRatio',
+        'CacheRatio',
+        'CreateCacheRatio',
+        'billing_setting.billing_mode',
+        'billing_setting.billing_expr',
+    ];
+    const config = (name: string) => {
+        const pricing = { ...state.configExtra };
+        for (const key of keys) {
+            const dict = JSON.parse((state.options[key] as string) ?? '{}') as Record<string, unknown>;
+            if (Object.hasOwn(dict, name)) pricing[key] = dict[name];
+        }
+        return { model_name: name, version: JSON.stringify(pricing), pricing };
+    };
+    return {
+        getPricingPublishOptions: vi.fn(async () => ({ ...state.options })),
+        getModelPricingConfigs: vi.fn(async (models: string[]) => models.map(config)),
+        patchModelPricingConfigs: vi.fn(
+            async (
+                changes: Array<{ model_name: string; expected_version: string; pricing: Record<string, unknown> }>,
+            ) => {
+                state.patchCalls.push(structuredClone(changes));
+                if (state.dropPatch) return;
+                for (const { model_name: name, expected_version, pricing } of changes) {
+                    if (expected_version !== config(name).version) throw new Error('stale atomic config');
+                    for (const key of keys) {
+                        if (state.dropPut === key) continue;
+                        const dict = JSON.parse((state.options[key] as string) ?? '{}') as Record<string, unknown>;
+                        if (Object.hasOwn(pricing, key)) dict[name] = pricing[key];
+                        else delete dict[name];
+                        state.options[key] = JSON.stringify(dict);
+                    }
+                }
+            },
+        ),
+        NewApiError: class TestNewApiError extends Error {
+            status = 409;
+        },
+        putPricingPublishOption: vi.fn(async (key: string, value: string) => {
+            if (state.failPut === key) throw new Error('boom');
+            state.puts.push([key, value]);
+            if (state.dropPut !== key) state.options[key] = value;
+        }),
+        getPricingRuntimeModels: vi.fn(),
+        queryLogs: vi.fn(async () => ({ items: state.logs, total: state.logs.length })),
+    };
+});
 
 vi.mock('@/lib/admin/pricing-publish-lock', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/admin/pricing-publish-lock')>()),
-    assertPricingCatalogWritable: vi.fn(async () => {}),
+    assertPricingCatalogWritable: vi.fn(async () => state.coordinator),
 }));
 
 vi.mock('@/lib/db', () => {
@@ -61,6 +131,12 @@ vi.mock('@/lib/db', () => {
             findFirst: vi.fn(async (args: { where: { id: string } }) =>
                 (state.models as Array<{ id: string }>).find((model) => model.id === args.where.id),
             ),
+            update: vi.fn(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
+                const model = (state.models as Array<{ id: string }>).find((item) => item.id === args.where.id)!;
+                Object.assign(model, args.data);
+                state.updates.push(args);
+                return model;
+            }),
         },
         pricingCostRule: {
             findMany: vi.fn(async () => state.costRules),
@@ -98,7 +174,9 @@ vi.mock('@/lib/db', () => {
             }),
         },
         catalogPrice: {
+            findMany: vi.fn(async () => []),
             create: vi.fn(async (args: { data: unknown }) => {
+                if (state.failCatalogSnapshot) throw new Error('fixture local snapshot failed');
                 state.created.push(args.data);
                 return args.data;
             }),
@@ -108,6 +186,25 @@ vi.mock('@/lib/db', () => {
                 state.audits.push(args.data);
                 return args.data;
             }),
+        },
+        pricingPublishCoordinator: {
+            findUnique: vi.fn(async () => state.coordinator),
+            update: vi.fn(async ({ data }: { data: Partial<typeof state.coordinator> }) =>
+                Object.assign(state.coordinator, data),
+            ),
+            updateMany: vi.fn(
+                async ({
+                    data,
+                    where,
+                }: {
+                    data: Partial<typeof state.coordinator>;
+                    where: { active_job_id: string };
+                }) => {
+                    if (where.active_job_id !== state.coordinator.active_job_id) return { count: 0 };
+                    Object.assign(state.coordinator, data);
+                    return { count: 1 };
+                },
+            ),
         },
         newApiToken: { groupBy: vi.fn(async () => [{ tier: 'pool', _count: { _all: 7 } }]) },
         userTierMultiplier: { groupBy: vi.fn(async () => [{ tier_key: 'pool', _count: { _all: 2 } }]) },
@@ -179,6 +276,15 @@ beforeEach(() => {
     state.costRevisions = [];
     state.hasOfficialRule = false;
     state.officialRuleReads = [];
+    state.source = null;
+    state.patchCalls = [];
+    state.dropPatch = false;
+    state.configExtra = {};
+    state.partnerPending = [];
+    state.partnerStageCalls = [];
+    state.partnerFinishCalls = [];
+    state.failCatalogSnapshot = false;
+    state.coordinator = { active_job_id: null, image_publication: null };
     state.groups = [
         {
             id: 'g-official',
@@ -219,6 +325,143 @@ beforeEach(() => {
             prices: [price('pool', 6, 48), price('official', 10, 80)],
         },
     ];
+});
+
+function setupPendingImageModel() {
+    const model = {
+        id: 'image-draft',
+        slug: 'gpt-image-2.6',
+        display_name: 'GPT Image 2.6',
+        vendor: 'openai',
+        modality: 'image',
+        enabled: false,
+        archived: false,
+        pricing_draft: true,
+        sort_order: 0,
+        upstream_map: {},
+        pending_upstream_map: { pool: { upstream_model: 'gpt-image-2.6', channel_id: 13 } },
+        prices: [],
+        updated_at: new Date(0),
+    };
+    state.models = [model];
+    state.groups = (state.groups as Array<Record<string, unknown>>)
+        .filter((group) => group.key === 'pool')
+        .map((group) => ({ ...group, updated_at: new Date(0) }));
+    state.source = {
+        channels: [{ id: 13, name: 'Images', status: 1, groups: ['default'], models: [model.slug] }],
+        groups: { default: '号池' },
+        prices: { modelPrice: '{}', modelRatio: '{}', completionRatio: '{}', groupRatio: '{"default":1.2}' },
+    };
+    return model;
+}
+
+function imageResolutionPrice() {
+    return {
+        mode: 'image_resolution' as const,
+        cells: [
+            { resolution: '1K' as const, price: 0.04 },
+            { resolution: '2K' as const, price: 0.05 },
+            { resolution: '4K' as const, price: 0.06 },
+        ],
+        fallbackResolution: '4K' as const,
+    };
+}
+
+describe('saveModel publishes pending catalog images', () => {
+    it('shows an unpriced imported image in pricing and activates only after new-api keeps the complete rule', async () => {
+        const model = setupPendingImageModel();
+        const view = await loadSimplePricing(admin);
+        expect(view.upstream_models[0]).toMatchObject({ name: model.slug, base: null, read_only: false });
+        expect(view.models[0].cells[0]).toMatchObject({ tier: 'pool', status: 'unpriced' });
+        const base = imageResolutionPrice();
+        await previewModel(admin, model.slug, base);
+        expect(state.puts).toEqual([]);
+        expect(model.enabled).toBe(false);
+        expect(state.created).toEqual([]);
+        const result = await saveModel(context, model.slug, base, view.upstream_models[0].state);
+        expect(result.catalog_rows).toBe(1);
+        expect(result.written_keys).toContain(EXPR);
+        expect(result.written_keys).toContain(MODE);
+        expect(state.puts).toEqual([]);
+        expect(state.patchCalls).toHaveLength(1);
+        expect(model).toMatchObject({
+            enabled: true,
+            pricing_draft: false,
+            pending_upstream_map: {},
+            upstream_map: { pool: { upstream_model: model.slug, channel_id: 13 } },
+        });
+        expect(state.created).toEqual([
+            expect.objectContaining({
+                model_id: model.id,
+                tier: 'pool',
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_image',
+                    default_price: null,
+                    resolution_prices: { '1K': 0.048, '2K': 0.06, '4K': 0.072 },
+                },
+            }),
+        ]);
+    });
+
+    it('preserves the draft when new-api does not keep the price rule', async () => {
+        const model = setupPendingImageModel();
+        const view = await loadSimplePricing(admin);
+        state.dropPatch = true;
+        await expect(
+            saveModel(context, model.slug, imageResolutionPrice(), view.upstream_models[0].state),
+        ).rejects.toMatchObject({ code: 'pricing_verify_failed' });
+        expect(state.created).toEqual([]);
+        expect(state.updates).toEqual([]);
+        expect(model).toMatchObject({ enabled: false, pricing_draft: true, upstream_map: {} });
+    });
+
+    it('preserves independent configured image/audio fields and verifies partner completion after publication', async () => {
+        const model = setupPendingImageModel();
+        state.configExtra = { ImageRatio: 2, AudioRatio: 0.5 };
+        state.partnerPending = ['partner-a'];
+        const view = await loadSimplePricing(admin);
+        const result = await saveModel(context, model.slug, imageResolutionPrice(), view.upstream_models[0].state);
+        expect(state.patchCalls[0]).toEqual([
+            expect.objectContaining({
+                model_name: model.slug,
+                pricing: expect.objectContaining({ ImageRatio: 2, AudioRatio: 0.5 }),
+            }),
+        ]);
+        expect(state.partnerStageCalls).toHaveLength(1);
+        expect(state.partnerFinishCalls).toEqual([['partner-a']]);
+        expect(result.partner_sync_pending).toBe(1);
+    });
+
+    it('refuses a version changed outside the pricing form', async () => {
+        const model = setupPendingImageModel();
+        const view = await loadSimplePricing(admin);
+        state.configExtra.ImageRatio = 2;
+        await expect(
+            saveModel(context, model.slug, imageResolutionPrice(), view.upstream_models[0].state),
+        ).rejects.toMatchObject({ code: 'pricing_stale' });
+        expect(state.patchCalls).toEqual([]);
+        expect(state.partnerStageCalls).toEqual([]);
+    });
+
+    it('restores exactly the original per-model config when the local snapshot fails', async () => {
+        const model = setupPendingImageModel();
+        state.configExtra = { AudioRatio: 0.5 };
+        const view = await loadSimplePricing(admin);
+        state.failCatalogSnapshot = true;
+        await expect(
+            saveModel(context, model.slug, imageResolutionPrice(), view.upstream_models[0].state),
+        ).rejects.toThrow('fixture local snapshot failed');
+        const [initial, restore] = state.patchCalls as Array<
+            Array<{ pricing: Record<string, unknown>; expected_version: string }>
+        >;
+        expect(initial[0].pricing).toMatchObject({ AudioRatio: 0.5, [MODE]: 'tiered_expr' });
+        expect(JSON.parse(restore[0].expected_version)).toEqual(initial[0].pricing);
+        expect(restore[0].pricing).toEqual({ AudioRatio: 0.5 });
+        expect(model.enabled).toBe(false);
+        expect(state.partnerFinishCalls).toEqual([]);
+    });
 });
 
 describe('loadSimplePricing', () => {

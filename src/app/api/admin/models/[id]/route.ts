@@ -80,6 +80,19 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             await assertPricingCatalogWritable(tx);
             const existing = await tx.catalogModel.findFirst({ where: { id, ...tenantScope(admin) } });
             if (!existing) return NextResponse.json({ error: '模型不存在' }, { status: 404 });
+            const pendingTiers = Object.keys(existing.pending_upstream_map ?? {});
+            const publishesPendingTier =
+                parsed.data.upstream_map && pendingTiers.some((tier) => Object.hasOwn(parsed.data.upstream_map!, tier));
+            if (
+                publishesPendingTier ||
+                (existing.pricing_draft &&
+                    (parsed.data.enabled === true ||
+                        (parsed.data.upstream_map && Object.keys(parsed.data.upstream_map).length > 0)))
+            )
+                return NextResponse.json(
+                    { error: 'pricing_draft', message: '请先在定价页发布模型价格，系统验证价格后才会自动上架。' },
+                    { status: 409 },
+                );
 
             // Only routing changes need topology validation. Archiving or editing
             // display metadata must remain possible when an old channel mapping

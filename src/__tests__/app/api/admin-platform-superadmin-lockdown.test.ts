@@ -32,6 +32,7 @@ const SUPERADMIN_ROUTES = [
     'models/[id]/route.ts',
     'models/import/route.ts',
     'pricing/[modelId]/resync/route.ts',
+    'pricing/costs/route.ts',
     'provider-instances/route.ts',
     'provider-instances/[id]/route.ts',
     'subscription-plans/route.ts',

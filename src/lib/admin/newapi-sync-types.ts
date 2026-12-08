@@ -2,7 +2,7 @@
 export interface NewApiSyncItem {
     id: string;
     kind: 'group' | 'model' | 'price';
-    change: 'create' | 'update' | 'publish' | 'unpublish';
+    change: 'create' | 'update' | 'publish' | 'unpublish' | 'pending';
     title: string;
     group_description?: string;
     before: string[];
@@ -13,6 +13,7 @@ export interface NewApiSyncSummary {
     groups_created: number;
     groups_updated: number;
     models_published: number;
+    models_pending: number;
     models_unpublished: number;
     models_updated: number;
     prices_updated: number;

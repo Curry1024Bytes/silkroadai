@@ -21,7 +21,8 @@ const mocked = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ prisma: mocked.db }));
 vi.mock('@/lib/admin/newapi-sync-source', () => ({ readNewApiSyncSource: mocked.source }));
 
-import { applyNewApiSync, previewNewApiSync } from '@/lib/admin/newapi-sync';
+import { applyNewApiSync, previewNewApiSync, promotePendingCatalogModels } from '@/lib/admin/newapi-sync';
+import type { Prisma } from '@prisma/client';
 
 const TENANT = 'tenant-a';
 const FOREIGN = 'tenant-b';
@@ -73,6 +74,8 @@ function model(tenant = TENANT): ModelRow {
         archived: false,
         sort_order: 0,
         upstream_map: { sale: { channel_id: 1, upstream_model: 'gpt-test' } },
+        pending_upstream_map: {},
+        pricing_draft: false,
         updated_at: OLD,
     };
 }
@@ -198,6 +201,64 @@ afterEach(() => {
 });
 
 describe('new-api sync signed preview and transactional apply', () => {
+    it('persists an unpriced draft, produces an idempotent preview, and promotes after verified pricing', async () => {
+        source.prices.modelRatio = { 'gpt-test': 2 };
+        source.prices.completionRatio = { 'gpt-test': 3 };
+        const preview = await previewNewApiSync(TENANT);
+        expect(preview.summary.models_pending).toBe(1);
+        await applyNewApiSync(TENANT, 'admin-1', preview.preview_token);
+        const draft = store.models.find((row) => row.slug === 'gpt-new')!;
+        expect(draft).toMatchObject({
+            enabled: false,
+            pricing_draft: true,
+            upstream_map: {},
+            pending_upstream_map: { sale: { channel_id: 1, upstream_model: 'gpt-new' } },
+        });
+        expect(store.prices.some((row) => row.model_id === draft.id)).toBe(false);
+        expect((await previewNewApiSync(TENANT)).items).toEqual([]);
+
+        source.prices.modelRatio = { 'gpt-test': 2, 'gpt-new': 1 };
+        source.prices.completionRatio = { 'gpt-test': 3, 'gpt-new': 2 };
+        const tx = dbFor(() => store) as unknown as Prisma.TransactionClient;
+        const count = await promotePendingCatalogModels(
+            tx,
+            TENANT,
+            source,
+            'admin-1',
+            (row) => row.upstream_model === 'gpt-new',
+        );
+        expect(count).toBe(1);
+        expect(draft).toMatchObject({
+            enabled: true,
+            pricing_draft: false,
+            pending_upstream_map: {},
+            upstream_map: { sale: { channel_id: 1, upstream_model: 'gpt-new' } },
+        });
+        expect(store.prices.find((row) => row.model_id === draft.id)).toMatchObject({
+            tier: 'sale',
+            created_by: 'admin-1',
+        });
+        expect(await promotePendingCatalogModels(tx, TENANT, source, 'admin-1', () => true)).toBe(0);
+    });
+
+    it.each(['archived', 'manual-disable'] as const)(
+        'does not automatically publish a %s candidate',
+        async (reason) => {
+            source.channels[0].models = ['gpt-test'];
+            Object.assign(store.models[0], {
+                enabled: false,
+                archived: reason === 'archived',
+                pricing_draft: reason === 'archived',
+                upstream_map: {},
+                pending_upstream_map: { sale: { channel_id: 1, upstream_model: 'gpt-test' } },
+            });
+            const before = structuredClone(store);
+            const tx = dbFor(() => store) as unknown as Prisma.TransactionClient;
+            expect(await promotePendingCatalogModels(tx, TENANT, source, 'admin-1', () => true)).toBe(0);
+            expect(store).toEqual(before);
+        },
+    );
+
     it('persists complete token tiers and cache prices, then produces an empty second preview', async () => {
         source.channels[0].models = ['gpt-test'];
         source.prices.billingMode = { 'gpt-test': 'tiered_expr' };

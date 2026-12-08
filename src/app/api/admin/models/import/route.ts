@@ -225,8 +225,33 @@ export async function POST(request: NextRequest) {
     // ── 现有目录对账(per (slug,tier) 幂等)。带 upstream_map + 各档已有价 tier。 ──
     const existingModels = await prisma.catalogModel.findMany({
         where: { tenant_id },
-        select: { id: true, slug: true, sort_order: true, upstream_map: true, prices: { select: { tier: true } } },
+        select: {
+            id: true,
+            slug: true,
+            sort_order: true,
+            upstream_map: true,
+            pending_upstream_map: true,
+            pricing_draft: true,
+            prices: { select: { tier: true } },
+        },
     });
+    const pendingModels = new Map(existingModels.map((model) => [model.slug, model]));
+    if (
+        candidates.some((candidate) => {
+            const model = pendingModels.get(candidate.slug);
+            return (
+                model &&
+                (model.pricing_draft || Object.hasOwn(asUpstreamMap(model.pending_upstream_map), candidate.tier))
+            );
+        })
+    )
+        return NextResponse.json(
+            {
+                error: 'pricing_draft',
+                message: '所选模型存在待定价档次，请使用从 new-api 更新目录，并在定价页完成价格发布。',
+            },
+            { status: 409 },
+        );
     const bySlug = new Map<
         string,
         { id: string; sort_order: number; upstream_map: UpstreamMap; priceTiers: Set<string> }
@@ -400,6 +425,8 @@ export async function POST(request: NextRequest) {
                             slug: true,
                             sort_order: true,
                             upstream_map: true,
+                            pending_upstream_map: true,
+                            pricing_draft: true,
                             prices: { select: { tier: true } },
                         },
                     });

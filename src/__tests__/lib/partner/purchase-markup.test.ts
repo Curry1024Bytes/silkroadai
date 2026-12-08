@@ -72,6 +72,20 @@ describe('purchase markup', () => {
         expect(purchaseMarkupRatio(officialVideo, '', costs, 20)).toBeNull();
     });
 
+    it('uses only exact recorded image-resolution purchase costs for a per-image markup', () => {
+        const image: PartnerModelPricingRow = {
+            ...textModel,
+            basis: 'image_resolution',
+            base_prices: [],
+            cells: [cell(''), cell('1k', 0.04), cell('2k', 0.05), cell('4k', 0.06)],
+        };
+        const costs = [amount('1k', 0.025, 'image'), amount('2k', 0.03, 'image')];
+        expect(purchaseMarkupRatio(image, '1k', costs, 20)).toBe(0.75);
+        expect(purchaseMarkupRatio(image, '2k', costs, 20)).toBe(0.72);
+        expect(purchaseMarkupRatio(image, '4k', costs, 20)).toBeNull();
+        expect(purchaseMarkupRatio(image, '', costs, 20)).toBeNull();
+    });
+
     it('prices exact seconds against the fixed private billing base', () => {
         const perSecond: PartnerModelPricingRow = {
             ...textModel,

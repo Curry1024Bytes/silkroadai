@@ -71,6 +71,7 @@ import {
     savePartnerModelPrices,
 } from '@/lib/partner/model-pricing';
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
+import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 
 const tenantId = '11111111-2222-3333-4444-555555555555';
 const groupKey = 'sd-official';
@@ -1083,6 +1084,96 @@ describe('partner text group defaults', () => {
                 rates: { input: 3, output: 18, image_input: 6, image_cache_read: 1.2 },
             },
         });
+    });
+
+    it('publishes independent exact image resolution prices on the native public group', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');
+        mocks.models.mockResolvedValue([makeModel(imageModel, 'image')]);
+        const cells = [
+            { resolution: '1K' as const, price: 0.04 },
+            { resolution: '2K' as const, price: 0.05 },
+            { resolution: '4K' as const, price: 0.06 },
+        ];
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1.5 },
+            'billing_setting.billing_mode': { [imageModel]: 'tiered_expr' },
+            'billing_setting.billing_expr': { [imageModel]: buildImageResolutionExpression(cells) },
+        });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: source, models: imageModel }]);
+        mocks.prices.mockResolvedValue([
+            {
+                group_key: textGroup,
+                model: imageModel,
+                condition: '2k',
+                wholesale_ratio: 0.7,
+                retail_ratio: 0.8,
+            },
+        ]);
+        const live = await mocks.live();
+        mocks.live.mockResolvedValue({
+            ...live,
+            'llmroute_pricing.rules': {
+                version: 1,
+                users: {},
+                groups: {
+                    [partnerUserGroup(tenantId)]: {
+                        managed: true,
+                        tiers: {
+                            [source]: { models: { [imageModel]: { conditions: { '1k': 0.6, '2k': 0.8, '4k': 0.6 } } } },
+                        },
+                    },
+                },
+            },
+        });
+        const args = { tenantId, groupKey: textGroup, model: imageModel };
+        expect(await resolvePartnerModelPrice({ ...args, resolution: '2048x2048' })).toMatchObject({
+            basis: 'image_resolution',
+            condition: '2k',
+            nativeBaseRateCny: 0.05,
+            wholesaleRatio: 0.7,
+            retailRatio: 0.8,
+            nativeRetailGroupRatio: 0.8,
+            conditionRates: {
+                '1k': { nativeRetailGroupRatio: 0.6 },
+                '2k': { nativeRetailGroupRatio: 0.8 },
+                '4k': { nativeRetailGroupRatio: 0.6 },
+            },
+        });
+        expect(await resolvePartnerModelPrice({ ...args })).toBeNull();
+        expect(await resolvePartnerModelPrice({ ...args, resolution: 'auto' })).toBeNull();
+        expect(await loadPartnerNativePriceCells(tenantId)).toMatchObject([
+            { model: imageModel, condition: '1k', policy: true, retail: 0.6 },
+            { model: imageModel, condition: '2k', policy: true, retail: 0.8 },
+            { model: imageModel, condition: '4k', policy: true, retail: 0.6 },
+        ]);
+        expect((await loadPartnerModelQuotes(tenantId)).prices.get(`${imageModel}\u0000${textGroup}`)).toMatchObject({
+            billing_details: {
+                mode: 'media',
+                unit: 'cny_per_image',
+                resolution_prices: { '1K': 0.024, '2K': 0.04, '4K': 0.036 },
+            },
+        });
+        expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
+            {
+                model: imageModel,
+                basis: 'image_resolution',
+                cells: [
+                    { condition: '' },
+                    { condition: '1k', route_ready: true },
+                    { condition: '2k', route_ready: true },
+                    { condition: '4k', route_ready: true },
+                ],
+            },
+        ]);
+        await savePartnerModelPrices(tenantId, 'wholesale', [
+            { group_key: textGroup, model: imageModel, condition: '1k', price_cny_per_image: 0.02 },
+        ]);
+        expect(mocks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({ condition: '1k', wholesale_ratio: 0.5 }),
+            }),
+        );
     });
 
     it('fails closed when the public group row does not match the tier default retail', async () => {

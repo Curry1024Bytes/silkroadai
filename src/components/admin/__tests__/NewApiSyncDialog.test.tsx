@@ -33,6 +33,7 @@ const summary: NewApiSyncSummary = {
     groups_created: 1,
     groups_updated: 0,
     models_published: 3,
+    models_pending: 0,
     models_unpublished: 1,
     models_updated: 0,
     prices_updated: 2,
@@ -94,8 +95,8 @@ describe('new-api sync dialog', () => {
             <NewApiSyncDialog locale="zh" isDark={isDark} onClose={() => {}} onComplete={() => {}} />,
         );
         expect(html).toContain('从 new-api 更新目录');
-        expect(html).toContain('让 Portal 目录与 new-api 保持一致');
-        expect(html).toContain('此操作不会把价格发布到 new-api');
+        expect(html).toContain('同步 new-api 的启用渠道和价格');
+        expect(html).toContain('未定价的模型导入后台等待定价');
         expect(html).toContain('确认同步');
         expect(html).not.toContain('<input');
         expect(network).not.toHaveBeenCalled();

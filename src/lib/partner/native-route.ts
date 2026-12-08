@@ -225,7 +225,7 @@ export function partnerPolicyRouteMatches(args: {
             ? AIGAS_TASK_PLUGIN_KEY
             : /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model)
               ? 'aigas-wan'
-              : condition
+              : condition && !/^[124]k$/.test(condition)
                 ? SEEDANCE_PLUGIN
                 : undefined;
     return (

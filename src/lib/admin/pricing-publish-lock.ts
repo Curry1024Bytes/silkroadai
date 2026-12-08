@@ -64,13 +64,16 @@ export async function assertNoRetirementJob(
 
 export async function assertPricingCatalogWritable(
     tx: PrismaTypes.TransactionClient,
-    options: { retirementJobId?: string } = {},
+    options: { retirementJobId?: string; imagePublicationJobId?: string } = {},
 ) {
     const coordinator = await lockPricingPublisher(tx);
     if (process.env.NEWAPI_LLMROUTE_PRICING_ENABLED === 'true' && !(await tryLockCustomerPricingPublication(tx))) {
         throw new PricingPublishError('pricing_publish_busy', '有客户请求正在确认计费，请稍后重试价格发布。');
     }
-    if (coordinator.active_job_id) {
+    if (
+        (coordinator.active_job_id && coordinator.active_job_id !== options.imagePublicationJobId) ||
+        (options.imagePublicationJobId && coordinator.active_job_id !== options.imagePublicationJobId)
+    ) {
         throw new PricingPublishError(
             'pricing_publish_busy',
             '有价格正在发布或等待处理，请先在定价页完成核验或安全取消，再修改模型、档次或目录价格。',

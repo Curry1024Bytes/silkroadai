@@ -76,3 +76,59 @@ it('shows the group name and description in the model list, model associations, 
     expect(html).toContain('×0.12');
     expect(html).not.toContain('sd-example-key');
 });
+
+it('shows independently editable resolution prices and the purchase price table', () => {
+    fixture.selectedModel = 'gpt-image-2.6';
+    fixture.view = {
+        units: { base_fx: 1, ratio_unit: 2, quota_per_usd: 500_000 },
+        tiers: [
+            {
+                id: 'images-id',
+                key: 'images',
+                newapi_group: 'gpt-img通用分组',
+                display_name: '按张计费',
+                ratio: 1,
+                purchase_rate: null,
+                active_keys: 0,
+                customer_overrides: 0,
+                model_count: 1,
+                sale_rules_managed: false,
+            },
+        ],
+        models: [],
+        upstream_models: [
+            {
+                name: 'gpt-image-2.6',
+                base: {
+                    mode: 'image_resolution',
+                    fallbackResolution: '4K',
+                    cells: [
+                        { resolution: '1K', price: 0.04 },
+                        { resolution: '2K', price: 0.05 },
+                        { resolution: '4K', price: 0.06 },
+                    ],
+                },
+                error: null,
+                state: 'current',
+                locked_completion: null,
+                notes: [],
+                used_by: [
+                    {
+                        model_id: 'image-id',
+                        slug: 'gpt-image-2.6',
+                        display_name: 'GPT Image 2.6',
+                        modality: 'image',
+                        tier: 'images',
+                    },
+                ],
+            },
+        ],
+    };
+    const html = renderToStaticMarkup(<SimplePricing isDark={false} en={false} />);
+    expect(html).toContain('图片分辨率（按张）');
+    for (const resolution of ['1K', '2K', '4K']) expect(html).toContain(`${resolution} 主站售价(元/张)`);
+    expect(html).toContain('各分组采购价与主站售价（元/张）');
+    expect(html).toContain('¥0.04');
+    expect(html).toContain('¥0.05');
+    expect(html).toContain('¥0.06');
+});

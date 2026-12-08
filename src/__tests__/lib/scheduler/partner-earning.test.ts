@@ -13,6 +13,7 @@ const mockEarningAggregate = vi.fn();
 const mockWalletUpsert = vi.fn();
 const mockRefreshPurchaseMarkups = vi.fn();
 const mockReconcilePricing = vi.fn();
+const mockRecoverImagePublication = vi.fn();
 
 vi.mock('@/lib/db', () => {
     const prisma = {
@@ -39,6 +40,9 @@ vi.mock('@/lib/partner/pricing-sync', () => ({
     reconcilePartnerPricing: () => mockReconcilePricing(),
 }));
 vi.mock('@/lib/partner/model-pricing', () => ({ refreshPartnerPurchaseMarkups: () => mockRefreshPurchaseMarkups() }));
+vi.mock('@/lib/admin/image-price-publication', () => ({
+    recoverInterruptedImagePublication: () => mockRecoverImagePublication(),
+}));
 
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import type { NewApiUsageLog } from '@/lib/newapi/client';
@@ -213,15 +217,29 @@ describe('runPartnerTick', () => {
     beforeEach(() => {
         mockRefreshPurchaseMarkups.mockReset().mockResolvedValue(undefined);
         mockReconcilePricing.mockReset().mockResolvedValue([]);
+        mockRecoverImagePublication.mockReset().mockResolvedValue(undefined);
     });
 
     it('stages updated procurement prices before publishing native partner prices', async () => {
         await runPartnerTick();
+        expect(mockRecoverImagePublication).toHaveBeenCalledExactlyOnceWith();
         expect(mockRefreshPurchaseMarkups).toHaveBeenCalledExactlyOnceWith();
         expect(mockReconcilePricing).toHaveBeenCalledExactlyOnceWith();
         expect(mockRefreshPurchaseMarkups.mock.invocationCallOrder[0]).toBeLessThan(
             mockReconcilePricing.mock.invocationCallOrder[0],
         );
+    });
+
+    it('leaves pricing synchronization paused while an interrupted image price cannot be recovered', async () => {
+        const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            mockRecoverImagePublication.mockRejectedValueOnce(new Error('unconfirmed'));
+            await runPartnerTick();
+            expect(mockRefreshPurchaseMarkups).not.toHaveBeenCalled();
+            expect(mockReconcilePricing).not.toHaveBeenCalled();
+        } finally {
+            logError.mockRestore();
+        }
     });
 
     it('still reconciles staged prices when the next procurement refresh fails', async () => {

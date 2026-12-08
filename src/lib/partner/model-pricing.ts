@@ -8,6 +8,7 @@ import { BASE_FX, customerPrice, groupRatioOf, readBasePrice, type BasePrice } f
 import { pricingCostConfigSchema } from '@/lib/admin/pricing-cost';
 import { videoQuoteFromCostConfig } from '@/lib/admin/pricing-video-quote';
 import { videoTokenKey } from '@/lib/admin/pricing-video-token-expression';
+import { normalizeImageResolution } from '@/lib/admin/pricing-image-expression';
 import { flattenBase, roundPrice } from '@/lib/customer-pricing/math';
 import { prisma } from '@/lib/db';
 import { getPricingPublishOptions, getSaleRuleOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
@@ -61,6 +62,10 @@ export const partnerRateEditSchema = z.union([
         ...partnerRateEditIdentity,
         price_cny_per_second: z.number().finite().positive().nullable(),
     }),
+    z.strictObject({
+        ...partnerRateEditIdentity,
+        price_cny_per_image: z.number().finite().positive().nullable(),
+    }),
 ]);
 
 export const partnerModelPricesSchema = z.strictObject({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
@@ -78,7 +83,7 @@ export const partnerGroupMarkupEditSchema = z.strictObject({
     group_key: partnerRateEditIdentity.group_key,
     markup_percent: markupPercentSchema.nullable(),
 });
-const markupSnapshotSchema = z.array(
+export const markupSnapshotSchema = z.array(
     z.strictObject({
         model: partnerRateEditIdentity.model,
         condition: partnerRateEditIdentity.condition,
@@ -165,7 +170,7 @@ interface EligibleModel {
               spec?: SdSpecialSpec;
           };
     basePrices: PartnerModelPricingRow['base_prices'];
-    videoCells: Array<{ condition: string; label: string; official: number; native: number }>;
+    conditionCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
     supportsGroupDefault: boolean;
 }
@@ -242,7 +247,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                             ...(spec && { spec }),
                         },
                         basePrices: [{ key: 'second', label: '', unit: 'second', amount: rateCny }],
-                        videoCells: [],
+                        conditionCells: [],
                         referenceSource: null,
                         supportsGroupDefault: false,
                     });
@@ -278,7 +283,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                                 channelIds: group.newapi_channel_ids,
                                 base: { mode: 'component', details: advanced },
                                 basePrices,
-                                videoCells: [],
+                                conditionCells: [],
                                 referenceSource: null,
                                 supportsGroupDefault: true,
                             });
@@ -288,6 +293,34 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                 }
                 const base = readBasePrice(options, model.slug);
                 if (!base) continue;
+                if (base.mode === 'image_resolution') {
+                    if (!policy || model.modality !== 'image') continue;
+                    const conditionCells = base.cells.map((cell) => {
+                        const amount = roundPrice(cell.price * BASE_FX);
+                        return {
+                            condition: cell.resolution.toLowerCase(),
+                            label: cell.resolution,
+                            official: amount,
+                            native: amount,
+                        };
+                    });
+                    if (!conditionCells.every((cell) => positive(cell.native))) continue;
+                    priced.push({
+                        groupKey: group.key,
+                        groupName: group.display_name,
+                        billingGroup: group.newapi_group,
+                        publicRatio,
+                        model: model.slug,
+                        displayName: model.display_name,
+                        channelIds: group.newapi_channel_ids,
+                        base,
+                        basePrices: [],
+                        conditionCells,
+                        referenceSource: null,
+                        supportsGroupDefault: true,
+                    });
+                    continue;
+                }
                 const flat = flattenBase(base, BASE_FX);
                 if (!flat.cells.some((cell) => positive(cell.amount))) continue;
                 const key = groupModelKey(group.key, model.id);
@@ -298,7 +331,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                         ? pricingCostConfigSchema.safeParse(rule.config)
                         : null;
                 const storedVideo = parsed?.success ? videoQuoteFromCostConfig(parsed.data, model.slug) : null;
-                let videoCells: EligibleModel['videoCells'] = [];
+                let conditionCells: EligibleModel['conditionCells'] = [];
                 let referenceSource: string | null = null;
                 if (base.mode === 'video_token') {
                     let official: Map<string, number>;
@@ -331,7 +364,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                     }
                     if (flat.cells.some((cell) => !positive(official.get(cell.key)) || !positive(cell.amount)))
                         continue;
-                    videoCells = flat.cells.map((cell) => ({
+                    conditionCells = flat.cells.map((cell) => ({
                         condition: cell.key,
                         label: cell.label,
                         official: official.get(cell.key)!,
@@ -348,7 +381,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                     channelIds: group.newapi_channel_ids,
                     base,
                     basePrices: flat.cells,
-                    videoCells,
+                    conditionCells,
                     referenceSource,
                     supportsGroupDefault:
                         policy || (model.modality === 'chat' && (base.mode === 'token' || base.mode === 'tiered')),
@@ -436,13 +469,19 @@ function effectiveCallRates(cell: ReturnType<typeof cellRates>, forOwner: boolea
 function listCells(model: EligibleModel, stored: StoredRates): PartnerPriceCell[] {
     return [
         { condition: '', label: '整模型', base_cny: null, ...cellRates(model, '', stored) },
-        ...model.videoCells.map((cell) => ({
+        ...model.conditionCells.map((cell) => ({
             condition: cell.condition,
             label: cell.label,
             base_cny: cell.official,
             ...cellRates(model, cell.condition, stored),
         })),
     ];
+}
+
+function modelBasis(model: EligibleModel): PartnerModelPricingRow['basis'] {
+    if (model.base.mode === 'video_second') return 'fixed_video_second';
+    if (model.base.mode === 'image_resolution') return 'image_resolution';
+    return model.conditionCells.length ? 'official_video_token' : 'native';
 }
 
 function pricingRow(model: EligibleModel, cells: PartnerPriceCell[]): PartnerModelPricingRow {
@@ -452,19 +491,14 @@ function pricingRow(model: EligibleModel, cells: PartnerPriceCell[]): PartnerMod
         billing_group: model.billingGroup,
         model: model.model,
         display_name: model.displayName,
-        basis:
-            model.base.mode === 'video_second'
-                ? 'fixed_video_second'
-                : model.videoCells.length
-                  ? 'official_video_token'
-                  : 'native',
+        basis: modelBasis(model),
         reference_source: model.referenceSource,
         supports_group_default: model.supportsGroupDefault,
         ...(model.base.mode === 'video_second' && {
             ...(model.base.spec && { sd_special_spec: model.base.spec }),
             fixed_second_platform_base_cny: model.base.rateCny * model.base.publicCoefficient,
         }),
-        base_prices: model.videoCells.length ? [] : model.basePrices,
+        base_prices: model.conditionCells.length ? [] : model.basePrices,
         cells,
     };
 }
@@ -505,7 +539,7 @@ function markupSnapshot(
 function sharedCandidate(model: EligibleModel, routes: ReturnType<typeof loadProvisionedPartnerRoutes>): boolean {
     return (
         model.supportsGroupDefault &&
-        !model.videoCells.length &&
+        !model.conditionCells.length &&
         !routes.has(partnerRouteKey(model.groupKey, model.model, ''))
     );
 }
@@ -513,8 +547,8 @@ function sharedCandidate(model: EligibleModel, routes: ReturnType<typeof loadPro
 /** Convert the Portal tariff to the actual new-api formula coefficient. */
 function nativePriceFactor(model: EligibleModel, condition: string, policy: boolean): number {
     if (model.base.mode === 'video_second') return policy ? 1 / model.base.publicCoefficient : 1;
-    const video = model.videoCells.find((cell) => cell.condition === condition);
-    return video ? video.official / video.native : 1;
+    const conditionPrice = model.conditionCells.find((cell) => cell.condition === condition);
+    return conditionPrice ? conditionPrice.official / conditionPrice.native : 1;
 }
 
 export async function loadPartnerNativePriceCells(tenantId: string, policyEnabled?: boolean) {
@@ -530,7 +564,7 @@ export async function loadPartnerNativePriceCells(tenantId: string, policyEnable
         )
             return [];
         const shared = !policy && sharedCandidate(model, routes);
-        const conditions = model.videoCells.length ? model.videoCells.map((cell) => cell.condition) : [''];
+        const conditions = model.conditionCells.length ? model.conditionCells.map((cell) => cell.condition) : [''];
         return conditions.flatMap((condition) => {
             const cell = cellRates(model, condition, stored);
             const owner = effectiveCallRates(cell, true);
@@ -674,10 +708,34 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
             openTiers.add(model.groupKey);
             continue;
         }
+        if (model.base.mode === 'image_resolution') {
+            const resolutionPrices = Object.fromEntries(
+                model.conditionCells.flatMap((cell) => {
+                    const rates = effectiveCallRates(cellRates(model, cell.condition, stored), forOwner);
+                    if (!rates || !published(model, cell.condition, nativeRatio(rates.charge))) return [];
+                    return [[cell.label, scalePricingAmount(cell.native, rates.charge)]];
+                }),
+            );
+            if (!Object.keys(resolutionPrices).length) continue;
+            prices.set(key, {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: null,
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_image',
+                    default_price: null,
+                    resolution_prices: resolutionPrices,
+                },
+            });
+            openTiers.add(model.groupKey);
+            continue;
+        }
         const { input_cny_per_1m, output_cny_per_1m, per_image_cny, billing_details } = customerPrice(model.base, 1);
         if (billing_details?.mode === 'video_token') {
             const available = new Map(
-                model.videoCells.flatMap((cell) => {
+                model.conditionCells.flatMap((cell) => {
                     const rates = effectiveCallRates(cellRates(model, cell.condition, stored), forOwner);
                     return rates &&
                         published(model, cell.condition, nativeRatio((cell.official / cell.native) * rates.charge))
@@ -728,7 +786,7 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
     return models.flatMap((model): PartnerModelPricingRow[] => {
         const shared = !policy && sharedCandidate(model, routes);
         const cells = listCells(model, stored).map((cell) => {
-            if (!cell.condition && model.videoCells.length) return cell;
+            if (!cell.condition && model.conditionCells.length) return cell;
             const route = routes.get(partnerRouteKey(model.groupKey, model.model, cell.condition));
             const sharedCell = shared && !cell.condition;
             const expected =
@@ -954,10 +1012,21 @@ export async function savePartnerModelPriceChanges(
                             if (!parsed.success) throw new PartnerPricingError('按秒价格超出该型号的可设范围。');
                             ratio = parsed.data;
                         }
+                        const imageAmount = 'price_cny_per_image' in edit ? edit.price_cny_per_image : null;
+                        if (imageAmount != null) {
+                            const base =
+                                model?.base.mode === 'image_resolution'
+                                    ? model.conditionCells.find((cell) => cell.condition === edit.condition)?.native
+                                    : undefined;
+                            if (!positive(base)) throw new PartnerPricingError('该图片规格的计价基准无法核验。');
+                            const parsed = ratioSchema.safeParse(Number((imageAmount / base).toFixed(6)));
+                            if (!parsed.success) throw new PartnerPricingError('按张价格超出该规格的可设范围。');
+                            ratio = parsed.data;
+                        }
                         if (
                             (!model ||
                                 (edit.condition &&
-                                    !model.videoCells.some((cell) => cell.condition === edit.condition))) &&
+                                    !model.conditionCells.some((cell) => cell.condition === edit.condition))) &&
                             ratio != null
                         )
                             throw new PartnerPricingError('该模型或计费条件未开放，或计费基准无法核验。');
@@ -1006,7 +1075,7 @@ export async function savePartnerModelPriceChanges(
                         const hasWholesale = members.some((model) =>
                             listCells(model, stored).some(
                                 (cell) =>
-                                    (model.videoCells.length === 0 || cell.condition !== '') &&
+                                    (model.conditionCells.length === 0 || cell.condition !== '') &&
                                     cell.effective_wholesale_ratio != null,
                             ),
                         );
@@ -1032,7 +1101,7 @@ export async function savePartnerModelPriceChanges(
                             ?.some((model) =>
                                 listCells(model, stored).some(
                                     (cell) =>
-                                        (!model.videoCells.length || cell.condition !== '') &&
+                                        (!model.conditionCells.length || cell.condition !== '') &&
                                         cell.effective_wholesale_ratio != null,
                                 ),
                             )
@@ -1046,7 +1115,7 @@ export async function savePartnerModelPriceChanges(
                         const { effective_retail_ratio: retail, effective_wholesale_ratio: wholesale } = cell;
                         if (
                             editedRetailMarkups.get(model.groupKey) != null &&
-                            (model.videoCells.length === 0 || cell.condition !== '') &&
+                            (model.conditionCells.length === 0 || cell.condition !== '') &&
                             wholesale != null &&
                             retail == null
                         )
@@ -1057,7 +1126,7 @@ export async function savePartnerModelPriceChanges(
                             wholesale == null &&
                             cell.retail_ratio != null &&
                             changes.retail !== undefined &&
-                            (cell.condition !== '' || model.videoCells.length === 0 || !hasWholesale)
+                            (cell.condition !== '' || model.conditionCells.length === 0 || !hasWholesale)
                         )
                             throw new PartnerPricingError(`${model.displayName} ${cell.label} 没有开放批发价。`);
                         const previous = cellRates(model, cell.condition, previousRates);
@@ -1238,9 +1307,14 @@ export async function resolvePartnerModelPrice(args: {
             !loadProvisionedPartnerRoutes().has(partnerRouteKey(model.groupKey, model.model, '')))
     )
         return null;
-    const condition = model.videoCells.length ? `${args.resolution}·${args.hasVideo ? 'video' : 'none'}` : '';
-    const video = model.videoCells.find((cell) => cell.condition === condition);
-    if (model.videoCells.length && (!video || args.hasVideo === undefined)) return null;
+    const image = model.base.mode === 'image_resolution';
+    const condition = image
+        ? (normalizeImageResolution(args.resolution)?.toLowerCase() ?? '')
+        : model.conditionCells.length
+          ? `${args.resolution}·${args.hasVideo ? 'video' : 'none'}`
+          : '';
+    const selected = model.conditionCells.find((cell) => cell.condition === condition);
+    if (model.conditionCells.length && (!selected || (!image && args.hasVideo === undefined))) return null;
     const cell = cellRates(model, condition, stored);
     const rates = effectiveCallRates(cell, args.forOwner ?? false);
     if (!rates) return null;
@@ -1256,9 +1330,9 @@ export async function resolvePartnerModelPrice(args: {
     const nativeWholesaleGroupRatio = nativeRatio(wholesaleRatio * factor);
     if (!positive(nativeRetailGroupRatio) || !positive(nativeWholesaleGroupRatio)) return null;
     const conditionRates =
-        policy && model.videoCells.length
+        policy && model.conditionCells.length
             ? (Object.fromEntries(
-                  model.videoCells.flatMap((cell) => {
+                  model.conditionCells.flatMap((cell) => {
                       const rates = effectiveCallRates(
                           cellRates(model, cell.condition, stored),
                           args.forOwner ?? false,
@@ -1288,7 +1362,7 @@ export async function resolvePartnerModelPrice(args: {
         billingGroup: model.billingGroup,
         model: model.model,
         condition,
-        basis: model.base.mode === 'video_second' ? 'fixed_video_second' : video ? 'official_video_token' : 'native',
+        basis: modelBasis(model),
         shared,
         ...(policy && { policy: true }),
         ...(conditionRates && { conditionRates }),
@@ -1298,8 +1372,8 @@ export async function resolvePartnerModelPrice(args: {
         nativeWholesaleGroupRatio,
         publicGroupRatio: model.publicRatio,
         channelIds: model.channelIds,
-        officialRateCny: video?.official ?? null,
-        nativeBaseRateCny: model.base.mode === 'video_second' ? model.base.rateCny : (video?.native ?? null),
-        basePrices: video ? [] : model.basePrices,
+        officialRateCny: selected?.official ?? null,
+        nativeBaseRateCny: model.base.mode === 'video_second' ? model.base.rateCny : (selected?.native ?? null),
+        basePrices: selected ? [] : model.basePrices,
     };
 }

@@ -152,6 +152,12 @@ export function partnerTaskSettlement(log: NewApiUsageLog) {
 
 export function partnerLogPriceMatches(row: PartnerRequest, log: NewApiUsageLog) {
     const other = partnerLogOther(log);
+    if (/^[124]k$/.test(row.condition)) {
+        return (
+            other.llmroute_price_condition === row.condition &&
+            Number(other.user_group_ratio ?? other.group_ratio) === Number(row.native_retail_ratio)
+        );
+    }
     if (row.condition_rate_snapshot != null) {
         return (
             other.llmroute_submitted_condition === row.condition &&

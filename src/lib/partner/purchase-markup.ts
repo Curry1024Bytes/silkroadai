@@ -70,7 +70,11 @@ function pricePairs(
 
     if (!condition) return null;
     const cell = row.cells.find((cell) => cell.condition === condition);
-    const matching = purchases.filter((purchase) => purchase.key === condition && purchase.unit === 'million_tokens');
+    const matching = purchases.filter(
+        (purchase) =>
+            purchase.key === condition &&
+            purchase.unit === (row.basis === 'image_resolution' ? 'image' : 'million_tokens'),
+    );
     return cell?.base_cny != null && matching.length === 1
         ? [{ base: cell.base_cny, purchase: matching[0].amount }]
         : null;
@@ -130,7 +134,9 @@ export function quotePurchaseMarkup(
     return rows.flatMap((row) => {
         const comparison = byModel.get(modelKey(row.group_key, row.model));
         const conditions =
-            row.basis === 'official_video_token' ? row.cells.map((cell) => cell.condition).filter(Boolean) : [''];
+            row.basis === 'official_video_token' || row.basis === 'image_resolution'
+                ? row.cells.map((cell) => cell.condition).filter(Boolean)
+                : [''];
         return conditions.map((condition) => ({
             group_key: row.group_key,
             model: row.model,

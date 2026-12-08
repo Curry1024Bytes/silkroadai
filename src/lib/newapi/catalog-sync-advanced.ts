@@ -5,6 +5,7 @@ import {
 } from '@/lib/admin/pricing-tiered-expression';
 import { isTaskUsageExpression, parseVideoTokenExpression } from '@/lib/admin/pricing-video-token-expression';
 import { isTimeOfDayExpression, parseTimeTokenExpression } from '@/lib/admin/pricing-time-token-expression';
+import { isImageResolutionExpression, parseImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 import { IMAGE_FX } from './pricing-sync';
 import {
     parseCatalogBillingDetails,
@@ -116,7 +117,7 @@ export function advancedSyncPrice(
         )
             throw new Error(`暂不支持的计费方式：${String(mode)}`);
         let details: CatalogBillingDetails;
-        let basis: SyncPriceResult['basis'];
+        let basis: SyncPriceResult['basis'] = 'token';
         if (aigasPrice !== undefined) {
             details = parseCatalogBillingDetails({
                 version: 1,
@@ -129,7 +130,17 @@ export function advancedSyncPrice(
         } else if (mode === 'tiered_expr') {
             const expression = own(syncDictionary(raw.billingExpr, 'billing_expr'), model);
             if (typeof expression !== 'string' || !expression.trim()) throw new Error('阶梯计费表达式缺失');
-            if (isTaskUsageExpression(expression)) {
+            if (isImageResolutionExpression(expression)) {
+                const { cells } = parseImageResolutionExpression(expression, model);
+                details = parseCatalogBillingDetails({
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_image',
+                    default_price: null,
+                    resolution_prices: Object.fromEntries(cells.map((cell) => [cell.resolution, cell.price])),
+                })!;
+                basis = 'request';
+            } else if (isTaskUsageExpression(expression)) {
                 // Only the strict Seedance resolution × reference-video matrix is accepted; any
                 // other task formula still fails here instead of being guessed.
                 details = parseCatalogBillingDetails({
@@ -164,7 +175,6 @@ export function advancedSyncPrice(
                     ...(parsed.request_multipliers.length ? { request_multipliers: parsed.request_multipliers } : {}),
                 })!;
             }
-            basis = 'token';
         } else if (image !== undefined || mode === 'image_resolution') {
             const prices = syncDictionary(image ?? null, 'ImageResolutionPrice');
             if (

@@ -362,6 +362,19 @@ function estimatedCny(
             throw new PartnerPricingError('无法核对按秒视频的计费条件。', 400);
         return duration * quote.nativeBaseRateCny * quote.wholesaleRatio;
     }
+    if (quote.basis === 'image_resolution') {
+        const rawCount = body.n ?? 1;
+        const count = typeof rawCount === 'string' && /^\d+$/.test(rawCount) ? Number(rawCount) : rawCount;
+        if (
+            typeof count !== 'number' ||
+            !Number.isInteger(count) ||
+            count < 0 ||
+            count > 128 ||
+            quote.nativeBaseRateCny === null
+        )
+            throw new PartnerPricingError('无法核对按张图片的生成数量。', 400);
+        return (count || 1) * quote.nativeBaseRateCny * quote.wholesaleRatio;
+    }
     if (quote.basis === 'official_video_token') {
         if (!plan || quote.officialRateCny === null) throw new PartnerPricingError('无法核对视频计费条件。', 400);
         const submitted =
@@ -486,11 +499,20 @@ export async function partnerRelayFetch(
         tenantId: tenant.id,
         groupKey: tier.key,
         model,
-        resolution: plan?.resolution,
+        resolution: plan?.resolution ?? (typeof body.size === 'string' ? body.size : undefined),
         hasVideo: plan?.hasVideo,
         forOwner: owner,
     });
     if (!quote) throw new PartnerPricingError('当前分组未开放此模型或价格条件。', 404);
+    if (quote.basis === 'image_resolution') {
+        if (!/^\/v1\/images\/(?:generations|edits)\/?$/.test(path))
+            throw new PartnerPricingError('请使用图片生成或编辑接口。', 400);
+        if (
+            init.body instanceof FormData &&
+            (init.body.getAll('size').length !== 1 || init.body.getAll('n').length > 1)
+        )
+            throw new PartnerPricingError('图片请求必须提供唯一的尺寸和数量。', 400);
+    }
     if (hasPricedImageInput(quote) && hasUnpriceableImageInput(path, init.body))
         throw new PartnerPricingError('当前代理暂不能安全核验图片输入的预留费用。', 503);
     const tokenPriced = isTokenPriced(quote);

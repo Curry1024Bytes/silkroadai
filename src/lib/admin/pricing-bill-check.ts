@@ -147,7 +147,7 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
 }
 
 export function estimateBill(
-    base: EditableBasePrice,
+    base: Exclude<EditableBasePrice, { mode: 'image_resolution' }>,
     usage: BillUsage,
     groupRatio: number,
     purchaseRate: number | null,

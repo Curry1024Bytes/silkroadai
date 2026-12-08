@@ -460,3 +460,41 @@ describe('partner component-token image input guard', () => {
         expect(mocks.fetch).not.toHaveBeenCalled();
     });
 });
+
+describe('partner fixed image resolution relay', () => {
+    beforeEach(() => {
+        mocks.quote.mockResolvedValue({
+            model,
+            basis: 'image_resolution',
+            wholesaleRatio: 0.7,
+            nativeBaseRateCny: 0.05,
+            basePrices: [],
+            condition: '2k',
+        });
+    });
+
+    it('uses the explicit resolution and image count in admission and reservation', async () => {
+        await relay('/v1/images/generations', { model, size: '2048x2048', n: 3 });
+        expect(mocks.quote).toHaveBeenCalledWith(expect.objectContaining({ resolution: '2048x2048' }));
+        expect(mocks.reserve).toHaveBeenCalledWith(expect.objectContaining({ estimateCny: expect.closeTo(0.105, 8) }));
+        expect(mocks.fetch).toHaveBeenCalledOnce();
+    });
+
+    it('rejects duplicate multipart sizing before funding or upstream submission', async () => {
+        const form = new FormData();
+        form.set('model', model);
+        form.append('size', '1K');
+        form.append('size', '2K');
+        await expect(relay('/v1/images/edits', form)).rejects.toMatchObject({ status: 400 });
+        expect(mocks.reserve).not.toHaveBeenCalled();
+        expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects fixed image models on text endpoints or invalid quantities', async () => {
+        await expect(relay('/v1/chat/completions', { model, size: '2K' })).rejects.toMatchObject({ status: 400 });
+        await expect(relay('/v1/images/generations', { model, size: '2K', n: 1.5 })).rejects.toMatchObject({
+            status: 400,
+        });
+        expect(mocks.reserve).not.toHaveBeenCalled();
+    });
+});

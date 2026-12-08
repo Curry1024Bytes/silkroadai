@@ -31,6 +31,7 @@ const PREVIEW = {
         groups_created: 0,
         groups_updated: 0,
         models_published: 0,
+        models_pending: 0,
         models_unpublished: 0,
         models_updated: 0,
         prices_updated: 0,

@@ -46,6 +46,8 @@ function model(overrides: Partial<SyncModel> = {}): SyncModel {
         archived: false,
         sort_order: 3,
         upstream_map: { [TIER]: { channel_id: 6, upstream_model: MODEL } },
+        pending_upstream_map: {},
+        pricing_draft: false,
         updated_at: '2026-09-10T08:00:00.000Z',
         ...overrides,
     };
@@ -136,7 +138,8 @@ describe('buildNewApiSyncPlan prices', () => {
             // A competing new-api route matters even if Portal does not register that channel in the tier.
             upstream.channels[1].groups = [GROUP];
             const ambiguous = buildNewApiSyncPlan(catalog, upstream, NOW);
-            expect(ambiguous.models).toEqual([]);
+            expect(ambiguous.models).toHaveLength(1);
+            expect(ambiguous.models[0].next).toMatchObject({ enabled: false, pricing_draft: true, upstream_map: {} });
             expect(ambiguous.prices).toEqual([]);
             expect(ambiguous.warnings.join(' ')).toContain('渠道专属表达式');
         },
@@ -274,7 +277,7 @@ describe('buildNewApiSyncPlan prices', () => {
         upstream.prices.completionRatio = { 'gpt-image-2': 6 };
         const plan = buildNewApiSyncPlan(state({ models: [] }), upstream, NOW);
         expect(plan.prices).toEqual([]);
-        expect(plan.models).toEqual([]);
+        expect(plan.models[0].next).toMatchObject({ enabled: false, pricing_draft: true, upstream_map: {} });
         expect(plan.warnings.join(' ')).toContain('计费方式无法');
     });
 
@@ -288,6 +291,50 @@ describe('buildNewApiSyncPlan prices', () => {
 });
 
 describe('buildNewApiSyncPlan follows new-api channels', () => {
+    it('imports an unpriced model as a disabled administrative candidate with no live mapping or price', () => {
+        const upstream = withExternal();
+        upstream.prices.modelRatio = { [MODEL]: 0.5 };
+        const plan = buildNewApiSyncPlan(state({ prices: [livePrice()] }), upstream, NOW);
+        const draft = plan.models.find((change) => change.next.slug === 'claude-new')!;
+        expect(draft.item.change).toBe('pending');
+        expect(draft.next).toMatchObject({
+            enabled: false,
+            pricing_draft: true,
+            upstream_map: {},
+            pending_upstream_map: {
+                [plan.groups[0].next.key]: { channel_id: 13, upstream_model: 'claude-new' },
+            },
+        });
+        expect(plan.prices).toEqual([]);
+        expect(plan.summary).toMatchObject({ models_pending: 1, models_published: 0 });
+    });
+
+    it('keeps an additional unpriced tier out of an already-sold model’s public map', () => {
+        const upstream = withExternal();
+        upstream.channels[1].models = [MODEL];
+        upstream.prices.groupRatio = { [GROUP]: 0.2 }; // new tier cannot be priced yet
+        const mirror = new Date(NOW).toISOString();
+        const groups = [
+            group({ upstream_synced_at: mirror }),
+            group({
+                id: 'group-2',
+                key: 'added',
+                newapi_group: '外接',
+                newapi_channel_ids: [13],
+                is_default: false,
+                upstream_synced_at: mirror,
+            }),
+        ];
+        const plan = buildNewApiSyncPlan(state({ groups, prices: [livePrice()] }), upstream, NOW);
+        expect(plan.models[0].next).toMatchObject({
+            enabled: true,
+            pricing_draft: false,
+            upstream_map: { [TIER]: { channel_id: 6, upstream_model: MODEL } },
+            pending_upstream_map: { added: { channel_id: 13, upstream_model: MODEL } },
+        });
+        expect(plan.prices).toEqual([]);
+    });
+
     it('creates and enables a new usable group that has channels and a GroupRatio, and publishes its models', () => {
         const plan = buildNewApiSyncPlan(state({ prices: [livePrice()] }), withExternal(), NOW);
         expect(plan.blocked).toBeNull();

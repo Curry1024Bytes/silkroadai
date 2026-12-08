@@ -34,6 +34,8 @@ interface CatalogModel {
     archived: boolean;
     sort_order: number;
     upstream_map: Record<string, UpstreamEntry>;
+    pending_upstream_map?: Record<string, UpstreamEntry>;
+    pricing_draft?: boolean;
     created_at: string;
     updated_at: string;
 }
@@ -109,6 +111,7 @@ function getTexts(locale: Locale) {
               colVendor: 'Vendor',
               colModality: 'Type',
               colUpstream: 'Upstream Mapping',
+              pendingPricing: 'Awaiting pricing',
               colSortOrder: 'Sort',
               colEnabled: 'Enabled',
               colArchived: 'Archived',
@@ -184,6 +187,7 @@ function getTexts(locale: Locale) {
               colVendor: '厂商',
               colModality: '类型',
               colUpstream: '上游映射',
+              pendingPricing: '待定价',
               colSortOrder: '排序',
               colEnabled: '启用',
               colArchived: '归档',
@@ -856,6 +860,12 @@ function ModelsContent() {
                                     routingLabels,
                                     locale,
                                 );
+                                const pendingMappings = upstreamMappings(
+                                    model.pending_upstream_map ?? {},
+                                    model.tenant_id,
+                                    routingLabels,
+                                    locale,
+                                );
                                 return (
                                     <tr
                                         key={model.id}
@@ -889,8 +899,20 @@ function ModelsContent() {
                                         <td
                                             className={`px-4 py-3 text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
                                         >
-                                            {mappings.length ? (
-                                                <div className="space-y-2">{mappings}</div>
+                                            {mappings.length || pendingMappings.length ? (
+                                                <div className="space-y-2">
+                                                    {mappings}
+                                                    {pendingMappings.length > 0 && (
+                                                        <div className="space-y-2 rounded-md border border-amber-500/30 p-2">
+                                                            <div
+                                                                className={isDark ? 'text-amber-300' : 'text-amber-700'}
+                                                            >
+                                                                {t.pendingPricing}
+                                                            </div>
+                                                            {pendingMappings}
+                                                        </div>
+                                                    )}
+                                                </div>
                                             ) : (
                                                 <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>
                                                     {t.none}
@@ -905,9 +927,11 @@ function ModelsContent() {
                                         <td className="px-4 py-3 text-center">
                                             <button
                                                 type="button"
+                                                disabled={model.pricing_draft}
                                                 onClick={() => handleToggleEnabled(model)}
                                                 className={[
                                                     'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
+                                                    model.pricing_draft ? 'cursor-not-allowed opacity-50' : '',
                                                     model.enabled
                                                         ? 'bg-emerald-500'
                                                         : isDark
@@ -923,6 +947,11 @@ function ModelsContent() {
                                                     ].join(' ')}
                                                 />
                                             </button>
+                                            {model.pricing_draft && (
+                                                <p className="mt-1 text-xs text-amber-600 dark:text-amber-300">
+                                                    {t.pendingPricing}
+                                                </p>
+                                            )}
                                         </td>
                                         <td className="px-4 py-3 text-center">
                                             <input
@@ -1179,6 +1208,7 @@ function ModelsContent() {
                             <div className="flex items-center gap-3">
                                 <button
                                     type="button"
+                                    disabled={editingModel?.pricing_draft}
                                     onClick={() => setForm({ ...form, enabled: !form.enabled })}
                                     className={[
                                         'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',

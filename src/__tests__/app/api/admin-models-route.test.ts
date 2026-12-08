@@ -352,6 +352,41 @@ describe('GET/PUT/DELETE /api/admin/models/[id]', () => {
         expect(mockUpdate.mock.calls[1][0].data).toEqual({ archived: false });
     });
 
+    it('requires verified price publication before enabling an imported pricing draft', async () => {
+        mockFindFirst.mockResolvedValue({
+            id: 'm1',
+            tenant_id: PLATFORM_TENANT_ID,
+            enabled: false,
+            pricing_draft: true,
+            upstream_map: {},
+            pending_upstream_map: VALID_CREATE.upstream_map,
+        });
+        const res = await PUT(req('PUT', { enabled: true }, 'https://x/api/admin/models/m1'), {
+            params: params(),
+        });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: 'pricing_draft' });
+        expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('cannot add a pending tier to an enabled model by editing its public mapping', async () => {
+        const pending = { another: { channel_id: 5, upstream_model: 'gpt-5.4' } };
+        mockFindFirst.mockResolvedValue({
+            id: 'm1',
+            tenant_id: PLATFORM_TENANT_ID,
+            enabled: true,
+            upstream_map: VALID_CREATE.upstream_map,
+            pending_upstream_map: pending,
+        });
+        const res = await PUT(
+            req('PUT', { upstream_map: { ...VALID_CREATE.upstream_map, ...pending } }, 'https://x/api/admin/models/m1'),
+            { params: params() },
+        );
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: 'pricing_draft' });
+        expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
     it.each([false, true])('PUT enabling a model restores visibility when enabled was %s', async (enabled) => {
         mockFindFirst.mockResolvedValue({
             id: 'm1',

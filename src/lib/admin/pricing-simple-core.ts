@@ -27,6 +27,13 @@ import {
     type VideoTokenResolution,
 } from './pricing-video-token-expression';
 import { isTimeOfDayExpression } from './pricing-time-token-expression';
+import {
+    buildImageResolutionExpression,
+    isImageResolutionExpression,
+    parseImageResolutionExpression,
+    type ImageResolutionCell,
+    type ImageResolution,
+} from './pricing-image-expression';
 import type { TieredPricingDetails } from './pricing-publish-types';
 import {
     parseCatalogBillingDetails,
@@ -69,6 +76,11 @@ export interface PerCallBasePrice {
     mode: 'per_call';
     price: number;
 }
+export interface ImageResolutionBasePrice {
+    mode: 'image_resolution';
+    cells: ImageResolutionCell[];
+    fallbackResolution: ImageResolution;
+}
 /**
  * A Seedance task-usage matrix: eight coefficients (currency per 1M tokens) by
  * output resolution and reference video. Read here, written only through the
@@ -80,7 +92,7 @@ export interface VideoTokenBasePrice {
     fallback: { resolution: VideoTokenResolution; video_input: VideoTokenInput };
 }
 /** Base prices save_model can write. */
-export type EditableBasePrice = TokenBasePrice | TieredBasePrice | PerCallBasePrice;
+export type EditableBasePrice = TokenBasePrice | TieredBasePrice | PerCallBasePrice | ImageResolutionBasePrice;
 export type BasePrice = EditableBasePrice | VideoTokenBasePrice;
 
 export class SimplePricingError extends Error {
@@ -125,6 +137,15 @@ export const basePriceSchema: z.ZodType<EditableBasePrice> = z.discriminatedUnio
         .strict(),
     z.object({ mode: z.literal('tiered'), tiers: z.array(tierSchema).min(1).max(8) }).strict(),
     z.object({ mode: z.literal('per_call'), price: amount.positive('按次价须大于 0。') }).strict(),
+    z
+        .object({
+            mode: z.literal('image_resolution'),
+            cells: z
+                .array(z.object({ resolution: z.enum(['1K', '2K', '4K']), price: amount.positive() }).strict())
+                .length(3),
+            fallbackResolution: z.literal('4K'),
+        })
+        .strict(),
 ]);
 
 // ── helpers ──
@@ -184,6 +205,8 @@ export function readBasePrice(options: Record<string, unknown>, name: string): B
     if (modes[name] === 'tiered_expr') {
         const expression = optionDict(options, EXPR_KEY, true)[name];
         if (typeof expression !== 'string') return null;
+        if (isImageResolutionExpression(expression))
+            return { mode: 'image_resolution', ...parseImageResolutionExpression(expression, name) };
         if (isTaskUsageExpression(expression)) {
             const parsed = parseVideoTokenExpression(expression, name);
             return { mode: 'video_token', cells: parsed.cells, fallback: parsed.fallback };
@@ -341,12 +364,41 @@ function setEntry(
  * Order keeps every intermediate state billable: new pricing keys are written
  * before the mode switch; obsolete keys are removed after it.
  */
+export function canConvertImageComponentPrice(options: Record<string, unknown>, name: string): boolean {
+    const expression = optionDict(options, EXPR_KEY, true)[name];
+    if (!(
+        optionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
+        typeof expression === 'string' &&
+        /\bimg(?:_cr)?\b/.test(expression) &&
+        !/\bcc(?:1h)?\b/.test(expression) &&
+        !Object.hasOwn(optionDict(options, 'ImageResolutionPrice', true), name) &&
+        !Object.hasOwn(optionDict(options, 'billing_setting.task_billing_pricing', true), name) &&
+        !Object.keys(optionDict(options, 'billing_setting.plugin_billing_expr', true)).some((key) =>
+            key.endsWith(`::${name}`),
+        ) &&
+        !isTaskUsageExpression(expression) &&
+        !hasTimeOfDayPrice(options, name)
+    ))
+        return false;
+    try {
+        return (
+            parseTieredPricingExpression(expression.replace(/\bimg_cr\b/g, 'cc1h').replace(/\bimg\b/g, 'cc')).tiers
+                .length === 1
+        );
+    } catch {
+        return false;
+    }
+}
+
 export function planModelWrites(
     options: Record<string, unknown>,
     name: string,
     base: EditableBasePrice,
 ): OptionWrite[] {
-    if (hasStructuredMediaPrice(options, name))
+    if (
+        hasStructuredMediaPrice(options, name) &&
+        !(base.mode === 'image_resolution' && canConvertImageComponentPrice(options, name))
+    )
         throw new SimplePricingError(
             'pricing_media_readonly',
             '该模型的图片或视频计费规则须在 new-api 修改，再同步目录。',
@@ -406,6 +458,12 @@ export function planModelWrites(
             if (first.input > 0)
                 early.push(setEntry(options, 'CompletionRatio', name, round(first.output / first.input), false));
         }
+        early.push(setEntry(options, EXPR_KEY, name, expression), setEntry(options, MODE_KEY, name, 'tiered_expr'));
+        late.push(setEntry(options, 'ModelPrice', name, undefined, false));
+    } else if (parsed.mode === 'image_resolution') {
+        if (!Object.hasOwn(options, MODE_KEY) || !Object.hasOwn(options, EXPR_KEY))
+            throw new SimplePricingError('pricing_image_unsupported', '当前 new-api 版本不支持按规格计费。');
+        const expression = buildImageResolutionExpression(parsed.cells);
         early.push(setEntry(options, EXPR_KEY, name, expression), setEntry(options, MODE_KEY, name, 'tiered_expr'));
         late.push(setEntry(options, 'ModelPrice', name, undefined, false));
     } else {
@@ -494,11 +552,27 @@ function cny(value: number, groupRatio: number): number {
 }
 
 export function customerPrice(
-    base: EditableBasePrice,
+    base: Exclude<EditableBasePrice, ImageResolutionBasePrice>,
     groupRatio: number,
 ): CatalogAmounts & { billing_details: TieredPricingDetails | null };
 export function customerPrice(base: BasePrice, groupRatio: number): CatalogAmounts;
 export function customerPrice(base: BasePrice, groupRatio: number): CatalogAmounts {
+    if (base.mode === 'image_resolution')
+        return {
+            input_cny_per_1m: null,
+            output_cny_per_1m: null,
+            per_image_cny: null,
+            billing_details: scaleCatalogBillingDetails(
+                parseCatalogBillingDetails({
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_image',
+                    default_price: null,
+                    resolution_prices: Object.fromEntries(base.cells.map((cell) => [cell.resolution, cell.price])),
+                })!,
+                groupRatio * BASE_FX,
+            ),
+        };
     if (base.mode === 'video_token')
         return {
             input_cny_per_1m: null,

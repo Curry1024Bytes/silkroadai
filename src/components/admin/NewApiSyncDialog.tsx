@@ -14,6 +14,7 @@ import type {
 export function syncSummaryText(summary: NewApiSyncSummary, en: boolean): string {
     const parts: [number, string, string][] = [
         [summary.models_published, 'publish', '上架'],
+        [summary.models_pending, 'import drafts', '导入待定价模型'],
         [summary.models_unpublished, 'unpublish', '下架'],
         [summary.models_updated, 'remap', '映射更新'],
         [summary.prices_updated, 'price updates', '价格更新'],
@@ -81,8 +82,8 @@ export function NewApiSyncChangeList({ items, en, isDark }: { items: NewApiSyncI
         ? { group: 'Tier', model: 'Model', price: 'Price' }
         : { group: '档次', model: '模型', price: '价格' };
     const changes = en
-        ? { create: 'New', update: 'Update', publish: 'Publish', unpublish: 'Unpublish' }
-        : { create: '新增', update: '更新', publish: '上架', unpublish: '下架' };
+        ? { create: 'New', update: 'Update', publish: 'Publish', unpublish: 'Unpublish', pending: 'Awaiting pricing' }
+        : { create: '新增', update: '更新', publish: '上架', unpublish: '下架', pending: '待定价' };
     return (
         <details className={`rounded-xl border ${isDark ? 'border-slate-600' : 'border-slate-200'}`}>
             <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
@@ -234,8 +235,8 @@ export default function NewApiSyncDialog({
                     </h2>
                     <p id={descriptionId} className={`mt-2 text-sm leading-6 ${muted}`}>
                         {en
-                            ? 'Align the Portal catalog with new-api: models offered by enabled channels are published, models no longer offered are unpublished, and catalog prices follow new-api. This does not publish prices to new-api.'
-                            : '让 Portal 目录与 new-api 保持一致：启用渠道里有的模型自动上架，渠道已不提供的模型自动下架（不删除），目录价格跟随 new-api。此操作不会把价格发布到 new-api。'}
+                            ? 'Sync enabled channels and prices from new-api. Priced models are published, unpriced models are imported as pricing drafts, and models no longer offered are unpublished. This operation reads new-api prices.'
+                            : '同步 new-api 的启用渠道和价格。已定价的模型自动上架，未定价的模型导入后台等待定价，渠道已不提供的模型自动下架。此操作读取 new-api 的生效价格。'}
                     </p>
                 </header>
                 {error && (

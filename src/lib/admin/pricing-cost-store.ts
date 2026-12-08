@@ -27,20 +27,37 @@ export type CostModel = {
     modality: string;
     slug: string;
     upstream_map: unknown;
+    pending_upstream_map?: unknown;
+    pricing_draft?: boolean;
+    archived?: boolean;
 };
 export type CostGroup = TopologyGroup & { tenant_id: string | null };
 
 /** Only an explicit, valid current model/tier/channel association can own a cost quote. */
-export function costMapping(model: CostModel, tier: string, groups: CostGroup[]) {
+export function costMapping(
+    model: CostModel,
+    tier: string,
+    groups: CostGroup[],
+    options: { allowPending?: boolean } = {},
+) {
     try {
+        const active = model.upstream_map;
+        if (!active || typeof active !== 'object' || Array.isArray(active)) throw new Error();
+        const pending = model.pending_upstream_map;
+        const activeMap = active as UpstreamMapLike;
+        let raw = activeMap;
         if (
-            !model.enabled ||
-            !model.upstream_map ||
-            typeof model.upstream_map !== 'object' ||
-            Array.isArray(model.upstream_map)
-        )
-            throw new Error();
-        const raw = model.upstream_map as UpstreamMapLike;
+            options.allowPending &&
+            (model.enabled || model.pricing_draft) &&
+            !model.archived &&
+            !Object.hasOwn(activeMap, tier) &&
+            pending &&
+            typeof pending === 'object' &&
+            !Array.isArray(pending) &&
+            Object.hasOwn(pending, tier)
+        ) {
+            raw = { ...activeMap, [tier]: (pending as UpstreamMapLike)[tier] };
+        } else if (!model.enabled) throw new Error();
         for (const entry of Object.values(raw)) {
             if (
                 !entry ||
@@ -68,7 +85,7 @@ export function costMapping(model: CostModel, tier: string, groups: CostGroup[])
 export function publicCostRule(rule: PricingCostRule, model: CostModel, groups: CostGroup[]): StoredPricingCostRule {
     let mapping_current = false;
     try {
-        const mapping = costMapping(model, rule.tier, groups);
+        const mapping = costMapping(model, rule.tier, groups, { allowPending: true });
         mapping_current = mapping.channel_id === rule.channel_id && mapping.upstream_model === rule.upstream_model;
     } catch {
         /* Retain the quote for reference, never silently rebind it. */
@@ -128,7 +145,7 @@ export async function saveCostRulesInTransaction(
         const expectedBasis = model.modality === 'video' ? 'video' : model.modality === 'image' ? 'image' : 'token';
         if (input.config.basis !== expectedBasis)
             throw new PricingPublishError('pricing_cost_basis', '成本计量方式与该模型类型不一致。', 400);
-        const mapping = costMapping(model, input.tier, groups);
+        const mapping = costMapping(model, input.tier, groups, { allowPending: true });
         const existing = await tx.pricingCostRule.findUnique({
             where: { model_id_tier: { model_id: input.model_id, tier: input.tier } },
         });

@@ -51,6 +51,8 @@ export interface SyncModel {
     archived: boolean;
     sort_order: number;
     upstream_map: UpstreamMapLike;
+    pending_upstream_map: UpstreamMapLike;
+    pricing_draft: boolean;
     updated_at: string;
 }
 export interface SyncState {
@@ -239,6 +241,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             groups_created: 0,
             groups_updated: 0,
             models_published: 0,
+            models_pending: 0,
             models_unpublished: 0,
             models_updated: 0,
             prices_updated: 0,
@@ -444,10 +447,12 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
     const modelStatus = (enabled: boolean) => (enabled ? '状态：已上架' : '状态：未上架');
     const existingBySlug = new Map(state.models.map((model) => [model.slug, model]));
     const slugs = new Set(state.models.map((model) => model.slug));
-    // An upstream name another catalog entry already sells in a tier is not offered again there.
+    // A pending or published upstream name belongs to a single catalog entry per tier.
     const claimed = new Set(
         state.models.flatMap((model) =>
-            Object.entries(model.upstream_map).map(([tier, entry]) => `${tier}\u0000${entry.upstream_model}`),
+            Object.entries({ ...model.pending_upstream_map, ...model.upstream_map }).map(
+                ([tier, entry]) => `${tier}\u0000${entry.upstream_model}`,
+            ),
         ),
     );
     for (const group of enabledGroups)
@@ -468,6 +473,8 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             archived: false,
             sort_order: 0,
             upstream_map: {},
+            pending_upstream_map: {},
+            pricing_draft: false,
             updated_at: '',
         };
         const map: UpstreamMapLike = {};
@@ -485,15 +492,33 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         const statuses = new Map<string, PriceStatus>();
         for (const [tier, entry] of Object.entries(map))
             if (sellable(tier, entry)) statuses.set(tier, priceStatus(base, tier, entry));
+        const pending: UpstreamMapLike = {};
+        for (const [tier, entry] of Object.entries(base.pending_upstream_map)) {
+            const group = byKey.get(tier);
+            if (!group?.enabled || Object.hasOwn(map, tier)) continue;
+            const channelId = sellable(tier, entry) ? entry.channel_id : supportingChannel(group, entry.upstream_model);
+            if (channelId === undefined) continue;
+            const candidate = { ...entry, channel_id: channelId };
+            const status = priceStatus(base, tier, candidate);
+            statuses.set(tier, status);
+            if (status.ok && !(base.pricing_draft && base.archived)) map[tier] = candidate;
+            else pending[tier] = candidate;
+        }
         for (const group of enabledGroups) {
-            if (Object.hasOwn(map, group.key) || claimed.has(`${group.key}\u0000${slug}`)) continue;
+            if (
+                Object.hasOwn(map, group.key) ||
+                Object.hasOwn(pending, group.key) ||
+                claimed.has(`${group.key}\u0000${slug}`)
+            )
+                continue;
             const channelId = supportingChannel(group, slug);
             if (channelId === undefined) continue;
             const entry = { channel_id: channelId, upstream_model: slug };
             const status = priceStatus(base, group.key, entry);
             statuses.set(group.key, status);
-            // A tier is only added once it can be priced.
-            if (status.ok) map[group.key] = entry;
+            if (status.ok && !(base.pricing_draft && base.archived)) map[group.key] = entry;
+            else if (!base.archived && !status.ok && status.issue !== 'protected' && status.issue !== 'scheduled')
+                pending[group.key] = entry;
         }
         const selling = Object.entries(map).filter(([tier, entry]) => sellable(tier, entry));
         const enabled =
@@ -504,11 +529,11 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             const label = `${base.display_name} · ${byKey.get(tier)!.display_name}`;
             issues[status.issue].push(status.issue === 'missing' ? `${label}（${status.reason}）` : label);
         }
-        if (!current && !enabled) continue;
+        if (!current && !enabled && !Object.keys(pending).length) continue;
         // A published model lists only the tiers that actually sell it.
         if (enabled) for (const [tier, entry] of Object.entries(map)) if (!sellable(tier, entry)) delete map[tier];
         const aigasVideo =
-            !current &&
+            (!current || base.pricing_draft) &&
             selling.some(([tier]) => {
                 const status = statuses.get(tier);
                 return status?.ok && status.aigasVideo;
@@ -517,6 +542,8 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             ...base,
             modality: aigasVideo ? 'video' : base.modality,
             upstream_map: map,
+            pending_upstream_map: pending,
+            pricing_draft: !enabled && (!current || base.pricing_draft),
             enabled,
             // Republishing a retired model must restore it to the management list.
             // An already-enabled model keeps any deliberate management-only archive.
@@ -552,20 +579,24 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         }
         const lines = (value: UpstreamMapLike) =>
             Object.keys(value).length ? mapLines(value, byKey) : ['没有渠道映射'];
+        const pendingChanged = !equal(current?.pending_upstream_map ?? {}, pending);
         const change: NewApiSyncItem['change'] | null = !current
-            ? 'create'
+            ? enabled
+                ? 'create'
+                : 'pending'
             : enabled !== current.enabled
               ? enabled
                   ? 'publish'
                   : 'unpublish'
-              : equal(current.upstream_map, map)
+              : equal(current.upstream_map, map) && !pendingChanged && current.modality === next.modality
                 ? null
                 : 'update';
         if (!change) {
             plan.unchanged.models++;
             continue;
         }
-        const after = [...lines(map), modelStatus(enabled)];
+        const pendingLines = (value: UpstreamMapLike) => mapLines(value, byKey).map((line) => `待定价：${line}`);
+        const after = [...lines(map), ...pendingLines(pending), modelStatus(enabled)];
         if (current?.archived && !next.archived) after.push('取消归档，恢复模型管理列表显示');
         if (change === 'unpublish') after.push('new-api 已没有启用渠道提供该模型');
         const row = item(
@@ -573,12 +604,19 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             slug,
             next.display_name,
             change,
-            current ? [...lines(current.upstream_map), modelStatus(current.enabled)] : ['尚无目录模型'],
+            current
+                ? [
+                      ...lines(current.upstream_map),
+                      ...pendingLines(current.pending_upstream_map),
+                      modelStatus(current.enabled),
+                  ]
+                : ['尚无目录模型'],
             after,
         );
         plan.models.push({ item: row, current, next });
         plan.items.push(row);
         if (change === 'create' || change === 'publish') plan.summary.models_published++;
+        else if (change === 'pending') plan.summary.models_pending++;
         else if (change === 'unpublish') plan.summary.models_unpublished++;
         else plan.summary.models_updated++;
     }
@@ -596,7 +634,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
     const price = (kind: keyof typeof issues, text: string) => {
         if (issues[kind].length) plan.warnings.push(`${issues[kind].length} ${text}${listed(issues[kind])}`);
     };
-    price('missing', '项未读取到 new-api 价格，未上架或未更新价格：');
+    price('missing', '项未读取到 new-api 价格，待定价或未更新价格：');
     price('unsupported', '项的 new-api 计费方式无法用目录价格表达（按次/按 token 不匹配），请到定价页核对：');
     price('scheduled', '项已有未来生效价格，本次不覆盖：');
     price('protected', '项为固定图片规格，价格需在定价页单独核对，不从通用上游价格覆盖：');
