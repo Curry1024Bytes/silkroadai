@@ -9,7 +9,8 @@ import {
 } from '@/lib/auth/oauth/google';
 import { linkOrCreateOAuthUser } from '@/lib/auth/oauth/account-link';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
-import { signSession, setSessionCookie, brandCookieDomain } from '@/lib/auth/session';
+import { signSession, setSessionCookie } from '@/lib/auth/session';
+import { clearOAuthCookie, getOAuthCookie } from '@/lib/auth/oauth/cookies';
 import { extractClientIP } from '@/lib/auth/extract-ip';
 
 // Uses prisma + jose + Node fetch — pin runtime so Next doesn't try to put
@@ -58,21 +59,8 @@ function buildResponse(reqUrl: string, opts: { error?: string } = {}): NextRespo
 }
 
 function clearOAuthCookies(res: NextResponse): void {
-    const isProd = process.env.NODE_ENV === 'production';
-    // Domain MUST match the start handler's setter; otherwise the browser
-    // treats this as setting a different cookie and the original lingers
-    // (CLAUDE.md gotcha #17 — single-use OAuth cookies leaking across
-    // failure paths).
-    const opts = {
-        httpOnly: true,
-        secure: isProd,
-        sameSite: 'lax' as const,
-        path: '/',
-        maxAge: 0,
-        domain: brandCookieDomain(),
-    };
-    res.cookies.set({ name: STATE_COOKIE, value: '', ...opts });
-    res.cookies.set({ name: PKCE_COOKIE, value: '', ...opts });
+    clearOAuthCookie(res, STATE_COOKIE);
+    clearOAuthCookie(res, PKCE_COOKIE);
 }
 
 export async function GET(req: NextRequest) {
@@ -92,8 +80,8 @@ export async function GET(req: NextRequest) {
         return buildResponse(req.url, { error: 'missing_code_or_state' });
     }
 
-    const stateCookie = req.cookies.get(STATE_COOKIE)?.value;
-    const pkceCookie = req.cookies.get(PKCE_COOKIE)?.value;
+    const stateCookie = getOAuthCookie(req, STATE_COOKIE);
+    const pkceCookie = getOAuthCookie(req, PKCE_COOKIE);
 
     // Both cookies must exist AND state must match. Cookie absence means the
     // user came in cold (bookmarked callback URL?) or cookies were stripped

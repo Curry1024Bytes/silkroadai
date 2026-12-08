@@ -43,6 +43,7 @@ import { isPartnerApplicant } from '@/lib/order/partner-funding';
 import { canCreatePartnerActivation } from '@/lib/order/partner-activation-access';
 import { findOpenPartnerActivation } from '@/lib/order/open-partner-activation';
 import { getCustomerMenuSettings, isReferralProgramEnabled } from '@/lib/partner-programs';
+import { getToonflowConfig, isStudioAccount } from '@/lib/toonflow/access';
 
 export const dynamic = 'force-dynamic';
 
@@ -79,6 +80,12 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     const tenant = await getCurrentTenant();
     const isPlatformTenant = tenant.id === PLATFORM_TENANT_ID;
     if (!isPlatformTenant && (user.tenant_id !== tenant.id || tenant.status !== 'active')) redirect('/login');
+    const toonflowPortalHost = getToonflowConfig()?.portalHost;
+    const toonflowMenuVisible =
+        !!toonflowPortalHost &&
+        isPlatformTenant &&
+        isStudioAccount(user) &&
+        toonflowPortalHost === (await headers()).get('host')?.toLowerCase();
 
     const [{ status: resellerStatus }, showReferralProgram, menuSettings, canOpenPartner, announcements] =
         await Promise.all([
@@ -102,6 +109,7 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
             showReferralProgram={showReferralProgram}
             referralMenuVisible={menuSettings.referralMenuVisible}
             gpuMenuVisible={menuSettings.gpuMenuVisible}
+            toonflowMenuVisible={toonflowMenuVisible}
             partnerMode={partnerMode}
             partnerApplication={
                 canOpenPartner ? (

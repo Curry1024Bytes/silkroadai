@@ -150,6 +150,41 @@ function happyClaims(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe('GET /api/auth/oauth/google/callback', () => {
+    it('requires host-only OAuth state and PKCE and issues a host-only session on opt-in', async () => {
+        process.env.PORTAL_HOST_ONLY_COOKIES = 'true';
+        process.env.PORTAL_FLAVOR = '';
+        process.env.BRAND_COOKIE_DOMAIN = '.llmroute.club';
+        const request = { query: { code: 'authcode', state: 'good' } };
+        const rejected = await GET(
+            makeReq({ ...request, cookies: { oauth_google_state: 'good', oauth_google_pkce: 'verifier' } }),
+        );
+        expect(rejected.headers.get('location')).toContain('oauth_error=state_mismatch');
+        expect(mockExchange).not.toHaveBeenCalled();
+
+        mockExchange.mockResolvedValue({ id_token: 'idtoken' });
+        mockVerify.mockResolvedValue(happyClaims());
+        mockOAuthFindUnique.mockResolvedValue({
+            user: { id: PORTAL_USER_ID, status: 'active', email: 'happy@example.com' },
+        });
+        mockUserFindUnique.mockResolvedValue({ session_token_version: 1 });
+        const accepted = await GET(
+            makeReq({
+                ...request,
+                cookies: { '__Host-oauth_google_state': 'good', '__Host-oauth_google_pkce': 'verifier' },
+            }),
+        );
+        expect(accepted.headers.get('location')).toBe('http://localhost/dashboard');
+        expect(mockExchange).toHaveBeenCalledWith(expect.objectContaining({ codeVerifier: 'verifier' }));
+        const session = accepted.cookies.get('__Host-silkroad_session');
+        expect(session).toMatchObject({ secure: true, httpOnly: true, path: '/' });
+        expect(session?.value).toBeTruthy();
+        expect(session?.domain).toBeUndefined();
+        for (const name of ['oauth_google_state', 'oauth_google_pkce']) {
+            expect(accepted.cookies.get(`__Host-${name}`)).toMatchObject({ value: '', maxAge: 0, secure: true });
+            expect(accepted.cookies.get(name)).toMatchObject({ value: '', maxAge: 0, domain: '.llmroute.club' });
+        }
+    });
+
     it('redirects with state_mismatch when cookie missing', async () => {
         const res = await GET(makeReq({ query: { code: 'authcode', state: 'qstate' } /* no cookies */ }));
         expect(res.status).toBe(302);

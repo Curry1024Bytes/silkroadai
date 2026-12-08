@@ -7,6 +7,7 @@ import {
     ArrowUpRight,
     BookOpenText,
     Boxes,
+    Clapperboard,
     Cpu,
     CreditCard,
     HardDrive,
@@ -41,13 +42,15 @@ interface NavGroup {
 }
 
 /** Labels come from the common message dict (zh / en), built per render in `Sidebar`. */
-function workspaceNav(m: CommonMessages): NavItem[] {
-    return [
+function workspaceNav(m: CommonMessages, toonflowMenuVisible: boolean): NavItem[] {
+    const items: NavItem[] = [
         { href: '/dashboard', label: m.nav.dashboard, icon: LayoutDashboard },
         { href: '/logs', label: m.nav.logs, icon: ScrollText },
         { href: '/keys', label: m.nav.keys, icon: KeyRound },
         { href: '/tools', label: m.nav.tools, icon: Wrench },
     ];
+    if (toonflowMenuVisible) items.push({ href: '/studio', label: m.nav.studio, icon: Clapperboard });
+    return items;
 }
 
 function resourceNav(m: CommonMessages): NavItem[] {
@@ -64,6 +67,7 @@ export interface SidebarProps {
     showReferralProgram?: boolean;
     referralMenuVisible?: boolean;
     gpuMenuVisible?: boolean;
+    toonflowMenuVisible?: boolean;
     showPartnerApplication?: boolean;
     partnerMode?: boolean;
     mobileOpen?: boolean;
@@ -207,6 +211,7 @@ export function Sidebar({
     showReferralProgram = true,
     referralMenuVisible = true,
     gpuMenuVisible = true,
+    toonflowMenuVisible = false,
     showPartnerApplication = false,
     partnerMode = false,
     mobileOpen = false,
@@ -231,7 +236,7 @@ export function Sidebar({
     }
     if (gpuMenuVisible) more.push({ href: '/gpu', label: m.sidebar.gpu, icon: Cpu });
     const groups: NavGroup[] = [
-        { label: m.sidebar.groupWorkspace, items: workspaceNav(m) },
+        { label: m.sidebar.groupWorkspace, items: workspaceNav(m, toonflowMenuVisible) },
         { label: m.sidebar.groupResources, items: resourceNav(m) },
     ];
     if (more.length > 0) groups.push({ label: m.sidebar.groupMore, items: more });

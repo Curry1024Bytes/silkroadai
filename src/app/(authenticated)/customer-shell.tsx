@@ -15,6 +15,7 @@ interface CustomerShellProps {
     showReferralProgram?: boolean;
     referralMenuVisible?: boolean;
     gpuMenuVisible?: boolean;
+    toonflowMenuVisible?: boolean;
     partnerMode?: boolean;
     notices: ReactNode;
     brandStyle?: CSSProperties;
@@ -30,6 +31,7 @@ export function CustomerShell({
     showReferralProgram,
     referralMenuVisible,
     gpuMenuVisible,
+    toonflowMenuVisible,
     partnerMode = false,
     notices,
     brandStyle,
@@ -114,6 +116,7 @@ export function CustomerShell({
                     showReferralProgram={showReferralProgram}
                     referralMenuVisible={referralMenuVisible}
                     gpuMenuVisible={gpuMenuVisible}
+                    toonflowMenuVisible={toonflowMenuVisible}
                     showPartnerApplication={!!partnerApplication}
                     partnerMode={partnerMode}
                     mobileOpen={mobileNavOpen}

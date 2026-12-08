@@ -8,7 +8,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
-import { setSessionCookie, clearSessionCookie, cookieSecureForRequest, SESSION_COOKIE_NAME } from '../session';
+import {
+    setSessionCookie,
+    clearSessionCookie,
+    cookieSecureForRequest,
+    SESSION_COOKIE_NAME,
+    getSessionCookie,
+} from '../session';
 
 function reqWithProto(proto?: string) {
     const headers: Record<string, string> = {};
@@ -102,6 +108,55 @@ describe('cookieSecureForRequest — 按请求协议决定 secure(域名 HTTPS v
         vi.stubEnv('SESSION_COOKIE_SECURE', 'false');
         const res = NextResponse.json({});
         setSessionCookie(res, 'tok', reqWithProto('http'));
+        expect(cookieOf(res)?.secure).toBeFalsy();
+    });
+});
+
+describe('host-only Portal authentication cookies', () => {
+    function optIn() {
+        vi.stubEnv('PORTAL_HOST_ONLY_COOKIES', 'true');
+        vi.stubEnv('PORTAL_FLAVOR', '');
+        vi.stubEnv('BRAND_COOKIE_DOMAIN', '.llmroute.club');
+        vi.stubEnv('SESSION_COOKIE_SECURE', 'false');
+    }
+
+    it('sets a Secure host-only session and expires the previous parent-domain cookie', () => {
+        optIn();
+        const req = new NextRequest('https://llmroute.club/api/auth/login', { headers: { host: 'llmroute.club' } });
+        const res = NextResponse.json({});
+        setSessionCookie(res, 'tok', req);
+        const session = res.cookies.get('__Host-silkroad_session');
+        expect(session).toMatchObject({ secure: true, httpOnly: true, path: '/', sameSite: 'lax', value: 'tok' });
+        expect(session?.domain).toBeUndefined();
+        expect(cookieOf(res)).toMatchObject({ value: '', maxAge: 0, domain: '.llmroute.club' });
+    });
+
+    it('reads only the new cookie and clears both names on logout', () => {
+        optIn();
+        const req = new NextRequest('https://llmroute.club/api/auth/logout', {
+            headers: { host: 'llmroute.club', cookie: 'silkroad_session=old; __Host-silkroad_session=new' },
+        });
+        expect(getSessionCookie(req)).toBe('new');
+        const legacy = new NextRequest('https://llmroute.club', { headers: { cookie: 'silkroad_session=old' } });
+        expect(getSessionCookie(legacy)).toBeUndefined();
+        const res = NextResponse.json({});
+        clearSessionCookie(res, req);
+        const session = res.cookies.get('__Host-silkroad_session');
+        expect(session).toMatchObject({ value: '', maxAge: 0, secure: true, path: '/' });
+        expect(session?.domain).toBeUndefined();
+        expect(cookieOf(res)).toMatchObject({ value: '', maxAge: 0, domain: '.llmroute.club' });
+    });
+
+    it('preserves legacy HTTP session behavior in the separate enterprise deployment', () => {
+        optIn();
+        vi.stubEnv('PORTAL_FLAVOR', 'seedance-enterprise');
+        vi.stubEnv('BRAND_COOKIE_DOMAIN', '');
+        const req = new NextRequest('http://127.0.0.1', { headers: { cookie: 'silkroad_session=tok' } });
+        expect(getSessionCookie(req)).toBe('tok');
+        const res = NextResponse.json({});
+        setSessionCookie(res, 'tok', req);
+        expect(res.cookies.get('__Host-silkroad_session')).toBeUndefined();
+        expect(cookieOf(res)?.value).toBe('tok');
         expect(cookieOf(res)?.secure).toBeFalsy();
     });
 });

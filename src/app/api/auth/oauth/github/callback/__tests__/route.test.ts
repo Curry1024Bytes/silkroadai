@@ -95,6 +95,34 @@ afterEach(() => {
 });
 
 describe('GET /api/auth/oauth/github/callback', () => {
+    it('requires host-only OAuth state and issues a host-only session on opt-in', async () => {
+        process.env.PORTAL_HOST_ONLY_COOKIES = 'true';
+        process.env.PORTAL_FLAVOR = '';
+        process.env.BRAND_COOKIE_DOMAIN = '.llmroute.club';
+        const request = { query: { code: 'c', state: 'good' } };
+        const rejected = await GET(makeReq({ ...request, cookies: { oauth_github_state: 'good' } }));
+        expect(rejected.headers.get('location')).toContain('oauth_error=state_mismatch');
+        expect(mockExchange).not.toHaveBeenCalled();
+
+        mockExchange.mockResolvedValue({ access_token: 'gho', token_type: 'bearer', scope: '' });
+        mockFetchUser.mockResolvedValue({ id: 7, login: 'octocat', name: 'The Octocat', avatar_url: null });
+        mockFetchEmail.mockResolvedValue('octo@example.com');
+        mockLinkOrCreate.mockResolvedValue({ ok: true, userId: PORTAL_USER_ID, branch: 1 });
+        const accepted = await GET(makeReq({ ...request, cookies: { '__Host-oauth_github_state': 'good' } }));
+        expect(accepted.headers.get('location')).toBe('http://localhost/dashboard');
+        expect(mockExchange).toHaveBeenCalledOnce();
+        const session = accepted.cookies.get('__Host-silkroad_session');
+        expect(session).toMatchObject({ secure: true, httpOnly: true, path: '/' });
+        expect(session?.value).toBeTruthy();
+        expect(session?.domain).toBeUndefined();
+        expect(accepted.cookies.get('__Host-oauth_github_state')).toMatchObject({ value: '', maxAge: 0, secure: true });
+        expect(accepted.cookies.get('oauth_github_state')).toMatchObject({
+            value: '',
+            maxAge: 0,
+            domain: '.llmroute.club',
+        });
+    });
+
     it('state_mismatch when state cookie missing', async () => {
         const res = await GET(makeReq({ query: { code: 'c', state: 'qs' } }));
         expect(res.status).toBe(302);

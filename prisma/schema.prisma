@@ -375,6 +375,7 @@ model User {
   password_reset_tokens     PasswordResetToken[]
   email_verification_tokens EmailVerificationToken[]
   oauth_accounts            OAuthAccount[]
+  toonflow_grants           ToonflowGrant[]
   usage_aggregate_cache     UsageAggregateCache[]
   image_generations         ImageGeneration[]
   analytics_events          AnalyticsEvent[]
@@ -482,6 +483,24 @@ enum UserStatus {
   active
   disabled
   banned
+}
+
+// One Web Studio grant per Portal browser session. Store hashes only.
+model ToonflowGrant {
+  portal_session_hash String @id
+  user_id String @db.Uuid
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  token_version Int
+  portal_expires_at DateTime
+  ticket_hash String? @unique
+  ticket_expires_at DateTime?
+  studio_session_hash String? @unique
+  studio_expires_at DateTime?
+  revoked_at DateTime?
+
+  @@index([user_id])
+  @@index([portal_expires_at])
+  @@map("toonflow_grants")
 }
 
 // ── new-api Token(原 LiteLLMKey)──

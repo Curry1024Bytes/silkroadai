@@ -42,6 +42,19 @@ describe('GET /api/auth/oauth/github/start', () => {
         expect(stateValueFromCookie).toBe(u.searchParams.get('state'));
     });
 
+    it('sets a host-only OAuth cookie and clears the legacy cookie on opt-in', async () => {
+        process.env.PORTAL_HOST_ONLY_COOKIES = 'true';
+        process.env.PORTAL_FLAVOR = '';
+        process.env.BRAND_COOKIE_DOMAIN = '.llmroute.club';
+        const res = await GET();
+        expect(res.status).toBe(302);
+        const cookie = res.cookies.get('__Host-oauth_github_state');
+        expect(cookie).toMatchObject({ secure: true, httpOnly: true, sameSite: 'lax', path: '/', maxAge: 600 });
+        expect(cookie?.domain).toBeUndefined();
+        expect(cookie?.value).toBe(new URL(res.headers.get('location')!).searchParams.get('state'));
+        expect(res.cookies.get('oauth_github_state')).toMatchObject({ value: '', domain: '.llmroute.club', maxAge: 0 });
+    });
+
     it('503 when GITHUB_OAUTH_CLIENT_ID missing', async () => {
         delete process.env.GITHUB_OAUTH_CLIENT_ID;
         const res = await GET();

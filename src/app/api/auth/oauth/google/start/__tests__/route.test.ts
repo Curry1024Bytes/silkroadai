@@ -58,6 +58,24 @@ describe('GET /api/auth/oauth/google/start', () => {
         expect(stateValueFromCookie).toBe(u.searchParams.get('state'));
     });
 
+    it('sets both host-only OAuth cookies and clears legacy cookies on opt-in', async () => {
+        process.env.PORTAL_HOST_ONLY_COOKIES = 'true';
+        process.env.PORTAL_FLAVOR = '';
+        process.env.BRAND_COOKIE_DOMAIN = '.llmroute.club';
+        const res = await GET();
+        expect(res.status).toBe(302);
+        for (const name of ['oauth_google_state', 'oauth_google_pkce']) {
+            const cookie = res.cookies.get(`__Host-${name}`);
+            expect(cookie).toMatchObject({ secure: true, httpOnly: true, sameSite: 'lax', path: '/', maxAge: 600 });
+            expect(cookie?.domain).toBeUndefined();
+            expect(cookie?.value).toBeTruthy();
+            expect(res.cookies.get(name)).toMatchObject({ value: '', domain: '.llmroute.club', maxAge: 0 });
+        }
+        expect(res.cookies.get('__Host-oauth_google_state')?.value).toBe(
+            new URL(res.headers.get('location')!).searchParams.get('state'),
+        );
+    });
+
     it('503 when GOOGLE_OAUTH_CLIENT_ID is missing', async () => {
         delete process.env.GOOGLE_OAUTH_CLIENT_ID;
 

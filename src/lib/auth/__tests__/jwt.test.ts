@@ -1,13 +1,38 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { signSession as signSessionRaw, verifySession } from '../jwt';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { signSession as signSessionRaw, verifySession, verifySessionWithExpiry } from '../jwt';
 
 const PORTAL_USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
 describe('jwt session token (with token version)', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
     it('sign + verify round-trips userId AND tokenVersion', async () => {
         const token = await signSessionRaw(PORTAL_USER_ID, 7);
         const payload = await verifySession(token);
         expect(payload).toEqual({ userId: PORTAL_USER_ID, tokenVersion: 7 });
+    });
+
+    it('issues distinct same-account sessions so Studio logout stays scoped to one login', async () => {
+        const first = await signSessionRaw(PORTAL_USER_ID, 7);
+        const second = await signSessionRaw(PORTAL_USER_ID, 7);
+        expect(first).not.toEqual(second);
+        const session = await verifySessionWithExpiry(first);
+        expect(session?.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('separates legacy and host-only Portal JWTs in both modes', async () => {
+        vi.stubEnv('PORTAL_FLAVOR', '');
+        vi.stubEnv('PORTAL_HOST_ONLY_COOKIES', 'false');
+        const legacy = await signSessionRaw(PORTAL_USER_ID, 7);
+        vi.stubEnv('PORTAL_HOST_ONLY_COOKIES', 'true');
+        expect(await verifySession(legacy)).toBeNull();
+        expect(await verifySessionWithExpiry(legacy)).toBeNull();
+        const hostOnly = await signSessionRaw(PORTAL_USER_ID, 7);
+        expect(await verifySession(hostOnly)).toEqual({ userId: PORTAL_USER_ID, tokenVersion: 7 });
+        expect((await verifySessionWithExpiry(hostOnly))?.expiresAt.getTime()).toBeGreaterThan(Date.now());
+        vi.stubEnv('PORTAL_HOST_ONLY_COOKIES', 'false');
+        expect(await verifySession(hostOnly)).toBeNull();
+        expect(await verifySession(legacy)).toEqual({ userId: PORTAL_USER_ID, tokenVersion: 7 });
     });
 
     it('returns null on invalid signature', async () => {

@@ -1,0 +1,136 @@
+map $host $toonflow_upstream {
+    default "";
+    include /etc/nginx/toonflow/accounts.map;
+}
+
+map "$http_sec_fetch_site:$http_sec_fetch_mode:$http_sec_fetch_dest:$request_method:$uri" $toonflow_fetch_allowed {
+    default 0;
+    ~^(same-origin|none): 1;
+    # The Portal form POST can retain cross-site metadata on its 303 GET to /.
+    "cross-site:navigate:document:GET:/" 1;
+    "same-site:navigate:document:GET:/" 1;
+}
+
+map "$http_sec_fetch_site:$toonflow_upgrade" $toonflow_missing_websocket_metadata {
+    default 0;
+    ":websocket" 1;
+}
+
+map "$request_method:$http_upgrade:$http_origin" $toonflow_origin_required {
+    default 1;
+    ~^(GET|HEAD)::$ 0;
+}
+
+map $http_upgrade $toonflow_upgrade {
+    default "";
+    ~*^websocket$ websocket;
+}
+
+map $toonflow_upgrade $toonflow_connection {
+    default upgrade;
+    "" "";
+}
+
+log_format toonflow_gateway '$remote_addr [$time_local] '
+                           '"$request_method $uri $server_protocol" $status $body_bytes_sent '
+                           'host=$host rt=$request_time urt=$upstream_response_time';
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${TOONFLOW_SERVER_NAMES};
+
+    access_log /var/log/nginx/toonflow.access.log toonflow_gateway;
+    error_log /dev/null crit;
+    return 404;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name ${TOONFLOW_SERVER_NAMES};
+
+    ssl_certificate /etc/nginx/toonflow/tls.crt;
+    ssl_certificate_key /etc/nginx/toonflow/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    access_log /var/log/nginx/toonflow.access.log toonflow_gateway;
+    # Standard nginx error logs can include request queries and raw URI values.
+    error_log /dev/null crit;
+
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Origin-Agent-Cluster "?1" always;
+
+    include /etc/nginx/toonflow/portal-internal-deny.conf;
+    if ($toonflow_upstream = "") { return 404; }
+
+    location = /_llmroute/bootstrap {
+        if ($request_method != POST) { return 405; }
+        if ($is_args) { return 400; }
+        client_max_body_size 1k;
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/bootstrap;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+
+    location = /_llmroute/authorize {
+        internal;
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/authorize;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+
+    location ^~ /_llmroute/ { return 404; }
+
+    location / {
+        set $toonflow_request_allowed $toonflow_fetch_allowed;
+        # Older browsers can omit Fetch Metadata on WebSocket handshakes.
+        if ($toonflow_missing_websocket_metadata = 1) { set $toonflow_request_allowed 1; }
+        if ($toonflow_request_allowed = 0) { return 403; }
+        set $toonflow_expected_origin https://$host;
+        set $toonflow_effective_origin $toonflow_expected_origin;
+        if ($toonflow_origin_required = 1) { set $toonflow_effective_origin $http_origin; }
+        if ($toonflow_effective_origin != $toonflow_expected_origin) { return 403; }
+
+        auth_request /_llmroute/authorize;
+        client_max_body_size 100m;
+
+        proxy_pass http://$toonflow_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header Cookie "";
+        proxy_set_header Proxy-Authorization "";
+        proxy_set_header X-Toonflow-Gateway-Secret "";
+        proxy_set_header X-Toonflow-Host "";
+        proxy_set_header X-Toonflow-Local-Client 0;
+        proxy_set_header Upgrade $toonflow_upgrade;
+        proxy_set_header Connection $toonflow_connection;
+
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Origin-Agent-Cluster;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Buffering;
+        proxy_redirect off;
+        proxy_cache off;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 650s;
+    }
+}

@@ -5,28 +5,28 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { prisma } from '@/lib/db';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
 import { signSession as signSessionRaw, verifySession } from './jwt';
+import { authCookieName, hostOnlyCookiesEnabled } from './cookie-policy';
 
 export const SESSION_COOKIE_NAME = 'silkroad_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
+export function getSessionCookie(req: NextRequest): string | undefined {
+    return req.cookies.get(authCookieName(SESSION_COOKIE_NAME))?.value;
+}
+
 /**
- * Domain attribute applied to session + OAuth-state cookies so apex and
- * subdomain hosts share them.
+ * Legacy Domain attribute for session and OAuth-state cookies. In host-only
+ * mode the old Domain is retained here so the setters can expire the old
+ * cookies while issuing new __Host- cookies without a Domain attribute.
  *
  * Why: the portal historically served OAuth start and callback routes on
  * different hosts. A host-scoped state cookie was invisible to the callback,
  * producing state_mismatch. Keeping this configurable also supports the
  * LLmRoute apex/API split without hard-coding a cookie domain in code.
  *
- * Set `BRAND_COOKIE_DOMAIN=.llmroute.club` on prod to scope cookies to
- * the eTLD+1, making both apex and (transient) subdomain happy. Leave
- * empty/unset in local dev — browsers refuse Domain attributes on
- * localhost. Empty string also opts out (host-scoped fallback).
- *
- * Exported so the OAuth start/callback handlers stay in sync with session
- * cookies — the same setting controls both. If they disagree the browser
- * stores both versions and `req.cookies.get(name)` returns whichever one
- * the parser picks first (Next does not disambiguate by Domain).
+ * Keep `BRAND_COOKIE_DOMAIN=.llmroute.club` while migrating the production
+ * apex to host-only mode. Leave empty/unset in local dev — browsers refuse
+ * Domain attributes on localhost.
  */
 export function brandCookieDomain(): string | undefined {
     const v = process.env.BRAND_COOKIE_DOMAIN;
@@ -93,7 +93,7 @@ const _resolveUserFromCookie = cache(async (cookieValue: string | undefined): Pr
  *      no cross-talk between requests.
  */
 export async function getCurrentUser(req: NextRequest): Promise<User | null> {
-    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+    const token = getSessionCookie(req);
     const user = await _resolveUserFromCookie(token);
     const host = req.headers.get('host');
     if (user && host) {
@@ -154,27 +154,44 @@ export function cookieSecureForRequest(req: NextRequest): boolean {
 }
 
 export function setSessionCookie(res: NextResponse, token: string, req?: NextRequest): void {
+    const hostOnly = hostOnlyCookiesEnabled();
     res.cookies.set({
-        name: SESSION_COOKIE_NAME,
+        name: authCookieName(SESSION_COOKIE_NAME),
         value: token,
         httpOnly: true,
-        secure: req ? cookieSecureForRequest(req) : cookieSecure(),
+        secure: hostOnly || (req ? cookieSecureForRequest(req) : cookieSecure()),
         sameSite: 'lax',
         path: '/',
         maxAge: SESSION_MAX_AGE_SECONDS,
-        domain: sessionCookieDomain(req),
+        domain: hostOnly ? undefined : sessionCookieDomain(req),
     });
+    if (hostOnly) clearLegacySessionCookie(res, req);
 }
 
 export function clearSessionCookie(res: NextResponse, req?: NextRequest): void {
     // Domain MUST match what setSessionCookie wrote — otherwise the browser
     // treats the clear as setting a different cookie and the original is
     // left untouched.
+    const hostOnly = hostOnlyCookiesEnabled();
+    res.cookies.set({
+        name: authCookieName(SESSION_COOKIE_NAME),
+        value: '',
+        httpOnly: true,
+        secure: hostOnly || (req ? cookieSecureForRequest(req) : cookieSecure()),
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 0,
+        domain: hostOnly ? undefined : sessionCookieDomain(req),
+    });
+    if (hostOnly) clearLegacySessionCookie(res, req);
+}
+
+function clearLegacySessionCookie(res: NextResponse, req?: NextRequest): void {
     res.cookies.set({
         name: SESSION_COOKIE_NAME,
         value: '',
         httpOnly: true,
-        secure: req ? cookieSecureForRequest(req) : cookieSecure(),
+        secure: true,
         sameSite: 'lax',
         path: '/',
         maxAge: 0,
