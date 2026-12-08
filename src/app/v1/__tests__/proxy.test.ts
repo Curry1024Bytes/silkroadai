@@ -1084,6 +1084,49 @@ describe('/v1 proxy — passthrough', () => {
         expect(body.data[0].silkroadai.vendor).toBe('Anthropic');
     });
 
+    it.each<{ headers: Record<string, string>; search: string; redirected: boolean; expected: boolean }>([
+        { headers: {}, search: '', redirected: false, expected: true },
+        { headers: { 'x-api-key': 'alternate' }, search: '', redirected: false, expected: false },
+        { headers: { 'x-goog-api-key': 'alternate' }, search: '', redirected: false, expected: false },
+        { headers: { 'sec-websocket-protocol': 'alternate' }, search: '', redirected: false, expected: false },
+        { headers: {}, search: '?key=alternate', redirected: false, expected: false },
+        { headers: {}, search: '', redirected: true, expected: false },
+    ])('reuses a native model response only for the unchanged Bearer credential: %o', async (fixture) => {
+        const catalog = await import('@/lib/models/machine-catalog');
+        const owner = await import('@/lib/newapi/system-token-ownership');
+        catalog.resetCatalogMetaCacheForTests();
+        mockTokenFindUnique.mockResolvedValueOnce(null);
+        const spy = vi.spyOn(owner, 'resolveVerifiedSystemTokenOwner').mockResolvedValue({
+            id: 'studio-owner',
+            tenant_id: '00000000-0000-0000-0000-000000000001',
+            tierKey: 'official',
+            publicGroup: 'Enterprise',
+            nativeGroup: 'Enterprise',
+            forOwner: false,
+        });
+        const upstream = new Response(JSON.stringify({ object: 'list', data: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        });
+        Object.defineProperty(upstream, 'redirected', { value: fixture.redirected });
+        mockFetch.mockResolvedValueOnce(upstream);
+        try {
+            await GET(
+                makeReq('/models' + fixture.search, {
+                    method: 'GET',
+                    headers: {
+                        authorization: 'Bearer sk-' + 'a'.repeat(48),
+                        ...fixture.headers,
+                    },
+                }),
+                ctx('models'),
+            );
+            expect(spy).toHaveBeenCalledWith('a'.repeat(48), true, fixture.expected);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('GET /models reflects a completed pricing publication without waiting for the old cache TTL', async () => {
         const { resetCatalogMetaCacheForTests } = await import('@/lib/models/machine-catalog');
         resetCatalogMetaCacheForTests();

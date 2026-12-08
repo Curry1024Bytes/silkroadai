@@ -1,6 +1,12 @@
 # LLmRoute 接入 Toonflow 2.0.12
 
-## 连接模型
+## Portal 托管模式
+
+当前生产试点采用 LLmRoute 托管模式，用户通过 Portal 登录进入独立工作台，无需额外注册 Toonflow 账号或在界面填写模型 Key。文本模型自动读取当前账号可用目录，图片及视频使用已实现的媒体适配器。Portal 服务端根据账号身份和有效计费分组处理请求。部署方法和模拟验证见 [托管配置](./model/README.md) 和 [生产部署文档](../../deploy/toonflow/README.md)。
+
+## 独立自管模式手动连接模型
+
+以下流程适用于自建 Toonflow 并直接使用客户分组 Key 的场景。
 
 1. 在 LLmRoute 的「API 密钥」页面为所需模型创建客户 Key。分别使用能访问文本模型、`gpt-image-2-1k` 和 `sd-2-mini` 的分组 Key。
 2. 在 Toonflow 打开「设置 → 文本模型 → 添加供应商 → 自定义供应商」。协议选择 `openai-completions`，API 地址填 `https://api.llmroute.club/v1`，输入文本 Key，获取模型列表后选用模型。
@@ -13,7 +19,7 @@
 
 视频参考素材目前通过 URL 提供。画布本地图片自动上传、首尾帧、参考视频、参考音频和 TTS 待接入。视频查询和下载均使用提交时所在账户的 SD 特惠分组 Key。试用时为查单和下载保留账户余额及 Key 额度，归零后的交付取决于 Portal 部署配置。
 
-## 验证
+## 手动适配器验证
 
 ```bash
 pnpm exec vitest run integrations/toonflow/llmRoute.test.ts

@@ -4160,9 +4160,10 @@ async function handleModelsEnriched(
     cap: CaptureCtx | null,
     requestedModel?: string,
 ): Promise<NextResponse> {
+    const forwarded = forwardHeaders(req);
     const upstream = await fetch(`${NEWAPI_BASE_URL}/v1/models${search}`, {
         method: 'GET',
-        headers: forwardHeaders(req),
+        headers: forwarded,
     });
     const ct = upstream.headers.get('content-type') || '';
     if (!upstream.ok || !ct.includes('application/json')) {
@@ -4194,6 +4195,16 @@ async function handleModelsEnriched(
                 resolveCatalogPricingContextFromAuthHeader(
                     req.headers.get('authorization'),
                     Array.isArray(json.data) && json.data.length === 0,
+                    // A successful, direct native list response authenticates
+                    // this exact Bearer key only when no alternate credential
+                    // could override it.
+                    !upstream.redirected &&
+                        Array.isArray(json.data) &&
+                        forwarded.get('authorization') === req.headers.get('authorization') &&
+                        !forwarded.has('x-api-key') &&
+                        !forwarded.has('x-goog-api-key') &&
+                        !forwarded.has('sec-websocket-protocol') &&
+                        !new URLSearchParams(search).has('key'),
                 ),
             ]),
             MODELS_ENRICH_DEADLINE_MS,

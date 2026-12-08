@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     listCustomerTierGroups: vi.fn(),
     getTokenForCustomer: vi.fn(),
     getTokenKey: vi.fn(),
+    nativeAuth: vi.fn(),
     resolveCustomerTokenBindingForGroup: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({
@@ -42,6 +43,7 @@ const user = {
 const token = {
     id: 2,
     user_id: 21,
+    key: 'aaaa**********aaaa',
     name: systemTokenName('image', tenant),
     status: 1,
     expired_time: -1,
@@ -60,6 +62,8 @@ beforeEach(() => {
     mocks.listCustomerTierGroups.mockResolvedValue([{ key: 'image-tier', newapi_group: 'image' }]);
     mocks.getTokenForCustomer.mockResolvedValue(token);
     mocks.getTokenKey.mockResolvedValue(raw);
+    mocks.nativeAuth.mockImplementation(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', mocks.nativeAuth);
     mocks.resolveCustomerTokenBindingForGroup.mockResolvedValue({
         group: 'image',
         auto_groups: null,
@@ -126,7 +130,7 @@ describe('verified hidden group system token owner', () => {
     it('rejects a tenant transfer even if the group still exists in the destination', async () => {
         mocks.findUser.mockResolvedValueOnce({ ...user, tenant_id: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
         expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
-        expect(mocks.getTokenKey).not.toHaveBeenCalled();
+        expect(mocks.nativeAuth).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -143,8 +147,17 @@ describe('verified hidden group system token owner', () => {
         expect(mocks.getTokenKey).not.toHaveBeenCalled();
     });
 
-    it('rejects a stale ownership index after key rotation', async () => {
-        mocks.getTokenKey.mockResolvedValueOnce('b'.repeat(48));
+    it('rejects a stale ownership index after key rotation, including a rotation that leaves the mask unchanged', async () => {
+        mocks.nativeAuth.mockResolvedValueOnce(new Response(null, { status: 401 }));
         expect(await resolveVerifiedSystemTokenOwner(raw)).toBeNull();
+        expect(mocks.getTokenKey).not.toHaveBeenCalled();
+    });
+
+    it('reuses native authentication only for the current already-authorized catalog request', async () => {
+        expect(await resolveVerifiedSystemTokenOwner(raw, true, true)).not.toBeNull();
+        expect(mocks.nativeAuth).not.toHaveBeenCalled();
+        expect(await resolveVerifiedSystemTokenOwner(raw, true, false)).not.toBeNull();
+        expect(mocks.nativeAuth).toHaveBeenCalledTimes(1);
+        expect(mocks.getTokenKey).not.toHaveBeenCalled();
     });
 });

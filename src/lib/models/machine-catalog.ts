@@ -232,6 +232,7 @@ export async function loadPartnerMachineCatalog(args: {
 export async function resolveCatalogPricingContextFromAuthHeader(
     authHeader: string | null,
     upstreamListIsEmpty = false,
+    nativeBearerAuthenticated = false,
 ): Promise<CatalogPricingContext> {
     const m = authHeader?.match(/^Bearer\s+(.+)$/i);
     if (!m) throw new Error('cannot resolve catalog tier without a bearer token');
@@ -241,7 +242,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
         where: { newapi_token_value: raw },
         select: { tier: true, user_id: true, status: true, user: { select: { tenant_id: true } } },
     });
-    const system = token ? null : await resolveVerifiedSystemTokenOwner(raw, true);
+    const system = token ? null : await resolveVerifiedSystemTokenOwner(raw, true, nativeBearerAuthenticated);
     if (token ? token.status !== 'active' : !system)
         throw new Error('bearer token is not an active Portal customer token');
     const tenantId = token ? (token.user?.tenant_id ?? null) : system!.tenant_id;

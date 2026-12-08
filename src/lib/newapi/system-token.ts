@@ -44,6 +44,7 @@ import type { NativeTokenBinding } from '@/lib/customer-pricing/types';
 import { registerCustomerPricingSystemToken } from '@/lib/customer-pricing/identity';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { PORTAL_INTERNAL_TOKEN_NAME, systemTokenName } from './system-token-name';
+import { verifySystemKeyProof } from './system-token-verification';
 
 /** Reserved token name on new-api side. Must match the filter applied
  *  in /api/portal/keys list/reveal/delete to avoid customer interaction
@@ -170,8 +171,7 @@ async function getGroupSystemToken(
             if (token.id !== hit.tokenId || token.name !== systemTokenName(group, partnerTenantId)) {
                 throw new PortalSystemTokenError('System token identity changed', 'pricing_binding_mismatch');
             }
-            const liveKey = await getTokenKey(customerAuth, hit.tokenId);
-            if (formatTokenForDisplay(liveKey) !== hit.wire)
+            if (!(await verifySystemKeyProof(token, hit.wire)))
                 throw new PortalSystemTokenError('System token credential changed', 'pricing_binding_mismatch');
             await registerCustomerPricingSystemToken({
                 tokenId: hit.tokenId,
@@ -294,7 +294,7 @@ async function getPrimarySystemToken(
 
     // Fast path: token already provisioned.
     if (user.newapi_system_token_value) {
-        if (indexToken) {
+        if (indexToken || registerOwnership) {
             if (!user.newapi_user_id || !user.newapi_access_token || !user.newapi_system_token_id)
                 throw new PortalSystemTokenError(
                     'System token pricing identity is incomplete',
@@ -305,13 +305,22 @@ async function getPrimarySystemToken(
                 Number(user.newapi_system_token_id),
             );
             verifySystemBinding(token, binding, user.newapi_user_id);
-            await registerCustomerPricingSystemToken({
-                tokenId: token.id,
-                tokenValue: user.newapi_system_token_value,
-                userId,
-                publicGroup: 'default',
-                tenantId: user.tenant_id,
-            });
+            if (
+                registerOwnership &&
+                (token.id !== Number(user.newapi_system_token_id) ||
+                    token.name !== PORTAL_INTERNAL_TOKEN_NAME ||
+                    !(await verifySystemKeyProof(token, user.newapi_system_token_value)))
+            ) {
+                throw new PortalSystemTokenError('System token credential changed', 'pricing_binding_mismatch');
+            }
+            if (indexToken)
+                await registerCustomerPricingSystemToken({
+                    tokenId: token.id,
+                    tokenValue: user.newapi_system_token_value,
+                    userId,
+                    publicGroup: 'default',
+                    tenantId: user.tenant_id,
+                });
         }
         return formatTokenForDisplay(user.newapi_system_token_value);
     }

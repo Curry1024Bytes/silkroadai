@@ -4,7 +4,8 @@ import { prisma } from '@/lib/db';
 import { customerPricingKeyHash } from '@/lib/customer-pricing/identity';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { listCustomerTierGroups } from '@/lib/partner/tiers';
-import { getTokenForCustomer, getTokenKey } from './client';
+import { getTokenForCustomer } from './client';
+import { verifySystemKeyProof } from './system-token-verification';
 import { systemTokenName } from './system-token-name';
 import { nativeTokenBindingMatches, resolveCustomerTokenBindingForGroup } from '@/lib/customer-pricing/token-binding';
 
@@ -22,7 +23,11 @@ const userSelect = {
  * Revalidate an indexed credential before using it to authorize a local task
  * or look up private customer data. An old hash alone is insufficient.
  */
-export async function resolveVerifiedSystemTokenOwner(raw: string, allowLegacyPrimary = false) {
+export async function resolveVerifiedSystemTokenOwner(
+    raw: string,
+    allowLegacyPrimary = false,
+    nativeBearerAuthenticated = false,
+) {
     if (!raw || /\s/.test(raw)) return null;
     const keyHash = customerPricingKeyHash(raw);
     const indexed = await prisma.customerPricingTokenIdentity.findUnique({
@@ -74,10 +79,7 @@ export async function resolveVerifiedSystemTokenOwner(raw: string, allowLegacyPr
     ) {
         return null;
     }
-    // Token IDs can remain unchanged across a key rotation. Check the current
-    // raw value through the owner's native token API, comparing hashes only.
-    const live = await getTokenKey(auth, tokenId);
-    if (customerPricingKeyHash(live) !== keyHash) return null;
+    if (!(await verifySystemKeyProof(token, raw, nativeBearerAuthenticated))) return null;
     return {
         id: user.id,
         tenant_id: user.tenant_id,

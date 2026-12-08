@@ -393,6 +393,7 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
         const stored = {
             id: 42,
             user_id: 99,
+            key: 'gggg**********gggg',
             name: OFFICIAL_NAME,
             status: 1,
             group: 'official',
@@ -404,6 +405,8 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
         mockListCustomerTierGroups.mockResolvedValue([{ key: 'official-tier', newapi_group: 'official' }]);
         mockGetTokenKey.mockResolvedValue('g'.repeat(48));
         mockGetToken.mockResolvedValue(stored);
+        const nativeAuth = vi.fn(async () => new Response('{}', { status: 200 }));
+        vi.stubGlobal('fetch', nativeAuth);
 
         await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
         expect(mockIdentityUpsert).toHaveBeenCalledWith(
@@ -415,10 +418,13 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
 
         await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
         expect(mockGetToken).toHaveBeenCalledWith(expect.anything(), 42);
+        expect(nativeAuth).toHaveBeenCalledTimes(1);
+        expect(mockGetTokenKey).toHaveBeenCalledTimes(1);
         mockGetToken.mockResolvedValueOnce({ ...stored, status: 2 });
         await expect(getOrCreateSystemToken(USER_ID, 'official', null, true)).rejects.toMatchObject({
             code: 'pricing_binding_mismatch',
         });
+        vi.unstubAllGlobals();
     });
 
     it('process-caches the group token (no second lookup)', async () => {

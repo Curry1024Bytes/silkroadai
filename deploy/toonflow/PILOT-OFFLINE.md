@@ -1,6 +1,6 @@
 # 单账号隔离试点
 
-本试点供 operator 在现有 VPS 验证 Toonflow Web。工作台使用无网络容器，所有 HTTP 和 WebSocket 入站都由宿主 Nginx 通过 Unix socket 进入共享的私有 loopback。工作台与 relay 均没有 Docker 网桥、默认路由和任何发布端口。工作台仅挂载独占的数据目录，relay 仅挂载自己的 socket 目录和只读代码。模型调用暂不可用，后续通过经过独立审核的出站代理接入 LLmRoute API 及所需媒体地址。
+本试点供 operator 在现有 VPS 验证 Toonflow Web。工作台使用无网络容器，所有 HTTP 和 WebSocket 入站都由宿主 Nginx 通过 Unix socket 进入共享的私有 loopback。工作台与 relay 均没有 Docker 网桥、默认路由和任何发布端口。工作台仅挂载独占的数据目录，relay 仅挂载自己的 socket 目录和只读代码。先期仅部署 Web 试点，现行托管模式在相同隔离网络中通过专用模型 Unix Socket 接入 Portal。模型端点在 Portal 侧按登录账号、租户、现行分组及允许的接口验证和计费。
 
 ## 准备数据目录
 
@@ -9,10 +9,13 @@
 ```sh
 export TOONFLOW_TENANT=u04f4bc8c69904a6e8d7386dde71598d1
 export TOONFLOW_PILOT_DIR=/data/toonflow/$TOONFLOW_TENANT
-export TOONFLOW_IMAGE=llmroute/toonflow:v2.0.12-2112d7c
+export TOONFLOW_IMAGE="llmroute/toonflow:v2.0.12-hosted-<integration-sha>"
+export TOONFLOW_LLMROUTE_HOSTED=true
 install -d -o root -g root -m 0755 /data/toonflow
 install -d -o root -g nginx -m 0710 "$TOONFLOW_PILOT_DIR"
 ```
+
+部署前将示例中的镜像标签替换为实际验收的完整标签。
 
 为新试点目录使用 4 GiB 独立文件系统，限制素材写入占用（确认 /data 可用空间后，容量可按实际需求调大）。以下命令仅用于尚未创建的全新试点文件系统。备份和恢复须保留完整租户数据，并在恢复到隔离目录后验证。
 
@@ -46,7 +49,7 @@ accounts.map 中的上游地址采用 `unix:/data/toonflow/<租户标签>/gatewa
 studio-u04f4bc8c69904a6e8d7386dde71598d1.llmroute.club unix:/data/toonflow/u04f4bc8c69904a6e8d7386dde71598d1/gateway/studio.sock:;
 ```
 
-Nginx 配置的 `proxy_pass http://$toonflow_upstream;` 可直接使用这一地址。Socket 的预期权限为 0660，所属组为 nginx（由 gateway 的 setgid 目录继承）。工作台容器没有挂载 socket 路径。若 SELinux 为 Enforcing，须同时核对挂载目录的安全标签与 Nginx worker 的 socket 访问权限，通过针对实际拒绝的最小 SELinux 策略处理。保留 Enforcing，避免为整个 container_t 或 httpd_t 增加宽泛权限。验证前使用 `getenforce`、`ls -Zd "$TOONFLOW_PILOT_DIR" "$TOONFLOW_PILOT_DIR/"{data,gateway}` 和 `ls -Z "$TOONFLOW_PILOT_DIR/gateway/studio.sock"` 检查状态，必要时从最近的 AVC 拒绝分析具体类型，完成 Nginx 实际连接验证后再发布。
+Nginx 配置的 `proxy_pass http://$toonflow_upstream;` 可直接使用这一地址。Socket 的预期权限为 0660，所属组为 nginx（由 gateway 的 setgid 目录继承）。工作台容器仅挂载其独占数据目录，relay 挂载该实例 socket 目录。托管模型的 `model-api.sock` 由 Nginx 在该目录创建，relay 将其转到工作台命名空间的 `127.0.0.1:39101`。目录在宿主机保持租户父目录 0710、gateway 2750 权限，并核对 Nginx worker 组与实际访问权限。若 SELinux 为 Enforcing，须同时核对挂载目录的安全标签与 Nginx worker 的 socket 访问权限，通过针对实际拒绝的最小 SELinux 策略处理。保留 Enforcing，避免为整个 container_t 或 httpd_t 增加宽泛权限。验证前使用 `getenforce`、`ls -Zd "$TOONFLOW_PILOT_DIR" "$TOONFLOW_PILOT_DIR/"{data,gateway}` 和 `ls -Z "$TOONFLOW_PILOT_DIR/gateway/studio.sock"` 检查状态，必要时从最近的 AVC 拒绝分析具体类型，完成 Nginx 实际连接验证后再发布。
 
 ## 验证与日常运维
 
@@ -61,15 +64,24 @@ df -h "$TOONFLOW_PILOT_DIR"
 nginx -t
 ```
 
-预期 studio 的网络模式为 none，relay 的网络模式为 container，二者均无发布端口。IPv4 没有路由，IPv6 仅有 loopback。Unix socket 访问返回 200，且经实际 Nginx worker 和 TLS 网关验证主站授权之后，再启用入口。首次登录使用 Toonflow 的「稍后配置」打开本地工作区。
+预期 studio 的网络模式为 none，relay 的网络模式为 container，二者均无发布端口。IPv4 没有路由，IPv6 仅有 loopback。Unix socket 访问返回 200，且经实际 Nginx worker 和 TLS 网关验证主站授权之后，再启用入口。托管模式直接进入主页，通过「新建项目 → 选择服务器工作目录」打开该实例内的工作区。
 
 升级或恢复工作台时，确保两个容器一起重建，以使 relay 使用 studio 的新网络命名空间。先核对独占文件系统已挂载、备份试点数据，然后通过 Compose 更新镜像。停用时先撤销 Portal 允许名单和 Nginx 主机配置，再停止这两个服务，按租户保留数据目录及备份。
 
-## 2026-12-08 生产试点配置记录
+## 2026-12-08 初始生产试点配置记录
 
 - 已在现有 VPS 部署固定版 Toonflow v2.0.12 和 Portal 源码 `35de5169ddcdb273c81f212f4968248ef6cd39f1`，两份镜像均通过 GitHub Actions 原生 linux/amd64 构建与归档校验。试点仅允许 operator 指定的自有账号。
 - 发布备份已在 VPS 和 Mac 两端校验一致，批次为 `release-20261208T013708Z-6efb6f65`。旧 Portal 镜像已保留，较早的闲置镜像已校验并转存至数据盘。
 - 备份数据库预演与生产迁移均完成，已应用 migration 共 119 条。Portal 通过临时实例切换，正式实例及依赖运行正常，临时实例已清理。
 - 主站已启用 host-only 登录 Cookie。源站和主站/白标站公网登录页面、OAuth start、API 假 Key、内部授权接口隔离均通过检查。工作台匿名请求源站返回 401，跨子域请求返回 403。
-- 单独的 4 GiB ext4 数据文件系统已挂载，试点容器和本地 Unix Socket relay 均已启动。容器无外部网桥或发布端口，Nginx worker 可通过 socket 获取真实 Toonflow 页面。当前使用完全隔离的网络配置，模型调用暂未接通。
+- 单独的 4 GiB ext4 数据文件系统已挂载，试点容器和本地 Unix Socket relay 均已启动。容器无外部网桥或发布端口，Nginx worker 可通过 socket 获取真实 Toonflow 页面。该次初始发布使用完全隔离的网络配置，当时仅启用 Web 访问。
 - Cloudflare 两条 Proxied A 记录已生效，分别为 `studio.llmroute.club` 和允许账号对应的一级工作台域名，目标为现役 VPS。公网 HTTPS 返回预期入口跳转；匿名工作台访问 401、跨子域请求 403、公开内部授权路由 404。Google OAuth 真实登录、Portal 一次性票据进入 Toonflow、创建并打开「试点项目」画布均通过，已确认项目目录持久化于独立数据文件系统。
+
+## 2026-12-08 统一托管升级记录
+
+- 11:52 左右将现有试点升级为 `llmroute/toonflow:v2.0.12-hosted-3869c2348b2d0519affd7c836c17d9bfeb7cd824`。Portal 与 Studio/relay 原地部署。Portal 启用 host-only 登录 Cookie、Studio 入口和 managed models，Studio/relay 均启用 hosted 模式。
+- 保留原独立 4 GiB 数据文件系统。升级前在 `/data/llmroute-studio-hosted-artifacts/release-originals-20261208T035159Z` 独立归档及校验试点数据和原运行配置。
+- 克隆数据库迁移预演和旧镜像兼容验证通过。生产 migration 共 121 条已完成，未完成数为 0。
+- Studio/relay 仍无 Docker 网桥与公开端口，使用非 root 用户和只读根文件系统。宿主 Nginx 经 `studio.sock` 提供入口，经 `model-api.sock` 转发工作台私有 loopback 的模型请求。Nginx 配置检查、源站、内部路径拒绝及隔离模型目录 GET 200 已通过。
+- 12:16 的目录修正发布验收记录显示 16 个已定价文本模型和公开 SD 视频模型 `sd-2-mini`，后续以真实登录账号的当前目录为准。图片适配器已实现，实际目录可用性及真实生成、媒体交付和扣费闭环待专项验收。
+- 于本次生产只读核查时，Portal、Studio、relay 均运行且 restart count 为 0。允许名单仅一个平台试点账号，尚无白标账号登记，两个租户行的服务授权开关均关闭。白标实例配置、真实跨租户访问与真实模型计费验收仍待完成。

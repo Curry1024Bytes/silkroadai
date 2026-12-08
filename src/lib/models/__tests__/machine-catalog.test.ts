@@ -300,7 +300,7 @@ describe('customer-specific catalog pricing', () => {
             tier: 'enterprise',
             multiplierScale: 1.125,
         });
-        expect(mockSystemOwner).toHaveBeenCalledWith('system', true);
+        expect(mockSystemOwner).toHaveBeenCalledWith('system', true, false);
         expect(mockMultipliers).toHaveBeenCalledWith('studio-account');
         expect(mockFindGroup).toHaveBeenCalledWith(
             expect.objectContaining({
