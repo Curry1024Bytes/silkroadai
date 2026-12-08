@@ -1,30 +1,51 @@
 import { randomBytes } from 'node:crypto';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser, getSessionCookie } from '@/lib/auth/session';
-import { getToonflowConfig, isStudioAccount, workspaceHost } from '@/lib/toonflow/access';
+import { getToonflowConfig, studioPortalOrigin, studioTenantId, workspaceHost } from '@/lib/toonflow/access';
 import { issueLaunchTicket } from '@/lib/toonflow/grants';
+import { resolveTenantByHost } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: NextRequest) {
     const config = getToonflowConfig();
     const headers = { 'Cache-Control': 'no-store' };
-    if (!config || request.headers.get('host') !== config.portalHost) {
-        return new NextResponse(null, { status: 404, headers });
-    }
-    if (request.headers.get('origin') !== config.portalOrigin) {
+    if (!config) return new NextResponse(null, { status: 404, headers });
+    const host = request.headers.get('host');
+    const origin = request.headers.get('origin');
+    if (
+        !host ||
+        !origin ||
+        !URL.canParse(origin) ||
+        new URL(origin).origin !== origin ||
+        new URL(origin).host !== host
+    ) {
         return new NextResponse(null, { status: 403, headers });
+    }
+    if (new URL(origin).protocol !== 'https:') return new NextResponse(null, { status: 403, headers });
+
+    const tenant = await resolveTenantByHost(host, true);
+    if (
+        tenant.id === PLATFORM_TENANT_ID
+            ? host !== config.portalHost || origin !== config.portalOrigin
+            : tenant.primary_domain !== host || !tenant.domains.includes(host)
+    ) {
+        return new NextResponse(null, { status: 404, headers });
     }
 
     const cookie = getSessionCookie(request);
     const user = cookie && (await getCurrentUser(request));
     if (!user) {
-        return NextResponse.redirect(new URL('/login?next=%2Fstudio', config.portalOrigin), { status: 303, headers });
+        return NextResponse.redirect(new URL('/login?next=%2Fstudio', origin), { status: 303, headers });
     }
-    if (!isStudioAccount(user) || !config.allowedAccounts.has(user.id)) {
-        return NextResponse.redirect(new URL('/studio', config.portalOrigin), { status: 303, headers });
+    if (
+        studioPortalOrigin(user, tenant, config) !== origin ||
+        config.accountTenants.get(user.id) !== studioTenantId(user)
+    ) {
+        return NextResponse.redirect(new URL('/studio', origin), { status: 303, headers });
     }
-    const ticket = await issueLaunchTicket(user.id, user.session_token_version, cookie);
+    const ticket = await issueLaunchTicket(user.id, user.session_token_version, cookie, origin);
     if (!ticket) return new NextResponse(null, { status: 403, headers });
 
     const studioOrigin = 'https://' + workspaceHost(user.id, config);

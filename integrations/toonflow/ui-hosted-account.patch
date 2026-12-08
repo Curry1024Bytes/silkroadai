@@ -1,0 +1,705 @@
+diff --git a/apps/web/src/bootstrap/creation.ts b/apps/web/src/bootstrap/creation.ts
+index a81a6a3..30fa1f9 100644
+--- a/apps/web/src/bootstrap/creation.ts
++++ b/apps/web/src/bootstrap/creation.ts
+@@ -9,7 +9,7 @@ import { createPluginServerHost } from "@/lib/pluginServer";
+ export async function createCreationApp(session: UserSession): Promise<App<Element>> {
+   // ACT: 创作端的模块会注册设备轮询和 MCP 等能力；确认身份后才加载，登录页不接触全局设置。
+   const [
+-    { default: appRoot }, { default: router }, { loadSettings, settingsStorage, multiTenantEnabled }, { registerLanguage },
++    { default: appRoot }, { default: router }, { loadSettings, settingsStorage, multiTenantEnabled, settings }, { registerLanguage },
+     { registerAnonymousData }, { registerDownloads }, { registerDesktopProtocol }, { registerDesktopAutoUpdate },
+   ] = await Promise.all([
+     import("@/App.vue"), import("@/router"), import("@/stores/settings"), import("@/lib/i18n"),
+@@ -24,7 +24,7 @@ export async function createCreationApp(session: UserSession): Promise<App<Eleme
+   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
+   app.use(router);
+   await router.isReady();
+-  if (session.user?.role !== "user") app.onUnmount(registerAnonymousData());
++  if (settings.value.llmrouteHosted !== true && session.user?.role !== "user") app.onUnmount(registerAnonymousData());
+   app.onUnmount(registerDownloads());
+   if (!session.publicWeb) app.onUnmount(watch(multiTenantEnabled, enabled => { if (enabled) window.location.reload(); }));
+   if (actualPlatform.isLocalDesktop && !session.publicWeb) {
+diff --git a/apps/web/src/components/modelLoginGuide.vue b/apps/web/src/components/modelLoginGuide.vue
+index 33ff67d..a285e36 100644
+--- a/apps/web/src/components/modelLoginGuide.vue
++++ b/apps/web/src/components/modelLoginGuide.vue
+@@ -1,19 +1,21 @@
+ <template>
+   <div class="modelLoginGuide">
+-    <span>登录 Toonflow 后即可使用官方模型，无需手动配置 API Key。</span>
+-    <el-button type="primary" size="small" @click.stop="openLogin">前往登录</el-button>
++    <span v-if="llmrouteHosted">当前账户没有可用模型，请查看账户门户和模型设置。</span>
++    <span v-else>登录 Toonflow 后即可使用官方模型，无需手动配置 API Key。</span>
++    <el-button type="primary" size="small" @click.stop="openLogin">{{ llmrouteHosted ? "查看模型" : "前往登录" }}</el-button>
+   </div>
+ </template>
+ 
+ <script setup lang="ts">
+ import { inject } from "vue";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ 
+ const emit = defineEmits<{ login: [] }>();
+ const openSettingsPanel = inject<(id: string) => void>("openSettingsPanel");
+ 
+ function openLogin() {
+   emit("login");
+-  openSettingsPanel?.("account");
++  openSettingsPanel?.(llmrouteHosted.value ? "languageModel" : "account");
+ }
+ </script>
+ 
+diff --git a/apps/web/src/components/settings/index.vue b/apps/web/src/components/settings/index.vue
+index 5122f54..f87f6f6 100644
+--- a/apps/web/src/components/settings/index.vue
++++ b/apps/web/src/components/settings/index.vue
+@@ -22,7 +22,8 @@
+         <h2 class="panelTitle">{{ activePanel.label }}</h2>
+         <div class="panelContent">
+           <keep-alive include="personalization">
+-            <userAccount v-if="publicWeb && activePanel.id === 'account'" :request="http" :userName="currentUser?.userName ?? ''" :role="currentUser?.role" @loggedOut="loggedOut">
++            <llmrouteAccount v-if="llmrouteHosted && activePanel.id === 'account'" :visible="visible" />
++            <userAccount v-else-if="publicWeb && activePanel.id === 'account'" :request="http" :userName="currentUser?.userName ?? ''" :role="currentUser?.role" @loggedOut="loggedOut">
+               <template #actions><providerCostSettings providerId="multiTenant" providerLabel="Toonflow" /></template>
+             </userAccount>
+             <component
+@@ -42,6 +43,8 @@
+ import { translate } from "@toonflow/i18n/vue";
+ import { computed, defineAsyncComponent, shallowRef, watch } from "vue";
+ import userAccount from "@toonflow/multi-tenant-user-web/account";
++import llmrouteAccount from "./panels/account/llmrouteAccount.vue";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import providerCostSettings from "./panels/mediaModel/providerCostSettings.vue";
+ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
+ import { multiTenantEnabled } from "@/stores/settings";
+@@ -97,6 +100,7 @@ const allSettingsPanels = [
+ ];
+ const publicAccountPanel = { ...allSettingsPanels[0]!, get label() { return translate("账号"); } };
+ const settingsPanels = computed(() => allSettingsPanels.filter(item => {
++  if (llmrouteHosted.value && ["multiTenant", "deviceLink", "mcp", "developer", "pluginMarket"].includes(item.id)) return false;
+   if (publicWeb.value && currentUser.value?.role === "user") return ["account", "general", "about"].includes(item.id);
+   if (publicWeb.value && ["multiTenant", "deviceLink", "mcp", "developer", "pluginMarket"].includes(item.id)) return false;
+   return !multiTenantEnabled.value || !["languageModel", "mediaModel", "developer"].includes(item.id);
+diff --git a/apps/web/src/components/settings/panels/account/llmrouteAccount.vue b/apps/web/src/components/settings/panels/account/llmrouteAccount.vue
+new file mode 100644
+index 0000000..a223f0f
+--- /dev/null
++++ b/apps/web/src/components/settings/panels/account/llmrouteAccount.vue
+@@ -0,0 +1,150 @@
++<template>
++  <section class="hostedAccount" aria-label="账号与余额" :aria-busy="hostedAccountLoading">
++    <header class="accountHeader">
++      <div class="accountIdentity">
++        <span class="accountIcon"><icon-user-circle :size="30" aria-hidden="true" /></span>
++        <div>
++          <h3>{{ hostedAccountName }}</h3>
++          <p v-if="hostedAccount">{{ hostedAccount.user.email }}</p>
++          <p>{{ hostedBrandName }}</p>
++        </div>
++      </div>
++      <el-button text :icon="IconRefresh" :loading="hostedAccountLoading" @click="refreshHostedAccount">刷新</el-button>
++    </header>
++
++    <el-alert v-if="hostedAccountError" :title="hostedAccountError" type="warning" :closable="false" showIcon />
++    <el-alert v-else-if="hostedAccount?.stale" title="余额暂时无法更新，请稍后刷新或前往账户门户查看。" type="warning" :closable="false" showIcon />
++
++    <div v-if="hostedAccount" class="summaryGrid">
++      <section class="summaryCard" aria-label="当前余额">
++        <div class="summaryLabel"><span>当前余额</span><icon-wallet :size="20" aria-hidden="true" /></div>
++        <strong>{{ formatHostedMoney(hostedAccount.balanceCny) }}</strong>
++        <a class="rechargeLink" :href="hostedAccount.links.recharge" target="_blank" rel="noopener noreferrer">充值<icon-external-link :size="16" /></a>
++      </section>
++      <section class="summaryCard" aria-label="累计消费金额">
++        <div class="summaryLabel"><span>累计消费金额</span><icon-chart-bar :size="20" aria-hidden="true" /></div>
++        <strong>{{ formatHostedMoney(hostedAccount.spentCny) }}</strong>
++        <a class="secondaryLink" :href="hostedAccount.links.usage" target="_blank" rel="noopener noreferrer">消费记录<icon-external-link :size="16" /></a>
++      </section>
++    </div>
++    <p v-else-if="hostedAccountLoading" role="status">正在读取账户信息…</p>
++
++    <section v-if="hostedAccount" class="usageCard">
++      <h3>统一账户与计费</h3>
++      <p>创作中的模型调用使用当前账户余额，消费记录可在{{ hostedBrandName }}账户门户查看。</p>
++      <a class="secondaryLink" :href="hostedAccount.links.account" target="_blank" rel="noopener noreferrer">账户概览<icon-external-link :size="16" /></a>
++    </section>
++  </section>
++</template>
++
++<script setup lang="ts">
++import { onBeforeUnmount, watch } from "vue";
++import { IconRefresh } from "@tabler/icons-vue";
++import { formatHostedMoney, hostedAccount, hostedAccountError, hostedAccountLoading, hostedAccountName, hostedBrandName, refreshHostedAccount } from "@/lib/llmrouteAccount";
++
++const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
++function refreshIfVisible() {
++  if (props.visible && !document.hidden) void refreshHostedAccount();
++}
++watch(() => props.visible, refreshIfVisible, { immediate: true });
++window.addEventListener("focus", refreshIfVisible);
++onBeforeUnmount(() => window.removeEventListener("focus", refreshIfVisible));
++</script>
++
++<style lang="scss" scoped>
++.hostedAccount {
++  display: grid;
++  gap: 20px;
++  color: var(--el-text-color-primary);
++
++  .accountHeader {
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 16px;
++
++    .accountIdentity {
++      display: flex;
++      align-items: center;
++      gap: 14px;
++      min-width: 0;
++      overflow-wrap: anywhere;
++    }
++
++    .accountIcon {
++      display: grid;
++      place-items: center;
++      width: 46px;
++      height: 46px;
++      flex-shrink: 0;
++      border-radius: var(--el-border-radius-base);
++      background: var(--el-fill-color);
++      color: var(--el-color-primary);
++    }
++  }
++
++  h3 { font-size: 16px; font-weight: 600; margin: 0 0 5px; }
++  p { color: var(--el-text-color-secondary); margin: 4px 0; font-size: 13px; line-height: 1.7; }
++
++  .summaryGrid {
++    display: grid;
++    grid-template-columns: repeat(2, minmax(0, 1fr));
++    gap: 14px;
++
++    .summaryCard {
++      display: grid;
++      justify-items: start;
++      gap: 14px;
++      padding: 16px;
++      border-radius: var(--el-border-radius-base);
++      background: var(--el-fill-color-light);
++      border: 1px solid var(--el-border-color-lighter);
++
++      .summaryLabel {
++        display: flex;
++        justify-content: space-between;
++        gap: 12px;
++        align-items: center;
++        width: 100%;
++        font-size: 13px;
++        color: var(--el-text-color-secondary);
++      }
++
++      strong { font-size: 28px; font-weight: 650; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
++    }
++  }
++
++  .usageCard {
++    padding: 16px;
++    border: 1px solid var(--el-border-color-lighter);
++    border-radius: var(--el-border-radius-base);
++    p { margin: 4px 0 12px; }
++  }
++
++  .rechargeLink, .secondaryLink {
++    display: inline-flex;
++    align-items: center;
++    gap: 6px;
++    min-height: 36px;
++    font-weight: 500;
++    font-size: 13px;
++    text-decoration: none;
++    border-radius: var(--el-border-radius-base);
++    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
++  }
++  .rechargeLink {
++    padding: 0 16px;
++    background: var(--el-color-primary);
++    color: var(--el-color-white);
++    &:hover { background: var(--el-color-primary-light-3); }
++  }
++  .secondaryLink {
++    color: var(--el-color-primary);
++    &:hover { color: var(--el-color-primary-light-3); }
++  }
++
++  @media (max-width: 700px) {
++    .summaryGrid { grid-template-columns: 1fr; }
++  }
++}
++</style>
+diff --git a/apps/web/src/components/settings/panels/languageModel/index.vue b/apps/web/src/components/settings/panels/languageModel/index.vue
+index e8d78e8..3b6929b 100644
+--- a/apps/web/src/components/settings/panels/languageModel/index.vue
++++ b/apps/web/src/components/settings/panels/languageModel/index.vue
+@@ -1,7 +1,8 @@
+ <template>
+   <div class="providerList">
++    <el-alert v-if="llmrouteHosted" title="模型由账户门户统一提供，按当前账户余额结算。" type="info" :closable="false" showIcon />
+     <div class="itemList">
+-      <toonflowProviderCard scope="text" :provider="customProviders.find(item => item.id.toLowerCase() === 'toonflow')" />
++      <toonflowProviderCard v-if="!llmrouteHosted" scope="text" :provider="customProviders.find(item => item.id.toLowerCase() === 'toonflow')" />
+       <el-card v-for="item in visibleProviders" :key="item.id" class="providerItem" shadow="never">
+         <div class="providerHeader">
+           <div v-if="item.icon" class="providerMark" aria-hidden="true">
+@@ -14,13 +15,19 @@
+             <el-text class="providerId" size="small" type="info" :title="item.id">{{ item.id }}</el-text>
+           </div>
+         </div>
++        <div v-if="llmrouteHosted" class="managedModels">
++          <div v-for="model in item.models" :key="model.id" class="managedModel">
++            <span>{{ model.label || model.id }}</span>
++            <el-text v-if="hostedModelPrice(model.id)" size="small" type="info">{{ hostedModelPrice(model.id) }}</el-text>
++          </div>
++        </div>
+         <div class="providerFooter">
+           <div class="providerMeta">
+             <el-tag v-if="getProviderVersion(item)" size="small" type="info" effect="plain">v{{ getProviderVersion(item) }}</el-tag>
+             <el-tag v-if="upgradeVersion(item)" size="small" type="warning" effect="plain">可升级至 v{{ upgradeVersion(item) }}</el-tag>
+             <el-text size="small" type="info">{{ item.models.length }} 个模型</el-text>
+           </div>
+-          <el-space class="itemActions" wrap>
++          <el-space v-if="!llmrouteHosted" class="itemActions" wrap>
+             <el-popconfirm v-if="upgradeVersion(item)" title="升级会用新版替换此供应商的地址、请求头和模型列表，API Key 保留。确定升级？" width="280" confirmButtonText="升级" cancelButtonText="取消" @confirm="upgradeProvider(item)">
+               <template #reference><el-button text type="warning" :icon="IconArrowUp" :loading="upgradingId === item.id" :disabled="busy">升级</el-button></template>
+             </el-popconfirm>
+@@ -32,7 +39,7 @@
+         </div>
+       </el-card>
+     </div>
+-    <div class="providerActions">
++    <div v-if="!llmrouteHosted" class="providerActions">
+       <el-button class="addButton" :icon="IconPlus" @click="openProvider()">添加供应商</el-button>
+     </div>
+     <component :is="addCustomProviderDialog" v-model="providerDialogVisible" :provider="editingProvider" />
+@@ -43,6 +50,7 @@
+ import { computed, defineAsyncComponent, ref, shallowRef, type Component } from "vue";
+ import { ElMessage } from "element-plus";
+ import { customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
++import { hostedModelPrice, llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { IconPlus, IconEdit, IconTrash, IconArrowUp } from "@tabler/icons-vue";
+ import { getBuiltinSource, useBuiltinUpgrades, type BuiltinLanguageProvider } from "@/lib/builtinProviders";
+ import toonflowProviderCard from "../../toonflowProviderCard.vue";
+diff --git a/apps/web/src/components/settings/panels/mediaModel/index.vue b/apps/web/src/components/settings/panels/mediaModel/index.vue
+index e18a7f6..8d65800 100644
+--- a/apps/web/src/components/settings/panels/mediaModel/index.vue
++++ b/apps/web/src/components/settings/panels/mediaModel/index.vue
+@@ -1,7 +1,8 @@
+ <template>
+   <div class="providerList">
++    <el-alert v-if="llmrouteHosted" title="模型由账户门户统一提供，按当前账户余额结算。" type="info" :closable="false" showIcon />
+     <div class="itemList">
+-      <toonflowProviderCard scope="media" :provider="providers.find(item => item.id === 'toonflow')">
++      <toonflowProviderCard v-if="!llmrouteHosted" scope="media" :provider="providers.find(item => item.id === 'toonflow')">
+         <template #actions><providerCostSettings providerId="toonflow" providerLabel="Toonflow" /></template>
+       </toonflowProviderCard>
+       <el-card v-for="item in visibleProviders" :key="item.fileName" class="providerItem" shadow="never">
+@@ -17,13 +18,19 @@
+           </div>
+         </div>
+         <el-alert v-if="item.loadError" :title="item.loadError" type="error" :closable="false" showIcon />
++        <div v-if="llmrouteHosted" class="managedModels">
++          <div v-for="model in item.models" :key="model.id" class="managedModel">
++            <span>{{ model.label || model.id }}</span>
++            <el-text v-if="hostedModelPrice(model.id)" size="small" type="info">{{ hostedModelPrice(model.id) }}</el-text>
++          </div>
++        </div>
+         <div class="providerFooter">
+           <div class="providerMeta">
+             <el-tag v-if="item.version" size="small" type="info" effect="plain">v{{ item.version }}</el-tag>
+             <el-tag v-if="upgradeVersion(item)" size="small" type="warning" effect="plain">可升级至 v{{ upgradeVersion(item) }}</el-tag>
+             <el-text size="small" type="info">{{ item.models.length }} 个模型</el-text>
+           </div>
+-          <el-space class="itemActions" wrap>
++          <el-space v-if="!llmrouteHosted" class="itemActions" wrap>
+             <providerCostSettings v-if="!item.loadError" :key="item.id" :providerId="item.id" :providerLabel="item.label" />
+             <el-popconfirm v-if="upgradeVersion(item)" title="升级会用新版代码覆盖此供应商，自行修改的代码和模型不会保留，连接配置保留。确定升级？" width="280" confirmButtonText="升级" cancelButtonText="取消" @confirm="upgradeProvider(item)">
+               <template #reference><el-button text type="warning" :icon="IconArrowUp" :loading="upgradingFile === item.fileName" :disabled="busy || !item.revision">升级</el-button></template>
+@@ -38,7 +45,7 @@
+         </div>
+       </el-card>
+     </div>
+-    <div class="providerActions">
++    <div v-if="!llmrouteHosted" class="providerActions">
+       <el-button class="addButton" :icon="IconPlus" @click="openAdd">添加供应商</el-button>
+     </div>
+     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :provider="editingSourceProvider" @added="saveProviderItem" @saved="saveProviderItem" />
+@@ -54,6 +61,7 @@ import { ElMessage } from "element-plus";
+ import { IconPlus, IconEdit, IconTrash, IconDownload, IconCode, IconArrowUp } from "@tabler/icons-vue";
+ import type { MediaProvider } from "@toonflow/provider-web/types";
+ import { saveSettings } from "@/stores/settings";
++import { hostedModelPrice, llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
+ import { getBuiltinSource, useBuiltinUpgrades } from "@/lib/builtinProviders";
+ import { withTerminalConfirm } from "@/lib/pluginInstallConfirmation";
+diff --git a/apps/web/src/components/settings/providerList.scss b/apps/web/src/components/settings/providerList.scss
+index d6015d8..a2c2e60 100644
+--- a/apps/web/src/components/settings/providerList.scss
++++ b/apps/web/src/components/settings/providerList.scss
+@@ -86,3 +86,18 @@
+     }
+   }
+ }
++
++.managedModels {
++  display: grid;
++  margin-top: 12px;
++  gap: 8px;
++
++  .managedModel {
++    display: flex;
++    flex-wrap: wrap;
++    justify-content: space-between;
++    gap: 6px 14px;
++    color: var(--el-text-color-regular);
++    font-size: 13px;
++  }
++}
+diff --git a/apps/web/src/lib/llmrouteAccount.ts b/apps/web/src/lib/llmrouteAccount.ts
+new file mode 100644
+index 0000000..7c7ecd7
+--- /dev/null
++++ b/apps/web/src/lib/llmrouteAccount.ts
+@@ -0,0 +1,61 @@
++import { computed, ref } from "vue";
++import { locale } from "@toonflow/i18n/vue";
++import { settings } from "@/stores/settings";
++
++type HostedAccount = {
++  brandName?: string;
++  user: { email: string; nickname?: string | null };
++  balanceCny: number | null;
++  spentCny: number | null;
++  stale: boolean;
++  currency: "CNY";
++  links: { account: string; recharge: string; usage: string; studio: string };
++};
++
++export const llmrouteHosted = computed(() => settings.value.llmrouteHosted === true);
++export const hostedAccount = ref<HostedAccount>();
++export function hostedModelPrice(modelId: string): string {
++  const catalog = settings.value.llmrouteCatalog;
++  if (!Array.isArray(catalog)) return "";
++  const model = catalog.find(item => item?.id === modelId);
++  return typeof model?.price_label === "string" ? model.price_label : "";
++}
++export const hostedAccountLoading = ref(false);
++export const hostedAccountError = ref("");
++export const hostedBrandName = computed(() => hostedAccount.value?.brandName || "LLmRoute");
++export const hostedAccountName = computed(() => hostedAccount.value?.user.nickname || hostedAccount.value?.user.email || hostedBrandName.value);
++const moneyFormat = computed(() => new Intl.NumberFormat(locale.value, {
++  style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 4,
++}));
++
++export function formatHostedMoney(value?: number | null) {
++  return typeof value === "number" && Number.isFinite(value) ? moneyFormat.value.format(value) : "—";
++}
++
++export async function refreshHostedAccount() {
++  if (!llmrouteHosted.value || hostedAccountLoading.value) return;
++  hostedAccountLoading.value = true;
++  hostedAccountError.value = "";
++  try {
++    const response = await fetch("/_llmroute/account", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(15000) });
++    if (response.status === 401 || response.status === 403) {
++      hostedAccount.value = undefined;
++      hostedAccountError.value = "工作台会话已失效，请从账户门户重新进入。";
++      return;
++    }
++    if (!response.ok) throw new Error("Account request failed");
++    const account = await response.json() as HostedAccount;
++    if (!account.user?.email || account.currency !== "CNY" || !account.links) throw new Error("Invalid account response");
++    hostedAccount.value = account;
++  } catch {
++    if (hostedAccount.value) hostedAccount.value = { ...hostedAccount.value, stale: true };
++    hostedAccountError.value = "账户信息暂时无法刷新，请稍后重试。";
++  } finally {
++    hostedAccountLoading.value = false;
++  }
++}
++
++export function openHostedAccountLink(link: keyof HostedAccount["links"]) {
++  const target = hostedAccount.value?.links[link];
++  if (target) window.open(target, "_blank", "noopener,noreferrer");
++}
+diff --git a/apps/web/src/pages/home/homeAccount.vue b/apps/web/src/pages/home/homeAccount.vue
+index b22c85a..d86401d 100644
+--- a/apps/web/src/pages/home/homeAccount.vue
++++ b/apps/web/src/pages/home/homeAccount.vue
+@@ -13,12 +13,14 @@
+       <template #dropdown>
+         <el-dropdown-menu>
+           <el-dropdown-item class="accountMenuItem" :icon="IconSettings" command="settings">设置</el-dropdown-item>
+-          <el-dropdown-item v-if="!publicWeb" class="accountMenuItem" :class="{ connected: deviceHubEnabled || mobileConnection.online === true }" command="deviceLink" :icon="deviceHubEnabled || mobileConnection.mode === 'remote' ? IconDeviceDesktop : IconQrcode">
++          <el-dropdown-item v-if="!llmrouteHosted && !publicWeb" class="accountMenuItem" :class="{ connected: deviceHubEnabled || mobileConnection.online === true }" command="deviceLink" :icon="deviceHubEnabled || mobileConnection.mode === 'remote' ? IconDeviceDesktop : IconQrcode">
+             <span>{{ mobileConnectionLabel }}</span>
+           </el-dropdown-item>
+           <el-dropdown-item class="accountMenuItem" :icon="IconBrandGithub" command="github">Github</el-dropdown-item>
+-          <el-dropdown-item v-if="loggedIn" class="accountMenuItem" :icon="IconLogout" command="logout" :disabled="loggingOut">退出登录</el-dropdown-item>
+-          <el-dropdown-item v-else class="accountMenuItem" :icon="IconLogin" command="account">登录</el-dropdown-item>
++          <el-dropdown-item v-if="llmrouteHosted" class="accountMenuItem" command="account" :icon="IconUserCircle">账号与余额</el-dropdown-item>
++          <el-dropdown-item v-if="llmrouteHosted && hostedAccount" class="accountMenuItem" command="portal" :icon="IconExternalLink">账户门户</el-dropdown-item>
++          <el-dropdown-item v-if="!llmrouteHosted && loggedIn" class="accountMenuItem" :icon="IconLogout" command="logout" :disabled="loggingOut">退出登录</el-dropdown-item>
++          <el-dropdown-item v-else-if="!llmrouteHosted" class="accountMenuItem" :icon="IconLogin" command="account">登录</el-dropdown-item>
+         </el-dropdown-menu>
+       </template>
+     </el-dropdown>
+@@ -34,33 +36,39 @@
+ <script setup lang="ts">
+ import { computed, onBeforeUnmount, ref, watch } from "vue";
+ import { ElMessage } from "element-plus";
+-import { IconBrandGithub, IconDeviceDesktop, IconDownload, IconLogin, IconLogout, IconQrcode, IconSettings } from "@tabler/icons-vue";
++import { IconBrandGithub, IconDeviceDesktop, IconDownload, IconLogin, IconLogout, IconQrcode, IconSettings, IconUserCircle, IconExternalLink } from "@tabler/icons-vue";
+ import { locale, translate } from "@toonflow/i18n/vue";
+ import type { Login, PreviewData } from "@toonflow/server/channel";
+ import http from "@/lib/http";
+ import { multiTenantEnabled, saveSettings, settings, toonflowAccountToken } from "@/stores/settings";
+ import { currentUser, publicWeb } from "@/stores/multiTenant";
++import { formatHostedMoney, hostedAccount, hostedAccountName, llmrouteHosted, openHostedAccountLink, refreshHostedAccount } from "@/lib/llmrouteAccount";
+ import { desktopUpdateAction, desktopUpdateSnapshot, hasDesktopUpdate } from "@/stores/desktopUpdate";
+ import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
+ 
+ defineProps<{ collapsed: boolean }>();
+ const emit = defineEmits<{ openSettings: []; openAccount: []; openUpdate: []; openDeviceLink: [] }>();
+-const loggedIn = computed(() => publicWeb.value ? !!currentUser.value : !!toonflowAccountToken.value);
+-const accountName = computed(() => (publicWeb.value ? currentUser.value?.userName : (settings.value.toonflowAccount as Partial<Login> | null)?.info?.userName) || translate("未登录"));
+-const showBalance = computed(() => loggedIn.value && (publicWeb.value ? currentUser.value?.role === "user" : !multiTenantEnabled.value));
++const loggedIn = computed(() => llmrouteHosted.value || (publicWeb.value ? !!currentUser.value : !!toonflowAccountToken.value));
++const accountName = computed(() => llmrouteHosted.value ? hostedAccountName.value : (publicWeb.value ? currentUser.value?.userName : (settings.value.toonflowAccount as Partial<Login> | null)?.info?.userName) || translate("未登录"));
++const showBalance = computed(() => llmrouteHosted.value || (loggedIn.value && (publicWeb.value ? currentUser.value?.role === "user" : !multiTenantEnabled.value)));
+ const updateDownloading = computed(() => desktopUpdateAction.value === "download"
+   || (!!desktopUpdateSnapshot.value?.updating && !desktopUpdateSnapshot.value.updateReady));
+ const updatePercentage = computed(() => {
+   const progress = desktopUpdateSnapshot.value?.updateProgress;
+   return progress?.total ? Math.min(100, Math.floor(progress.received / progress.total * 100)) : undefined;
+ });
+-const balanceText = ref("");
++const legacyBalanceText = ref("");
++const balanceText = computed(() => llmrouteHosted.value ? formatHostedMoney(hostedAccount.value?.balanceCny) : legacyBalanceText.value);
+ const balanceError = ref("");
+ const loggingOut = ref(false);
+ const moneyFormat = computed(() => new Intl.NumberFormat(locale.value, { style: "currency", currency: "CNY", minimumFractionDigits: 0, maximumFractionDigits: 2 }));
+ let controller: AbortController | undefined;
+ 
+ async function refreshBalance() {
++  if (llmrouteHosted.value) {
++    if (!document.hidden) await refreshHostedAccount();
++    return;
++  }
+   controller?.abort();
+   if (!showBalance.value || document.hidden) return;
+   const request = new AbortController();
+@@ -69,11 +77,11 @@ async function refreshBalance() {
+   try {
+     if (publicWeb.value) {
+       const result = await http<{ wallets: { currency: "CNY" | "USD"; balance: string }[] }>({ method: "GET", url: "/api/multiTenant/user/balance", signal: request.signal });
+-      if (!request.signal.aborted) balanceText.value = result.wallets.map(wallet => `${wallet.balance} ${wallet.currency}`).join(" / ");
++      if (!request.signal.aborted) legacyBalanceText.value = result.wallets.map(wallet => `${wallet.balance} ${wallet.currency}`).join(" / ");
+     } else {
+       const token = toonflowAccountToken.value;
+       const result = await http<PreviewData>({ method: "GET", url: "/api/channel/account/getPreviewData", signal: request.signal, headers: { Authorization: `Bearer ${token}` } });
+-      if (!request.signal.aborted && toonflowAccountToken.value === token) balanceText.value = moneyFormat.value.format(result.totalPoints);
++      if (!request.signal.aborted && toonflowAccountToken.value === token) legacyBalanceText.value = moneyFormat.value.format(result.totalPoints);
+     }
+   } catch (error) {
+     if (!request.signal.aborted) balanceError.value = error instanceof Error ? error.message : translate("加载余额失败，请刷新重试");
+@@ -83,9 +91,10 @@ async function refreshBalance() {
+ async function handleCommand(command: string) {
+   if (command === "settings") emit("openSettings");
+   if (command === "account") emit("openAccount");
++  if (command === "portal" && llmrouteHosted.value) openHostedAccountLink("account");
+   if (command === "deviceLink") emit("openDeviceLink");
+   if (command === "github") window.open("https://github.com/HBAI-Ltd/Toonflow-app", "_blank", "noopener,noreferrer");
+-  if (command !== "logout" || loggingOut.value) return;
++  if (llmrouteHosted.value || command !== "logout" || loggingOut.value) return;
+   loggingOut.value = true;
+   try {
+     if (publicWeb.value) {
+@@ -103,9 +112,9 @@ async function handleCommand(command: string) {
+   }
+ }
+ 
+-watch([publicWeb, currentUser, toonflowAccountToken, multiTenantEnabled, locale], () => {
++watch([llmrouteHosted, publicWeb, currentUser, toonflowAccountToken, multiTenantEnabled, locale], () => {
+   controller?.abort();
+-  balanceText.value = "";
++  legacyBalanceText.value = "";
+   balanceError.value = "";
+   void refreshBalance();
+ }, { immediate: true, flush: "sync" });
+diff --git a/apps/web/src/pages/home/index.vue b/apps/web/src/pages/home/index.vue
+index ac3b04e..3e8a878 100644
+--- a/apps/web/src/pages/home/index.vue
++++ b/apps/web/src/pages/home/index.vue
+@@ -22,7 +22,7 @@
+           <icon-library-photo :size="18" aria-hidden="true" />
+           <span class="sidebarText">素材库</span>
+         </button>
+-        <button v-if="!publicWeb" class="sidebarItem" :class="{ active: activeSection === 'pluginMarket' }" type="button" :aria-current="activeSection === 'pluginMarket' ? 'page' : undefined" aria-label="插件市场" title="插件市场" @click="showSection('pluginMarket')">
++        <button v-if="!llmrouteHosted && !publicWeb" class="sidebarItem" :class="{ active: activeSection === 'pluginMarket' }" type="button" :aria-current="activeSection === 'pluginMarket' ? 'page' : undefined" aria-label="插件市场" title="插件市场" @click="showSection('pluginMarket')">
+           <icon-building-store :size="18" aria-hidden="true" />
+           <span class="sidebarText">插件市场</span>
+         </button>
+@@ -42,8 +42,8 @@
+         <el-main class="pageContent">
+           <homePage v-show="activeSection === 'home'" :disabled="creating || opening" :loading="creating" @create="createProject" @open="openProject" @showSection="showSection" />
+           <projectsPage v-show="activeSection === 'projects'" :disabled="creating || opening" :loading="creating || !!relocationPicker?.selecting" @create="createProject()" @open="openProject" />
+-          <explorePage v-show="activeSection === 'explore'" :scrollElement="pageScroll?.wrapRef" />
+-          <section v-if="!publicWeb && activeSection === 'pluginMarket'" class="marketPage" aria-labelledby="marketTitle">
++          <explorePage v-if="!llmrouteHosted" v-show="activeSection === 'explore'" :scrollElement="pageScroll?.wrapRef" />
++          <section v-if="!llmrouteHosted && !publicWeb && activeSection === 'pluginMarket'" class="marketPage" aria-labelledby="marketTitle">
+             <h2 id="marketTitle">插件市场</h2>
+             <pluginMarket />
+           </section>
+@@ -54,7 +54,7 @@
+     <!-- 素材库自带内部滚动，需要确定高度，所以与滚动区占同一格，而不放进滚动区。 -->
+     <assetsPage v-if="currentUser?.role !== 'user'" v-show="activeSection === 'assets'" :active="activeSection === 'assets'" />
+     <settings ref="settingsDialog" v-model="settingsVisible" />
+-    <mobileConnect v-if="!publicWeb" v-model="mobileConnectVisible" />
++    <mobileConnect v-if="!llmrouteHosted && !publicWeb" v-model="mobileConnectVisible" />
+     <workspacePicker ref="relocationPicker" hideTrigger />
+   </div>
+ </template>
+@@ -62,7 +62,7 @@
+ <script setup lang="ts">
+ import { translate } from "@toonflow/i18n/vue";
+ import axios from "axios";
+-import { defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
++import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
+ import { useRouter } from "vue-router";
+ import { ElMessage, ElMessageBox, type ScrollbarInstance } from "element-plus";
+ import { IconHome, IconCompass, IconFolder } from "@tabler/icons-vue";
+@@ -70,6 +70,7 @@ import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/server/cha
+ import logoUrl from "@toonflow/assets/logo.svg";
+ import { useWorkspaceStore, type Project } from "@/stores/workspace";
+ import { currentUser, publicWeb } from "@/stores/multiTenant";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import useWorkspaceFiles from "@/lib/workspaceFiles";
+ import http from "@/lib/http";
+ import { waitForControlValue } from "@/lib/mcpControl";
+@@ -93,11 +94,11 @@ const sidebarCollapsed = ref(false);
+ const pageScroll = ref<ScrollbarInstance>();
+ const backgroundScrollTop = ref(0);
+ const activeSection = ref("home");
+-const homeSections = [
++const homeSections = computed(() => [
+   { id: "home", label: "首页", icon: IconHome },
+   { id: "projects", label: "项目", icon: IconFolder },
+   { id: "explore", label: "探索", icon: IconCompass },
+-];
++].filter(section => !llmrouteHosted.value || section.id !== "explore"));
+ const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
+ const pluginMarket = defineAsyncComponent(() => import("@/components/settings/panels/pluginMarket/index.vue"));
+ const router = useRouter();
+@@ -108,7 +109,7 @@ const relocationPicker = ref<InstanceType<typeof workspacePicker>>();
+ const workspaceStore = useWorkspaceStore();
+ 
+ onMounted(() => {
+-  void loadAdvertisements();
++  if (!llmrouteHosted.value) void loadAdvertisements();
+ });
+ 
+ onUnmounted(() => {
+@@ -224,7 +225,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
+     await router.push(target);
+     if (resolved.matched.some(route => route.path === "/home")) {
+       const section = typeof resolved.query.section === "string" ? resolved.query.section : resolved.hash.slice(1);
+-      showSection(homeSections.some(item => item.id === section) ? section : "home");
++      showSection(homeSections.value.some(item => item.id === section) ? section : "home");
+     }
+   } catch (error) {
+     ElMessage.error(error instanceof Error ? error.message : "无法打开页面");
+@@ -232,6 +233,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
+ }
+ 
+ function showSection(section: string) {
++  if (llmrouteHosted.value && ["explore", "pluginMarket"].includes(section)) section = "home";
+   activeSection.value = section;
+   pageScroll.value?.setScrollTop(0);
+ }
+diff --git a/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue b/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue
+index b8eab50..766dcbe 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue
+@@ -39,9 +39,15 @@
+     </el-card>
+     <div class="menuExtension"><slot /></div>
+   </panel>
+-  <panel v-if="showToonflowBalance || otherProviderBalances.length" class="balanceMenuPanel" position="top-right">
++  <panel v-if="llmrouteHosted || showToonflowBalance || otherProviderBalances.length" class="balanceMenuPanel" position="top-right">
+     <div class="balanceList" tabindex="0" aria-label="供应商余额">
+-      <toonflowBalance v-if="showToonflowBalance" :token="toonflowAccountToken" />
++      <el-card v-if="llmrouteHosted" class="balanceCard" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
++        <el-button class="balanceTrigger" text :loading="hostedAccountLoading" aria-label="账号与余额" @click="openSettingsPanel?.('account')">
++          <span class="providerLabel">{{ hostedBrandName }}</span>
++          <span>{{ formatHostedMoney(hostedAccount?.balanceCny) }}</span>
++        </el-button>
++      </el-card>
++      <toonflowBalance v-else-if="showToonflowBalance" :token="toonflowAccountToken" />
+       <el-card v-for="item in otherProviderBalances" :key="item.id" class="balanceCard" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
+         <el-button class="balanceTrigger" text :loading="item.loading" :title="item.error || `点击刷新 ${item.label} 余额`" :aria-label="`刷新 ${item.label} 余额`" @click="refreshProviderBalance(item.id)">
+           <span class="providerLabel">{{ item.label }}</span>
+@@ -84,6 +90,7 @@ import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canva
+ import { findRemainingCanvas } from "../canvasFiles";
+ import { providerBalances, refreshProviderBalance } from "@/lib/providerBilling";
+ import { multiTenantEnabled, toonflowAccountToken } from "@/stores/settings";
++import { formatHostedMoney, hostedAccount, hostedAccountLoading, hostedBrandName, llmrouteHosted, refreshHostedAccount } from "@/lib/llmrouteAccount";
+ import toonflowBalance from "./toonflowBalance.vue";
+ 
+ const props = defineProps<{
+@@ -95,7 +102,9 @@ const props = defineProps<{
+ }>();
+ const workspaceStore = useWorkspaceStore();
+ const showToonflowBalance = computed(() => !multiTenantEnabled.value && !!toonflowAccountToken.value);
+-const otherProviderBalances = computed(() => providerBalances.value.filter(item => item.id !== "toonflow"));
++const otherProviderBalances = computed(() => llmrouteHosted.value ? [] : providerBalances.value.filter(item => item.id !== "toonflow"));
++const openSettingsPanel = inject<(id: string) => void>("openSettingsPanel");
++watch(llmrouteHosted, enabled => { if (enabled) void refreshHostedAccount(); }, { immediate: true });
+ const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
+ const workspaceName = computed(() => workspaceStore.project?.name || translate("未命名工作区"));
+ const projectNameDraft = ref("");
+diff --git a/apps/web/src/router/index.ts b/apps/web/src/router/index.ts
+index 77125cc..1c55fb4 100644
+--- a/apps/web/src/router/index.ts
++++ b/apps/web/src/router/index.ts
+@@ -2,17 +2,18 @@ import { createRouter, createWebHashHistory } from "vue-router";
+ import { useHelloStore } from "@/stores/hello";
+ import { useWorkspaceStore } from "@/stores/workspace";
+ import { publicWeb } from "@/stores/multiTenant";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { adminRoute } from "@/pages/multiTenant/router";
+ const router = createRouter({
+   history: createWebHashHistory(),
+   routes: [
+     {
+       path: "/",
+-      redirect: () => publicWeb.value ? "/home" : "/hello",
++      redirect: () => publicWeb.value || llmrouteHosted.value ? "/home" : "/hello",
+     },
+     {
+       path: "/hello",
+-      beforeEnter: async () => publicWeb.value || await useHelloStore().load() ? { path: "/home", replace: true } : true,
++      beforeEnter: async () => publicWeb.value || llmrouteHosted.value || await useHelloStore().load() ? { path: "/home", replace: true } : true,
+       component: () => import("@/pages/hello/index.vue"),
+     },
+     {
+diff --git a/apps/web/src/stores/settings.ts b/apps/web/src/stores/settings.ts
+index 9b327d5..b78f0c3 100644
+--- a/apps/web/src/stores/settings.ts
++++ b/apps/web/src/stores/settings.ts
+@@ -146,6 +146,7 @@ export const privacySettings = computed(() => {
+ export type CustomProviderModel = { id: string; label: string; contextWindow?: number; maxOutputTokens?: number; reasoningEfforts?: ReasoningEfforts };
+ export type CustomProvider = { id: string; label: string; icon?: string; version?: string; apiUrl: string; apiKey: string; headers?: Record<string, string>; protocol: string; models: CustomProviderModel[] };
+ export const toonflowAccountToken = computed(() => {
++  if (settings.value.llmrouteHosted === true) return "";
+   const account = settings.value.toonflowAccount as { token?: unknown } | null | undefined;
+   return typeof account?.token === "string" ? account.token.trim() : "";
+ });

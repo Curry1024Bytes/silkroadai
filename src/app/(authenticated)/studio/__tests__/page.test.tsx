@@ -18,18 +18,21 @@ vi.mock('@/lib/toonflow/access', async (importOriginal) => ({
     getToonflowEntry: vi.fn(),
 }));
 
-const user = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', tenant_id: null, status: 'active' } as NonNullable<
-    Awaited<ReturnType<typeof getCurrentUser>>
->;
+const user = {
+    id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    tenant_id: null,
+    status: 'active',
+    role: 'customer',
+} as NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
 
 beforeEach(() => {
     vi.clearAllMocks();
     host = 'portal.example.test';
     vi.mocked(getCurrentUser).mockResolvedValue(user);
-    vi.mocked(getCurrentTenant).mockResolvedValue({ id: PLATFORM_TENANT_ID } as Awaited<
+    vi.mocked(getCurrentTenant).mockResolvedValue({ id: PLATFORM_TENANT_ID, status: 'active' } as Awaited<
         ReturnType<typeof getCurrentTenant>
     >);
-    vi.mocked(getToonflowConfig).mockReturnValue({ portalHost: host } as NonNullable<
+    vi.mocked(getToonflowConfig).mockReturnValue({ portalHost: host, portalOrigin: 'https://' + host } as NonNullable<
         ReturnType<typeof getToonflowConfig>
     >);
     vi.mocked(getToonflowEntry).mockReturnValue({ state: 'unavailable' });
@@ -41,7 +44,7 @@ describe('/studio', () => {
         vi.mocked(getToonflowEntry).mockReturnValue({ state: 'ready', href: '/api/toonflow/launch' });
 
         const html = renderToStaticMarkup(await StudioPage());
-        expect(getToonflowEntry).toHaveBeenCalledWith(user.id);
+        expect(getToonflowEntry).toHaveBeenCalledWith(user.id, PLATFORM_TENANT_ID);
         expect(html).toContain('进入创作工作台');
         const form = html.match(/<form [^>]+>/)?.[0];
         expect(form).toContain('action="/api/toonflow/launch"');

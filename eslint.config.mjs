@@ -26,6 +26,7 @@ const eslintConfig = defineConfig([
         'src/vendor/**',
     ]),
     {
+        files: ['**/*.{js,jsx,ts,tsx,mjs}'],
         rules: {
             // React Compiler is not enabled in next.config.ts. Keep compiler
             // compatibility diagnostics visible without failing the CI lint
@@ -37,6 +38,10 @@ const eslintConfig = defineConfig([
             'react-hooks/set-state-in-effect': 'warn',
             'react-hooks/static-components': 'warn',
         },
+    },
+    {
+        files: ['deploy/toonflow/*.cjs', 'integrations/toonflow/*.cjs'],
+        rules: { '@typescript-eslint/no-require-imports': 'off' },
     },
 ]);
 

@@ -49,6 +49,8 @@ export async function getPartnerOnboarding(tenantId: string) {
             support_email: true,
             support_wechat: true,
             signup_enabled: true,
+            toonflow_enabled: true,
+            toonflow_customer_enabled: true,
             price_revision: true,
         },
     });
@@ -70,6 +72,8 @@ export async function getPartnerOnboarding(tenantId: string) {
         retailReady: Boolean(retail?.prices.size),
         domainReady,
         signupEnabled: tenant.signup_enabled,
+        studioEnabled: tenant.toonflow_enabled,
+        studioCustomerEnabled: tenant.toonflow_customer_enabled,
         priceRevision: tenant.price_revision,
     };
 }

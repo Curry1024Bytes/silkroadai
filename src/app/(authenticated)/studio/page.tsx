@@ -3,14 +3,13 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { NextRequest } from 'next/server';
 import { ArrowUpRight, Clapperboard } from 'lucide-react';
-import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { getCurrentUser } from '@/lib/auth/session';
 import { pickMessages } from '@/lib/i18n';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { studioMessages } from '@/lib/i18n/messages/studio';
 import { getLocale, getMessages } from '@/lib/i18n/server';
 import { getCurrentTenant } from '@/lib/tenant/resolve';
-import { getToonflowConfig, getToonflowEntry, isStudioAccount } from '@/lib/toonflow/access';
+import { getToonflowConfig, getToonflowEntry, studioPortalOrigin, studioTenantId } from '@/lib/toonflow/access';
 
 export async function generateMetadata(): Promise<Metadata> {
     const { nav } = await getMessages(commonMessages);
@@ -20,18 +19,19 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function StudioPage() {
     const h = await headers();
     const user = await getCurrentUser(
-        new NextRequest('http://internal/studio', { headers: { cookie: h.get('cookie') ?? '' } }),
+        new NextRequest('http://internal/studio', {
+            headers: { cookie: h.get('cookie') ?? '', host: h.get('host') ?? '' },
+        }),
     );
     if (!user) redirect('/login?next=%2Fstudio');
 
     const [tenant, locale] = await Promise.all([getCurrentTenant(), getLocale()]);
-    const toonflowPortalHost = getToonflowConfig()?.portalHost;
-    const canUsePortalEntry =
-        !!toonflowPortalHost &&
-        tenant.id === PLATFORM_TENANT_ID &&
-        isStudioAccount(user) &&
-        toonflowPortalHost === h.get('host')?.toLowerCase();
-    const entry = canUsePortalEntry ? getToonflowEntry(user.id) : { state: 'unavailable' as const };
+    const studioConfig = getToonflowConfig();
+    const studioOrigin = studioConfig && studioPortalOrigin(user, tenant, studioConfig);
+    const canUsePortalEntry = !!studioOrigin && new URL(studioOrigin).host === h.get('host')?.toLowerCase();
+    const entry = canUsePortalEntry
+        ? getToonflowEntry(user.id, studioTenantId(user))
+        : { state: 'unavailable' as const };
     const { nav } = pickMessages(commonMessages, locale);
     const m = pickMessages(studioMessages, locale);
 

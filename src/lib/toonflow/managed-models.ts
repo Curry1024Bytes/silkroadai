@@ -1,0 +1,305 @@
+import 'server-only';
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/db';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getModelGroupMap, type ModelGroupInfo } from '@/lib/chat/model-groups';
+import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
+import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
+import { SD_SPECIAL_GROUP, isSdSpecialLegacyModel, resolveSdSpecialVideoRequest } from '@/lib/sd-special-video';
+import { categorizeByType, HIDDEN_MODELS } from '@/lib/models/categorize';
+import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
+import { getToonflowConfig, identifyWorkspace } from './access';
+import { resolveActiveStudioAccount } from './grants';
+
+const IMAGE_MODEL = 'gpt-image-2-1k';
+const VIDEO_MODEL = 'sd-2-mini';
+const VIDEO_SKUS = ['sd-2-mini-480-novideo', 'sd-2-mini-720-novideo'];
+const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const BODY_LIMIT = 16 * 1024 * 1024;
+const MEDIA_LIMIT = 100 * 1024 * 1024;
+type Kind = 'image' | 'video';
+type Account = { id: string; tenant_id: string | null };
+type JsonObject = Record<string, unknown>;
+
+function error(message: string, status: number) {
+    return NextResponse.json(
+        { error: { message, type: 'studio_model_error' } },
+        { status, headers: { 'Cache-Control': 'no-store' } },
+    );
+}
+
+function record(value: unknown): JsonObject {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {};
+}
+
+async function readBytes(stream: ReadableStream<Uint8Array> | null, max: number) {
+    if (!stream) return Buffer.alloc(0);
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            length += value.byteLength;
+            if (length > max) throw new Error('body_too_large');
+            chunks.push(value);
+        }
+        return Buffer.concat(chunks, length);
+    } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+}
+
+async function readJson(req: NextRequest) {
+    if (req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+        throw new Error('content_type');
+    if (Number(req.headers.get('content-length')) > BODY_LIMIT) throw new Error('body_too_large');
+    const bytes = await readBytes(req.body, BODY_LIMIT);
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(bytes.toString('utf8'));
+    } catch {
+        throw new Error('invalid_json');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid_json');
+    return parsed as JsonObject;
+}
+
+function routesFor(map: Map<string, ModelGroupInfo>) {
+    const routes = new Map<string, string>();
+    for (const [model, info] of map) {
+        const type = categorizeByType(model);
+        if (!HIDDEN_MODELS.has(model) && !isSdSpecialLegacyModel(model) && (type === 'chat' || type === 'vision')) {
+            routes.set(model, info.group);
+        }
+    }
+    const imageGroup = map.get(IMAGE_MODEL)?.group;
+    if (imageGroup) routes.set(IMAGE_MODEL, imageGroup);
+    if (VIDEO_SKUS.every((sku) => map.get(sku)?.group === SD_SPECIAL_GROUP)) routes.set(VIDEO_MODEL, SD_SPECIAL_GROUP);
+    return routes;
+}
+
+async function token(account: Account, group: string) {
+    return getOrCreateSystemToken(account.id, group, account.tenant_id);
+}
+
+async function relay(path: string, key: string, method: string, body?: JsonObject, signal?: AbortSignal) {
+    return fetch(PORTAL_SELF_V1_BASE + '/v1/' + path, {
+        method,
+        headers: {
+            Authorization: 'Bearer ' + key,
+            Accept: method === 'POST' && body?.stream === true ? 'text/event-stream' : 'application/json, video/mp4',
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(650_000)]) : AbortSignal.timeout(650_000),
+    });
+}
+
+function response(upstream: Response) {
+    const headers = new Headers({ 'Cache-Control': 'no-store' });
+    for (const name of ['content-type', 'x-request-id', 'x-oneapi-request-id']) {
+        const value = upstream.headers.get(name);
+        if (value) headers.set(name, value);
+    }
+    if (upstream.status >= 300 && upstream.status < 400) {
+        void upstream.body?.cancel().catch(() => {});
+        return error('模型服务返回未批准的重定向。', 502);
+    }
+    return new NextResponse(upstream.body, { status: upstream.status, headers });
+}
+
+function priceLabel(pricing: unknown): string | undefined {
+    const price = record(pricing);
+    const details = record(price.billing_details);
+    const rate = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    if (details.mode === 'media' && details.unit === 'cny_per_second' && !details.scheduled_discount) {
+        const resolutions = record(details.resolution_prices);
+        if (rate(resolutions['480p']) && rate(resolutions['720p'])) {
+            return '480p ¥' + resolutions['480p'] + '/秒 · 720p ¥' + resolutions['720p'] + '/秒';
+        }
+    }
+    if (details.mode) return '按模型定价明细计费';
+    if (rate(price.per_image_cny)) return '¥' + price.per_image_cny + '/张';
+    if (rate(price.input_cny_per_1m) && rate(price.output_cny_per_1m)) {
+        return '¥' + price.input_cny_per_1m + '/百万输入 token · ¥' + price.output_cny_per_1m + '/百万输出 token';
+    }
+}
+
+async function listModels(account: Account, signal: AbortSignal) {
+    const routes = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+    const groups = [...new Set(routes.values())];
+    const catalogs = await Promise.all(
+        groups.map(async (group) => {
+            const upstream = await relay('models', await token(account, group), 'GET', undefined, signal);
+            if (!upstream.ok) throw new Error('catalog unavailable');
+            const data = record(await upstream.json()).data;
+            return [group, Array.isArray(data) ? data.map(record) : []] as const;
+        }),
+    );
+    const byGroup = new Map(catalogs);
+    const data = [...routes].flatMap(([id, group]) => {
+        const match = byGroup.get(group)?.find((item) => item.id === id);
+        if (!match) return [];
+        const meta = record(match.silkroadai);
+        // These fields come from the existing key-specific public catalog.
+        return [
+            {
+                id,
+                modality: id === IMAGE_MODEL ? 'image' : id === VIDEO_MODEL ? 'video' : 'text',
+                object: 'model',
+                owned_by: 'llmroute',
+                display_name: meta.display_name ?? id,
+                context_window: meta.context_window,
+                price_label: priceLabel(meta.pricing),
+                pricing: meta.pricing ?? null,
+                silkroadai: meta,
+            },
+        ];
+    });
+    return NextResponse.json({ object: 'list', data }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+function taskKey(account: Account, kind: Kind, taskId: string) {
+    return { kind, task_id: taskId, user_id: account.id, tenant_id: account.tenant_id ?? PLATFORM_TENANT_ID };
+}
+
+async function acceptTask(upstream: Response, account: Account, kind: Kind, group: string) {
+    if (!upstream.ok) return response(upstream);
+    let payload: JsonObject;
+    try {
+        const bytes = await readBytes(upstream.body, BODY_LIMIT);
+        payload = record(JSON.parse(bytes.toString('utf8')));
+    } catch {
+        return error('任务可能已受理，无法读取响应。请检查调用日志，勿立即重新提交。', 502);
+    }
+    const id = kind === 'image' ? record(payload.data).task_id : payload.id;
+    if (typeof id !== 'string' || !TASK_ID.test(id))
+        return error('任务可能已受理，返回的任务 ID 无效。请检查调用日志，勿立即重新提交。', 502);
+    const key = taskKey(account, kind, id);
+    try {
+        const row = await prisma.toonflowModelTask.upsert({
+            where: { kind_task_id_user_id_tenant_id: key },
+            create: { ...key, group },
+            update: {},
+            select: { group: true },
+        });
+        if (row.group !== group) throw new Error('task scope conflict');
+    } catch {
+        return error('任务已受理，但任务记录保存失败，请保留任务 ID ' + id + ' 并检查调用日志。', 503);
+    }
+    return NextResponse.json(payload, { status: upstream.status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+async function videoContent(upstream: Response, taskId: string, key: string, signal: AbortSignal) {
+    if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+        const location = upstream.headers.get('location');
+        await upstream.body?.cancel().catch(() => {});
+        // The existing video-cache endpoint serves the verified task ID. Never
+        // follow a model provider's arbitrary URL with the customer's credential.
+        const expected = CUSTOMER_API_BASE_URL + '/v1/video-cache/' + taskId + '.mp4';
+        if (location !== expected)
+            return error('视频已生成，但当前工作台尚无法读取该媒体地址。请在调用日志查看原任务。', 502);
+        upstream = await relay('video-cache/' + taskId + '.mp4', key, 'GET', undefined, signal);
+    }
+    if (!upstream.ok) return response(upstream);
+    if (upstream.headers.get('content-type')?.split(';')[0].trim() !== 'video/mp4') {
+        await upstream.body?.cancel().catch(() => {});
+        return error('视频内容尚未就绪。', 502);
+    }
+    if (Number(upstream.headers.get('content-length')) > MEDIA_LIMIT) {
+        await upstream.body?.cancel().catch(() => {});
+        return error('视频超过工作台的文件大小上限。', 413);
+    }
+    const bytes = await readBytes(upstream.body, MEDIA_LIMIT);
+    return new NextResponse(new Uint8Array(bytes), {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes.length), 'Cache-Control': 'no-store' },
+    });
+}
+
+export async function handleManagedModels(req: NextRequest, segments: string[]) {
+    const config = getToonflowConfig();
+    const userId = config && identifyWorkspace(req.headers, config);
+    if (
+        !userId ||
+        process.env.TOONFLOW_MANAGED_MODELS_ENABLED !== 'true' ||
+        req.headers.get('x-toonflow-model-service') !== '1'
+    )
+        return error('模型服务暂不可用。', 404);
+    const account = await resolveActiveStudioAccount(userId);
+    if (!account) return error('请从 Portal 重新进入创作工作台。', 401);
+
+    const path = segments.join('/');
+    const search = req.nextUrl.search;
+    try {
+        if (req.method === 'GET' && path === 'models' && !search) return await listModels(account, req.signal);
+        if (req.method === 'POST') {
+            const isText = path === 'chat/completions' && !search;
+            const isImage = ['images/generations', 'images/edits'].includes(path) && search === '?async=true';
+            const isVideo = ['videos', 'video/generations'].includes(path) && !search;
+            if (!isText && !isImage && !isVideo) return error('该模型接口未开放。', 404);
+            const body = await readJson(req);
+            const expectedModel = isText ? body.model : isImage ? IMAGE_MODEL : VIDEO_MODEL;
+            if (
+                typeof expectedModel !== 'string' ||
+                body.model !== expectedModel ||
+                (isText && [IMAGE_MODEL, VIDEO_MODEL].includes(expectedModel))
+            )
+                return error('该模型未在工作台开放。', 400);
+            const routes = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+            const group = routes.get(expectedModel);
+            if (!group) return error('当前账号没有可用模型价格或路由。', 403);
+            if (isImage) {
+                if (body.n !== undefined && body.n !== 1) return error('每次仅支持一张图片。', 400);
+                body.response_format = 'b64_json';
+                body.n = 1;
+            }
+            if (isVideo) {
+                const resolved = resolveSdSpecialVideoRequest(body, VIDEO_MODEL);
+                if (
+                    'error' in resolved ||
+                    body.duration !== 4 ||
+                    !['480p', '720p'].includes(String(body.resolution)) ||
+                    !VIDEO_SKUS.includes(String(resolved.body.model))
+                )
+                    return error('仅支持 4 秒 480p/720p 视频，无参考视频。', 400);
+            }
+            // Once forwarded, never retry generation or chat automatically.
+            const upstream = await relay(
+                (isVideo ? 'videos' : path) + search,
+                await token(account, group),
+                'POST',
+                body,
+                isText ? req.signal : undefined,
+            );
+            if (isText) return response(upstream);
+            return await acceptTask(upstream, account, isImage ? 'image' : 'video', group);
+        }
+        if (req.method === 'GET' && !search) {
+            const match = /^(images\/tasks|videos)\/([A-Za-z0-9_-]{1,128})(\/content)?$/.exec(path);
+            if (!match || (match[1] === 'images/tasks' && match[3])) return error('该模型接口未开放。', 404);
+            const kind = match[1] === 'images/tasks' ? 'image' : 'video';
+            const id = match[2];
+            const row = await prisma.toonflowModelTask.findUnique({
+                where: { kind_task_id_user_id_tenant_id: taskKey(account, kind, id) },
+                select: { group: true },
+            });
+            if (!row) return error('未找到该工作台任务。', 404);
+            const key = await token(account, row.group);
+            const upstream = await relay(path, key, 'GET', undefined, req.signal);
+            return match[3] ? await videoContent(upstream, id, key, req.signal) : response(upstream);
+        }
+        return error('该模型接口未开放。', 404);
+    } catch (err) {
+        if (err instanceof Error && ['content_type', 'invalid_json', 'body_too_large'].includes(err.message))
+            return error('请求格式或大小无效。', err.message === 'body_too_large' ? 413 : 400);
+        return error(
+            req.method === 'POST' ? '模型请求结果未知，请先检查调用日志再决定是否重试。' : '模型服务暂时不可用。',
+            502,
+        );
+    }
+}

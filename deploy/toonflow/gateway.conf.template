@@ -89,6 +89,18 @@ server {
         include /etc/nginx/toonflow/portal-proxy.conf;
     }
 
+    location = /_llmroute/account {
+        if ($request_method != GET) { return 405; }
+        if ($is_args) { return 400; }
+        if ($http_sec_fetch_site != same-origin) { return 403; }
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/account;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+
     location ^~ /_llmroute/ { return 404; }
 
     location / {

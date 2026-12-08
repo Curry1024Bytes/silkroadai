@@ -1,6 +1,6 @@
 # Toonflow Web 试点部署
 
-Portal 的 /studio 仅向允许名单开放。每个 Portal 账号对应一个子域、一个 Toonflow 容器、一个独立持久卷和一个回环端口。Portal 校验登录并签发工作台会话，模型调用继续使用该客户自己的 LLmRoute Key，由 new-api 路由和计费。
+Portal 的 /studio 仅向已分配工作台且拥有服务权限的账号开放。每个账号对应一个子域、一个 Toonflow 容器和一个独立数据卷。Portal 校验登录并签发工作台会话。托管模式使用服务端按客户身份和现行计费档次签发的系统 Key，由现有 Portal API 与 new-api 完成模型路由和计费。
 
 此目录提供受信任试点配置。对客户开放前，将容器放在独立工作负载主机或网络，验证隔离和出站限制。默认保留 Toonflow 的自定义工具、插件和媒体能力，其中部分代码在服务器执行。租户容器需继续使用非 root 用户、只读根目录、无额外 capabilities 和独立资源限额。禁止挂载 Docker socket、宿主目录、生产凭据或共享数据卷。出站按租户隔离，阻断宿主机、其他租户、Portal/new-api/数据库内网、私网和云元数据地址（覆盖 IPv4/IPv6 和 DNS 解析后地址）；只允许经过审核的模型 API 和媒体交付目的地。上线前验证实际防火墙策略，并为媒体卷设置宿主磁盘配额。
 
@@ -48,3 +48,13 @@ docker compose -p "toonflow-$TOONFLOW_TENANT" -f deploy/toonflow/compose.yaml up
 - 用两个受信任的试点账号检查域名与数据卷映射、工作区和素材的可见范围、同源写入及流式请求。检查浏览器首跳重定向、Cookie 属性以及密钥和 Cookie 不到达工作台上游。新卷首次打开时，在 Toonflow 的快速开始页点击「稍后配置」，再通过「新建项目 → 选择服务器工作目录」打开 myProject，确认可以创建空白画布。
 - 先验证页面与工作区，再单独安排有预算的真实模型验收。核对 generation endpoint、轮询、媒体下载状态及同一次请求的账单。真实生成前确认测试获授权。
 - 暂停单个账号时先从 Portal 允许名单及 Nginx 映射移除，再停止对应容器并按约定保留备份。整体暂停可关闭 TOONFLOW_ENABLED 并撤下 Studio 域名的 Nginx 配置，保留已迁移的会话策略。已建立的长连接可能持续到连接关闭，如需立即切断可同时停止租户容器。
+
+## 统一账号、模型和白标权限
+
+使用固定版本源码应用 `integrations/toonflow/model/apply.py` 和 `integrations/toonflow/ui-hosted-account.patch`，由 `build-toonflow-amd64.yml` 构建托管镜像。部署采用上文单账号隔离试点的 Unix Socket 模式，并设置 `TOONFLOW_LLMROUTE_HOSTED=true` 和 `TOONFLOW_IMAGE` 为对应归档镜像标签。
+
+启用 Portal 配置 `TOONFLOW_MANAGED_MODELS_ENABLED=true` 之前，为每个工作台独立渲染 `model-service.conf.template`。`${TOONFLOW_MODEL_SOCKET}` 是其数据文件系统内 `gateway/model-api.sock` 的绝对路径，`${TOONFLOW_WORKSPACE_HOST}` 是准确的工作台域名。授予该 socket 目录仅该实例 relay 和 Nginx 所需的文件权限。重载 Nginx 后验证 Unix Socket、同源 `/_llmroute/account`、托管模型目录和模型访问隔离。工作台及 relay 仍无外网路由。真实 Key 仅在 Portal 服务端处理，转发只允许已实现的模型接口。
+
+主站沿用现有 `TOONFLOW_ACCOUNTS` 中的用户 UUID；代理站工作台需登记为 `tenantUUID:userUUID`。代理域名必须为已验证的租户主域名。代理工作台标签使用 `t` 加 UTF-8 字符串 `tenantUUID:userUUID` 的 SHA-256 前 40 个小写十六进制字符，主机名为 `studio-<标签>.llmroute.club`。数据目录、DNS、Nginx 和允许名单必须使用同一份映射。代理商在平台管理后台开通服务后，可以在自己的站点配置中控制客户访问。代理开通权限与工作台资源分配均需完成，第一批资源仍由 operator 登记和部署。
+
+模型目录按登录账号可使用的现行分组查询 `/v1/models`，聊天模型动态加载。图片和视频当前仅实现 `gpt-image-2-1k` 与 `sd-2-mini` 的协议，模型未启用或没有账号价格时不会出现。生成任务记录接受时的原计费组与账号、租户，续查原任务。图片结果需要 base64，视频文件需要既有认证内容接口或准确的任务缓存地址，外部媒体地址交付仍待单独接入。

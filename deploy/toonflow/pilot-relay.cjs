@@ -13,17 +13,19 @@ try {
     if (error.code !== 'ENOENT') throw error;
 }
 
-const server = createServer({ allowHalfOpen: true }, (client) => {
-    const upstream = createConnection({
-        host: '127.0.0.1',
-        port: 3000,
-        allowHalfOpen: true,
+function bridge(target) {
+    return createServer({ allowHalfOpen: true }, (client) => {
+        const upstream = createConnection({ ...target, allowHalfOpen: true });
+        client.on('error', () => upstream.destroy());
+        upstream.on('error', () => client.destroy());
+        client.on('close', () => upstream.destroy());
+        upstream.on('close', () => client.destroy());
+        client.pipe(upstream).pipe(client);
     });
-    client.on('error', () => upstream.destroy());
-    upstream.on('error', () => client.destroy());
-    client.on('close', () => upstream.destroy());
-    upstream.on('close', () => client.destroy());
-    client.pipe(upstream).pipe(client);
-});
+}
 
-server.listen(socketPath);
+bridge({ host: '127.0.0.1', port: 3000 }).listen(socketPath);
+
+if (process.env.TOONFLOW_LLMROUTE_HOSTED === 'true') {
+    bridge({ path: '/run/toonflow/model-api.sock' }).listen(39101, '127.0.0.1');
+}

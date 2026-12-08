@@ -1,5 +1,5 @@
 import 'server-only';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { hostOnlyCookiesEnabled } from '@/lib/auth/cookie-policy';
 
@@ -14,6 +14,7 @@ interface ToonflowConfig {
     baseDomain: string;
     sameSiteWorkspace: boolean;
     allowedAccounts: ReadonlySet<string>;
+    accountTenants: ReadonlyMap<string, string>;
     gatewaySecret: string;
 }
 
@@ -40,30 +41,88 @@ export function getToonflowConfig(): ToonflowConfig | null {
         sameDomain(baseDomain, portal.hostname) || Boolean(brandDomain && sameDomain(baseDomain, brandDomain));
     if (sharedDomain && (!hostOnlyCookiesEnabled() || baseDomain !== 'studio.' + portal.hostname)) return null;
 
-    const accounts = (process.env.TOONFLOW_ACCOUNTS ?? '').split(',').map((value) => value.trim());
-    if (accounts.some((id) => !UUID.test(id))) return null;
+    const accountTenants = new Map<string, string>();
+    for (const entry of (process.env.TOONFLOW_ACCOUNTS ?? '').split(',')) {
+        const parts = entry.trim().split(':');
+        const [tenantId, userId] = parts.length === 1 ? [PLATFORM_TENANT_ID, parts[0]] : parts;
+        if (parts.length > 2 || !UUID.test(tenantId) || !userId || !UUID.test(userId)) return null;
+        if (accountTenants.has(userId) && accountTenants.get(userId) !== tenantId) return null;
+        accountTenants.set(userId, tenantId);
+    }
     return {
         portalOrigin,
         portalHost: portal.host,
         baseDomain,
         sameSiteWorkspace: sharedDomain,
-        allowedAccounts: new Set(accounts),
+        allowedAccounts: new Set(accountTenants.keys()),
+        accountTenants,
         gatewaySecret,
     };
 }
 
-export function getToonflowEntry(userId: string): { state: 'ready'; href: string } | { state: 'unavailable' } {
-    return getToonflowConfig()?.allowedAccounts.has(userId)
+export function getToonflowEntry(
+    userId: string,
+    tenantId = PLATFORM_TENANT_ID,
+): { state: 'ready'; href: string } | { state: 'unavailable' } {
+    return getToonflowConfig()?.accountTenants.get(userId) === tenantId
         ? { state: 'ready', href: '/api/toonflow/launch' }
         : { state: 'unavailable' };
 }
 
-export function isStudioAccount(user: { status: string; tenant_id: string | null }): boolean {
-    return user.status === 'active' && (user.tenant_id === null || user.tenant_id === PLATFORM_TENANT_ID);
+export interface StudioAccountIdentity {
+    id: string;
+    status: string;
+    tenant_id: string | null;
+    role: string;
+}
+
+export interface StudioTenant {
+    id: string;
+    status: string;
+    brand_name: string;
+    primary_domain: string | null;
+    domains: string[];
+    partner_owner_id: string | null;
+    toonflow_enabled: boolean;
+    toonflow_customer_enabled: boolean;
+}
+
+export function studioTenantId(user: { tenant_id: string | null }): string {
+    return user.tenant_id ?? PLATFORM_TENANT_ID;
+}
+
+export function isStudioAccount(user: StudioAccountIdentity, tenant: StudioTenant): boolean {
+    if (user.status !== 'active' || tenant.status !== 'active' || studioTenantId(user) !== tenant.id) return false;
+    if (tenant.id === PLATFORM_TENANT_ID) return true;
+    return (
+        tenant.toonflow_enabled &&
+        ((user.role === 'staff' && tenant.partner_owner_id === user.id) || tenant.toonflow_customer_enabled)
+    );
+}
+
+/** White-label entry uses the verified, currently bound primary HTTPS domain. */
+export function studioPortalOrigin(
+    user: StudioAccountIdentity,
+    tenant: StudioTenant,
+    config: ToonflowConfig,
+): string | undefined {
+    if (!isStudioAccount(user, tenant)) return undefined;
+    if (tenant.id === PLATFORM_TENANT_ID) return config.portalOrigin;
+    const domain = tenant.primary_domain;
+    if (!domain || !DNS_HOST.test(domain) || !tenant.domains.includes(domain)) return undefined;
+    return 'https://' + domain;
 }
 
 export function workspaceHost(userId: string, config: ToonflowConfig): string {
-    const label = 'u' + userId.replaceAll('-', '');
+    const tenantId = config.accountTenants.get(userId) ?? PLATFORM_TENANT_ID;
+    const label =
+        tenantId === PLATFORM_TENANT_ID
+            ? 'u' + userId.replaceAll('-', '')
+            : 't' +
+              createHash('sha256')
+                  .update(tenantId + ':' + userId)
+                  .digest('hex')
+                  .slice(0, 40);
     return config.sameSiteWorkspace
         ? 'studio-' + label + '.' + config.baseDomain.slice('studio.'.length)
         : label + '.' + config.baseDomain;

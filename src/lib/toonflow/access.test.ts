@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getToonflowConfig, getToonflowEntry, identifyWorkspace, workspaceHost } from './access';
+import { getToonflowConfig, getToonflowEntry, identifyWorkspace, studioPortalOrigin, workspaceHost } from './access';
 
 const userId = '0a8cc131-181e-43a0-835c-1f725a4f248a';
 const otherId = '5cd7de91-85a5-4f18-a4cd-7ef85461316c';
@@ -73,5 +73,52 @@ describe('Toonflow pilot access', () => {
         expect(identifyWorkspace(headers, config)).toBeUndefined();
         vi.stubEnv('TOONFLOW_BASE_DOMAIN', 'other.portal.test');
         expect(getToonflowConfig()).toBeNull();
+    });
+
+    it('binds a partner account to its provisioned tenant and independent workspace', () => {
+        const tenantId = '5cd7de91-85a5-4f18-a4cd-7ef85461316c';
+        const platformWorkspace = workspaceHost(userId, getToonflowConfig()!);
+        vi.stubEnv('TOONFLOW_ACCOUNTS', tenantId + ':' + userId);
+        const config = getToonflowConfig()!;
+        const partnerWorkspace = workspaceHost(userId, config);
+        expect(partnerWorkspace).not.toBe(platformWorkspace);
+        expect(partnerWorkspace).toMatch(/^t[0-9a-f]{40}\.studio\.example\.net$/);
+        expect(getToonflowEntry(userId).state).toBe('unavailable');
+        expect(getToonflowEntry(userId, tenantId).state).toBe('ready');
+        const headers = new Headers({
+            host: partnerWorkspace,
+            'x-toonflow-host': partnerWorkspace,
+            'x-forwarded-proto': 'https',
+            'x-toonflow-gateway-secret': secret,
+        });
+        expect(identifyWorkspace(headers, config)).toBe(userId);
+        headers.set('host', platformWorkspace);
+        headers.set('x-toonflow-host', platformWorkspace);
+        expect(identifyWorkspace(headers, config)).toBeUndefined();
+        vi.stubEnv('TOONFLOW_ACCOUNTS', userId + ',' + tenantId + ':' + userId);
+        expect(getToonflowConfig()).toBeNull();
+    });
+
+    it('enforces platform entitlement, the owner switch and a currently bound primary domain', () => {
+        const tenant = {
+            id: otherId,
+            status: 'active',
+            brand_name: 'Partner',
+            primary_domain: 'partner.example.org',
+            domains: ['partner.example.org'],
+            partner_owner_id: userId,
+            toonflow_enabled: true,
+            toonflow_customer_enabled: true,
+        };
+        const user = { id: userId, tenant_id: otherId, status: 'active', role: 'customer' };
+        const config = getToonflowConfig()!;
+        expect(studioPortalOrigin(user, tenant, config)).toBe('https://partner.example.org');
+        expect(studioPortalOrigin(user, { ...tenant, domains: [] }, config)).toBeUndefined();
+        expect(studioPortalOrigin(user, { ...tenant, toonflow_enabled: false }, config)).toBeUndefined();
+        expect(studioPortalOrigin(user, { ...tenant, toonflow_customer_enabled: false }, config)).toBeUndefined();
+        expect(
+            studioPortalOrigin({ ...user, role: 'staff' }, { ...tenant, toonflow_customer_enabled: false }, config),
+        ).toBe('https://partner.example.org');
+        expect(studioPortalOrigin({ ...user, tenant_id: null }, tenant, config)).toBeUndefined();
     });
 });

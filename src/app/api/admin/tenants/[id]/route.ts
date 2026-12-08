@@ -29,6 +29,7 @@ const updateSchema = z.object({
     support_email: z.string().email().max(254).nullable().optional(),
     support_wechat: z.string().max(64).nullable().optional(),
     signup_enabled: z.boolean().optional(),
+    toonflow_enabled: z.boolean().optional(),
     status: z.enum(['active', 'suspended']).optional(),
 });
 
@@ -72,6 +73,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (d.support_email !== undefined) data.support_email = d.support_email;
     if (d.support_wechat !== undefined) data.support_wechat = d.support_wechat;
     if (d.signup_enabled !== undefined) data.signup_enabled = d.signup_enabled;
+    if (d.toonflow_enabled !== undefined) data.toonflow_enabled = d.toonflow_enabled;
     if (d.status !== undefined) data.status = d.status;
 
     const result = await withTenantDomainWrite(async (tx) => {

@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { getConfiguredModel, listAiModels } from "@/utils/ai";
+import { getMediaProvider, listMediaProviders, loadMediaProviderSource, addMediaProvider } from "@/utils/media/provider";
+import { hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
+
+let tasks: string[] = [];
+let requests: string[] = [];
+const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(request) {
+  const path = new URL(request.url).pathname;
+  assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
+  requests.push(request.method + " " + path);
+  if (path === "/v1/models") return Response.json({ data: [
+    {id:"gpt-6.1-sol", modality: "text",display_name:"Text Test",pricing:{input:0.1}},
+    {id:"gpt-image-2-1k", modality: "image"},
+    {id:"sd-2-mini", modality: "video"},
+    {id:"unexpected", modality:"image"},
+  ] });
+  if (request.method === "POST" && path === "/v1/images/generations")
+    return Response.json({ code: "success", data: { task_id: "image_123", status: "IN_PROGRESS" } });
+  if (request.method === "GET" && path === "/v1/images/tasks/image_123") {
+    assert.equal(tasks.at(-1), "image_123");
+    return Response.json({ code: "success", data: { status: "SUCCESS", data: { data: [{b64_json:"AQID"}] } } });
+  }
+  if (request.method === "POST" && path === "/v1/videos")
+    return Response.json({ id:"task_video_123", status: "queued" });
+  if (request.method === "GET" && path === "/v1/videos/task_video_123") {
+    assert.equal(tasks.at(-1), "task_video_123");
+    return Response.json({status:"completed"});
+  }
+  if (path === "/v1/videos/task_video_123/content") return new Response(new Uint8Array([0,0,0,8,102,116,121,112]), {headers:{"Content-Type":"video/mp4"}});
+  return new Response(null,{status:404});
+}});
+try {
+  const settings = await hostedSettings({ customProviders: [{id:"private", apiKey:"private-key"}], toonflowAccount: {token: "private-token"}, helloCompleted:false });
+  assert.equal(settings.llmrouteHosted, true);
+  assert.equal(settings.helloCompleted, true);
+  assert.equal(settings.customProviders[0].models[0].label, "Text Test");
+  assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
+  assert.equal(settings.toonflowAccount, null);
+  assert.equal(settings.llmrouteCatalog.length, 3);
+  assert.ok(!JSON.stringify(settings).includes("private-key"));
+  const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
+  preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
+  assert.equal(saved.customProviders[0].id,"original");
+  assert.equal(Object.hasOwn(saved,"llmrouteHosted"),false);
+  const text = await listAiModels();
+  assert.deepEqual(text.map(item => [item.providerId,item.modelId]), [["llmRoute","gpt-6.1-sol"]]);
+  const configured = await getConfiguredModel("llmRoute", "gpt-6.1-sol");
+  assert.equal(configured.baseUrl,"http://127.0.0.1:39101/v1");
+  assert.equal(configured.provider.apiKey,"llmroute-managed");
+  await assert.rejects(getConfiguredModel("llmRoute","unexpected"));
+  const media = await listMediaProviders();
+  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2-1k","sd-2-mini"]);
+  await assert.rejects(getMediaProvider("unmanaged"));
+  const info = await getMediaProvider("llmRoute");
+  await assert.rejects(addMediaProvider(info.source));
+  const provider = await loadMediaProviderSource(info.source, { imageApiKey:"ignore", videoApiKey:"ignore" }, undefined, fetch, undefined, async task=> { tasks.push(String(task.taskId)); });
+  assert.deepEqual(provider.config,{});
+  const images = await provider.generateImage!({model:"gpt-image-2-1k",prompt:"test",ratio:"1:1",size:"1024x1024"});
+  assert.equal(images[0].type,"base64");
+  const videos = await provider.generateVideo!({model:"sd-2-mini",prompt:"test",duration:4,resolution:"480p",ratio:"16:9"});
+  assert.equal(videos[0].type,"binary");
+  assert.equal(requests.filter(item=>item.startsWith("POST")).length,2);
+  await provider.resumeTask!({kind:"video",taskId:"task_video_123"});
+  assert.equal(requests.filter(item=>item.startsWith("POST")).length,2);
+  console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
+} finally { server.stop(true); }

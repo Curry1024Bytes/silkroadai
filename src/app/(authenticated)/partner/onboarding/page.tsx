@@ -12,6 +12,7 @@ import { PartnerBrandForm } from '../brand/brand-form';
 import { PartnerDomainForm } from '../domain/domain-form';
 import { RegistrationControl } from './registration-control';
 import { SetupDisclosure } from './setup-disclosure';
+import { StudioControl } from './studio-control';
 
 export const dynamic = 'force-dynamic';
 
@@ -227,6 +228,8 @@ export default async function PartnerOnboardingPage() {
                     <RegistrationControl signupEnabled={state.signupEnabled} canOpen={canOpen} locale={locale} />
                 </div>
             </section>
+
+            {state.studioEnabled && <StudioControl enabled={state.studioCustomerEnabled} locale={locale} />}
 
             <details
                 className="group/progress rounded-xl border border-portal-line bg-portal-panel"

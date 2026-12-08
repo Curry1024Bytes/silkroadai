@@ -5,6 +5,7 @@ on:
         branches: [dev]
         paths:
             - '.github/workflows/build-toonflow-amd64.yml'
+            - 'integrations/toonflow/**'
 
 permissions:
     contents: read
@@ -25,10 +26,20 @@ jobs:
             SOURCE_URL: 'https://github.com/HBAI-Ltd/Toonflow-app.git'
             SOURCE_TAG: 'v2.0.12'
             SOURCE_SHA: '2112d7cd65374d11ce67f64790705618c261f597'
-            BUILD_IMAGE: 'llmroute/toonflow:v2.0.12-2112d7c'
+            BUILD_IMAGE: 'llmroute/toonflow:v2.0.12-hosted-${{ github.sha }}'
+            INTEGRATION_SHA: '${{ github.sha }}'
             DOCKER_BUILDKIT: '1'
 
         steps:
+            - name: Fetch only the committed integration sources
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: false
+                  sparse-checkout-cone-mode: false
+                  sparse-checkout: |
+                      /integrations/toonflow/
+
             - name: Verify native Linux amd64 runner and clone official source
               run: |
                   set -euo pipefail
@@ -43,13 +54,21 @@ jobs:
                   printf 'Toonflow source: %s\n' "$SOURCE_SHA"
                   docker version --format 'Docker server: {{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
 
-            - name: Build the official Dockerfile
+            - name: Apply hosted provider and account integration to the pinned source
+              run: |
+                  set -euo pipefail
+                  python3 integrations/toonflow/model/apply.py "$RUNNER_TEMP/toonflow-source"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
+
+            - name: Build using the upstream Dockerfile
               run: |
                   set -euo pipefail
                   docker build --pull --platform linux/amd64 --progress=plain \
                     --label "org.opencontainers.image.revision=$SOURCE_SHA" \
                     --label "org.opencontainers.image.source=$SOURCE_URL" \
                     --label "org.opencontainers.image.version=$SOURCE_TAG" \
+                    --label "org.llmroute.integration.revision=$INTEGRATION_SHA" \
                     --tag "$BUILD_IMAGE" "$RUNNER_TEMP/toonflow-source"
 
             - name: Verify architecture, native runtime and server build
@@ -57,6 +76,7 @@ jobs:
                   set -euo pipefail
                   [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$BUILD_IMAGE")" == 'linux/amd64' ]]
                   [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$BUILD_IMAGE")" == "$SOURCE_SHA" ]]
+                  [[ "$(docker image inspect --format '{{index .Config.Labels "org.llmroute.integration.revision"}}' "$BUILD_IMAGE")" == "$INTEGRATION_SHA" ]]
                   docker run --rm --platform linux/amd64 --network none --read-only \
                     --entrypoint bun "$BUILD_IMAGE" -e '
                     if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Wrong Bun target");
@@ -74,10 +94,11 @@ jobs:
                   mkdir -p "$artifact_dir"
                   docker image save --output "$artifact_dir/llmroute-toonflow-linux-amd64.tar" "$BUILD_IMAGE"
                   printf '%s\n' "$SOURCE_SHA" > "$artifact_dir/SOURCE_SHA.txt"
+                  printf '%s\n' "$INTEGRATION_SHA" > "$artifact_dir/INTEGRATION_SHA.txt"
                   docker image inspect --format '{{.Id}}' "$BUILD_IMAGE" > "$artifact_dir/IMAGE_ID.txt"
                   (
                     cd "$artifact_dir"
-                    sha256sum llmroute-toonflow-linux-amd64.tar SOURCE_SHA.txt IMAGE_ID.txt > SHA256SUMS
+                    sha256sum llmroute-toonflow-linux-amd64.tar SOURCE_SHA.txt INTEGRATION_SHA.txt IMAGE_ID.txt > SHA256SUMS
                     sha256sum -c SHA256SUMS
                   )
 
@@ -89,6 +110,7 @@ jobs:
                   path: |
                       ${{ runner.temp }}/toonflow-image-artifact/llmroute-toonflow-linux-amd64.tar
                       ${{ runner.temp }}/toonflow-image-artifact/SOURCE_SHA.txt
+                      ${{ runner.temp }}/toonflow-image-artifact/INTEGRATION_SHA.txt
                       ${{ runner.temp }}/toonflow-image-artifact/IMAGE_ID.txt
                       ${{ runner.temp }}/toonflow-image-artifact/SHA256SUMS
                   if-no-files-found: error

@@ -9,9 +9,6 @@ export async function POST(request: NextRequest) {
     const config = getToonflowConfig();
     const userId = config && identifyWorkspace(request.headers, config);
     if (!config || !userId) return new NextResponse(null, { status: 404, headers });
-    if (request.headers.get('origin') !== config.portalOrigin) {
-        return new NextResponse(null, { status: 403, headers });
-    }
     if (request.headers.get('content-type') !== 'application/x-www-form-urlencoded') {
         return new NextResponse(null, { status: 415, headers });
     }
@@ -21,7 +18,7 @@ export async function POST(request: NextRequest) {
     const ticket = /^ticket=([A-Za-z0-9_-]{43})$/.exec(body)?.[1];
     if (!ticket) return new NextResponse(null, { status: 400, headers });
 
-    const studio = await exchangeLaunchTicket(userId, ticket);
+    const studio = await exchangeLaunchTicket(userId, ticket, request.headers.get('origin'));
     if (!studio) return new NextResponse(null, { status: 403, headers });
     const response = new NextResponse(null, { status: 303, headers: { ...headers, Location: '/' } });
     response.cookies.set(STUDIO_COOKIE, studio.session, {

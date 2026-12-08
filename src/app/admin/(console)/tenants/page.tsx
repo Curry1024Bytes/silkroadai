@@ -24,6 +24,7 @@ interface Tenant {
     support_email: string | null;
     support_wechat: string | null;
     signup_enabled: boolean;
+    toonflow_enabled: boolean;
     status: string;
     prepaid_balance_cny: string | number;
     partner_owner_id: string | null;
@@ -39,6 +40,7 @@ interface FormData {
     support_email: string;
     support_wechat: string;
     signup_enabled: boolean;
+    toonflow_enabled: boolean;
     status: string;
 }
 
@@ -52,6 +54,7 @@ const emptyForm: FormData = {
     support_email: '',
     support_wechat: '',
     signup_enabled: true,
+    toonflow_enabled: false,
     status: 'active',
 };
 
@@ -87,6 +90,7 @@ function getTexts(locale: Locale) {
               fieldSupportEmail: 'Support email',
               fieldSupportWechat: 'Support WeChat',
               fieldSignup: 'Self-serve signup enabled',
+              fieldStudio: 'Comic Studio access',
               fieldStatus: 'Status',
               statusActive: 'active',
               statusSuspended: 'suspended',
@@ -126,6 +130,7 @@ function getTexts(locale: Locale) {
               fieldSupportEmail: '客服邮箱',
               fieldSupportWechat: '客服微信',
               fieldSignup: '开放自助注册',
+              fieldStudio: '漫剧创作服务授权',
               fieldStatus: '状态',
               statusActive: 'active',
               statusSuspended: 'suspended',
@@ -229,6 +234,7 @@ function TenantsContent() {
             support_email: tn.support_email ?? '',
             support_wechat: tn.support_wechat ?? '',
             signup_enabled: tn.signup_enabled,
+            toonflow_enabled: tn.toonflow_enabled,
             status: tn.status,
         });
         setModalOpen(true);
@@ -309,6 +315,7 @@ function TenantsContent() {
             support_email: form.support_email.trim() || null,
             support_wechat: form.support_wechat.trim() || null,
             signup_enabled: form.signup_enabled,
+            toonflow_enabled: form.toonflow_enabled,
             status: form.status,
         };
         if (!editing) body.slug = form.slug.trim();
@@ -660,6 +667,18 @@ function TenantsContent() {
                                     {t.fieldSignup}
                                 </span>
                             </div>
+                            {editing?.id !== PLATFORM_TENANT_ID && (
+                                <label
+                                    className={`flex items-center gap-2 text-sm ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={form.toonflow_enabled}
+                                        onChange={(e) => setForm({ ...form, toonflow_enabled: e.target.checked })}
+                                    />
+                                    {t.fieldStudio}
+                                </label>
+                            )}
                         </div>
                         <div className="mt-6 flex justify-end gap-3">
                             <button

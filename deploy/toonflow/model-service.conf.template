@@ -1,0 +1,32 @@
+# One exact Unix socket and workspace host per provisioned account.
+# Render on the trusted host; never mount the Nginx secret into Toonflow.
+server {
+    listen unix:${TOONFLOW_MODEL_SOCKET};
+    server_name ${TOONFLOW_WORKSPACE_HOST};
+
+    access_log /var/log/nginx/toonflow.models.access.log toonflow_gateway;
+    error_log /dev/null crit;
+
+    location ^~ /v1/ {
+        rewrite ^/v1/(.*)$ /api/internal/toonflow/models/$1 break;
+        proxy_pass http://127.0.0.1:3002;
+        proxy_http_version 1.1;
+        proxy_pass_request_headers off;
+        proxy_set_header Host ${TOONFLOW_WORKSPACE_HOST};
+        proxy_set_header X-Toonflow-Host ${TOONFLOW_WORKSPACE_HOST};
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Toonflow-Model-Service 1;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Accept $http_accept;
+        proxy_set_header Connection "";
+        include /etc/nginx/toonflow/gateway-secret.conf;
+        client_max_body_size 16m;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 650s;
+        proxy_redirect off;
+        proxy_cache off;
+        proxy_buffering off;
+    }
+
+    location / { return 404; }
+}

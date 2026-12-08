@@ -228,6 +228,9 @@ model Tenant {
   domains        String[] @default([])
   // 客户自助注册开关(partner 可关 → 注册接口拒)
   signup_enabled Boolean  @default(true)
+  // 平台授权以及代理站客户开关。平台主体沿用 Studio 配置。
+  toonflow_enabled Boolean @default(false)
+  toonflow_customer_enabled Boolean @default(true)
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
@@ -490,6 +493,9 @@ model ToonflowGrant {
   portal_session_hash String @id
   user_id String @db.Uuid
   user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  // Legacy platform grants predate the tenant and origin fields.
+  tenant_id String @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  portal_origin String?
   token_version Int
   portal_expires_at DateTime
   ticket_hash String? @unique
@@ -501,6 +507,20 @@ model ToonflowGrant {
   @@index([user_id])
   @@index([portal_expires_at])
   @@map("toonflow_grants")
+}
+
+// Studio owns the public task ID and captures the billing group at acceptance.
+model ToonflowModelTask {
+  kind       String
+  task_id    String
+  user_id    String   @db.Uuid
+  tenant_id  String   @db.Uuid
+  group      String
+  created_at DateTime @default(now())
+
+  @@id([kind, task_id, user_id, tenant_id])
+  @@index([user_id, tenant_id, created_at])
+  @@map("toonflow_model_tasks")
 }
 
 // ── new-api Token(原 LiteLLMKey)──

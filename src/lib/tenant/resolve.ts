@@ -44,6 +44,8 @@ const PLATFORM_FALLBACK: Tenant = {
         'portal.silkroadai.io',
     ],
     signup_enabled: true,
+    toonflow_enabled: false,
+    toonflow_customer_enabled: true,
     created_at: new Date(0),
     updated_at: new Date(0),
 };

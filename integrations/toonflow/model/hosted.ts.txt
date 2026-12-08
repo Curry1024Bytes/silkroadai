@@ -1,0 +1,76 @@
+// Managed provider settings for the LLmRoute web workbench.
+import { z } from "zod";
+import { hostedMediaSource } from "./mediaSource";
+
+const apiUrl = "http://127.0.0.1:39101/v1";
+const marker = "llmroute-managed";
+const mediaIds = new Set(["gpt-image-2-1k", "sd-2-mini"]);
+const catalogSchema = z.object({ data: z.array(z.object({
+  id: z.string(), modality: z.enum(["text", "image", "video"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
+  pricing: z.json().optional(), price: z.json().optional(), price_label: z.string().optional(),
+  context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
+  inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
+})).max(2000) });
+type CatalogItem = z.infer<typeof catalogSchema>["data"][number];
+let catalog: CatalogItem[] = [];
+let expiresAt = 0;
+let pending: Promise<void> | undefined;
+
+export function hostedEnabled() {
+  return process.env.TOONFLOW_LLMROUTE_HOSTED === "true";
+}
+
+export async function refreshHostedCatalog() {
+  if (!hostedEnabled() || Date.now() < expiresAt) return;
+  pending ??= (async () => {
+    try {
+      const response = await fetch(`${apiUrl}/models`, {
+        redirect: "error", headers: { Authorization: `Bearer ${marker}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const parsed = catalogSchema.parse(await response.json());
+      catalog = [...new Map(parsed.data.filter(item => item.modality === "text" || mediaIds.has(item.id)).map(item => [item.id, item])).values()];
+      expiresAt = Date.now() + 60000;
+    } catch {
+      // A failed refresh never invents availability for models absent from the catalog.
+      catalog = [];
+      expiresAt = Date.now() + 5000;
+    }
+  })().finally(() => { pending = undefined; });
+  await pending;
+}
+
+export function hostedProviders() {
+  return [{ id: "llmRoute", label: "LLmRoute", apiUrl, apiKey: marker, protocol: "openai-completions" as const,
+    models: catalog.filter(item => item.modality === "text").map(item => ({
+      id: item.id, label: item.display_name || item.displayName || item.label || item.id,
+      contextWindow: item.context_window ?? item.inputTokenLimit ?? 262144,
+      maxOutputTokens: item.max_output_tokens ?? item.outputTokenLimit ?? 32768,
+      reasoningEfforts: false as const,
+    })), }];
+}
+
+export async function hostedSettings(settings: Record<string, unknown>) {
+  if (!hostedEnabled()) return settings;
+  await refreshHostedCatalog();
+  return { ...settings, llmrouteHosted: true, llmrouteCatalog: catalog, helloCompleted: true, customProviders: hostedProviders(),
+    mediaProviderConfigs: {}, toonflowAccount: null, toonflowProvider: null };
+}
+
+export function preserveUnmanagedSettings(settings: Record<string, unknown>, previous: Record<string, unknown>) {
+  if (!hostedEnabled()) return;
+  // Retain the owner's pre-hosted private settings, without exposing them in a managed response.
+  for (const field of ["customProviders", "mediaProviderConfigs", "toonflowAccount", "toonflowProvider", "helloCompleted"]) {
+    if (Object.hasOwn(previous, field)) settings[field] = previous[field];
+    else delete settings[field];
+  }
+  delete settings.llmrouteCatalog;
+  delete settings.llmrouteHosted;
+}
+
+export function hostedMediaAvailable(model: string) {
+  return catalog.some(item => item.id === model);
+}
+
+export { hostedMediaSource };

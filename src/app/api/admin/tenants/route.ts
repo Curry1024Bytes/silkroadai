@@ -42,6 +42,7 @@ const createSchema = z.object({
     support_email: z.string().email().max(254).nullable().optional(),
     support_wechat: z.string().max(64).nullable().optional(),
     signup_enabled: z.boolean().optional().default(true),
+    toonflow_enabled: z.boolean().optional().default(false),
     status: z.enum(['active', 'suspended']).optional().default('active'),
 });
 
@@ -91,6 +92,7 @@ export async function POST(request: NextRequest) {
                 support_email: d.support_email ?? null,
                 support_wechat: d.support_wechat ?? null,
                 signup_enabled: d.signup_enabled,
+                toonflow_enabled: d.toonflow_enabled,
                 status: d.status,
                 // prepaid_balance_cny defaults to 0; pool top-up is P6c, not here.
             },
