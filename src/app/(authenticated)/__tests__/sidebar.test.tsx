@@ -12,7 +12,7 @@ describe('Studio sidebar entry', () => {
         expect(forms).toHaveLength(2);
         for (const form of forms ?? []) {
             expect(form).toContain('type="submit"');
-            expect(form).toContain('漫剧工作台');
+            expect(form).toContain('创作台');
             expect(form).not.toContain('target=');
         }
         expect(html).not.toContain('href="/studio"');

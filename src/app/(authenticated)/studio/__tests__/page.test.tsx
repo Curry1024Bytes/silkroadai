@@ -59,7 +59,7 @@ describe('/studio', () => {
         vi.mocked(getLocale).mockResolvedValue('en');
 
         const html = renderToStaticMarkup(await StudioPage());
-        expect(html).toContain('Comic Studio is unavailable for this account.');
+        expect(html).toContain('Creative Studio is unavailable for this account.');
         expect(html).not.toContain('/api/toonflow/launch');
     });
 
@@ -70,7 +70,7 @@ describe('/studio', () => {
 
         const html = renderToStaticMarkup(await StudioPage());
         expect(getToonflowEntry).not.toHaveBeenCalled();
-        expect(html).toContain('当前账号暂未开通漫剧工作台。');
+        expect(html).toContain('当前账号暂未开通创作台。');
         expect(html).not.toContain('/api/toonflow/launch');
     });
 
