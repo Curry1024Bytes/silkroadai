@@ -37,7 +37,7 @@ export const commonMessages = defineMessages(
             logs: '调用日志',
             keys: 'API Keys',
             tools: '工具箱',
-            studio: '漫剧创作',
+            studio: '漫剧工作台',
             storage: '存储设置',
             models: '模型清单',
             opensInNewTab: '（在新标签页打开）',

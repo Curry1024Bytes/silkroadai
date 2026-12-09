@@ -70,7 +70,7 @@ describe('/studio', () => {
 
         const html = renderToStaticMarkup(await StudioPage());
         expect(getToonflowEntry).not.toHaveBeenCalled();
-        expect(html).toContain('当前账号暂未开通漫剧创作。');
+        expect(html).toContain('当前账号暂未开通漫剧工作台。');
         expect(html).not.toContain('/api/toonflow/launch');
     });
 

@@ -34,6 +34,7 @@ interface NavItem {
     status?: string;
     /** Opens in a new browser tab outside the console shell; never marked active. */
     newTab?: boolean;
+    method?: 'post';
 }
 
 interface NavGroup {
@@ -49,7 +50,8 @@ function workspaceNav(m: CommonMessages, toonflowMenuVisible: boolean): NavItem[
         { href: '/keys', label: m.nav.keys, icon: KeyRound },
         { href: '/tools', label: m.nav.tools, icon: Wrench },
     ];
-    if (toonflowMenuVisible) items.push({ href: '/studio', label: m.nav.studio, icon: Clapperboard });
+    if (toonflowMenuVisible)
+        items.push({ href: '/api/toonflow/launch', method: 'post', label: m.nav.studio, icon: Clapperboard });
     return items;
 }
 
@@ -153,7 +155,16 @@ function NavigationPanel({
                                     );
                                     return (
                                         <li key={item.href}>
-                                            {item.newTab ? (
+                                            {item.method === 'post' ? (
+                                                <form action={item.href} method="post">
+                                                    <button
+                                                        type="submit"
+                                                        className={`${rowClass} w-full cursor-pointer text-left`}
+                                                    >
+                                                        {body}
+                                                    </button>
+                                                </form>
+                                            ) : item.newTab ? (
                                                 <a
                                                     href={item.href}
                                                     target="_blank"
