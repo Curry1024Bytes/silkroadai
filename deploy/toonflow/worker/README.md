@@ -60,6 +60,49 @@ Studio 与 relay 从已验证固定镜像创建，两者均无公开端口或外
 
 ## 备份与双节点迁移
 
+### COS 对象存储配置
+
+节点的 `objectStorage` 默认为 `null`，继续支持原有本地存储模式。对象存储节点使用独立 Python 虚拟环境安装本目录 `requirements-cos.txt`，systemd 的 `ExecStart` 使用该环境的 Python。配置示例：
+
+```json
+{
+    "provider": "cos",
+    "region": "ap-guangzhou",
+    "bucket": "llmroute-studio-1555637452",
+    "prefix": "creative-studio/v1",
+    "credentialsFile": "/etc/toonflow-worker/cos-credentials.json",
+    "budgetFile": "/var/lib/toonflow-worker/object-budget.sqlite",
+    "budgetBytes": "107374182400",
+    "warningPercent": 80
+}
+```
+
+上述对象放在节点 `config.json` 的 `objectStorage` 字段。凭据文件由 root 持有、权限 0600，内容包含 `secretId` 和 `secretKey` 两个字段。CAM 子账号 `llmroute-studio-worker` 仅允许指定私有桶 `creative-studio/v1/*` 下的 GetObject、HeadObject 和 PutObject。桶保持私有读写、SSE-COS 和版本控制关闭，以支持不可变对象的创建校验。真实凭据已由运营确认后写入 VPS 专用文件。
+
+在 Portal 管理台登记节点时选择对象存储模式，配置对象存储逻辑总预算和每工作台额度；本地缓存容量、CPU、内存和并发仍按节点实际资源设置。旧试点保持本地卷，预演并安全停止后可通过管理台转换存储模式。快照提交、文件完整性和本地状态记录均确认成功后才释放缓存。运行期间的编辑保存在本地 ext4，直到安全停止同步；发生主机磁盘丢失时，最新可恢复时间为已完成的云端快照。
+
+### COS 容量盘点与历史对象保留
+
+2026-12-09 核对腾讯云控制台：自购中国大陆标准存储容量包为 10 GB，至 2027-01-09 23:59:59；赠送的公有云标准存储容量包为 1 TB，至 2027-06-09 23:59:59。两种额度抵扣存储用量。请求和流量为分别计费项。已启用默认资源包余量预警（剩余 30%、20%、10%）。初期候选配置为每新账号 2 GiB，试点 4 GiB，全局逻辑额度 50 GiB，独立 COS 实际容量上限 100 GiB，使用量达到 80% 或盘点超过 24 小时产生告警。上线前核实实际容量及并发；赠送额度到期前复核费用与容量政策。
+
+运行节点的 SQLite 账本在每次不可变对象写入前预留实际字节（含清单、历史对象和结果未知的上传）。只有已验证的删除凭证才能释放对应预留。初始化需要关闭写入、使用独立维护凭据完整盘点桶、登记真实节点身份，并保存账本及其备份。一个 COS 桶当前只能配置一个负责实际容量预留的写入节点。独立节点扩容需要协调共享账本或分配独立桶。
+
+```sh
+worker_python=/opt/llmroute/toonflow-worker-venv/bin/python
+worker_dir=/opt/llmroute/deploy/toonflow/worker
+"$worker_python" "$worker_dir/storage_budget.py" \
+    --config /etc/toonflow-worker/config.json \
+    --inventory-credentials /etc/toonflow-worker/cos-maintenance.json initialize
+```
+
+初始化和依据删除凭证对账需要节点管理进程停止。日常每 6 小时通过同一命令的 `observe` 动作更新真实桶盘点数据，允许节点正常运行；该动作只增补已观测到的对象用量。Portal 管理台显示账本占用、未确认预留、最近盘点容量及时间。维护与监控身份仅对独立桶有列表及版本状态查询权限，对创作台目录有读取、查询与受限删除权限；其密钥单独以 root 0600 保存，工作台及常规节点模型服务无法访问。
+
+清理使用 `retention.py`。在独立维护窗口关闭全局调度、停止所属节点管理服务，确认目标工作台已安全停止并释放本地缓存。工具持有节点文件锁和数据库全局资源政策行锁，核对当前已提交的快照和操作记录。默认保护当前与上一份已提交快照，7 天以内的历史对象不参与清理。先输出独立 JSON 计划，复核后分阶段执行，每批最多 20 个对象。应用时重复验证清单、保护快照及文件摘要，生成删除凭证。真实删除后以 `storage_budget.py reconcile --deletion-receipts ...` 对账。操作前使用独立虚拟环境安装 `requirements-retention.txt`，并准备 root 0600 的只供维护工具使用的 Portal PostgreSQL DSN JSON（字段 `dsn`）。
+
+运行中的编辑一直保存在独立 ext4 工作区，主机正常重启后能够继续使用。外层界面的被动状态轮询不会延长工作台活跃时间，实际进入或恢复才触发启动。活动结束的安全停止形成 COS 恢复点，正在运行的未同步编辑在本地磁盘损坏时仍可能丢失。
+
+2026-12-09 从现有 VPS 通过真实 COS API 测试成功：独立试验记录的快照提交、重复提交、禁止覆盖、授权目录外拒绝均符合预期。第二组试验通过真实 Linux 128 MiB ext4 工作卷，将合成 PNG 与中文目录画布同步至 COS，验证清单后释放工作卷，再恢复相同文件摘要及 UID 1000，第二次停止成功。两组测试只使用合成文件。32 项 worker Python 测试通过。
+
 ### 接管旧试点数据
 
 先确认旧试点所有项目及生成任务已完成、写入已停止，并保留独立备份。创建包含原 `data/` 目录的 tar.gz 归档和与 Portal 登记脚本一致的清单，核对 SHA-256。

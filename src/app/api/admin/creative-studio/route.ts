@@ -6,6 +6,8 @@ import { prisma } from '@/lib/db';
 import {
     registerWorkerNode,
     requestWorkspaceResize,
+    convertWorkspaceStorage,
+    setStudioResourcePolicy,
     setWorkerNodeState,
     StudioSchedulerError,
 } from '@/lib/toonflow/workspace-scheduler';
@@ -25,6 +27,8 @@ const updateSchema = z.discriminatedUnion('action', [
         action: z.literal('policy'),
         enabled: z.boolean(),
         storage_quota_bytes: positiveBytes,
+        storage_mode: z.enum(['local', 'object']).optional(),
+        object_storage_budget_bytes: bytes.optional(),
         cpu_millis: positiveInteger,
         memory_bytes: positiveBytes,
         max_running: positiveInteger,
@@ -35,6 +39,7 @@ const updateSchema = z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('account'), user_id: z.guid(), disabled: z.boolean() }),
     z.strictObject({ action: z.literal('node'), node_id: z.guid(), state: z.enum(['active', 'draining', 'disabled']) }),
     z.strictObject({ action: z.literal('resize'), workspace_id: z.guid(), quota_bytes: positiveBytes }),
+    z.strictObject({ action: z.literal('convert_storage'), workspace_id: z.guid() }),
     z.strictObject({
         action: z.literal('register'),
         name: z.string().trim().min(1).max(100),
@@ -43,6 +48,7 @@ const updateSchema = z.discriminatedUnion('action', [
         cpu_millis: positiveInteger,
         memory_bytes: positiveBytes,
         disk_bytes: positiveBytes,
+        storage_mode: z.enum(['local', 'object']).optional(),
         max_running: positiveInteger,
     }),
 ]);
@@ -70,7 +76,7 @@ export async function GET(request: NextRequest) {
     if (!parsedPage.success || query.length > 100) return json({ error: 'invalid_input' }, 400);
     const page = parsedPage.data;
     const where = query ? { email: { contains: query, mode: 'insensitive' as const } } : {};
-    const [policy, nodes, users, total] = await Promise.all([
+    const [policy, nodes, users, total, objectStorage] = await Promise.all([
         prisma.toonflowResourcePolicy.findUnique({ where: { id: 'global' } }),
         prisma.toonflowWorkerNode.findMany({
             orderBy: { name: 'asc' },
@@ -82,10 +88,12 @@ export async function GET(request: NextRequest) {
                 cpu_millis: true,
                 memory_bytes: true,
                 disk_bytes: true,
+                storage_mode: true,
                 max_running: true,
                 available_cpu_millis: true,
                 available_memory_bytes: true,
                 available_disk_bytes: true,
+                object_budget: true,
                 heartbeat_at: true,
                 _count: {
                     select: {
@@ -118,12 +126,19 @@ export async function GET(request: NextRequest) {
                         last_error_code: true,
                         storage_quota_bytes: true,
                         storage_used_bytes: true,
+                        storage_mode: true,
+                        cache_present: true,
+                        object_stored_bytes: true,
                         last_activity_at: true,
                     },
                 },
             },
         }),
         prisma.user.count({ where }),
+        prisma.toonflowWorkspace.aggregate({
+            where: { storage_mode: 'object', node_id: { not: null } },
+            _sum: { storage_quota_bytes: true, object_stored_bytes: true },
+        }),
     ]);
     const accounts = users.map(({ toonflow_workspaces, ...user }) => ({
         ...user,
@@ -131,7 +146,17 @@ export async function GET(request: NextRequest) {
             toonflow_workspaces.find((workspace) => workspace.tenant_id === (user.tenant_id ?? PLATFORM_TENANT_ID)) ??
             null,
     }));
-    return json({ policy, nodes, accounts, total, page });
+    return json({
+        policy,
+        nodes,
+        accounts,
+        total,
+        page,
+        objectStorage: {
+            reservedBytes: objectStorage._sum.storage_quota_bytes ?? 0n,
+            committedBytes: objectStorage._sum.object_stored_bytes ?? 0n,
+        },
+    });
 }
 
 export async function PATCH(request: NextRequest) {
@@ -150,6 +175,8 @@ export async function PATCH(request: NextRequest) {
                 const policy = {
                     enabled: data.enabled,
                     storage_quota_bytes: data.storage_quota_bytes,
+                    storage_mode: data.storage_mode,
+                    object_storage_budget_bytes: data.object_storage_budget_bytes,
                     cpu_millis: data.cpu_millis,
                     memory_bytes: data.memory_bytes,
                     max_running: data.max_running,
@@ -157,11 +184,7 @@ export async function PATCH(request: NextRequest) {
                     idle_timeout_seconds: data.idle_timeout_seconds,
                     heartbeat_timeout_seconds: data.heartbeat_timeout_seconds,
                 };
-                const result = await prisma.toonflowResourcePolicy.upsert({
-                    where: { id: 'global' },
-                    create: { id: 'global', ...policy },
-                    update: policy,
-                });
+                const result = await setStudioResourcePolicy(policy);
                 return json({ policy: result });
             }
             case 'account': {
@@ -180,6 +203,10 @@ export async function PATCH(request: NextRequest) {
             case 'resize': {
                 const workspace = await requestWorkspaceResize(data.workspace_id, data.quota_bytes);
                 return json({ id: workspace.id, state: workspace.state });
+            }
+            case 'convert_storage': {
+                const workspace = await convertWorkspaceStorage(data.workspace_id);
+                return json({ id: workspace.id, state: workspace.state, storage_mode: workspace.storage_mode });
             }
             case 'register': {
                 const origin = URL.canParse(data.private_origin) ? new URL(data.private_origin) : null;
@@ -202,6 +229,7 @@ export async function PATCH(request: NextRequest) {
                     memoryBytes: data.memory_bytes,
                     diskBytes: data.disk_bytes,
                     maxRunning: data.max_running,
+                    storageMode: data.storage_mode,
                 });
                 return json({ registeredNode: node }, 201);
             }

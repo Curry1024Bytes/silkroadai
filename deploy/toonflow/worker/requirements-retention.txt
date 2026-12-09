@@ -1,0 +1,2 @@
+# Dedicated maintenance environment; install alongside requirements-cos.txt.
+psycopg[binary]==3.2.13

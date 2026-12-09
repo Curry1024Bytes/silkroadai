@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { Prisma, ToonflowResourcePolicy, ToonflowWorkerNode, ToonflowWorkspace } from '@prisma/client';
+import { Prisma, type ToonflowResourcePolicy, type ToonflowWorkerNode, type ToonflowWorkspace } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { getToonflowConfig, studioPortalOrigin, studioTenantId } from './access';
 
@@ -56,7 +56,17 @@ function startPayload(workspace: ToonflowWorkspace, policy: ToonflowResourcePoli
         cpuMillis: workspace.cpu_millis,
         memoryBytes: workspace.memory_bytes.toString(),
         diskReserveBytes: policy.disk_reserve_bytes.toString(),
+        ...objectPayload(workspace),
     };
+}
+
+function objectPayload(workspace: ToonflowWorkspace) {
+    return workspace.storage_mode === 'object'
+        ? {
+              storageMode: 'object',
+              ...(workspace.object_snapshot ? { objectSnapshot: workspace.object_snapshot } : {}),
+          }
+        : {};
 }
 
 async function pendingOperation(tx: Prisma.TransactionClient, workspaceId: string) {
@@ -85,7 +95,9 @@ async function enqueue(
 }
 
 async function reservedDiskBytes(tx: Prisma.TransactionClient, nodeId: string) {
-    const rows = await tx.toonflowWorkspace.findMany({ where: { node_id: nodeId } });
+    // The node binding persists even when the verified remote snapshot is the
+    // only remaining copy. A pending hydration reserves a local volume before dispatch.
+    const rows = await tx.toonflowWorkspace.findMany({ where: { node_id: nodeId, cache_present: true } });
     const transfers = await tx.toonflowWorkspaceOperation.findMany({
         where: { node_id: nodeId, kind: { in: ['restore', 'resize'] }, state: { in: OPEN_OPERATION } },
         include: { workspace: true },
@@ -94,8 +106,8 @@ async function reservedDiskBytes(tx: Prisma.TransactionClient, nodeId: string) {
     const outstanding = rows.reduce(
         (sum, workspace) =>
             sum +
-            (workspace.storage_quota_bytes > workspace.storage_used_bytes
-                ? workspace.storage_quota_bytes - workspace.storage_used_bytes
+            (workspace.storage_quota_bytes > workspace.cache_used_bytes
+                ? workspace.storage_quota_bytes - workspace.cache_used_bytes
                 : 0n),
         0n,
     );
@@ -107,6 +119,28 @@ async function reservedDiskBytes(tx: Prisma.TransactionClient, nodeId: string) {
         return sum + (delta > 0n ? delta : 0n);
     }, 0n);
     return { assigned: assigned + pending, outstanding: outstanding + pending };
+}
+
+async function reservedObjectBytes(tx: Prisma.TransactionClient) {
+    const assigned = await tx.toonflowWorkspace.aggregate({
+        where: { storage_mode: 'object', node_id: { not: null } },
+        _sum: { storage_quota_bytes: true },
+    });
+    const resizing = await tx.toonflowWorkspaceOperation.findMany({
+        where: { kind: 'resize', state: { in: OPEN_OPERATION }, workspace: { storage_mode: 'object' } },
+        include: { workspace: true },
+    });
+    return (
+        (assigned._sum.storage_quota_bytes ?? 0n) +
+        resizing.reduce((sum, operation) => {
+            const quota = (operation.payload as Prisma.JsonObject).quotaBytes;
+            return typeof quota === 'string' ? sum + BigInt(quota) - operation.workspace.storage_quota_bytes : sum;
+        }, 0n)
+    );
+}
+
+async function objectBudgetFits(tx: Prisma.TransactionClient, policy: ToonflowResourcePolicy, additional: bigint) {
+    return (await reservedObjectBytes(tx)) + additional <= policy.object_storage_budget_bytes;
 }
 
 function diskFits(
@@ -131,7 +165,11 @@ async function availableNode(
     const running = allocated.filter((row) => row.id !== workspace.id && RUNNING.includes(row.state));
     if (running.length >= policy.max_running) return null;
     const nodes = await tx.toonflowWorkerNode.findMany({
-        where: { state: 'active', ...(workspace.node_id ? { id: workspace.node_id } : {}) },
+        where: {
+            state: 'active',
+            ...(workspace.node_id ? { id: workspace.node_id } : {}),
+            ...(workspace.storage_mode === 'object' ? { storage_mode: 'object' } : {}),
+        },
         orderBy: [{ available_memory_bytes: 'desc' }, { id: 'asc' }],
     });
     for (const node of nodes) {
@@ -149,7 +187,8 @@ async function availableNode(
         if (maxCpu < workspace.cpu_millis + RELAY_CPU_MILLIS || maxMemory < workspace.memory_bytes + RELAY_MEMORY_BYTES)
             continue;
         const reservations = await reservedDiskBytes(tx, node.id);
-        if (diskFits(node, policy, reservations, workspace.node_id ? 0n : workspace.storage_quota_bytes)) return node;
+        const additionalDisk = workspace.node_id && workspace.cache_present ? 0n : workspace.storage_quota_bytes;
+        if (diskFits(node, policy, reservations, additionalDisk)) return node;
     }
     return null;
 }
@@ -163,18 +202,36 @@ async function schedule(
     if (!policy.enabled || (await pendingOperation(tx, workspace.id))) return workspace;
     if (!(await confirmEntitlement(tx, workspace.tenant_id, workspace.user_id))) return workspace;
     if (!['pending', 'waiting', 'stopped', 'failed'].includes(workspace.state)) return workspace;
-    const node = await availableNode(tx, workspace, policy, now);
+    const admissible =
+        workspace.storage_mode !== 'object' ||
+        workspace.node_id ||
+        (await objectBudgetFits(tx, policy, workspace.storage_quota_bytes));
+    const node = admissible ? await availableNode(tx, workspace, policy, now) : null;
     if (!node) {
         if (workspace.node_id && workspace.state === 'failed') return workspace;
         return tx.toonflowWorkspace.update({ where: { id: workspace.id }, data: { state: 'waiting' } });
     }
-    const assigned = workspace.node_id
-        ? workspace
-        : await tx.toonflowWorkspace.update({
-              where: { id: workspace.id },
-              data: { node_id: node.id },
-          });
-    return enqueue(tx, assigned, node.id, 'start', 'starting', startPayload(assigned, policy));
+    const assigned =
+        workspace.node_id && workspace.cache_present
+            ? workspace
+            : await tx.toonflowWorkspace.update({
+                  where: { id: workspace.id },
+                  data: { node_id: node.id, cache_present: true, cache_used_bytes: 0n },
+              });
+    const payload = startPayload(assigned, policy);
+    if (assigned.storage_mode === 'object' && !assigned.object_snapshot) {
+        const priorStart = await tx.toonflowWorkspaceOperation.findFirst({
+            where: { workspace_id: assigned.id, kind: 'start', state: { not: 'cancelled' } },
+            select: { id: true },
+        });
+        // Only a fresh object workspace may initialize an empty cache. Legacy
+        // data conversion and retries after an accepted start require its files.
+        return enqueue(tx, assigned, node.id, 'start', 'starting', {
+            ...payload,
+            allowInitialize: !priorStart && !assigned.legacy_imported_at,
+        });
+    }
+    return enqueue(tx, assigned, node.id, 'start', 'starting', payload);
 }
 
 async function confirmEntitlement(tx: Prisma.TransactionClient, tenantId: string, userId: string) {
@@ -218,6 +275,7 @@ export async function ensureWorkspace(tenantId: string, userId: string) {
                       host,
                       instance_key: instanceKey,
                       storage_quota_bytes: policy.storage_quota_bytes,
+                      storage_mode: policy.storage_mode,
                       cpu_millis: policy.cpu_millis,
                       memory_bytes: policy.memory_bytes,
                       last_activity_at: now,
@@ -278,6 +336,9 @@ export type WorkspaceReport = {
     generation: number;
     state: 'ready' | 'stopped' | 'failed';
     storageUsedBytes: bigint;
+    cachePresent?: boolean;
+    objectSnapshot?: string;
+    objectStoredBytes?: bigint;
     activeOperations: number;
     activeTasks: number;
     lastActivityAt?: Date;
@@ -289,6 +350,16 @@ export type NodeReport = {
     memoryBytes: bigint;
     diskBytes: bigint;
     imageRevision: string;
+    storageMode?: 'local' | 'object';
+    objectBudget?: {
+        accountedBytes: string;
+        observedBytes: string;
+        pendingBytes: string;
+        inventoryBytes: string;
+        budgetBytes: string;
+        warning: boolean;
+        inventoryAt: string;
+    };
     workspaces: WorkspaceReport[];
 };
 
@@ -340,15 +411,26 @@ async function reconcileReport(
             : undefined;
     const active = report.activeOperations > 0 || report.activeTasks > 0;
     const operation = await pendingOperation(tx, workspace.id);
+    const local = workspace.storage_mode === 'local';
+    // Only a committed operation can release a cache reservation. A heartbeat
+    // may discover a cache, but missing data alone never proves safe eviction.
+    const cachePresent = local || report.cachePresent === true;
+    const usage = cachePresent
+        ? {
+              storage_used_bytes: report.storageUsedBytes,
+              cache_present: true,
+              cache_used_bytes: report.storageUsedBytes,
+          }
+        : {};
     await tx.toonflowWorkspace.update({
         where: { id: workspace.id },
         data: {
-            storage_used_bytes: report.storageUsedBytes,
+            ...usage,
             runtime_active_operations: report.activeOperations,
             runtime_active_tasks: report.activeTasks,
             runtime_reported_at: now,
             ...(active ? { last_activity_at: now } : actualActivity ? { last_activity_at: actualActivity } : {}),
-            ...(!operation && workspace.state === 'ready' && report.state !== 'ready'
+            ...(!operation && workspace.state === 'ready' && (report.state !== 'ready' || !cachePresent)
                 ? { state: 'failed', last_error_code: 'runtime_unavailable' }
                 : {}),
         },
@@ -389,6 +471,8 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
         const node = await authenticateNode(tx, nodeId, bearer);
         if (report.imageRevision !== node.image_revision)
             throw new StudioSchedulerError('image_revision_mismatch', 403);
+        if (node.storage_mode !== (report.storageMode ?? 'local'))
+            throw new StudioSchedulerError('storage_mode_mismatch', 403);
         const now = new Date();
         await tx.toonflowWorkerNode.update({
             where: { id: nodeId },
@@ -397,6 +481,7 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
                 available_cpu_millis: Math.min(report.cpuMillis, node.cpu_millis),
                 available_memory_bytes: smaller(report.memoryBytes, node.memory_bytes),
                 available_disk_bytes: smaller(report.diskBytes, node.disk_bytes),
+                object_budget: report.objectBudget ?? Prisma.DbNull,
             },
         });
         for (const item of report.workspaces) await reconcileReport(tx, node, item, now);
@@ -477,6 +562,9 @@ export type Completion = {
     claimToken: string;
     outcome: 'succeeded' | 'failed';
     storageUsedBytes?: bigint;
+    cachePresent?: boolean;
+    objectSnapshot?: string;
+    objectStoredBytes?: bigint;
     errorCode?: string;
     backupId?: string;
     backupSha256?: string;
@@ -515,6 +603,30 @@ export async function completeWorkerOperation(nodeId: string, bearer: string | n
         ) {
             throw new StudioSchedulerError('invalid_backup_result');
         }
+        const remote = workspace.storage_mode === 'object';
+        const hasSnapshot =
+            result.objectSnapshot !== undefined &&
+            result.objectStoredBytes !== undefined &&
+            SHA.test(result.objectSnapshot) &&
+            result.objectStoredBytes >= 0n &&
+            result.objectStoredBytes <= workspace.storage_quota_bytes;
+        if (success && remote) {
+            if (operation.kind === 'stop') {
+                if (!hasSnapshot || result.cachePresent === undefined)
+                    throw new StudioSchedulerError('invalid_object_storage_result');
+            } else if (operation.kind !== 'inspect' && result.cachePresent !== true) {
+                throw new StudioSchedulerError('invalid_object_storage_result');
+            }
+            if (
+                operation.kind !== 'stop' &&
+                workspace.object_snapshot &&
+                (!hasSnapshot ||
+                    result.objectSnapshot !== workspace.object_snapshot ||
+                    result.objectStoredBytes !== workspace.object_stored_bytes)
+            )
+                throw new StudioSchedulerError('object_snapshot_mismatch');
+        }
+        const evicted = remote && success && operation.kind === 'stop' && result.cachePresent === false && hasSnapshot;
         await tx.toonflowWorkspaceOperation.update({
             where: { id: operation.id },
             data: {
@@ -548,6 +660,14 @@ export async function completeWorkerOperation(nodeId: string, bearer: string | n
                     ? { storage_quota_bytes: BigInt(payload.quotaBytes) }
                     : {}),
                 ...(result.storageUsedBytes !== undefined ? { storage_used_bytes: result.storageUsedBytes } : {}),
+                ...(remote && operation.kind === 'stop' && hasSnapshot
+                    ? { object_snapshot: result.objectSnapshot, object_stored_bytes: result.objectStoredBytes }
+                    : {}),
+                ...(evicted
+                    ? { cache_present: false, cache_used_bytes: 0n, storage_used_bytes: result.objectStoredBytes }
+                    : result.storageUsedBytes !== undefined
+                      ? { cache_present: true, cache_used_bytes: result.storageUsedBytes }
+                      : {}),
                 last_activity_at: new Date(),
                 last_error_code: errorCode,
             },
@@ -584,6 +704,11 @@ export async function requestWorkspaceBackup(workspaceId: string) {
             !['active', 'draining'].includes(node.state)
         )
             throw new StudioSchedulerError('node_unavailable');
+        if (!workspace.cache_present) {
+            if (!diskFits(node, policy, await reservedDiskBytes(tx, node.id), workspace.storage_quota_bytes))
+                throw new StudioSchedulerError('insufficient_capacity');
+            await tx.toonflowWorkspace.update({ where: { id: workspaceId }, data: { cache_present: true } });
+        }
         return enqueue(tx, workspace, node.id, 'backup', 'migrating', {});
     });
 }
@@ -632,7 +757,12 @@ export async function requestWorkspaceMigration(workspaceId: string, backupId: s
                 throw new StudioSchedulerError('migration_requires_reconciliation');
         } else throw new StudioSchedulerError('workspace_not_safely_stopped');
         const target = await tx.toonflowWorkerNode.findUnique({ where: { id: destinationNodeId } });
-        if (!target || target.state !== 'active' || !latestHeartbeat(target, policy, new Date()))
+        if (
+            !target ||
+            target.state !== 'active' ||
+            !latestHeartbeat(target, policy, new Date()) ||
+            (workspace.storage_mode === 'object' && target.storage_mode !== 'object')
+        )
             throw new StudioSchedulerError('node_unavailable');
         const reservations = await reservedDiskBytes(tx, target.id);
         if (!diskFits(target, policy, reservations, workspace.storage_quota_bytes))
@@ -653,12 +783,62 @@ export async function requestWorkspaceResize(workspaceId: string, quotaBytes: bi
         if (quotaBytes === workspace.storage_quota_bytes) return workspace;
         if (node.state !== 'active' || !latestHeartbeat(node, policy, new Date()))
             throw new StudioSchedulerError('node_unavailable');
+        const additional = quotaBytes - workspace.storage_quota_bytes;
+        if (workspace.storage_mode === 'object' && !(await objectBudgetFits(tx, policy, additional)))
+            throw new StudioSchedulerError('object_storage_capacity');
         const reservations = await reservedDiskBytes(tx, node.id);
-        if (!diskFits(node, policy, reservations, quotaBytes - workspace.storage_quota_bytes))
+        if (!diskFits(node, policy, reservations, workspace.cache_present ? additional : quotaBytes))
             throw new StudioSchedulerError('insufficient_capacity');
+        if (!workspace.cache_present)
+            await tx.toonflowWorkspace.update({ where: { id: workspaceId }, data: { cache_present: true } });
         return enqueue(tx, workspace, node.id, 'resize', 'migrating', {
             quotaBytes: quotaBytes.toString(),
             diskReserveBytes: policy.disk_reserve_bytes.toString(),
+        });
+    });
+}
+
+// Adopt an existing stopped local workspace without changing its identity or
+// discarding any local data. The next run uses the object-capable worker; its
+// successful stop commits the first snapshot before eviction is permissible.
+export async function convertWorkspaceStorage(workspaceId: string) {
+    return coordinated(async (tx, policy) => {
+        if (!policy?.enabled) throw new StudioSchedulerError('studio_unavailable', 503);
+        const { workspace, node } = await stoppedWorkspace(tx, workspaceId);
+        if (workspace.storage_mode === 'object') return workspace;
+        if (node.storage_mode !== 'object' || node.state !== 'active' || !latestHeartbeat(node, policy, new Date()))
+            throw new StudioSchedulerError('node_unavailable');
+        if (!(await objectBudgetFits(tx, policy, workspace.storage_quota_bytes)))
+            throw new StudioSchedulerError('object_storage_capacity');
+        return tx.toonflowWorkspace.update({
+            where: { id: workspaceId },
+            data: { storage_mode: 'object', state: 'waiting' },
+        });
+    });
+}
+
+type ResourcePolicyInput = Omit<
+    ToonflowResourcePolicy,
+    'id' | 'created_at' | 'updated_at' | 'storage_mode' | 'object_storage_budget_bytes'
+> &
+    Partial<Pick<ToonflowResourcePolicy, 'storage_mode' | 'object_storage_budget_bytes'>>;
+
+export async function setStudioResourcePolicy(input: ResourcePolicyInput) {
+    return coordinated(async (tx, existing) => {
+        const storageMode = input.storage_mode ?? existing?.storage_mode ?? 'local';
+        const objectBudget = input.object_storage_budget_bytes ?? existing?.object_storage_budget_bytes ?? 0n;
+        if (
+            !['local', 'object'].includes(storageMode) ||
+            objectBudget < 0n ||
+            (storageMode === 'object' && objectBudget < input.storage_quota_bytes)
+        )
+            throw new StudioSchedulerError('invalid_storage_policy', 400);
+        if (objectBudget < (await reservedObjectBytes(tx))) throw new StudioSchedulerError('object_storage_capacity');
+        const policy = { ...input, storage_mode: storageMode, object_storage_budget_bytes: objectBudget };
+        return tx.toonflowResourcePolicy.upsert({
+            where: { id: 'global' },
+            create: { id: 'global', ...policy },
+            update: policy,
         });
     });
 }
@@ -672,6 +852,7 @@ export async function registerWorkerNode(input: {
     memoryBytes: bigint;
     diskBytes: bigint;
     maxRunning: number;
+    storageMode?: 'local' | 'object';
 }) {
     const origin = new URL(input.privateOrigin);
     if (
@@ -684,7 +865,8 @@ export async function registerWorkerNode(input: {
         input.memoryBytes <= 0n ||
         input.diskBytes <= 0n ||
         !Number.isSafeInteger(input.maxRunning) ||
-        input.maxRunning <= 0
+        input.maxRunning <= 0 ||
+        !['local', 'object'].includes(input.storageMode ?? 'local')
     )
         throw new StudioSchedulerError('invalid_node_configuration', 400);
     const bearer = token();
@@ -697,6 +879,7 @@ export async function registerWorkerNode(input: {
             memory_bytes: input.memoryBytes,
             disk_bytes: input.diskBytes,
             max_running: input.maxRunning,
+            storage_mode: input.storageMode ?? 'local',
             credential_hash: hash(bearer),
             state: 'active',
         },

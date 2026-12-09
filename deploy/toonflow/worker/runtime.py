@@ -14,6 +14,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from gateway import instance_key, uuid, render
+from object_store import WorkspaceStorage, StorageError
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -184,6 +185,8 @@ class Runtime:
         require(image["Id"] == config["imageId"], "image_mismatch")
         require(image["Os"] == "linux" and image["Architecture"] == "amd64", "image_architecture")
         require(image["Config"]["Labels"].get("org.llmroute.integration.revision") == self.revision, "image_revision")
+        self.storage = WorkspaceStorage.from_config(config)
+        self.persist = None
         require(os.path.ismount(self.root), "dedicated_data_mount_required")
         private_directory(self.root, 0o711)
         for name in ("workspaces", "volumes", "backups"):
@@ -209,6 +212,131 @@ class Runtime:
 
     def mounted(self, record):
         return self.mount_source(record) is not None
+
+    def storage_mode(self):
+        return "object" if getattr(self, "storage", None) is not None else "local"
+
+    def storage_update(self, record, **changes):
+        # Persist authority and the exact committed snapshot before allowing a
+        # writer to start or unlinking its local filesystem.
+        require(callable(self.persist), "storage_journal_unavailable")
+        previous = dict(record)
+        record.update(changes)
+        try:
+            self.persist()
+        except OSError:
+            record.clear()
+            record.update(previous)
+            raise
+
+    def storage_report(self, record):
+        if record.get("storageMode") != "object":
+            return {}
+        value = {
+            "cachePresent": self.volume(record).exists() or record.get("storageAuthority") != "committed",
+        }
+        if record.get("objectSnapshot"):
+            value.update(objectSnapshot=record["objectSnapshot"], objectStoredBytes=str(record["objectStoredBytes"]))
+        return value
+
+    def configure_storage(self, record, payload):
+        mode = payload.get("storageMode", "local")
+        require(mode in ("local", "object"), "invalid_storage_mode")
+        if record.get("storageMode") == "object":
+            require(mode == "object", "storage_mode_changed")
+        if mode == "local":
+            return
+        require(self.storage_mode() == "object", "object_storage_unavailable")
+        expected = payload.get("objectSnapshot")
+        known = record.get("objectSnapshot")
+        if known:
+            require(expected == known, "object_snapshot_mismatch")
+        if expected and not known:
+            require(not self.volume(record).exists() or record["kind"] == "restore",
+                    "unregistered_storage")
+            manifest = self.load_object_manifest(record, int(payload["quotaBytes"]), expected)
+            self.storage_update(record, storageMode=mode, objectSnapshot=expected,
+                                objectStoredBytes=manifest["usedBytes"], storageAuthority="committed")
+        elif record.get("storageMode") != "object":
+            # A legacy or local workspace can be converted using its existing
+            # volume. Explicit initialization is limited to new workspace IDs.
+            if self.volume(record).exists():
+                authority = "local"
+            else:
+                require(record["instanceKey"].startswith("w") and payload.get("allowInitialize") is True,
+                        "workspace_storage_missing")
+                authority = "initializing"
+            self.storage_update(record, storageMode=mode, storageAuthority=authority)
+
+    def load_object_manifest(self, record, quota, expected):
+        require(self.storage_mode() == "object", "object_storage_unavailable")
+        try:
+            manifest = self.storage.load_manifest(record, quota, expected_snapshot=expected)
+        except StorageError:
+            raise WorkerError("object_storage_unavailable") from None
+        require(manifest is not None and manifest["sha256"] == expected, "object_snapshot_missing")
+        return manifest
+
+    def remove_cached_volume(self, record):
+        require(not self.running(record) and not self.mounted(record), "workspace_cache_busy")
+        volume = self.volume(record)
+        if volume.exists():
+            self.image_file(volume)
+            volume.unlink()
+            parent = os.open(volume.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+
+    def ensure_workspace_data(self, record, quota, reserve):
+        if record.get("storageMode") != "object":
+            self.ensure_mount(record, quota, reserve)
+            return
+        require(self.storage_mode() == "object", "object_storage_unavailable")
+        authority = record.get("storageAuthority")
+        require(authority in ("initializing", "local", "committed", "restoring"), "storage_authority_missing")
+        if authority == "local":
+            require(self.volume(record).exists(), "workspace_storage_missing")
+        if authority == "restoring" or (authority == "committed" and not self.volume(record).exists()):
+            # An incomplete restore contains no authoritative edits. Verify the
+            # pinned remote snapshot before discarding that incomplete cache.
+            manifest = self.load_object_manifest(record, quota, record["objectSnapshot"])
+            require(not self.running(record), "workspace_cache_busy")
+            if authority == "restoring":
+                self.unmount_workspace(record)
+                self.remove_cached_volume(record)
+            self.storage_update(record, storageAuthority="restoring")
+            self.ensure_mount(record, quota, reserve)
+            try:
+                self.storage.restore(record, self.directory(record) / "data", quota, manifest)
+            except StorageError:
+                raise WorkerError("object_restore_failed") from None
+        else:
+            self.ensure_mount(record, quota, reserve)
+        self.storage_update(record, storageAuthority="local")
+
+    def commit_workspace_data(self, record):
+        if record.get("storageMode") != "object":
+            return
+        require(self.storage_mode() == "object", "object_storage_unavailable")
+        require(not self.running(record), "workspace_cache_busy")
+        authority = record.get("storageAuthority")
+        quota = record["quotaBytes"]
+        if authority == "committed":
+            self.load_object_manifest(record, quota, record["objectSnapshot"])
+            self.storage_update(record, storageAuthority="committed")
+            return
+        require(authority == "local" and self.volume(record).exists(), "workspace_storage_missing")
+        self.ensure_mount(record, quota, byte_count(self.config["diskReserveBytes"]))
+        try:
+            manifest = self.storage.snapshot(record, self.directory(record) / "data", quota)
+            verified = self.storage.load_manifest(record, quota, expected_snapshot=manifest["sha256"])
+        except StorageError:
+            raise WorkerError("object_snapshot_failed") from None
+        require(verified == manifest, "object_snapshot_mismatch")
+        self.storage_update(record, storageAuthority="committed", objectSnapshot=manifest["sha256"],
+                            objectStoredBytes=manifest["usedBytes"])
 
     def image_file(self, path):
         info = path.lstat()
@@ -380,8 +508,9 @@ class Runtime:
         memory = byte_count(payload["memoryBytes"], 128 * MIB, byte_count(self.config["maxMemoryBytes"]))
         cpu = integer(payload["cpuMillis"], 100, self.config["maxCpuMillis"])
         reserve = byte_count(payload["diskReserveBytes"])
-        if not record["instanceKey"].startswith("w"):
+        if payload.get("storageMode", "local") == "local" and not record["instanceKey"].startswith("w"):
             require(self.volume(record).exists(), "legacy_storage_missing")
+        self.configure_storage(record, payload)
         if self.running(record) and not self.check_pair(record):
             # A start can be interrupted after exactly one service was created.
             # Only reconcile containers owned by this workspace's Compose project.
@@ -390,6 +519,8 @@ class Runtime:
             require(not self.mounted(record) or persisted_tasks(self.directory(record) / 'data') == 0, 'workspace_busy')
             self.compose(record, 'stop', 'relay', 'studio')
         if self.running(record):
+            require(record.get("storageMode") != "object" or record.get("storageAuthority") == "local",
+                    "storage_authority_mismatch")
             studio = self.pair(record)[0]["HostConfig"]
             require(self.image_file(self.volume(record)).st_size == quota // 4096 * 4096
                     and studio["NanoCpus"] == cpu * 1000000 and studio["Memory"] == memory, "running_policy_changed")
@@ -398,7 +529,7 @@ class Runtime:
             available_cpu, available_memory, _, running = self.capacity()
             require(cpu + 250 <= available_cpu and memory + 128 * MIB <= available_memory and running < self.config["maxRunning"], "compute_capacity")
             record.update(quotaBytes=quota, cpuMillis=cpu, memoryBytes=memory)
-            self.ensure_mount(record, quota, reserve)
+            self.ensure_workspace_data(record, quota, reserve)
             self.sync_gateway(self.gateway_keys | {record["instanceKey"]})
             self.compose(record, "up", "-d", "--no-build", "--pull", "never", "--force-recreate", "studio", "relay")
         for _ in range(80):
@@ -413,6 +544,23 @@ class Runtime:
                     pass
             time.sleep(0.5)
         raise WorkerError("workspace_unhealthy")
+
+    def unmount_workspace(self, record):
+        if self.mounted(record):
+            # Old nginx workers can hold the model socket briefly after the
+            # reload, so wait for the real mount to become idle.
+            for attempt in range(40):
+                try:
+                    run("umount", str(self.directory(record)))
+                except WorkerError:
+                    if not self.mounted(record):
+                        break
+                    if attempt == 39:
+                        raise
+                    time.sleep(0.25)
+                else:
+                    break
+            require(not self.mounted(record), "workspace_unmount_failed")
 
     def stop(self, record, payload):
         if self.running(record):
@@ -430,27 +578,20 @@ class Runtime:
                     pass
                 raise
         self.sync_gateway(self.gateway_keys - {record["instanceKey"]})
-        if self.mounted(record):
-            record["storageUsedBytes"] = self.used(record)
-            # A graceful nginx reload may leave the previous worker holding
-            # the model Unix socket briefly after its listener is removed.
-            # Wait for the real mount to become idle before declaring stopped.
-            for attempt in range(40):
-                try:
-                    run("umount", str(self.directory(record)))
-                except WorkerError:
-                    if not self.mounted(record):
-                        break
-                    if attempt == 39:
-                        raise
-                    time.sleep(0.25)
-                else:
-                    break
-            require(not self.mounted(record), "workspace_unmount_failed")
+        try:
+            self.commit_workspace_data(record)
+            if self.mounted(record):
+                record["storageUsedBytes"] = self.used(record)
+        finally:
+            self.unmount_workspace(record)
+        if record.get("storageMode") == "object":
+            self.remove_cached_volume(record)
         record["state"] = "stopped"
         return {}
 
     def used(self, record):
+        if record.get("storageAuthority") == "committed":
+            return record["objectStoredBytes"]
         if self.mounted(record):
             info = os.statvfs(self.directory(record))
             return (info.f_blocks - info.f_bfree) * info.f_frsize
@@ -474,12 +615,20 @@ class Runtime:
                 operations = 1
         if record.get("state") == "failed" and not active:
             state = "failed"
+        if record.get("storageMode") == "object" and (record.get("storageAuthority") == "restoring"
+                or (not self.volume(record).exists() and record.get("storageAuthority") == "local")):
+            state = "failed"
         return {"instanceKey": record["instanceKey"], "generation": record["generation"], "state": state,
                 "storageUsedBytes": str(self.used(record)), "activeOperations": operations, "activeTasks": tasks,
-                "lastActivityAt": activity_time}
+                "lastActivityAt": activity_time, **self.storage_report(record)}
 
     def backup(self, record, payload):
         require(not self.running(record) and not self.mounted(record), "backup_requires_stopped_workspace")
+        if record.get("storageMode") == "object":
+            try:
+                self.ensure_workspace_data(record, record["quotaBytes"], byte_count(self.config["diskReserveBytes"]))
+            finally:
+                self.unmount_workspace(record)
         source = self.volume(record)
         size = self.image_file(source).st_size
         backup_id = uuid(record["operationId"])
@@ -529,15 +678,25 @@ class Runtime:
             require(digest(partial) == checksum, "restore_copy_mismatch")
             os.replace(partial, target)
         record.update(state="stopped", quotaBytes=quota, cpuMillis=integer(payload["cpuMillis"], 100), memoryBytes=byte_count(payload["memoryBytes"]))
+        self.configure_storage(record, payload)
+        if record.get("storageMode") == "object":
+            self.storage_update(record, storageAuthority="local")
         return {}
 
     def resize(self, record, payload):
         require(not self.running(record) and not self.mounted(record), "resize_requires_stopped_workspace")
         quota = byte_count(payload["quotaBytes"], 128 * MIB, byte_count(self.config["maxQuotaBytes"]))
-        require(self.volume(record).exists(), "workspace_storage_missing")
-        self.ensure_mount(record, quota, byte_count(payload["diskReserveBytes"]))
-        record["storageUsedBytes"] = self.used(record)
-        run("umount", str(self.directory(record)))
+        if record.get("storageMode") == "object":
+            try:
+                self.ensure_workspace_data(record, quota, byte_count(payload["diskReserveBytes"]))
+                record["storageUsedBytes"] = self.used(record)
+            finally:
+                self.unmount_workspace(record)
+        else:
+            require(self.volume(record).exists(), "workspace_storage_missing")
+            self.ensure_mount(record, quota, byte_count(payload["diskReserveBytes"]))
+            record["storageUsedBytes"] = self.used(record)
+            self.unmount_workspace(record)
         record.update(state="stopped", quotaBytes=quota)
         return {}
 

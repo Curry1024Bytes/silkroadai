@@ -580,6 +580,11 @@ model ToonflowWorkspace {
   generation          Int      @default(0)
   storage_quota_bytes BigInt
   storage_used_bytes  BigInt   @default(0)
+  storage_mode        String   @default("local")
+  cache_present       Boolean  @default(true)
+  cache_used_bytes    BigInt   @default(0)
+  object_snapshot     String?
+  object_stored_bytes BigInt?
   cpu_millis          Int
   memory_bytes        BigInt
   last_activity_at    DateTime?
@@ -615,10 +620,12 @@ model ToonflowWorkerNode {
   cpu_millis              Int
   memory_bytes            BigInt
   disk_bytes              BigInt
+  storage_mode            String   @default("local")
   max_running             Int
   available_cpu_millis    Int      @default(0)
   available_memory_bytes  BigInt   @default(0)
   available_disk_bytes    BigInt   @default(0)
+  object_budget           Json?
   heartbeat_at            DateTime?
   created_at              DateTime @default(now())
   updated_at              DateTime @updatedAt
@@ -634,6 +641,8 @@ model ToonflowResourcePolicy {
   id                        String   @id @default("global")
   enabled                   Boolean  @default(false)
   storage_quota_bytes       BigInt
+  storage_mode              String   @default("local")
+  object_storage_budget_bytes BigInt @default(0)
   cpu_millis                Int
   memory_bytes              BigInt
   max_running               Int

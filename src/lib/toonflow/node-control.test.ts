@@ -38,6 +38,30 @@ beforeEach(() => {
     vi.mocked(completeWorkerOperation).mockResolvedValue({ accepted: true });
 });
 describe('worker control request contract', () => {
+    it('accepts consistent object budget counters only from an object storage node', async () => {
+        const objectBudget = {
+            accountedBytes: '120',
+            observedBytes: '100',
+            pendingBytes: '20',
+            inventoryBytes: '90',
+            budgetBytes: '1000',
+            warning: false,
+            inventoryAt: '2026-12-09T10:00:00Z',
+        };
+        const objectPoll = { ...poll, storageMode: 'object', objectBudget };
+        expect((await handleNodeControl(post(objectPoll, 'Bearer ' + bearer), nodeId, 'poll')).status).toBe(200);
+        expect(pollWorkerNode).toHaveBeenCalledWith(nodeId, bearer, expect.objectContaining({ objectBudget }));
+        vi.mocked(pollWorkerNode).mockClear();
+        for (const invalid of [
+            { ...objectPoll, storageMode: 'local' },
+            { ...objectPoll, objectBudget: { ...objectBudget, accountedBytes: '119' } },
+            { ...objectPoll, objectBudget: { ...objectBudget, budgetBytes: '0' } },
+            { ...objectPoll, objectBudget: { ...objectBudget, pendingBytes: '-1' } },
+        ]) {
+            expect((await handleNodeControl(post(invalid, 'Bearer ' + bearer), nodeId, 'poll')).status).toBe(400);
+        }
+        expect(pollWorkerNode).not.toHaveBeenCalled();
+    });
     it('rejects requests without a correctly formatted node credential', async () => {
         expect((await handleNodeControl(post(poll), nodeId, 'poll')).status).toBe(401);
         expect(pollWorkerNode).not.toHaveBeenCalled();
@@ -67,6 +91,25 @@ describe('worker control request contract', () => {
             ...poll,
             memoryBytes: 2147483648n,
             diskBytes: 10737418240n,
+        });
+    });
+    it('parses object snapshot completion only with its logical byte count', async () => {
+        const receipt = {
+            id: nodeId,
+            generation: 2,
+            claimToken: bearer,
+            outcome: 'succeeded',
+            cachePresent: false,
+            objectSnapshot: '1'.repeat(64),
+            objectStoredBytes: '123',
+        };
+        const { objectStoredBytes, ...incomplete } = receipt;
+        expect((await handleNodeControl(post(incomplete, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(400);
+        expect(completeWorkerOperation).not.toHaveBeenCalled();
+        expect((await handleNodeControl(post(receipt, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(200);
+        expect(completeWorkerOperation).toHaveBeenCalledWith(nodeId, bearer, {
+            ...receipt,
+            objectStoredBytes: BigInt(objectStoredBytes),
         });
     });
     it('preserves scheduler authentication and stale completion errors', async () => {

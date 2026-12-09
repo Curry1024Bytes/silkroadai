@@ -202,4 +202,171 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
         expect((await service.getWorkspace(tenant, userA))?.state).toBe('stopped');
         await expect(service.ensureWorkspace(tenant, userB)).rejects.toThrow('invalid_identity');
     }, 30_000);
+
+    it('reserves remote logical quotas after confirmed cache eviction and rehydrates only the pinned snapshot', async () => {
+        const policy = (await db!.toonflowResourcePolicy.findUnique({ where: { id: 'global' } }))!;
+        await service.setStudioResourcePolicy({
+            enabled: true,
+            storage_quota_bytes: gib,
+            cpu_millis: policy.cpu_millis,
+            memory_bytes: policy.memory_bytes,
+            max_running: 3,
+            disk_reserve_bytes: gib,
+            idle_timeout_seconds: 5,
+            heartbeat_timeout_seconds: 30,
+            storage_mode: 'object',
+            object_storage_budget_bytes: 2n * gib,
+        });
+        const remoteNode = await service.registerWorkerNode({
+            name: 'object-node',
+            privateOrigin: 'https://10.1.0.3',
+            imageRevision: revision,
+            cpuMillis: 8000,
+            memoryBytes: 16n * gib,
+            diskBytes: 2n * gib,
+            maxRunning: 3,
+            storageMode: 'object',
+        });
+        const report = { ...fakeReport, storageMode: 'object' as const, diskBytes: 2n * gib };
+        await expect(service.pollWorkerNode(...auth(remoteNode), fakeReport)).rejects.toThrow('storage_mode_mismatch');
+        await service.pollWorkerNode(...auth(remoteNode), report);
+        const users = await Promise.all(
+            Array.from({ length: 3 }, () =>
+                db!.user.create({
+                    data: { email: randomUUID() + '@example.test', tenant_id: tenant },
+                }),
+            ),
+        );
+        const firstWorkspace = await service.ensureWorkspace(tenant, users[0].id);
+        expect(firstWorkspace).toMatchObject({
+            state: 'starting',
+            node_id: remoteNode.id,
+            storage_mode: 'object',
+            cache_present: true,
+        });
+        const secondWorkspace = await service.ensureWorkspace(tenant, users[1].id);
+        expect(secondWorkspace).toMatchObject({ state: 'waiting', node_id: null });
+        const firstClaim = (await service.pollWorkerNode(...auth(remoteNode), report)).operation!;
+        expect(firstClaim.payload).toMatchObject({ storageMode: 'object', allowInitialize: true });
+        const complete = (
+            claim: typeof firstClaim,
+            data: Omit<Parameters<typeof service.completeWorkerOperation>[2], 'id' | 'generation' | 'claimToken'>,
+        ) =>
+            service.completeWorkerOperation(...auth(remoteNode), {
+                id: claim.id,
+                generation: claim.generation,
+                claimToken: claim.claimToken,
+                ...data,
+            });
+        await expect(complete(firstClaim, { outcome: 'succeeded' })).rejects.toThrow('invalid_object_storage_result');
+        await complete(firstClaim, { outcome: 'succeeded', cachePresent: true, storageUsedBytes: 100n });
+
+        const stopClaim = async (workspace: typeof firstWorkspace, generation: number) => {
+            await db!.toonflowWorkspace.update({
+                where: { id: workspace.id },
+                data: { last_activity_at: new Date(Date.now() - 60_000) },
+            });
+            return (
+                await service.pollWorkerNode(...auth(remoteNode), {
+                    ...report,
+                    workspaces: [
+                        {
+                            instanceKey: workspace.instance_key,
+                            generation,
+                            state: 'ready',
+                            storageUsedBytes: 100n,
+                            cachePresent: true,
+                            activeOperations: 0,
+                            activeTasks: 0,
+                        },
+                    ],
+                })
+            ).operation!;
+        };
+        const stop = await stopClaim(firstWorkspace, firstClaim.generation);
+        expect(stop.kind).toBe('stop');
+        await expect(complete(stop, { outcome: 'succeeded', cachePresent: false })).rejects.toThrow(
+            'invalid_object_storage_result',
+        );
+        const snapshot = 'b'.repeat(64);
+        await complete(stop, {
+            outcome: 'succeeded',
+            cachePresent: false,
+            objectSnapshot: snapshot,
+            objectStoredBytes: 100n,
+        });
+        expect(await service.getWorkspace(tenant, users[0].id)).toMatchObject({
+            state: 'stopped',
+            node_id: remoteNode.id,
+            cache_present: false,
+            object_snapshot: snapshot,
+            object_stored_bytes: 100n,
+            storage_used_bytes: 100n,
+            cache_used_bytes: 0n,
+        });
+
+        const claimSecond = (await service.pollWorkerNode(...auth(remoteNode), report)).operation!;
+        expect(claimSecond.workspaceId).toBe(secondWorkspace.id);
+        await complete(claimSecond, { outcome: 'succeeded', cachePresent: true, storageUsedBytes: 100n });
+        const stopSecond = await stopClaim(secondWorkspace, claimSecond.generation);
+        await complete(stopSecond, {
+            outcome: 'succeeded',
+            cachePresent: false,
+            objectSnapshot: 'c'.repeat(64),
+            objectStoredBytes: 100n,
+        });
+        expect(await service.ensureWorkspace(tenant, users[2].id)).toMatchObject({ state: 'waiting', node_id: null });
+
+        // Released caches free node disk, never free the durable logical allocation.
+        await expect(service.requestWorkspaceResize(firstWorkspace.id, 2n * gib)).rejects.toThrow(
+            'object_storage_capacity',
+        );
+        await expect(
+            service.setStudioResourcePolicy({ ...policy, storage_mode: 'local', object_storage_budget_bytes: gib }),
+        ).rejects.toThrow('object_storage_capacity');
+        const reopening = await service.ensureWorkspace(tenant, users[0].id);
+        expect(reopening).toMatchObject({ state: 'starting', node_id: remoteNode.id, cache_present: true });
+        const resume = (await service.pollWorkerNode(...auth(remoteNode), report)).operation!;
+        expect(resume.workspaceId).toBe(firstWorkspace.id);
+        expect(resume.payload).toMatchObject({ storageMode: 'object', objectSnapshot: snapshot });
+        expect(resume.payload).not.toHaveProperty('allowInitialize');
+        await expect(
+            complete(resume, {
+                outcome: 'succeeded',
+                cachePresent: true,
+                objectSnapshot: 'd'.repeat(64),
+                objectStoredBytes: 100n,
+            }),
+        ).rejects.toThrow('object_snapshot_mismatch');
+        await complete(resume, {
+            outcome: 'succeeded',
+            cachePresent: true,
+            objectSnapshot: snapshot,
+            objectStoredBytes: 100n,
+            storageUsedBytes: 200n,
+        });
+        expect(await service.getWorkspace(tenant, users[0].id)).toMatchObject({
+            state: 'ready',
+            cache_used_bytes: 200n,
+        });
+        const failedStop = await stopClaim(firstWorkspace, resume.generation);
+        expect(failedStop.kind).toBe('stop');
+        const updatedSnapshot = 'e'.repeat(64);
+        await complete(failedStop, {
+            outcome: 'failed',
+            errorCode: 'workspace_cache_busy',
+            cachePresent: true,
+            objectSnapshot: updatedSnapshot,
+            objectStoredBytes: 300n,
+        });
+        expect(await service.getWorkspace(tenant, users[0].id)).toMatchObject({
+            state: 'failed',
+            cache_present: true,
+            object_snapshot: updatedSnapshot,
+            object_stored_bytes: 300n,
+        });
+        await service.ensureWorkspace(tenant, users[0].id);
+        const retry = (await service.pollWorkerNode(...auth(remoteNode), report)).operation!;
+        expect(retry.payload).toMatchObject({ objectSnapshot: updatedSnapshot });
+    }, 30_000);
 });

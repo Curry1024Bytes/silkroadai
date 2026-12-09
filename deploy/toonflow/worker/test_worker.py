@@ -7,6 +7,7 @@ import time
 import tarfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from gateway import render, instance_key, private_listener
 from runtime import Runtime, WorkerError, persisted_tasks, byte_count, filesystem_bytes, GIB, MIB
@@ -60,6 +61,9 @@ class FakeRuntime:
 
     def used(self, record):
         return 42
+
+    def storage_mode(self):
+        return "local"
 
 
 class WorkerTests(unittest.TestCase):
@@ -128,6 +132,11 @@ class WorkerTests(unittest.TestCase):
         self.worker.control = FakeControl()
         self.worker.poll_seconds = 0.01
         self.runtime.revision = 'a' * 40
+        budget = {"accountedBytes": "100", "observedBytes": "80", "pendingBytes": "20",
+                  "inventoryBytes": "70", "budgetBytes": "120", "warning": True,
+                  "inventoryAt": "2026-12-09T00:00:00Z"}
+        self.runtime.storage_mode = lambda: 'object'
+        self.runtime.storage = SimpleNamespace(budget_status=lambda: budget)
         self.worker.report = lambda: {'workspaces': []}
         self.records['w' + 'e' * 32] = {'instanceKey': 'w' + 'e' * 32}
         self.runtime.report = lambda record: record
@@ -142,8 +151,22 @@ class WorkerTests(unittest.TestCase):
         heartbeats = [body for endpoint, body in recorded if endpoint == 'poll' and body.get('busy')]
         self.assertTrue(heartbeats)
         self.assertEqual(heartbeats[0]['workspaces'], [{'instanceKey': 'w' + 'e' * 32}])
+        self.assertEqual(heartbeats[0]['objectBudget'], budget)
         self.assertEqual(recorded[-1][0], 'complete')
         self.assertEqual(self.runtime.starts, 1)
+
+    def test_budget_is_reported_only_for_object_storage_nodes(self):
+        self.runtime.root = '/tmp'
+        self.runtime.revision = 'a' * 40
+        self.runtime.capacity = lambda: (1000, GIB, GIB, 0)
+        self.runtime.sync_gateway = lambda keys: None
+        self.assertNotIn('objectBudget', self.worker.report())
+        budget = {"accountedBytes": "100", "observedBytes": "80", "pendingBytes": "20",
+                  "inventoryBytes": "70", "budgetBytes": "120", "warning": True,
+                  "inventoryAt": "2026-12-09T00:00:00Z"}
+        self.runtime.storage_mode = lambda: 'object'
+        self.runtime.storage = SimpleNamespace(budget_status=lambda: budget)
+        self.assertEqual(self.worker.report()['objectBudget'], budget)
 
 
 class GatewayTests(unittest.TestCase):

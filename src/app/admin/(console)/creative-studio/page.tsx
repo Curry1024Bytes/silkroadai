@@ -8,6 +8,8 @@ import { resolveLocale } from '@/lib/locale';
 type Policy = {
     enabled: boolean;
     storage_quota_bytes: string;
+    storage_mode: 'local' | 'object';
+    object_storage_budget_bytes: string;
     cpu_millis: number;
     memory_bytes: string;
     max_running: number;
@@ -25,9 +27,19 @@ type WorkerNode = {
     cpu_millis: number;
     memory_bytes: string;
     disk_bytes: string;
+    storage_mode: 'local' | 'object';
     available_cpu_millis: number;
     available_memory_bytes: string;
     available_disk_bytes: string;
+    object_budget: null | {
+        accountedBytes: string;
+        observedBytes: string;
+        pendingBytes: string;
+        inventoryBytes: string;
+        budgetBytes: string;
+        warning: boolean;
+        inventoryAt: string;
+    };
     max_running: number;
     heartbeat_at: string | null;
     _count: { workspaces: number };
@@ -40,6 +52,9 @@ type Workspace = {
     last_error_code: string | null;
     storage_quota_bytes: string;
     storage_used_bytes: string;
+    storage_mode: 'local' | 'object';
+    cache_present: boolean;
+    object_stored_bytes: string | null;
     last_activity_at: string | null;
 };
 
@@ -53,7 +68,14 @@ type Account = {
     workspace: Workspace | null;
 };
 
-type Data = { policy: Policy | null; nodes: WorkerNode[]; accounts: Account[]; total: number; page: number };
+type Data = {
+    policy: Policy | null;
+    nodes: WorkerNode[];
+    accounts: Account[];
+    total: number;
+    page: number;
+    objectStorage: { reservedBytes: string; committedBytes: string };
+};
 
 const policyFields = [
     ['storage_quota_bytes', '每个新工作台免费存储（字节）', 'Free storage per new workspace (bytes)', 'bytes'],
@@ -141,7 +163,13 @@ function StudioAdminContent() {
                 type === 'integer' ? Number(form.get(field)) : String(form.get(field)),
             ]),
         );
-        void update({ action: 'policy', enabled: form.get('enabled') === 'on', ...values });
+        void update({
+            action: 'policy',
+            enabled: form.get('enabled') === 'on',
+            storage_mode: form.get('storage_mode'),
+            object_storage_budget_bytes: String(form.get('object_storage_budget_bytes')),
+            ...values,
+        });
     }
 
     function registerNode(event: FormEvent<HTMLFormElement>) {
@@ -153,7 +181,7 @@ function StudioAdminContent() {
                 type === 'integer' ? Number(form.get(field)) : String(form.get(field)),
             ]),
         );
-        void update({ action: 'register', ...values });
+        void update({ action: 'register', storage_mode: form.get('storage_mode'), ...values });
     }
 
     const card = `rounded-xl border p-5 ${isDark ? 'border-slate-700 bg-slate-900 text-slate-100' : 'border-slate-200 bg-white text-slate-900'}`;
@@ -197,6 +225,8 @@ function StudioAdminContent() {
               unauthorized: 'This page requires a superadmin account.',
               invalid_input: 'Check the configuration values.',
               insufficient_capacity: 'The selected node has insufficient capacity.',
+              object_storage_capacity: 'Object storage quota budget is insufficient.',
+              invalid_storage_policy: 'Check the object storage quota budget.',
               node_has_active_workspaces: 'This node still has active workspaces or unfinished operations.',
               quota_shrink_unsupported: 'Storage quotas can only be increased.',
               unapproved_worker_origin: 'The origin is absent from the managed node allowlist.',
@@ -205,6 +235,8 @@ function StudioAdminContent() {
               unauthorized: '需要超级管理员权限。',
               invalid_input: '请检查配置值。',
               insufficient_capacity: '节点容量不足。',
+              object_storage_capacity: '对象存储总额度不足。',
+              invalid_storage_policy: '请检查对象存储总额度。',
               node_has_active_workspaces: '节点仍有运行工作台或未完成操作。',
               quota_shrink_unsupported: '存储额度只能扩大。',
               unapproved_worker_origin: '节点地址不在已配置的受管节点清单中。',
@@ -262,6 +294,42 @@ function StudioAdminContent() {
                                     {en ? 'Automatic workspace allocation enabled' : '启用工作台自动分配'}
                                 </label>
                                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                    <label className="space-y-1 text-sm">
+                                        <span className="block">
+                                            {en ? 'New workspace storage' : '新工作台存储方式'}
+                                        </span>
+                                        <select
+                                            name="storage_mode"
+                                            className={input}
+                                            defaultValue={data.policy?.storage_mode ?? 'local'}
+                                        >
+                                            <option value="local">
+                                                {en ? 'Local persistent disk' : '本地持久磁盘'}
+                                            </option>
+                                            <option value="object">
+                                                {en ? 'Object storage and local cache' : '对象存储与本地缓存'}
+                                            </option>
+                                        </select>
+                                    </label>
+                                    <label className="space-y-1 text-sm">
+                                        <span className="block">
+                                            {en ? 'Object storage quota budget (bytes)' : '对象存储总额度（字节）'}
+                                        </span>
+                                        <input
+                                            className={input}
+                                            type="text"
+                                            name="object_storage_budget_bytes"
+                                            inputMode="numeric"
+                                            pattern="[0-9]{1,18}"
+                                            required
+                                            defaultValue={data.policy?.object_storage_budget_bytes ?? '0'}
+                                        />
+                                        <span className={`block text-xs ${muted}`}>
+                                            {en ? 'Allocated' : '已分配'} {gibibytes(data.objectStorage.reservedBytes)}{' '}
+                                            ·{en ? 'Last synchronized data' : '最近同步数据'}{' '}
+                                            {gibibytes(data.objectStorage.committedBytes)}
+                                        </span>
+                                    </label>
                                     {policyFields.map(([field, zhLabel, enLabel, type]) => (
                                         <label key={field} className="space-y-1 text-sm">
                                             <span className="block">{en ? enLabel : zhLabel}</span>
@@ -301,6 +369,15 @@ function StudioAdminContent() {
                                             : '填写已受管的私有 HTTPS 地址和验收通过的镜像版本。'}
                                     </p>
                                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                        <label className="space-y-1 text-sm">
+                                            <span className="block">{en ? 'Storage capability' : '存储能力'}</span>
+                                            <select className={input} name="storage_mode" defaultValue="local">
+                                                <option value="local">{en ? 'Local disk' : '本地磁盘'}</option>
+                                                <option value="object">
+                                                    {en ? 'Object storage enabled' : '已配置对象存储'}
+                                                </option>
+                                            </select>
+                                        </label>
                                         {nodeFields.map(([field, zhLabel, enLabel, type]) => (
                                             <label className="space-y-1 text-sm" key={field}>
                                                 <span className="block">{en ? enLabel : zhLabel}</span>
@@ -393,6 +470,14 @@ function StudioAdminContent() {
                                                         <p className="font-medium">{node.name}</p>
                                                         <p className={`text-xs ${muted}`}>
                                                             {node.image_revision.slice(0, 8)}
+                                                            {' · '}
+                                                            {node.storage_mode === 'object'
+                                                                ? en
+                                                                    ? 'Object storage'
+                                                                    : '对象存储'
+                                                                : en
+                                                                  ? 'Local disk'
+                                                                  : '本地磁盘'}
                                                         </p>
                                                     </td>
                                                     <td className="px-2 py-3">
@@ -415,6 +500,55 @@ function StudioAdminContent() {
                                                     <td className="px-2 py-3">
                                                         {gibibytes(node.available_disk_bytes)} /{' '}
                                                         {gibibytes(node.disk_bytes)}
+                                                        {node.storage_mode === 'object' && (
+                                                            <div className={`mt-2 space-y-1 text-xs ${muted}`}>
+                                                                {node.object_budget ? (
+                                                                    <>
+                                                                        <p
+                                                                            className={
+                                                                                node.object_budget.warning
+                                                                                    ? 'text-amber-600 font-medium'
+                                                                                    : undefined
+                                                                            }
+                                                                        >
+                                                                            COS{' '}
+                                                                            {gibibytes(
+                                                                                node.object_budget.accountedBytes,
+                                                                            )}{' '}
+                                                                            /{' '}
+                                                                            {gibibytes(node.object_budget.budgetBytes)}
+                                                                        </p>
+                                                                        <p>
+                                                                            {en ? 'Pending reservations' : '未确认预留'}{' '}
+                                                                            {gibibytes(node.object_budget.pendingBytes)}
+                                                                        </p>
+                                                                        <p>
+                                                                            {en ? 'Last inventory' : '最近盘点'}{' '}
+                                                                            {gibibytes(
+                                                                                node.object_budget.inventoryBytes,
+                                                                            )}{' '}
+                                                                            ·{' '}
+                                                                            {new Date(
+                                                                                node.object_budget.inventoryAt,
+                                                                            ).toLocaleString()}
+                                                                        </p>
+                                                                        {node.object_budget.warning && (
+                                                                            <p className="text-amber-600">
+                                                                                {en
+                                                                                    ? 'Capacity or inventory warning'
+                                                                                    : '容量或盘点告警'}
+                                                                            </p>
+                                                                        )}
+                                                                    </>
+                                                                ) : (
+                                                                    <p>
+                                                                        {en
+                                                                            ? 'COS budget not reported'
+                                                                            : 'COS 容量尚未上报'}
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td className="px-2 py-3">
                                                         {node._count.workspaces} / {node.max_running}{' '}
@@ -562,6 +696,48 @@ function StudioAdminContent() {
                                                         {workspace
                                                             ? `${gibibytes(workspace.storage_used_bytes)} / ${gibibytes(workspace.storage_quota_bytes)}`
                                                             : '—'}
+                                                        {workspace && (
+                                                            <p className={`text-xs ${muted}`}>
+                                                                {workspace.storage_mode === 'object'
+                                                                    ? workspace.cache_present
+                                                                        ? en
+                                                                            ? 'Object storage · cache reserved'
+                                                                            : '对象存储 · 已预留缓存'
+                                                                        : en
+                                                                          ? 'Object storage · cache released'
+                                                                          : '对象存储 · 已释放缓存'
+                                                                    : en
+                                                                      ? 'Local persistent disk'
+                                                                      : '本地持久磁盘'}
+                                                            </p>
+                                                        )}
+                                                        {workspace?.object_stored_bytes !== null &&
+                                                            workspace?.object_stored_bytes !== undefined && (
+                                                                <p className={`text-xs ${muted}`}>
+                                                                    {en ? 'Last synchronized' : '最近同步'}{' '}
+                                                                    {gibibytes(workspace.object_stored_bytes)}
+                                                                </p>
+                                                            )}
+                                                        {workspace?.state === 'stopped' &&
+                                                            workspace.storage_mode === 'local' &&
+                                                            data.nodes.some(
+                                                                (node) =>
+                                                                    node.id === workspace.node_id &&
+                                                                    node.storage_mode === 'object',
+                                                            ) && (
+                                                                <button
+                                                                    className={`mt-2 ${button}`}
+                                                                    disabled={saving || loading}
+                                                                    onClick={() =>
+                                                                        void update({
+                                                                            action: 'convert_storage',
+                                                                            workspace_id: workspace.id,
+                                                                        })
+                                                                    }
+                                                                >
+                                                                    {en ? 'Move to object storage' : '迁入对象存储'}
+                                                                </button>
+                                                            )}
                                                     </td>
                                                     <td className="px-2 py-3">
                                                         <button

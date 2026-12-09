@@ -22,5 +22,6 @@
     "maxRunning": 2,
     "maxQuotaBytes": "4294967296",
     "diskReserveBytes": "2147483648",
-    "pollSeconds": 5
+    "pollSeconds": 5,
+    "objectStorage": null
 }

@@ -47,12 +47,13 @@ const state = document.getElementById('state');
 const retry = document.getElementById('retry');
 const frame = document.getElementById('studio');
 let started = false;
+let activate = true;
 let loading = false;
 async function refresh() {
   if (loading) return;
   loading = true;
   try {
-    const res = await fetch('/_llmroute/status', {method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Toonflow-Frame-Needed': started ? '0':'1'}});
+    const res = await fetch('/_llmroute/status', {method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Toonflow-Frame-Needed': activate && !started ? '1':'0'}});
     if (res.status === 401 || res.status === 403) { location.reload(); return; }
     if (!res.ok) throw new Error('unavailable');
     const value = await res.json();
@@ -62,16 +63,23 @@ async function refresh() {
       form.method = 'POST'; form.action = origin + '/_llmroute/bootstrap'; form.target = 'studio';
       const field = document.createElement('input'); field.type = 'hidden'; field.name = 'ticket'; field.value = value.ticket;
       form.append(field); document.body.append(form); form.submit(); form.remove();
-      started = true; waiting.style.display = 'none'; frame.style.display = 'block';
-    } else if (value.state !== 'ready') {
-      started = false; frame.style.display = 'none'; waiting.style.display = 'grid';
-      state.textContent = value.state === 'waiting' ? '等待可用资源…' : value.state === 'offline' ? '工作台节点暂不可用…' : value.state === 'failed' ? '工作台准备失败，可重试。' : '正在启动工作台…';
+      started = true; activate = false;
     }
-    retry.hidden = true;
+    if (value.state === 'ready' && started) {
+      waiting.style.display = 'none'; frame.style.display = 'block'; retry.hidden = true;
+    } else {
+      if (started && value.state === 'stopped') {
+        started = false; activate = false;
+      }
+      frame.style.display = 'none'; waiting.style.display = 'grid';
+      state.textContent = value.state === 'stopped' ? '工作台已停止，可重新打开。' : value.state === 'stopping' ? '正在安全保存工作台…' : value.state === 'waiting' ? '等待可用资源…' : value.state === 'offline' ? '工作台节点暂不可用…' : value.state === 'failed' ? '工作台准备失败，可重试。' : value.state === 'ready' ? '工作台已就绪，可重新打开。' : '正在启动工作台…';
+      retry.hidden = value.state === 'stopping' || (activate && value.state !== 'failed' && value.state !== 'offline');
+      retry.textContent = !activate && ['stopped','ready'].includes(value.state) ? '重新打开' : '重试';
+    }
   } catch { state.textContent = '创作台暂不可用，请重试。'; retry.hidden = false; }
   finally { loading = false; }
 }
-retry.addEventListener('click', refresh); refresh(); setInterval(refresh, 10000);
+retry.addEventListener('click', () => { started = false; activate = true; refresh(); }); refresh(); setInterval(refresh, 10000);
 </script></html>`;
     const response = new NextResponse(html, {
         headers: {
@@ -134,14 +142,19 @@ export async function POST(request: NextRequest, context: Context) {
     const account = session && (await authenticateShellSession(session));
     if (!account || !session) return deny(401);
     try {
-        const workspace = await ensureWorkspace(account.tenant.id, account.user.id);
+        const frameNeeded = request.headers.get('x-toonflow-frame-needed') === '1';
+        // Status polls must not refresh the workspace's activity or reallocate
+        // a stopped workspace. A frame launch is an explicit activation.
+        const workspace = frameNeeded
+            ? await ensureWorkspace(account.tenant.id, account.user.id)
+            : await getWorkspace(account.tenant.id, account.user.id);
+        if (!workspace) return NextResponse.json({ state: 'stopped' }, { headers });
         const workspaceOrigin = 'https://' + workspace.host;
         if (workspace.state !== 'ready')
             return NextResponse.json({ state: workspace.state, origin: workspaceOrigin }, { headers });
         if (!(await getRoutableWorkspace(workspace.host)))
             return NextResponse.json({ state: 'offline', origin: workspaceOrigin }, { headers });
-        if (request.headers.get('x-toonflow-frame-needed') !== '1')
-            return NextResponse.json({ state: 'ready', origin: workspaceOrigin }, { headers });
+        if (!frameNeeded) return NextResponse.json({ state: 'ready', origin: workspaceOrigin }, { headers });
         const ticket = await issueWorkspaceTicket(session);
         if (!ticket) return deny(401);
         return NextResponse.json({ state: 'ready', origin: workspaceOrigin, ticket }, { headers });

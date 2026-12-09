@@ -1,0 +1,2 @@
+# Install into the worker's private virtual environment on the host.
+cos-python-sdk-v5==1.9.46

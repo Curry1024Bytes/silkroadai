@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
     updateAccount: vi.fn(),
     register: vi.fn(),
     resize: vi.fn(),
+    convert: vi.fn(),
+    objectStorage: vi.fn(),
     setState: vi.fn(),
 }));
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: mocks.auth }));
@@ -19,12 +21,15 @@ vi.mock('@/lib/db', () => ({
     prisma: {
         toonflowResourcePolicy: { findUnique: mocks.policy, upsert: mocks.upsert },
         toonflowWorkerNode: { findMany: mocks.nodes },
+        toonflowWorkspace: { aggregate: mocks.objectStorage },
         user: { findMany: mocks.users, count: mocks.count, updateMany: mocks.updateAccount },
     },
 }));
 vi.mock('@/lib/toonflow/workspace-scheduler', () => ({
     registerWorkerNode: mocks.register,
     requestWorkspaceResize: mocks.resize,
+    convertWorkspaceStorage: mocks.convert,
+    setStudioResourcePolicy: mocks.upsert,
     setWorkerNodeState: mocks.setState,
     StudioSchedulerError: class StudioSchedulerError extends Error {},
 }));
@@ -67,10 +72,12 @@ beforeEach(() => {
     mocks.nodes.mockResolvedValue([]);
     mocks.users.mockResolvedValue([]);
     mocks.count.mockResolvedValue(0);
-    mocks.upsert.mockImplementation(({ create }) => Promise.resolve(create));
+    mocks.upsert.mockImplementation((input) => Promise.resolve(input));
+    mocks.objectStorage.mockResolvedValue({ _sum: { storage_quota_bytes: 0n, object_stored_bytes: null } });
     mocks.updateAccount.mockResolvedValue({ count: 1 });
     mocks.setState.mockResolvedValue({ id, state: 'draining', credential_hash: 'sensitive' });
     mocks.resize.mockResolvedValue({ id, state: 'migrating' });
+    mocks.convert.mockResolvedValue({ id, state: 'waiting', storage_mode: 'object' });
     mocks.register.mockResolvedValue({ id, bearer: 'registration-token' });
 });
 
@@ -92,10 +99,31 @@ describe('superadmin creative studio management', () => {
         expect(response.status).toBe(200);
         expect((await response.json()).policy).toMatchObject({ enabled: true, storage_quota_bytes: '4294967296' });
         expect(mocks.upsert).toHaveBeenCalledWith(
-            expect.objectContaining({
-                create: expect.objectContaining({ storage_quota_bytes: 4294967296n, enabled: true }),
-            }),
+            expect.objectContaining({ storage_quota_bytes: 4294967296n, enabled: true }),
         );
+    });
+
+    it('roundtrips object quota budgets, allocation totals and an explicit storage conversion', async () => {
+        const remotePolicy = { ...policy, storage_mode: 'object', object_storage_budget_bytes: '10000000000' };
+        const result = await PATCH(request(remotePolicy));
+        expect(result.status).toBe(200);
+        expect((await result.json()).policy).toMatchObject({
+            storage_mode: 'object',
+            object_storage_budget_bytes: '10000000000',
+        });
+        mocks.objectStorage.mockResolvedValue({
+            _sum: { storage_quota_bytes: 4294967296n, object_stored_bytes: 100n },
+        });
+        expect((await (await GET(request())).json()).objectStorage).toEqual({
+            reservedBytes: '4294967296',
+            committedBytes: '100',
+        });
+        expect(await (await PATCH(request({ action: 'convert_storage', workspace_id: id }))).json()).toEqual({
+            id,
+            state: 'waiting',
+            storage_mode: 'object',
+        });
+        expect(mocks.convert).toHaveBeenCalledWith(id);
     });
 
     it('reads narrow node data and supports account pause, node drain and quota increase', async () => {

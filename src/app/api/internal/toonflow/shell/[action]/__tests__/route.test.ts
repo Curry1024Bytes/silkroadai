@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '../route';
 import {
@@ -151,11 +152,78 @@ describe('studio shell route', () => {
             await (await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '0' }), ctx('status'))).json(),
         ).toEqual({ state: 'ready', origin: 'https://' + host });
         expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+        expect(getWorkspace).toHaveBeenCalledWith(tenantId, userId);
+        expect(ensureWorkspace).not.toHaveBeenCalled();
         expect(
             await (await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'))).json(),
         ).toEqual({ state: 'ready', origin: 'https://' + host, ticket });
         expect(ensureWorkspace).toHaveBeenCalledWith(tenantId, userId);
         expect(issueWorkspaceTicket).toHaveBeenCalledWith(session);
+    });
+    it('reports a stopped or not yet allocated workspace without waking it on passive polls', async () => {
+        vi.mocked(getWorkspace)
+            .mockResolvedValueOnce({ ...workspace, state: 'stopped' })
+            .mockResolvedValueOnce(null);
+        const passive = () => POST(request('status', 'POST', { 'x-toonflow-frame-needed': '0' }), ctx('status'));
+        expect(await (await passive()).json()).toEqual({ state: 'stopped', origin: 'https://' + host });
+        expect(await (await passive()).json()).toEqual({ state: 'stopped' });
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+    });
+    it('keeps a stopped browser tab passive until the user requests another frame', async () => {
+        const page = await GET(request('page', 'GET'), ctx('page'));
+        const script = (await page.text()).match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)?.[1];
+        expect(script).toBeTruthy();
+        const element = () => ({ style: { display: '' }, hidden: false, textContent: '', append: vi.fn() });
+        let retryClick = () => {};
+        const elements = {
+            waiting: element(),
+            state: element(),
+            retry: {
+                ...element(),
+                addEventListener: (_event: string, listener: () => void) => (retryClick = listener),
+            },
+            studio: element(),
+        };
+        const form = { submit: vi.fn(), append: vi.fn(), remove: vi.fn() };
+        const replies = ['ready', 'stopping', 'stopped', 'stopped', 'ready'];
+        const poll = vi.fn(async (url: string, options: { headers: Record<string, string> }) => {
+            expect(url).toBe('/_llmroute/status');
+            expect(['0', '1']).toContain(options.headers['X-Toonflow-Frame-Needed']);
+            const state = replies.shift();
+            return {
+                ok: true,
+                json: async () => ({ state, origin: 'https://' + host, ...(state === 'ready' ? { ticket } : {}) }),
+            };
+        });
+        let refresh: () => Promise<void> = async () => {};
+        runInNewContext(script!, {
+            fetch: poll,
+            document: {
+                getElementById: (id: keyof typeof elements) => elements[id],
+                createElement: (tag: string) => (tag === 'form' ? form : {}),
+                body: { append: vi.fn() },
+            },
+            location: { reload: vi.fn() },
+            setInterval: (callback: () => Promise<void>) => (refresh = callback),
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await refresh();
+        await refresh();
+        await refresh();
+        expect(elements.retry.textContent).toBe('重新打开');
+        expect(elements.retry.hidden).toBe(false);
+        expect(form.submit).toHaveBeenCalledTimes(1);
+        retryClick();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(poll.mock.calls.map(([, options]) => options.headers['X-Toonflow-Frame-Needed'])).toEqual([
+            '1',
+            '0',
+            '0',
+            '0',
+            '1',
+        ]);
+        expect(form.submit).toHaveBeenCalledTimes(2);
     });
     it('prepares and reopens a workspace without contacting any model or billing endpoint', async () => {
         const upstream = vi.fn(async () => {

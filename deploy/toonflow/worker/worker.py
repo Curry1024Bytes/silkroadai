@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 
 from gateway import instance_key, uuid, file_name, https_origin, render
 from runtime import Runtime, WorkerError, atomic_write, byte_count, integer, read_regular, private_directory, now_iso, require
+from object_store import StorageError
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -78,7 +79,19 @@ class Worker:
         self.control = control
         self.records = records
         self.save = save
+        self.runtime.persist = save
         self.poll_seconds = poll_seconds
+        self.object_budget_warning = None
+
+    def budget_report(self):
+        if self.runtime.storage_mode() != "object":
+            return {}
+        status = self.runtime.storage.budget_status()
+        warning = status["warning"]
+        if warning != self.object_budget_warning:
+            print("Object storage budget warning" if warning else "Object storage budget within threshold", flush=True)
+            self.object_budget_warning = warning
+        return {"objectBudget": status}
 
     def validate_operation(self, op):
         require(isinstance(op, dict) and isinstance(op.get("payload"), dict), "invalid_operation")
@@ -95,7 +108,23 @@ class Worker:
             "stop": set(), "inspect": set(), "resize": {"quotaBytes", "diskReserveBytes"},
             "backup": set(), "restore": {"backupId", "backupSha256", "quotaBytes", "cpuMillis", "memoryBytes", "diskReserveBytes"},
         }
-        require(set(op["payload"]) == fields[op["kind"]], "invalid_operation_payload")
+        payload = op["payload"]
+        required = fields[op["kind"]]
+        optional = {"storageMode", "objectSnapshot"} if op["kind"] in ("start", "restore") else set()
+        if op["kind"] == "start":
+            optional.add("allowInitialize")
+        require(required <= set(payload) <= required | optional, "invalid_operation_payload")
+        mode = payload.get("storageMode", "local")
+        require(mode in ("local", "object"), "invalid_storage_mode")
+        if mode == "object":
+            if "objectSnapshot" in payload:
+                require(isinstance(payload["objectSnapshot"], str)
+                        and re.fullmatch(r"[a-f0-9]{64}", payload["objectSnapshot"]), "invalid_object_snapshot")
+            if "allowInitialize" in payload:
+                require(type(payload["allowInitialize"]) is bool and not (
+                    payload["allowInitialize"] and "objectSnapshot" in payload), "invalid_storage_initialization")
+        else:
+            require(not ({"objectSnapshot", "allowInitialize"} & set(payload)), "invalid_operation_payload")
 
     def execute(self, op):
         self.validate_operation(op)
@@ -130,9 +159,11 @@ class Worker:
             if str(error) != "workspace_busy":
                 record["state"] = "failed"
             outcome = {"outcome": "failed", "errorCode": str(error)}
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, StorageError):
             record["state"] = "failed"
             outcome = {"outcome": "failed", "errorCode": "node_operation_failed"}
+        if isinstance(self.runtime, Runtime):
+            outcome.update(self.runtime.storage_report(record))
         record["lastActivityAt"] = now_iso()
         record["result"] = outcome
         self.save()
@@ -153,7 +184,8 @@ class Worker:
         cpu, memory, _, _ = self.runtime.capacity()
         disk = os.statvfs(self.runtime.root)
         return {"cpuMillis": cpu, "memoryBytes": str(memory), "diskBytes": str(disk.f_bavail * disk.f_frsize),
-                "imageRevision": self.runtime.revision, "workspaces": reports}
+                "imageRevision": self.runtime.revision, "storageMode": self.runtime.storage_mode(), "workspaces": reports,
+                **self.budget_report()}
 
     def step(self):
         response = self.control.post("poll", self.report())
@@ -182,9 +214,10 @@ class Worker:
                         self.control.post("poll", {
                             "busy": True,
                             "cpuMillis": 0, "memoryBytes": "0", "diskBytes": "0",
-                            "imageRevision": self.runtime.revision, "workspaces": reports,
+                            "imageRevision": self.runtime.revision, "storageMode": self.runtime.storage_mode(),
+                            "workspaces": reports, **self.budget_report(),
                         })
-                    except (URLError, WorkerError, OSError, ValueError):
+                    except (URLError, WorkerError, OSError, ValueError, StorageError):
                         print("Worker operation heartbeat unavailable", flush=True)
         result = self.control.post("complete", completion)
         require(result.get("accepted") is True, "completion_not_accepted")
@@ -221,7 +254,7 @@ def main():
                 worker.step()
             except HTTPError as error:
                 print(f"Worker control HTTP {error.code}", flush=True)
-            except (URLError, WorkerError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            except (URLError, WorkerError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, StorageError):
                 print("Worker operation or control connection unavailable", flush=True)
             time.sleep(config.get("pollSeconds", 5))
 

@@ -14,6 +14,31 @@ const bytes = z
     .regex(/^(0|[1-9]\d{0,18})$/)
     .transform(BigInt)
     .refine((value) => value <= 9_223_372_036_854_775_807n);
+const byteString = z.string().regex(/^(0|[1-9]\d{0,18})$/);
+const objectBudget = z
+    .strictObject({
+        accountedBytes: byteString,
+        observedBytes: byteString,
+        pendingBytes: byteString,
+        inventoryBytes: byteString,
+        budgetBytes: byteString,
+        warning: z.boolean(),
+        inventoryAt: z.string().datetime({ offset: true }),
+    })
+    .refine((value) => {
+        const counters = [
+            value.accountedBytes,
+            value.observedBytes,
+            value.pendingBytes,
+            value.inventoryBytes,
+            value.budgetBytes,
+        ].map(BigInt);
+        return (
+            counters.every((counter) => counter <= 9_223_372_036_854_775_807n) &&
+            counters[4] > 0n &&
+            counters[0] === counters[1] + counters[2]
+        );
+    });
 const pollBody = z
     .object({
         busy: z.boolean().optional(),
@@ -21,6 +46,8 @@ const pollBody = z
         memoryBytes: bytes,
         diskBytes: bytes,
         imageRevision: z.string().regex(/^[0-9a-f]{40}$/),
+        storageMode: z.enum(['local', 'object']).optional(),
+        objectBudget: objectBudget.optional(),
         workspaces: z
             .array(
                 z
@@ -29,6 +56,12 @@ const pollBody = z
                         generation: integer,
                         state: z.enum(['ready', 'stopped', 'failed']),
                         storageUsedBytes: bytes,
+                        cachePresent: z.boolean().optional(),
+                        objectSnapshot: z
+                            .string()
+                            .regex(/^[0-9a-f]{64}$/)
+                            .optional(),
+                        objectStoredBytes: bytes.optional(),
                         activeOperations: integer,
                         activeTasks: integer,
                         lastActivityAt: z
@@ -37,11 +70,17 @@ const pollBody = z
                             .transform((value) => new Date(value))
                             .optional(),
                     })
-                    .strict(),
+                    .strict()
+                    .refine(
+                        (value) =>
+                            (value.objectSnapshot === undefined) === (value.objectStoredBytes === undefined) &&
+                            (value.cachePresent !== false || value.objectSnapshot !== undefined),
+                    ),
             )
             .max(500),
     })
     .strict()
+    .refine((value) => !value.objectBudget || value.storageMode === 'object')
     .refine((value) => new Set(value.workspaces.map((item) => item.instanceKey)).size === value.workspaces.length);
 const completeBody = z
     .object({
@@ -50,6 +89,12 @@ const completeBody = z
         claimToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
         outcome: z.enum(['succeeded', 'failed']),
         storageUsedBytes: bytes.optional(),
+        cachePresent: z.boolean().optional(),
+        objectSnapshot: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/)
+            .optional(),
+        objectStoredBytes: bytes.optional(),
         errorCode: z
             .string()
             .regex(/^[a-z][a-z0-9_]{0,63}$/)
@@ -60,7 +105,12 @@ const completeBody = z
             .regex(/^[0-9a-f]{64}$/)
             .optional(),
     })
-    .strict();
+    .strict()
+    .refine(
+        (value) =>
+            (value.objectSnapshot === undefined) === (value.objectStoredBytes === undefined) &&
+            (value.cachePresent !== false || value.objectSnapshot !== undefined),
+    );
 
 function result(payload: unknown, status = 200) {
     return NextResponse.json(payload, { status, headers: { 'Cache-Control': 'no-store' } });
