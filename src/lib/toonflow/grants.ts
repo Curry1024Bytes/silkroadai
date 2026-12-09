@@ -220,7 +220,11 @@ export async function authenticateStudioSession(userId: string, session: string)
         select: grantSelect,
     });
     if (!grant || !grant.studio_expires_at || grant.studio_expires_at <= now) return null;
-    if (getToonflowConfig()?.selfService && (!grant.shell_session_hash || !grant.shell_expires_at || grant.shell_expires_at <= now)) return null;
+    if (
+        getToonflowConfig()?.selfService &&
+        (!grant.shell_session_hash || !grant.shell_expires_at || grant.shell_expires_at <= now)
+    )
+        return null;
     return resolveGrantAccount(grant, userId, now);
 }
 
@@ -400,7 +404,9 @@ export async function resolveActiveStudioAccount(userId: string) {
             revoked_at: null,
             studio_session_hash: { not: null },
             studio_expires_at: { gt: now },
-            ...(getToonflowConfig()?.selfService ? { shell_session_hash: { not: null }, shell_expires_at: { gt: now } } : {}),
+            ...(getToonflowConfig()?.selfService
+                ? { shell_session_hash: { not: null }, shell_expires_at: { gt: now } }
+                : {}),
             portal_expires_at: { gt: now },
             user: entitledUserWhere(account),
             OR: [
