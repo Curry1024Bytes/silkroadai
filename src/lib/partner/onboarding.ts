@@ -16,7 +16,7 @@ export function signPartnerSiteChallenge(domain: string, tenantId: string, chall
         .digest('hex');
 }
 
-async function checkDomain(domain: string | null, tenantId: string) {
+export async function checkPartnerDomain(domain: string | null, tenantId: string) {
     if (!domain || !DOMAIN_RE.test(domain)) return false;
     const challenge = randomBytes(16).toString('hex');
     try {
@@ -56,7 +56,7 @@ export async function getPartnerOnboarding(tenantId: string) {
     });
     if (!tenant?.partner_owner_id) return null;
     const [domainReady, models, retail] = await Promise.all([
-        checkDomain(tenant.primary_domain, tenant.id),
+        checkPartnerDomain(tenant.primary_domain, tenant.id),
         listPartnerModelPrices(tenant.id, 'retail').catch(() => []),
         loadPartnerModelQuotes(tenant.id).catch(() => null),
     ]);

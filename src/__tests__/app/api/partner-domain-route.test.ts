@@ -11,8 +11,10 @@ const mockClaimUpsert = vi.fn();
 const mockClaimDelete = vi.fn();
 const mockTx = vi.fn();
 const mockLock = vi.fn();
+const mockCheckPartnerDomain = vi.fn();
 
 vi.mock('@/lib/admin/auth', () => ({ resolveAdmin: (...a: unknown[]) => mockResolveAdmin(...a) }));
+vi.mock('@/lib/partner/onboarding', () => ({ checkPartnerDomain: (...a: unknown[]) => mockCheckPartnerDomain(...a) }));
 vi.mock('@/lib/admin-auth', () => ({
     unauthorizedResponse: () => NextResponse.json({ error: '未授权' }, { status: 401 }),
 }));
@@ -86,6 +88,7 @@ beforeEach(() => {
     );
     mockResolveTxt.mockResolvedValue([['abc']]);
     mockResolveCname.mockResolvedValue(['custom.llmroute.club.']);
+    mockCheckPartnerDomain.mockResolvedValue(true);
 });
 
 describe('POST /api/partner/domain', () => {
@@ -106,6 +109,57 @@ describe('POST /api/partner/domain', () => {
         );
         expect(data.pending.txt).toMatchObject({ host: '_llmroute-verify.new.example.com', type: 'TXT' });
         expect(data.pending.cname).toMatchObject({ host: 'new.example.com', type: 'CNAME' });
+    });
+
+    it('reuses the existing TXT token when requesting the same pending domain', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'new.example.com', token: 'original-token' });
+        const res = await POST(req('POST', { domain: 'NEW.Example.com.' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+            already_bound: false,
+            pending: { domain: 'new.example.com', txt: { value: 'original-token' } },
+        });
+        expect(mockClaimUpsert).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
+    });
+
+    it('returns the current bound domain without generating a new token', async () => {
+        // A claim opened by another tenant before staff configured this domain does not unbind it.
+        mockClaimFindFirst.mockResolvedValue({ tenant_id: 'other' });
+        const res = await POST(req('POST', { domain: 'old.example.com' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ already_bound: true, pending: null });
+        expect(mockClaimUpsert).not.toHaveBeenCalled();
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a new claim if another tenant already has a pending claim for that domain', async () => {
+        mockClaimFindFirst.mockResolvedValue({ tenant_id: 'other' });
+        const res = await POST(req('POST', { domain: 'new.example.com' }));
+        expect(res.status).toBe(409);
+        expect(mockClaimUpsert).not.toHaveBeenCalled();
+    });
+
+    it('cleans a redundant claim when requesting the already bound primary domain', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'old.example.com', token: 'redundant-token' });
+        const res = await POST(req('POST', { domain: 'old.example.com' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ already_bound: true, pending: null });
+        expect(mockClaimDelete).toHaveBeenCalledWith({ where: { tenant_id: TENANT } });
+        expect(mockClaimUpsert).not.toHaveBeenCalled();
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps a different pending domain when requesting the already bound primary domain', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'new.example.com', token: 'other-token' });
+        const res = await POST(req('POST', { domain: 'old.example.com' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+            already_bound: true,
+            pending: { domain: 'new.example.com', txt: { value: 'other-token' } },
+        });
+        expect(mockClaimUpsert).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
     });
 
     it('rejects invalid, platform and already-used domains', async () => {
@@ -130,14 +184,67 @@ describe('POST /api/partner/domain — verify', () => {
     it('fails when the TXT record does not match', async () => {
         mockResolveTxt.mockResolvedValue([['wrong']]);
         const data = await (await POST(req('POST', { action: 'verify' }))).json();
-        expect(data).toMatchObject({ verified: false, txt_ok: false });
+        expect(data).toMatchObject({ verified: false, txt_ok: false, txt_status: 'mismatch', txt_records: ['wrong'] });
         expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['ENOTFOUND', 'missing'],
+        ['ENODATA', 'missing'],
+        ['ETIMEOUT', 'lookup_error'],
+        ['ESERVFAIL', 'lookup_error'],
+    ])('distinguishes a DNS %s error from a mismatched TXT value', async (code, status) => {
+        mockResolveTxt.mockRejectedValue(Object.assign(new Error(code), { code }));
+        const res = await POST(req('POST', { action: 'verify' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ verified: false, txt_status: status, txt_records: [] });
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
+    });
+
+    it('reports an empty TXT answer as missing', async () => {
+        mockResolveTxt.mockResolvedValue([]);
+        const data = await (await POST(req('POST', { action: 'verify' }))).json();
+        expect(data).toMatchObject({ verified: false, txt_status: 'missing', txt_records: [] });
+    });
+
+    it('removes a historical claim for the already bound primary domain without reporting a TXT match', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'old.example.com', token: 'new-token' });
+        mockResolveTxt.mockResolvedValue([['original-token']]);
+        const res = await POST(req('POST', { action: 'verify' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+            verified: false,
+            txt_status: 'mismatch',
+            already_bound: true,
+            primary_domain: 'old.example.com',
+            pending: null,
+        });
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockClaimDelete).toHaveBeenCalledWith({ where: { tenant_id: TENANT } });
+    });
+
+    it('still validates cross-tenant ownership before removing a redundant claim', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'old.example.com', token: 'new-token' });
+        mockResolveTxt.mockResolvedValue([['original-token']]);
+        mockTenantFindFirst.mockResolvedValue({ id: 'other' });
+        const res = await POST(req('POST', { action: 'verify' }));
+        expect(res.status).toBe(409);
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+        expect(mockClaimDelete).not.toHaveBeenCalled();
     });
 
     it('binds the domain only after TXT ownership is proven, and drops the old primary', async () => {
         const res = await POST(req('POST', { action: 'verify' }));
         const data = await res.json();
-        expect(data).toMatchObject({ verified: true, txt_ok: true, cname_ok: true, primary_domain: 'new.example.com' });
+        expect(data).toMatchObject({
+            verified: true,
+            txt_ok: true,
+            txt_status: 'matched',
+            cname_ok: true,
+            primary_domain: 'new.example.com',
+        });
         expect(mockTenantUpdate).toHaveBeenCalledWith(
             expect.objectContaining({
                 where: { id: TENANT },
@@ -185,5 +292,44 @@ describe('GET /api/partner/domain', () => {
             primary_domain: 'old.example.com',
             pending: { domain: 'new.example.com', txt: { value: 'tok' } },
         });
+    });
+
+    it('hides a historical pending claim for the current primary domain without a write', async () => {
+        mockClaimFindUnique.mockResolvedValue({ tenant_id: TENANT, domain: 'old.example.com', token: 'tok' });
+        const data = await (await GET(req('GET'))).json();
+        expect(data).toMatchObject({ primary_domain: 'old.example.com', pending: null });
+        expect(mockClaimDelete).not.toHaveBeenCalled();
+        expect(mockCheckPartnerDomain).not.toHaveBeenCalled();
+    });
+});
+
+describe('POST /api/partner/domain — check_https', () => {
+    it('checks the current tenant primary domain independently of a pending replacement', async () => {
+        mockClaimFindUnique.mockResolvedValue({ domain: 'new.example.com', token: 'tok' });
+        const res = await POST(req('POST', { action: 'check_https' }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ domain: 'old.example.com', https_ready: true });
+        expect(mockCheckPartnerDomain).toHaveBeenCalledWith('old.example.com', TENANT);
+        expect(mockClaimFindUnique).not.toHaveBeenCalled();
+        expect(mockTenantUpdate).not.toHaveBeenCalled();
+    });
+
+    it('returns false when the bound domain does not pass the HTTPS check', async () => {
+        mockCheckPartnerDomain.mockResolvedValue(false);
+        const data = await (await POST(req('POST', { action: 'check_https' }))).json();
+        expect(data).toEqual({ domain: 'old.example.com', https_ready: false });
+    });
+
+    it('does not run the HTTPS check when no domain has been bound', async () => {
+        mockTenantFindUnique.mockResolvedValue({ primary_domain: null });
+        const data = await (await POST(req('POST', { action: 'check_https' }))).json();
+        expect(data).toEqual({ domain: null, https_ready: false });
+        expect(mockCheckPartnerDomain).not.toHaveBeenCalled();
+    });
+
+    it('does not accept a domain from the caller', async () => {
+        const res = await POST(req('POST', { action: 'check_https', domain: 'other.example.com' }));
+        expect(res.status).toBe(400);
+        expect(mockCheckPartnerDomain).not.toHaveBeenCalled();
     });
 });
