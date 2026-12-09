@@ -20,13 +20,26 @@ interface DomainInfo {
 
 interface VerifyResult {
     verified: boolean;
+    already_bound?: boolean;
     txt_ok: boolean;
+    txt_status?: 'matched' | 'missing' | 'mismatch' | 'lookup_error';
     cname_ok: boolean;
     txt_records?: string[];
     cname_records?: string[];
 }
 
-export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) {
+interface HttpsStatus {
+    domain: string | null;
+    ready: boolean;
+}
+
+export function PartnerDomainForm({
+    embedded = false,
+    initialHttpsStatus,
+}: {
+    embedded?: boolean;
+    initialHttpsStatus?: HttpsStatus;
+}) {
     const router = useRouter();
     const fieldId = useId();
     const m = useMessages(partnerMessages);
@@ -37,6 +50,10 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
     const [saving, setSaving] = useState(false);
     const [verifying, setVerifying] = useState(false);
     const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
+    const [notice, setNotice] = useState('');
+    const [copiedField, setCopiedField] = useState('');
+    const [checkingHttps, setCheckingHttps] = useState(false);
+    const [httpsStatus, setHttpsStatus] = useState<HttpsStatus | null>(null);
 
     const fetchInfo = useCallback(
         (signal?: AbortSignal) =>
@@ -67,6 +84,8 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
         if (saving || verifying || !newDomain.trim()) return;
         setSaving(true);
         setError('');
+        setNotice('');
+        setCopiedField('');
         setVerifyResult(null);
         try {
             const res = await fetch('/api/partner/domain', {
@@ -80,6 +99,7 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
                 return;
             }
             setNewDomain('');
+            if (data.already_bound) setNotice(m.domain.alreadyBound);
             await fetchInfo();
             if (embedded) router.refresh();
         } catch {
@@ -93,6 +113,7 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
         if (saving || verifying) return;
         setVerifying(true);
         setVerifyResult(null);
+        setNotice('');
         setError('');
         try {
             const res = await fetch('/api/partner/domain', {
@@ -103,10 +124,11 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
             const data = await res.json();
             if (!res.ok) {
                 setError(data.message || data.error || m.common.saveFailed);
+                if (data.error === 'claim_changed' || data.error === 'no_pending_domain') await fetchInfo();
                 return;
             }
             setVerifyResult(data);
-            if (data.verified) {
+            if (data.verified || data.already_bound) {
                 await fetchInfo();
                 if (embedded) router.refresh();
             }
@@ -117,7 +139,54 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
         }
     };
 
+    const handleCheckHttps = async () => {
+        if (checkingHttps) return;
+        setCheckingHttps(true);
+        setError('');
+        try {
+            const res = await fetch('/api/partner/domain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'check_https' }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setError(data.message || data.error || m.common.loadFailed);
+                return;
+            }
+            setHttpsStatus({ domain: data.domain, ready: data.https_ready });
+            if (embedded) router.refresh();
+        } catch {
+            setError(m.common.loadFailed);
+        } finally {
+            setCheckingHttps(false);
+        }
+    };
+
+    const copyRecord = async (field: string, value: string) => {
+        try {
+            await navigator.clipboard.writeText(value);
+            setCopiedField(field);
+        } catch {
+            setError(m.domain.copyFailed);
+        }
+    };
+
     const records = info?.pending ? [info.pending.txt, info.pending.cname] : [];
+    const domain = info?.primary_domain;
+    const status = httpsStatus?.domain === domain ? httpsStatus : initialHttpsStatus;
+    const httpsReady = status?.domain === domain ? status?.ready : undefined;
+    const verifyMessage = verifyResult?.already_bound
+        ? m.domain.alreadyBound
+        : verifyResult?.verified
+          ? m.domain.verified
+          : verifyResult?.txt_status === 'missing'
+            ? m.domain.txtMissing
+            : verifyResult?.txt_status === 'mismatch'
+              ? m.domain.txtMismatch
+              : verifyResult?.txt_status === 'lookup_error'
+                ? m.domain.txtLookupError
+                : m.domain.txtFailed;
 
     return (
         <div className={embedded ? 'min-w-0 space-y-4' : 'mx-auto max-w-2xl space-y-5 p-4 sm:p-6'}>
@@ -155,15 +224,37 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
                         <h2 className="mb-2 text-sm font-semibold text-portal-ink">{m.domain.current}</h2>
                         {info?.primary_domain ? (
                             <>
-                                <a
-                                    href={`https://${info.primary_domain}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="break-all font-mono text-portal-ink underline decoration-portal-line underline-offset-2 hover:text-brand-accent"
+                                <p className="break-all font-mono text-portal-ink">{info.primary_domain}</p>
+                                <p
+                                    role="status"
+                                    className={`mt-2 text-sm ${httpsReady ? 'text-status-success-text' : 'text-portal-muted'}`}
                                 >
-                                    {info.primary_domain}
-                                </a>
-                                <p className="mt-2 text-xs text-portal-muted">{m.domain.bound}</p>
+                                    {httpsReady === true
+                                        ? m.domain.httpsReady
+                                        : httpsReady === false
+                                          ? m.domain.httpsPending
+                                          : m.domain.bound}
+                                </p>
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={handleCheckHttps}
+                                        disabled={checkingHttps || saving || verifying}
+                                        className="min-h-11 rounded-lg border border-portal-line px-3 text-sm font-medium text-portal-ink hover:bg-portal-soft focus-visible:outline-2 focus-visible:outline-brand-accent disabled:opacity-50"
+                                    >
+                                        {checkingHttps ? m.domain.checkingHttps : m.domain.checkHttps}
+                                    </button>
+                                    {httpsReady && (
+                                        <a
+                                            href={`https://${info.primary_domain}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-brand-accent hover:underline focus-visible:outline-2 focus-visible:outline-brand-accent"
+                                        >
+                                            {m.domain.visitSite}
+                                        </a>
+                                    )}
+                                </div>
                             </>
                         ) : (
                             <p className="text-sm text-portal-muted">{m.domain.none}</p>
@@ -192,9 +283,35 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
                                                     {record.type}
                                                 </dd>
                                                 <dt className="text-portal-muted">{m.domain.colHost}</dt>
-                                                <dd className="break-all font-mono text-portal-ink">{record.host}</dd>
+                                                <dd className="min-w-0">
+                                                    <p className="break-all font-mono text-portal-ink">{record.host}</p>
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`${m.domain.copy} ${record.type} ${m.domain.colHost}`}
+                                                        onClick={() => copyRecord(`${record.type}-host`, record.host)}
+                                                        className="min-h-11 px-1 font-medium text-brand-accent hover:underline focus-visible:outline-2 focus-visible:outline-brand-accent"
+                                                    >
+                                                        {copiedField === `${record.type}-host`
+                                                            ? m.domain.copied
+                                                            : m.domain.copy}
+                                                    </button>
+                                                </dd>
                                                 <dt className="text-portal-muted">{m.domain.colValue}</dt>
-                                                <dd className="break-all font-mono text-portal-ink">{record.value}</dd>
+                                                <dd className="min-w-0">
+                                                    <p className="break-all font-mono text-portal-ink">
+                                                        {record.value}
+                                                    </p>
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`${m.domain.copy} ${record.type} ${m.domain.colValue}`}
+                                                        onClick={() => copyRecord(`${record.type}-value`, record.value)}
+                                                        className="min-h-11 px-1 font-medium text-brand-accent hover:underline focus-visible:outline-2 focus-visible:outline-brand-accent"
+                                                    >
+                                                        {copiedField === `${record.type}-value`
+                                                            ? m.domain.copied
+                                                            : m.domain.copy}
+                                                    </button>
+                                                </dd>
                                                 <dt className="text-portal-muted">{m.domain.colTtl}</dt>
                                                 <dd className="font-mono text-portal-ink">{record.ttl}</dd>
                                             </dl>
@@ -204,6 +321,8 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
                                         </li>
                                     ))}
                                 </ul>
+                                <p className="mt-2 text-xs text-portal-muted">{m.domain.hostHint}</p>
+                                <p className="mt-1 text-xs text-portal-muted">{m.domain.apexHint}</p>
                             </div>
                             <div>
                                 <h3 className="mb-2 text-xs font-medium text-portal-muted">{m.domain.verify}</h3>
@@ -220,21 +339,30 @@ export function PartnerDomainForm({ embedded = false }: { embedded?: boolean }) 
                     )}
 
                     <div role="status">
+                        {notice && (
+                            <p className="rounded-lg bg-status-success-bg p-3 text-sm text-status-success-text">
+                                {notice}
+                            </p>
+                        )}
                         {verifyResult && (
                             <div
-                                className={`rounded-lg p-3 text-xs ${verifyResult.verified ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}`}
+                                className={`rounded-lg p-3 text-sm ${verifyResult.verified || verifyResult.already_bound ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}`}
                             >
-                                <div>{verifyResult.verified ? m.domain.verified : m.domain.txtFailed}</div>
-                                {verifyResult.txt_records && verifyResult.txt_records.length > 0 && (
-                                    <div className="mt-1 break-all font-mono">
-                                        TXT: {verifyResult.txt_records.join(', ')}
-                                    </div>
+                                <div>{verifyMessage}</div>
+                                {verifyResult.verified && (
+                                    <p className="mt-1">
+                                        {verifyResult.cname_ok ? m.domain.cnameMatched : m.domain.cnameUnconfirmed}
+                                    </p>
                                 )}
-                                {verifyResult.cname_records && verifyResult.cname_records.length > 0 && (
-                                    <div className="mt-1 break-all font-mono">
-                                        CNAME: {verifyResult.cname_records.join(', ')}
-                                    </div>
-                                )}
+                                {!verifyResult.verified &&
+                                    !verifyResult.already_bound &&
+                                    verifyResult.txt_status === 'mismatch' &&
+                                    verifyResult.txt_records &&
+                                    verifyResult.txt_records.length > 0 && (
+                                        <div className="mt-1 break-all font-mono">
+                                            {m.domain.detectedTxt} {verifyResult.txt_records.join(', ')}
+                                        </div>
+                                    )}
                             </div>
                         )}
                     </div>

@@ -6,6 +6,7 @@ import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { checkPartnerDomain } from '@/lib/partner/onboarding';
 import { findOtherTenantUsingDomains, withTenantDomainWrite } from '@/lib/tenant/domain-write';
 import { normalizeHost } from '@/lib/tenant/resolve';
 
@@ -40,6 +41,9 @@ function isPlatformDomain(domain: string, platform: { primary_domain: string | n
 const setDomainSchema = z.object({
     domain: z.string().min(4).max(253),
 });
+const checkHttpsSchema = z.strictObject({ action: z.literal('check_https') });
+
+type TxtStatus = 'missing' | 'mismatch' | 'lookup_error' | 'matched';
 
 async function partnerTenant(request: NextRequest) {
     const admin = await resolveAdmin(request, 'staff');
@@ -78,7 +82,7 @@ export async function GET(request: NextRequest) {
         primary_domain: tenant.primary_domain,
         domains: tenant.domains,
         cname_target: CNAME_TARGET,
-        pending: instructions(claim, CNAME_TARGET),
+        pending: instructions(claim?.domain === normalizeHost(tenant.primary_domain) ? null : claim, CNAME_TARGET),
     });
 }
 
@@ -94,6 +98,16 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
     }
 
+    if (typeof body === 'object' && body !== null && (body as Record<string, unknown>).action === 'check_https') {
+        if (!checkHttpsSchema.safeParse(body).success)
+            return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+        const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { primary_domain: true } });
+        if (!tenant) return NextResponse.json({ error: 'tenant_missing', message: '租户不存在' }, { status: 404 });
+        const domain = tenant.primary_domain;
+        const httpsReady = domain ? await checkPartnerDomain(domain, tenantId) : false;
+        return NextResponse.json({ domain, https_ready: httpsReady });
+    }
+
     // POST { action: 'verify' } — 按待验证的域名核对 TXT（归属）与 CNAME（访问链路）
     if (typeof body === 'object' && body !== null && (body as Record<string, unknown>).action === 'verify') {
         const claim = await prisma.partnerDomainClaim.findUnique({ where: { tenant_id: tenantId } });
@@ -102,30 +116,31 @@ export async function POST(request: NextRequest) {
 
         let txtRecords: string[] = [];
         let cnameRecords: string[] = [];
-        let txtOk = false;
+        let txtStatus: TxtStatus;
         try {
             const records = await dns.resolveTxt(txtName(claim.domain));
             txtRecords = records.map((parts) => parts.join(''));
-            txtOk = txtRecords.some((value) => value.trim() === claim.token);
+            if (txtRecords.some((value) => value.trim() === claim.token)) txtStatus = 'matched';
+            else txtStatus = txtRecords.length ? 'mismatch' : 'missing';
         } catch (err) {
-            txtRecords = [err instanceof Error ? err.message : String(err)];
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            txtStatus = code === 'ENODATA' || code === 'ENOTFOUND' ? 'missing' : 'lookup_error';
         }
         try {
             cnameRecords = await dns.resolveCname(claim.domain);
         } catch {
             cnameRecords = [];
         }
+        const txtOk = txtStatus === 'matched';
         const cnameOk = cnameRecords.some((value) => normalizeHost(value) === normalizeHost(CNAME_TARGET));
-        if (!txtOk) {
-            return NextResponse.json({
-                verified: false,
-                txt_ok: false,
-                cname_ok: cnameOk,
-                txt_records: txtRecords,
-                cname_records: cnameRecords,
-                cname_target: CNAME_TARGET,
-            });
-        }
+        const dnsResult = {
+            txt_ok: txtOk,
+            txt_status: txtStatus,
+            cname_ok: cnameOk,
+            txt_records: txtRecords,
+            cname_records: cnameRecords,
+            cname_target: CNAME_TARGET,
+        };
 
         const result = await withTenantDomainWrite(async (tx) => {
             const pending = await tx.partnerDomainClaim.findUnique({ where: { tenant_id: tenantId } });
@@ -141,6 +156,12 @@ export async function POST(request: NextRequest) {
                 select: { primary_domain: true, domains: true },
             });
             if (!current) return { error: 'tenant_missing' };
+            if (normalizeHost(current.primary_domain) === claim.domain) {
+                // A historical redundant claim can be removed without changing a bound domain.
+                await tx.partnerDomainClaim.delete({ where: { tenant_id: tenantId } });
+                return { tenant: current, alreadyBound: true };
+            }
+            if (!txtOk) return { error: 'txt_failed' };
             const oldPrimary = current.primary_domain;
             const domains = current.domains.filter((domain) => domain !== claim.domain && domain !== oldPrimary);
             domains.push(claim.domain);
@@ -154,6 +175,7 @@ export async function POST(request: NextRequest) {
         });
 
         if (!result.tenant) {
+            if (result.error === 'txt_failed') return NextResponse.json({ verified: false, ...dnsResult });
             if (result.error === 'tenant_missing') {
                 return NextResponse.json({ error: result.error, message: '租户不存在' }, { status: 404 });
             }
@@ -163,11 +185,9 @@ export async function POST(request: NextRequest) {
         }
         const updated = result.tenant;
         return NextResponse.json({
-            verified: true,
-            txt_ok: true,
-            cname_ok: cnameOk,
-            cname_records: cnameRecords,
-            cname_target: CNAME_TARGET,
+            verified: txtOk,
+            ...dnsResult,
+            ...(result.alreadyBound ? { already_bound: true } : {}),
             primary_domain: updated.primary_domain,
             domains: updated.domains,
             pending: null,
@@ -187,30 +207,49 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'invalid_domain', message: '域名格式无效' }, { status: 400 });
     }
 
-    const claim = await withTenantDomainWrite(async (tx) => {
-        if (await findOtherTenantUsingDomains(tx, [normalized], tenantId)) return null;
+    const result = await withTenantDomainWrite(async (tx) => {
+        if (await findOtherTenantUsingDomains(tx, [normalized], tenantId)) return { error: 'domain_taken' };
         const platform = await tx.tenant.findUnique({
             where: { id: PLATFORM_TENANT_ID },
             select: { primary_domain: true, domains: true },
         });
-        if (isPlatformDomain(normalized, platform)) return null;
+        if (isPlatformDomain(normalized, platform)) return { error: 'domain_taken' };
+        const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { primary_domain: true } });
+        if (!tenant) return { error: 'tenant_missing' };
+        const existing = await tx.partnerDomainClaim.findUnique({ where: { tenant_id: tenantId } });
+        if (normalizeHost(tenant.primary_domain) === normalized) {
+            if (existing?.domain === normalized) {
+                await tx.partnerDomainClaim.delete({ where: { tenant_id: tenantId } });
+                return { claim: null, alreadyBound: true };
+            }
+            return { claim: existing, alreadyBound: true };
+        }
         const claimedByOther = await tx.partnerDomainClaim.findFirst({
             where: { domain: normalized, tenant_id: { not: tenantId } },
             select: { tenant_id: true },
         });
-        if (claimedByOther) return null;
+        if (claimedByOther) return { error: 'domain_taken' };
+        if (existing?.domain === normalized) return { claim: existing, alreadyBound: false };
 
         const token = randomBytes(16).toString('hex');
-        return tx.partnerDomainClaim.upsert({
+        const claim = await tx.partnerDomainClaim.upsert({
             where: { tenant_id: tenantId },
             create: { tenant_id: tenantId, domain: normalized, token },
             update: { domain: normalized, token, created_at: new Date() },
             select: { domain: true, token: true },
         });
+        return { claim, alreadyBound: false };
     });
-    if (!claim) {
+    if (result.error === 'tenant_missing') {
+        return NextResponse.json({ error: result.error, message: '租户不存在' }, { status: 404 });
+    }
+    if (result.error) {
         return NextResponse.json({ error: 'domain_taken', message: '该域名已被其他站点使用' }, { status: 409 });
     }
 
-    return NextResponse.json({ pending: instructions(claim, CNAME_TARGET), cname_target: CNAME_TARGET });
+    return NextResponse.json({
+        pending: instructions(result.claim ?? null, CNAME_TARGET),
+        cname_target: CNAME_TARGET,
+        already_bound: result.alreadyBound,
+    });
 }

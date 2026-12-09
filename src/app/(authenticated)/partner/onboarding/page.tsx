@@ -203,7 +203,15 @@ export default async function PartnerOnboardingPage() {
                             {domainStatus}
                         </>
                     }
-                    editor={{ label: t.editDomain, content: <PartnerDomainForm embedded /> }}
+                    editor={{
+                        label: t.editDomain,
+                        content: (
+                            <PartnerDomainForm
+                                embedded
+                                initialHttpsStatus={{ domain: state.domain, ready: state.domainReady }}
+                            />
+                        ),
+                    }}
                 />
                 <SetupItem
                     title={t.brand}
