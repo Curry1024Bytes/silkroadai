@@ -5,21 +5,35 @@ import { hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/host
 
 let tasks: string[] = [];
 let requests: string[] = [];
+const imageSubmissions: Record<string, unknown>[] = [];
+let imageDeliveryUnavailable = false;
+let returnTopLevelFormat = false;
+let imageSubmitFails = false;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(request) {
   const path = new URL(request.url).pathname;
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
   requests.push(request.method + " " + path);
   if (path === "/v1/models") return Response.json({ data: [
     {id:"gpt-6.1-sol", modality: "text",display_name:"Text Test",pricing:{input:0.1}},
+    {id:"gpt-image-2", modality:"image",display_name:"GPT Image 2"},
+    {id:"gpt-image-2.5-flare", modality:"image",display_name:"GPT Image 2.5 Flare"},
+    {id:"gpt-image-2.5-sunburst", modality:"image"},
     {id:"gpt-image-2-1k", modality: "image"},
     {id:"sd-2-mini", modality: "video"},
     {id:"unexpected", modality:"image"},
   ] });
-  if (request.method === "POST" && path === "/v1/images/generations")
+  if (request.method === "POST" && ["/v1/images/generations", "/v1/images/edits"].includes(path)) {
+    assert.equal(new URL(request.url).searchParams.get("async"), "true");
+    imageSubmissions.push(await request.json() as Record<string, unknown>);
+    if (imageSubmitFails) return Response.json({error:{message:"unknown submit outcome"}},{status:503});
     return Response.json({ code: "success", data: { task_id: "image_123", status: "IN_PROGRESS" } });
+  }
   if (request.method === "GET" && path === "/v1/images/tasks/image_123") {
     assert.equal(tasks.at(-1), "image_123");
-    return Response.json({ code: "success", data: { status: "SUCCESS", data: { data: [{b64_json:"AQID"}] } } });
+    const item = imageDeliveryUnavailable
+      ? {url:"https://example.invalid/unavailable.png"}
+      : returnTopLevelFormat ? { b64_json:"AQID" } : {url:"data:image/webp;base64,BAUG", b64_json:"BAUG"};
+    return Response.json({ code: "success", data: { status: "SUCCESS", data: { data: [item], ...(returnTopLevelFormat ? {output_format:"jpeg"} : {}) } } });
   }
   if (request.method === "POST" && path === "/v1/videos")
     return Response.json({ id:"task_video_123", status: "queued" });
@@ -37,7 +51,7 @@ try {
   assert.equal(settings.customProviders[0].models[0].label, "Text Test");
   assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
   assert.equal(settings.toonflowAccount, null);
-  assert.equal(settings.llmrouteCatalog.length, 3);
+  assert.equal(settings.llmrouteCatalog.length, 6);
   assert.ok(!JSON.stringify(settings).includes("private-key"));
   const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
   preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
@@ -50,18 +64,50 @@ try {
   assert.equal(configured.provider.apiKey,"llmroute-managed");
   await assert.rejects(getConfiguredModel("llmRoute","unexpected"));
   const media = await listMediaProviders();
-  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2-1k","sd-2-mini"]);
+  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","sd-2-mini"]);
+  const gpt2 = media[0].models.find(item => item.id === "gpt-image-2")!;
+  const flare = media[0].models.find(item => item.id === "gpt-image-2.5-flare")!;
+  assert.equal(gpt2.label, "GPT Image 2");
+  assert.deepEqual(gpt2.imageSizes, ["1K", "2K", "4K"]);
+  assert.deepEqual(gpt2.imageRatios, ["1:1", "3:2", "2:3", "16:9", "9:16"]);
+  assert.deepEqual(gpt2.rules?.[0]?.options?.map(item => item.value), ["low", "medium", "high"]);
+  assert.deepEqual(flare.rules?.[0]?.options?.map(item => item.value), ["low", "medium", "high", "xhigh", "max"]);
   await assert.rejects(getMediaProvider("unmanaged"));
   const info = await getMediaProvider("llmRoute");
   await assert.rejects(addMediaProvider(info.source));
   const provider = await loadMediaProviderSource(info.source, { imageApiKey:"ignore", videoApiKey:"ignore" }, undefined, fetch, undefined, async task=> { tasks.push(String(task.taskId)); });
   assert.deepEqual(provider.config,{});
   const images = await provider.generateImage!({model:"gpt-image-2-1k",prompt:"test",ratio:"1:1",size:"1024x1024"});
-  assert.equal(images[0].type,"base64");
+  assert.deepEqual(JSON.parse(JSON.stringify(images)), [{type:"base64",mediaType:"image",mimeType:"image/webp",data:"BAUG"}]);
+  await provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"4K",ratio:"16:9",other:{quality:"high"}});
+  await provider.generateImage!({model:"gpt-image-2.5-flare",prompt:"test",size:"1K",ratio:"9:16",other:{quality:"xhigh"},images:[{type:"base64",mimeType:"image/png",data:"AQID"}]});
+  await provider.generateImage!({model:"gpt-image-2.5-sunburst",prompt:"test",size:"2K",ratio:"3:2",other:{quality:"max"}});
+  assert.deepEqual(imageSubmissions, [
+    {model:"gpt-image-2-1k",prompt:"test",size:"1024x1024",quality:"low",n:1},
+    {model:"gpt-image-2",prompt:"test",size:"3840x2160",quality:"high",n:1},
+    {model:"gpt-image-2.5-flare",prompt:"test",images:[{image_url:"data:image/png;base64,AQID"}],size:"720x1280",quality:"xhigh",n:1},
+    {model:"gpt-image-2.5-sunburst",prompt:"test",size:"1920x1280",quality:"max",n:1},
+  ]);
+  assert.ok(requests.includes("POST /v1/images/edits"));
+  await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1",other:{quality:"max"}}));
+  await assert.rejects(provider.generateImage!({model:"gpt-image-2.5-flare",prompt:"test",size:"1K",ratio:"1:1",n:2}));
+  await assert.rejects(provider.generateImage!({model:"gpt-image-2.5-sunburst",prompt:"test",size:"bad-size",ratio:"1:1"}));
+  assert.equal(imageSubmissions.length,4);
+  imageDeliveryUnavailable = true;
+  await assert.rejects(provider.resumeTask!({kind:"image",taskId:"image_123"}), /image_123/);
+  assert.equal(imageSubmissions.length,4);
+  imageDeliveryUnavailable = false;
+  returnTopLevelFormat = true;
+  const jpeg = await provider.resumeTask!({kind:"image",taskId:"image_123"});
+  assert.equal(jpeg[0].mimeType,"image/jpeg");
   const videos = await provider.generateVideo!({model:"sd-2-mini",prompt:"test",duration:4,resolution:"480p",ratio:"16:9"});
   assert.equal(videos[0].type,"binary");
-  assert.equal(requests.filter(item=>item.startsWith("POST")).length,2);
+  assert.equal(requests.filter(item=>item.startsWith("POST")).length,5);
   await provider.resumeTask!({kind:"video",taskId:"task_video_123"});
-  assert.equal(requests.filter(item=>item.startsWith("POST")).length,2);
+  assert.equal(requests.filter(item=>item.startsWith("POST")).length,5);
+  imageSubmitFails = true;
+  const requestsBeforeFailure = requests.length;
+  await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1"}), /提交结果未知/);
+  assert.deepEqual(requests.slice(requestsBeforeFailure), ["POST /v1/images/generations"]);
   console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
 } finally { server.stop(true); }

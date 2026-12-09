@@ -1,0 +1,18 @@
+function imageAssets(result: unknown, taskId: string) {
+    const unavailable = 'LLmRoute 图片已生成，素材尚未交付到工作台。请凭原任务 ID 查询：' + taskId;
+    const payload = fields(result);
+    const items = payload.data;
+    if (!Array.isArray(items) || items.length !== 1) throw new Error(unavailable);
+    const { url, b64_json, output_format } = fields(items[0]);
+    const dataUri = typeof url === 'string'
+        ? /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(url)
+        : null;
+    const data = b64_json ?? dataUri?.[2];
+    if (typeof data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || data.length % 4 === 1 || data.length > Math.ceil(maxAssetBytes / 3) * 4) {
+        throw new Error(unavailable);
+    }
+    const rawFormat = output_format ?? payload.output_format;
+    const format = typeof rawFormat === 'string' ? rawFormat.toLowerCase() : '';
+    const mimeType = dataUri?.[1] ?? (format === 'jpeg' || format === 'webp' ? 'image/' + format : 'image/png');
+    return [{ type: 'base64' as const, mediaType: 'image' as const, mimeType, data }];
+}

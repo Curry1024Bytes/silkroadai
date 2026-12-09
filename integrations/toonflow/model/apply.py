@@ -15,6 +15,69 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
+# Size labels and aspect ratios are independent controls in Toonflow. Every
+# combination maps to explicit, valid GPT Image pixel dimensions.
+VARIABLE_IMAGE_SIZES = {
+    "1K": {"1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536", "16:9": "1280x720", "9:16": "720x1280"},
+    "2K": {"1:1": "2048x2048", "3:2": "1920x1280", "2:3": "1280x1920", "16:9": "2048x1152", "9:16": "1152x2048"},
+    "4K": {"1:1": "2880x2880", "3:2": "3456x2304", "2:3": "2304x3456", "16:9": "3840x2160", "9:16": "2160x3840"},
+}
+QUALITY_2 = ["low", "medium", "high"]
+QUALITY_25 = QUALITY_2 + ["xhigh", "max"]
+IMAGE_SPECS = {
+    "gpt-image-2": {"sizes": VARIABLE_IMAGE_SIZES, "qualities": QUALITY_2},
+    "gpt-image-2.5-flare": {"sizes": VARIABLE_IMAGE_SIZES, "qualities": QUALITY_25},
+    "gpt-image-2.5-sunburst": {"sizes": VARIABLE_IMAGE_SIZES, "qualities": QUALITY_25},
+    "gpt-image-2-1k": {"sizes": {"1024x1024": {"1:1": "1024x1024"}}, "qualities": QUALITY_2},
+    "gpt-image-2-2k": {"sizes": {"2048x2048": {"1:1": "2048x2048"}}, "qualities": QUALITY_2},
+    "gpt-image-2-4k": {"sizes": {"3840x2160": {"16:9": "3840x2160"}}, "qualities": QUALITY_2},
+}
+
+
+def image_definitions():
+    return [
+        {
+            "id": model,
+            "label": model,
+            "type": "image",
+            "mode": ["text", "singleImage"],
+            "imageSizes": list(spec["sizes"]),
+            "imageRatios": list(next(iter(spec["sizes"].values()))),
+            "rules": [{
+                "type": "select",
+                "field": "quality",
+                "title": "画质",
+                "value": "low",
+                "options": [{"label": quality, "value": quality} for quality in spec["qualities"]],
+            }],
+        }
+        for model, spec in IMAGE_SPECS.items()
+    ]
+
+
+def configure_hosted_images(source):
+    source = replace_once(
+        source,
+        "type ImageRequest = MediaRequest & {",
+        "type ImageRequest = MediaRequest & {\n    other?: Record<string, unknown>;",
+    )
+    helper = (HERE / "image-parameters.ts.txt").read_text()
+    helper = replace_once(helper, "__IMAGE_SPECS__", json.dumps(IMAGE_SPECS, ensure_ascii=False))
+    source = replace_once(source, "// Toonflow's provider loader requires a default object literal.", helper + "\n// Toonflow's provider loader requires a default object literal.")
+    start = source.index("        {\n            id: 'gpt-image-2-1k',", source.index("    models: ["))
+    end = source.index("        {\n            id: 'sd-2-mini',", start)
+    definitions = ",\n".join("        " + json.dumps(model, ensure_ascii=False) for model in image_definitions())
+    source = source[:start] + definitions + ",\n" + source[end:]
+    start = source.index("        if (request.model !== 'gpt-image-2-1k')")
+    end = source.index("        if ((request.images?.length", start)
+    source = source[:start] + "        const parameters = imageParameters(request);\n" + source[end:]
+    source = replace_once(source, """            ...(request.quality ? { quality: request.quality } : {}),
+            ...(request.outputFormat ? { output_format: request.outputFormat } : {}),""", """            ...parameters,
+            n: 1,
+            ...(request.outputFormat ? { output_format: request.outputFormat } : {}),""")
+    return source
+
+
 def managed_media_source():
     source = (HERE.parent / "llmRoute.ts").read_text()
     source = replace_once(source, "https://api.llmroute.club/v1", "http://127.0.0.1:39101/v1")
@@ -29,20 +92,9 @@ def managed_media_source():
         + source[end:]
     )
     source = source.replace("keyFor(this, 'image')", "keyFor()").replace("keyFor(this, 'video')", "keyFor()").replace("keyFor(this, kind)", "keyFor()")
-    source = replace_once(
-        source,
-        """        if (typeof url === 'string' && url.startsWith('https://')) {
-            return { type: 'url' as const, mediaType: 'image' as const, url: publicHttpsUrl(url) };
-        }""",
-        """        if (typeof url === 'string' && url.startsWith('https://')) {
-            throw new Error('LLmRoute 图片已生成，素材尚未交付到工作台。请凭原任务 ID 查询。');
-        }""",
-    )
-    source = replace_once(
-        source,
-        "        throw new Error('LLmRoute 成图缺少有效的 HTTPS 地址或图片内容。');",
-        "        throw new Error('LLmRoute 成图缺少有效图片内容。');",
-    )
+    start = source.index("function imageAssets(")
+    end = source.index("async function downloadVideo(", start)
+    source = source[:start] + (HERE / "image-assets.ts.txt").read_text() + "\n" + source[end:]
     source = replace_once(source, "    let response = await get(\n        context,\n        contentUrl,", "    const response = await get(\n        context,\n        contentUrl,")
     start = source.index("    if (redirectStatuses.includes(response.status)) {")
     end = source.index("    if (!response.ok)", start)
@@ -55,6 +107,8 @@ def managed_media_source():
 """
         + source[end:]
     )
+    source = configure_hosted_images(source)
+    source = replace_once(source, "if (image && status === 'success') return imageAssets(state.data);", "if (image && status === 'success') return imageAssets(state.data, task.taskId);")
     # Keep the OpenAI-compatible shape supplied by /videos. The bridge authorizes
     # this route and attaches the correct per-account credential on the Portal side.
     return source
@@ -106,13 +160,13 @@ def apply(root):
 
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
-        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaSource, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
         ('export async function getMediaProvider(id: string) {', '''export async function getMediaProvider(id: string) {
   if (hostedEnabled()) {
     if (id !== "llmRoute") invalid("当前工作台只支持 LLmRoute 统一模型供应商", 403);
     await refreshHostedCatalog();
     const info = metadata("llmRoute.ts", hostedMediaSource);
-    return { ...info, models: info.models.filter(model => hostedMediaAvailable(model.id)), source: hostedMediaSource };
+    return { ...info, models: info.models.filter(model => hostedMediaAvailable(model.id)).map(model => ({ ...model, label: hostedMediaLabel(model.id) ?? model.label })), source: hostedMediaSource };
   }'''),
         ('export async function listMediaProviders() {', '''export async function listMediaProviders() {
   if (hostedEnabled()) {
@@ -139,6 +193,7 @@ def apply(root):
     changes[hosted_dir / "hosted.ts"] = (HERE / "hosted.ts.txt").read_text()
     changes[hosted_dir / "mediaSource.ts"] = (
         "// Generated from integrations/toonflow/llmRoute.ts by model/apply.py.\n"
+        + "export const hostedMediaIds = " + json.dumps([*IMAGE_SPECS, "sd-2-mini"]) + ";\n"
         + "export const hostedMediaSource = " + json.dumps(managed_media_source(), ensure_ascii=False) + ";\n"
     )
     # Validate every anchor before modifying the checkout.

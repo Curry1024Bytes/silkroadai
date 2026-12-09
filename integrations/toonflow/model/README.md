@@ -10,8 +10,9 @@ Build the patched Toonflow source with its official Dockerfile. Enable the manag
 
 - The model catalog uses the actual GET /v1/models response, with all permitted chat/vision models and the implemented image/video adapters when their corresponding model is active.
 - Text uses the configured OpenAI-compatible chat completions endpoint.
-- Images and videos use the existing asynchronous LLmRoute adapter, including persistent task IDs, poll-only resumption and bounded media results.
-- Image delivery requires image base64 or a data URI in the completed task result. Video delivery requires MP4 bytes from the authenticated content endpoint.
+- Images and videos use the existing asynchronous LLmRoute adapter, including persistent task IDs, poll-only resumption and bounded media results. Images support the GPT Image 2, GPT Image 2.5 Flare and GPT Image 2.5 Sunburst model IDs when offered by the account catalog. The legacy GPT Image 2 fixed-size SKUs remain compatible when available.
+- Variable image models expose 1K, 2K and 4K size choices, with 1:1, 3:2, 2:3, 16:9 and 9:16 aspect ratios. The provider maps these to explicit supported pixel dimensions. GPT Image 2 exposes low, medium and high quality. GPT Image 2.5 adds xhigh and max quality. Each submission generates one image and can include one reference image.
+- Image delivery requires image base64 or a data URI in the completed task result. Missing media produces the original task ID for recovery. Video delivery requires MP4 bytes from the authenticated content endpoint.
 - Provider settings are managed by the service. Existing stored preferences and project files are preserved.
 
 To reproduce the mock contract smoke, apply the patch and copy `smoke.ts.txt` into the checkout as `apps/server/src/managed-model-smoke.ts`. In the built Toonflow image run the following with the patched source mounted at `/app/apps/server/src`.

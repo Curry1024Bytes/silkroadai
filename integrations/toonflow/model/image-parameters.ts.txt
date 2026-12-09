@@ -1,0 +1,24 @@
+type HostedImageSpec = {
+    sizes: Record<string, Record<string, string>>;
+    qualities: string[];
+};
+const hostedImageSpecs: Record<string, HostedImageSpec> = __IMAGE_SPECS__;
+
+function imageParameters(request: ImageRequest) {
+    const spec = hostedImageSpecs[request.model];
+    if (!Object.hasOwn(hostedImageSpecs, request.model)) throw new Error('该图片模型暂未接入 LLmRoute 工作台。');
+    const defaultSize = Object.keys(spec.sizes)[0];
+    const selectedSize = request.size || defaultSize;
+    const ratios = spec.sizes[selectedSize];
+    const defaultRatio = ratios && Object.keys(ratios)[0];
+    const ratio = request.ratio || defaultRatio;
+    const size = ratio && ratios?.[ratio];
+    if (!size) throw new Error('该模型不支持所选尺寸和比例。');
+
+    // Toonflow's built-in node sends model form settings through request.other.
+    const quality = request.other?.quality ?? request.quality ?? 'low';
+    if (typeof quality !== 'string' || !spec.qualities.includes(quality)) {
+        throw new Error('该模型不支持所选画质档位。');
+    }
+    return { size, quality };
+}

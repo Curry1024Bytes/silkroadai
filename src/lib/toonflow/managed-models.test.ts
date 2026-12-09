@@ -16,6 +16,18 @@ vi.mock('@/lib/seedance/tools-proxy-base', () => ({ PORTAL_SELF_V1_BASE: 'http:/
 
 const account = { id: 'customer', tenant_id: 'partner' };
 const fetchMock = vi.fn<typeof fetch>();
+const componentPrice = {
+    billing_details: {
+        version: 1,
+        mode: 'component_token',
+        unit: 'cny_per_million_tokens',
+        rates: { input: 5, output: 30, cache_read: null, image_input: 8, image_cache_read: null },
+    },
+};
+const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+function imageCatalog(id = 'gpt-image-2-1k', pricing: unknown = { per_image_cny: 1.25 }) {
+    return Response.json({ data: [{ id, silkroadai: { pricing } }] });
+}
 function request(path: string, body?: object, service = true) {
     return new NextRequest('http://localhost:3002/api/internal/toonflow/models/' + path, {
         method: body ? 'POST' : 'GET',
@@ -90,7 +102,9 @@ describe('managed Studio model relay', () => {
         expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer sk-test-text' });
     });
     it('saves the accepted image task owner and exact group before returning the ID', async () => {
-        fetchMock.mockResolvedValue(Response.json({ data: { task_id: 'image_123' } }));
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123' } }));
         const result = await call('images/generations?async=true', { model: 'gpt-image-2-1k', prompt: 'demo' });
         expect(result.status).toBe(200);
         expect(tasks.upsert).toHaveBeenCalledWith(
@@ -104,18 +118,134 @@ describe('managed Studio model relay', () => {
                 },
             }),
         );
-        expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+        expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({
             response_format: 'b64_json',
             n: 1,
         });
     });
     it('maps failed task persistence to an unknown-result error without resubmitting', async () => {
-        fetchMock.mockResolvedValue(Response.json({ data: { task_id: 'image_123' } }));
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123' } }));
         tasks.upsert.mockRejectedValue(new Error('storage failure'));
         const result = await call('images/generations?async=true', { model: 'gpt-image-2-1k', prompt: 'demo' });
         expect(result.status).toBe(503);
         expect(await result.text()).toContain('image_123');
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+    });
+    it('lists all live, priced GPT image SKUs from the account catalog and keeps token pricing units', async () => {
+        vi.mocked(getModelGroupMap).mockResolvedValue(
+            new Map([
+                ['gpt-image-2', { group: 'image' }],
+                ['gpt-image-2.5-flare', { group: 'image' }],
+                ['gpt-image-2.5-sunburst', { group: 'image' }],
+                ['gpt-image-2-1k', { group: 'image' }],
+                ['gpt-image-unpriced', { group: 'image' }],
+                ['nano-banana', { group: 'image' }],
+                ['gpt-image-unavailable', { group: 'image' }],
+            ]),
+        );
+        fetchMock.mockResolvedValue(
+            Response.json({
+                data: [
+                    ...[
+                        'gpt-image-2',
+                        'gpt-image-2.5-flare',
+                        'gpt-image-2.5-sunburst',
+                        'nano-banana',
+                        'gpt-image-unrouted',
+                    ].map((id) => ({ id, silkroadai: { pricing: componentPrice } })),
+                    { id: 'gpt-image-2-1k', silkroadai: { pricing: { per_image_cny: 1.25 } } },
+                    { id: 'gpt-image-unpriced', silkroadai: { pricing: null } },
+                ],
+            }),
+        );
+        const { data } = await (await call('models')).json();
+        expect(data.map((item: { id: string }) => item.id)).toEqual([
+            'gpt-image-2',
+            'gpt-image-2.5-flare',
+            'gpt-image-2.5-sunburst',
+            'gpt-image-2-1k',
+        ]);
+        for (const model of data) expect(model.modality).toBe('image');
+        expect(data[1].price_label).toContain('文本输入 ¥5 / 百万 token');
+        expect(data[1].price_label).toContain('输出 ¥30 / 百万 token');
+        expect(data[1].price_label).toContain('图片输入 ¥8 / 百万 token');
+    });
+    it('submits the selected priced image model and reference image once with the original group key', async () => {
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([['gpt-image-2.5-flare', { group: 'image' }]]));
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog('gpt-image-2.5-flare', componentPrice))
+            .mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123' } }));
+        const body = {
+            model: 'gpt-image-2.5-flare',
+            prompt: 'demo',
+            quality: 'max',
+            size: '1024x1024',
+            output_format: 'webp',
+            images: [{ image_url: `data:image/png;base64,${tinyPng}` }],
+        };
+        expect((await call('images/edits?async=true', body)).status).toBe(200);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        expect(fetchMock.mock.calls[1][0]).toBe('http://localhost:3002/v1/images/edits?async=true');
+        expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+            ...body,
+            response_format: 'b64_json',
+            n: 1,
+        });
+        expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer sk-test-image' });
+        expect(tasks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({ create: expect.objectContaining({ group: 'image' }) }),
+        );
+    });
+    it('refuses an image submission after its live catalog price or model is removed', async () => {
+        const body = { model: 'gpt-image-2-1k', prompt: 'demo' };
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog('gpt-image-2-1k', null))
+            .mockResolvedValueOnce(imageCatalog('gpt-image-2.5-flare', componentPrice));
+        expect((await call('images/generations?async=true', body)).status).toBe(403);
+        expect((await call('images/generations?async=true', body)).status).toBe(403);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+        expect(tasks.upsert).not.toHaveBeenCalled();
+    });
+    it('delivers an owned completed image task with inline data as base64', async () => {
+        tasks.findUnique.mockResolvedValue({ group: 'image' });
+        fetchMock.mockResolvedValue(
+            Response.json({
+                data: {
+                    task_id: 'image_123',
+                    status: 'SUCCESS',
+                    data: { data: [{ url: `data:image/png;base64,${tinyPng}`, b64_json: '' }] },
+                },
+            }),
+        );
+        const result = await call('images/tasks/image_123');
+        expect(result.status).toBe(200);
+        expect((await result.json()).data).toMatchObject({
+            task_id: 'image_123',
+            status: 'SUCCESS',
+            data: { output_format: 'png', data: [{ b64_json: tinyPng }] },
+        });
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+    });
+    it('retains the successful generation status and task ID when media delivery is unavailable', async () => {
+        tasks.findUnique.mockResolvedValue({ group: 'image' });
+        fetchMock.mockResolvedValue(
+            Response.json({
+                data: {
+                    task_id: 'image_123',
+                    status: 'SUCCESS',
+                    data: { data: [{ url: 'https://external.example/image.png' }] },
+                },
+            }),
+        );
+        const result = await call('images/tasks/image_123');
+        expect(result.status).toBe(200);
+        const payload = await result.json();
+        expect(payload.data.status).toBe('SUCCESS');
+        expect(payload.data.delivery_error).toContain('image_123');
+        expect(JSON.stringify(payload)).not.toContain('external.example');
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
     });
     it('queries only owned tasks and retains their original group', async () => {
         expect((await call('videos/task_missing')).status).toBe(404);
