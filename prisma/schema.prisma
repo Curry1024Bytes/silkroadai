@@ -229,7 +229,7 @@ model Tenant {
   // 客户自助注册开关(partner 可关 → 注册接口拒)
   signup_enabled Boolean  @default(true)
   // 平台授权以及代理站客户开关。平台主体沿用 Studio 配置。
-  toonflow_enabled Boolean @default(false)
+  toonflow_enabled Boolean @default(true)
   toonflow_customer_enabled Boolean @default(true)
 
   created_at DateTime @default(now())
@@ -256,6 +256,7 @@ model Tenant {
   owner_relay_identity       PartnerOwnerRelayIdentity?
   owner_balance_transfer     PartnerOwnerBalanceTransfer?
   operating_balance_adjustments PartnerOperatingBalanceAdjustment[]
+  toonflow_workspaces         ToonflowWorkspace[]
 
   @@map("tenants")
 }
@@ -332,6 +333,7 @@ model User {
   last_login_ip     String?
   locale            String     @default("zh-CN") @db.VarChar(10)
   status            UserStatus @default(active)
+  toonflow_disabled Boolean    @default(false)
 
   // ── admin 角色 + 白标租户(P1)──
   // role: 取代单 ADMIN_TOKEN;customer < staff < admin < superadmin。日常 admin
@@ -379,6 +381,7 @@ model User {
   email_verification_tokens EmailVerificationToken[]
   oauth_accounts            OAuthAccount[]
   toonflow_grants           ToonflowGrant[]
+  toonflow_workspaces       ToonflowWorkspace[]
   usage_aggregate_cache     UsageAggregateCache[]
   image_generations         ImageGeneration[]
   analytics_events          AnalyticsEvent[]
@@ -502,11 +505,28 @@ model ToonflowGrant {
   ticket_expires_at DateTime?
   studio_session_hash String? @unique
   studio_expires_at DateTime?
+  shell_session_hash String? @unique
+  shell_expires_at DateTime?
   revoked_at DateTime?
+  launch_tickets ToonflowLaunchTicket[]
 
   @@index([user_id])
   @@index([portal_expires_at])
   @@map("toonflow_grants")
+}
+
+// Independent expiring tickets avoid replacing a pending launch in another tab.
+model ToonflowLaunchTicket {
+  ticket_hash         String   @id
+  portal_session_hash String
+  grant               ToonflowGrant @relation(fields: [portal_session_hash], references: [portal_session_hash], onDelete: Cascade)
+  kind                String
+  expires_at          DateTime
+  created_at          DateTime @default(now())
+
+  @@index([portal_session_hash, kind])
+  @@index([expires_at])
+  @@map("toonflow_launch_tickets")
 }
 
 // Studio owns the public task ID and captures the billing group at acceptance.
@@ -516,11 +536,136 @@ model ToonflowModelTask {
   user_id    String   @db.Uuid
   tenant_id  String   @db.Uuid
   group      String
+  workspace_id String? @db.Uuid
+  workspace ToonflowWorkspace? @relation(fields: [workspace_id, tenant_id, user_id], references: [id, tenant_id, user_id], onDelete: Restrict)
   created_at DateTime @default(now())
 
   @@id([kind, task_id, user_id, tenant_id])
   @@index([user_id, tenant_id, created_at])
+  @@index([workspace_id])
   @@map("toonflow_model_tasks")
+}
+
+// A hosted media submission claims its local ID before forwarding a chargeable request.
+model ToonflowModelSubmission {
+  id           String   @db.Uuid
+  user_id      String   @db.Uuid
+  tenant_id    String   @db.Uuid
+  workspace_id String?  @db.Uuid
+  workspace    ToonflowWorkspace? @relation(fields: [workspace_id, tenant_id, user_id], references: [id, tenant_id, user_id], onDelete: Restrict)
+  kind         String
+  group        String
+  task_id      String?
+  request_id   String?
+  status_code  Int?
+  created_at   DateTime @default(now())
+
+  @@id([id, user_id, tenant_id])
+  @@index([workspace_id])
+  @@map("toonflow_model_submissions")
+}
+
+// Account-scoped durable identity. A stopped workspace retains its node and data.
+model ToonflowWorkspace {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenant_id           String   @db.Uuid
+  tenant              Tenant   @relation(fields: [tenant_id], references: [id], onDelete: Restrict)
+  user_id             String   @db.Uuid
+  user                User     @relation(fields: [user_id], references: [id], onDelete: Restrict)
+  host                String   @unique
+  instance_key        String   @unique
+  node_id             String?  @db.Uuid
+  node                ToonflowWorkerNode? @relation(fields: [node_id], references: [id], onDelete: Restrict)
+  state               String   @default("pending")
+  generation          Int      @default(0)
+  storage_quota_bytes BigInt
+  storage_used_bytes  BigInt   @default(0)
+  cpu_millis          Int
+  memory_bytes        BigInt
+  last_activity_at    DateTime?
+  active_operations   Int      @default(0)
+  active_tasks        Int      @default(0)
+  runtime_active_operations Int @default(0)
+  runtime_active_tasks Int @default(0)
+  runtime_reported_at DateTime?
+  last_error_code     String?
+  legacy_import_sha256 String?
+  legacy_imported_at   DateTime?
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+  operations          ToonflowWorkspaceOperation[]
+  model_tasks         ToonflowModelTask[]
+  model_submissions   ToonflowModelSubmission[]
+
+  @@unique([tenant_id, user_id])
+  @@unique([id, tenant_id, user_id])
+  @@index([node_id, state])
+  @@index([state, last_activity_at])
+  @@map("toonflow_workspaces")
+}
+
+// Data-plane origin is registry-controlled. Control-plane credentials are hashed.
+model ToonflowWorkerNode {
+  id                      String   @id @default(uuid()) @db.Uuid
+  name                    String   @unique
+  state                   String   @default("disabled")
+  private_origin          String   @unique
+  credential_hash         String
+  image_revision          String
+  cpu_millis              Int
+  memory_bytes            BigInt
+  disk_bytes              BigInt
+  max_running             Int
+  available_cpu_millis    Int      @default(0)
+  available_memory_bytes  BigInt   @default(0)
+  available_disk_bytes    BigInt   @default(0)
+  heartbeat_at            DateTime?
+  created_at              DateTime @default(now())
+  updated_at              DateTime @updatedAt
+  workspaces              ToonflowWorkspace[]
+  operations              ToonflowWorkspaceOperation[]
+
+  @@index([state, heartbeat_at])
+  @@map("toonflow_worker_nodes")
+}
+
+// Explicitly configured before assigning resources. The singleton is initially disabled.
+model ToonflowResourcePolicy {
+  id                        String   @id @default("global")
+  enabled                   Boolean  @default(false)
+  storage_quota_bytes       BigInt
+  cpu_millis                Int
+  memory_bytes              BigInt
+  max_running               Int
+  disk_reserve_bytes        BigInt
+  idle_timeout_seconds      Int
+  heartbeat_timeout_seconds Int
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  @@map("toonflow_resource_policies")
+}
+
+// Durable operations keep retries and stale node responses tied to one generation.
+model ToonflowWorkspaceOperation {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspace_id     String   @db.Uuid
+  workspace        ToonflowWorkspace @relation(fields: [workspace_id], references: [id], onDelete: Restrict)
+  node_id          String   @db.Uuid
+  node             ToonflowWorkerNode @relation(fields: [node_id], references: [id], onDelete: Restrict)
+  kind             String
+  state            String   @default("pending")
+  generation       Int
+  payload          Json     @default("{}")
+  claim_token_hash String?
+  lease_until      DateTime?
+  error_code       String?
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  @@unique([workspace_id, generation])
+  @@index([node_id, state, created_at])
+  @@map("toonflow_workspace_operations")
 }
 
 // ── new-api Token(原 LiteLLMKey)──

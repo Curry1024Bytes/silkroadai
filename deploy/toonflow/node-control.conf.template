@@ -1,0 +1,30 @@
+# Bind exclusively to the operator's private control network, separate from the public vhosts.
+server {
+    listen ${TOONFLOW_PRIVATE_CONTROL_ADDRESS}:${TOONFLOW_PRIVATE_CONTROL_PORT} ssl;
+    server_name ${TOONFLOW_PRIVATE_CONTROL_HOST};
+    ssl_certificate ${TOONFLOW_PRIVATE_CONTROL_CERT};
+    ssl_certificate_key ${TOONFLOW_PRIVATE_CONTROL_KEY};
+    ssl_client_certificate ${TOONFLOW_WORKER_CLIENT_CA};
+    ssl_verify_client on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/toonflow-node-control.access.log toonflow_gateway;
+    error_log /dev/null crit;
+    client_max_body_size 20m;
+    location ^~ /api/internal/toonflow/node/ {
+        proxy_pass http://127.0.0.1:3002;
+        proxy_pass_request_headers off;
+        proxy_set_header Host ${TOONFLOW_PRIVATE_CONTROL_HOST};
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Accept $http_accept;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 650s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_redirect off;
+    }
+    location / { return 404; }
+}

@@ -16,6 +16,7 @@ interface ToonflowConfig {
     allowedAccounts: ReadonlySet<string>;
     accountTenants: ReadonlyMap<string, string>;
     gatewaySecret: string;
+    selfService?: boolean;
 }
 
 const sameDomain = (host: string, domain: string) => host === domain || host.endsWith('.' + domain);
@@ -41,8 +42,12 @@ export function getToonflowConfig(): ToonflowConfig | null {
         sameDomain(baseDomain, portal.hostname) || Boolean(brandDomain && sameDomain(baseDomain, brandDomain));
     if (sharedDomain && (!hostOnlyCookiesEnabled() || baseDomain !== 'studio.' + portal.hostname)) return null;
 
+    const selfService = process.env.TOONFLOW_SELF_SERVICE_ENABLED === 'true';
+    if (selfService && (!sharedDomain || baseDomain !== 'studio.' + portal.hostname)) return null;
     const accountTenants = new Map<string, string>();
-    for (const entry of (process.env.TOONFLOW_ACCOUNTS ?? '').split(',')) {
+    const entries = (process.env.TOONFLOW_ACCOUNTS ?? '').split(',');
+    for (const entry of entries) {
+        if (selfService && !entry.trim()) continue;
         const parts = entry.trim().split(':');
         const [tenantId, userId] = parts.length === 1 ? [PLATFORM_TENANT_ID, parts[0]] : parts;
         if (parts.length > 2 || !UUID.test(tenantId) || !userId || !UUID.test(userId)) return null;
@@ -57,6 +62,7 @@ export function getToonflowConfig(): ToonflowConfig | null {
         allowedAccounts: new Set(accountTenants.keys()),
         accountTenants,
         gatewaySecret,
+        ...(selfService ? { selfService } : {}),
     };
 }
 
@@ -64,7 +70,8 @@ export function getToonflowEntry(
     userId: string,
     tenantId = PLATFORM_TENANT_ID,
 ): { state: 'ready'; href: string } | { state: 'unavailable' } {
-    return getToonflowConfig()?.accountTenants.get(userId) === tenantId
+    const config = getToonflowConfig();
+    return config?.selfService || config?.accountTenants.get(userId) === tenantId
         ? { state: 'ready', href: '/api/toonflow/launch' }
         : { state: 'unavailable' };
 }
@@ -74,6 +81,7 @@ export interface StudioAccountIdentity {
     status: string;
     tenant_id: string | null;
     role: string;
+    toonflow_disabled?: boolean;
 }
 
 export interface StudioTenant {
@@ -92,7 +100,13 @@ export function studioTenantId(user: { tenant_id: string | null }): string {
 }
 
 export function isStudioAccount(user: StudioAccountIdentity, tenant: StudioTenant): boolean {
-    if (user.status !== 'active' || tenant.status !== 'active' || studioTenantId(user) !== tenant.id) return false;
+    if (
+        user.status !== 'active' ||
+        user.toonflow_disabled ||
+        tenant.status !== 'active' ||
+        studioTenantId(user) !== tenant.id
+    )
+        return false;
     if (tenant.id === PLATFORM_TENANT_ID) return true;
     return (
         tenant.toonflow_enabled &&
@@ -128,12 +142,18 @@ export function workspaceHost(userId: string, config: ToonflowConfig): string {
         : label + '.' + config.baseDomain;
 }
 
-export function identifyWorkspace(headers: Headers, config: ToonflowConfig): string | undefined {
+export function trustedGatewayHost(headers: Headers, config: ToonflowConfig): string | undefined {
     const secret = headers.get('x-toonflow-gateway-secret');
     if (!secret || !GATEWAY_SECRET.test(secret)) return undefined;
     if (!timingSafeEqual(Buffer.from(secret, 'hex'), Buffer.from(config.gatewaySecret, 'hex'))) return undefined;
     const host = headers.get('x-toonflow-host');
     if (!host || host !== headers.get('host') || headers.get('x-forwarded-proto') !== 'https') return undefined;
+    return host;
+}
+
+export function identifyWorkspace(headers: Headers, config: ToonflowConfig): string | undefined {
+    const host = trustedGatewayHost(headers, config);
+    if (!host) return undefined;
     for (const userId of config.allowedAccounts) {
         if (host === workspaceHost(userId, config)) return userId;
     }

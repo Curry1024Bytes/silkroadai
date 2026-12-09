@@ -1,0 +1,41 @@
+# Only the canonical public shell host is exposed. Internal Portal routes remain private.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name ${TOONFLOW_SHELL_HOST};
+    ssl_certificate /etc/nginx/toonflow/tls.crt;
+    ssl_certificate_key /etc/nginx/toonflow/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/toonflow.access.log toonflow_gateway;
+    error_log /dev/null crit;
+    client_max_body_size 1k;
+    include /etc/nginx/toonflow/portal-internal-deny.conf;
+    location = / {
+        if ($request_method != GET) { return 405; }
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/shell/page;
+        proxy_pass_request_headers off;
+        proxy_set_header Cookie $http_cookie;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+    location = /_llmroute/bootstrap {
+        if ($request_method != POST) { return 405; }
+        if ($is_args) { return 400; }
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/shell/bootstrap;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+    location = /_llmroute/status {
+        if ($request_method != POST) { return 405; }
+        if ($is_args) { return 400; }
+        proxy_pass http://127.0.0.1:3002/api/internal/toonflow/shell/status;
+        proxy_pass_request_headers off;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header X-Toonflow-Frame-Needed $http_x_toonflow_frame_needed;
+        include /etc/nginx/toonflow/portal-proxy.conf;
+    }
+    location / { return 404; }
+}

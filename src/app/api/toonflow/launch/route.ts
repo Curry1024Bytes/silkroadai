@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser, getSessionCookie } from '@/lib/auth/session';
 import { getToonflowConfig, studioPortalOrigin, studioTenantId, workspaceHost } from '@/lib/toonflow/access';
-import { issueLaunchTicket } from '@/lib/toonflow/grants';
+import { issueLaunchTicket, issueShellTicket } from '@/lib/toonflow/grants';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
@@ -41,14 +41,19 @@ export async function POST(request: NextRequest) {
     }
     if (
         studioPortalOrigin(user, tenant, config) !== origin ||
-        config.accountTenants.get(user.id) !== studioTenantId(user)
+        (!config.selfService && config.accountTenants.get(user.id) !== studioTenantId(user))
     ) {
         return NextResponse.redirect(new URL('/studio', origin), { status: 303, headers });
     }
-    const ticket = await issueLaunchTicket(user.id, user.session_token_version, cookie, origin);
+    const ticket = await (config.selfService ? issueShellTicket : issueLaunchTicket)(
+        user.id,
+        user.session_token_version,
+        cookie,
+        origin,
+    );
     if (!ticket) return new NextResponse(null, { status: 403, headers });
 
-    const studioOrigin = 'https://' + workspaceHost(user.id, config);
+    const studioOrigin = 'https://' + (config.selfService ? config.baseDomain : workspaceHost(user.id, config));
     const nonce = randomBytes(18).toString('base64');
     // The destination, ticket, and nonce are server-generated and limited to
     // URL-safe hosts and token characters. The ticket stays out of URLs.

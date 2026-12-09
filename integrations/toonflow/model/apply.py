@@ -81,6 +81,24 @@ def configure_hosted_images(source):
 def managed_media_source():
     source = (HERE.parent / "llmRoute.ts").read_text()
     source = replace_once(source, "https://api.llmroute.club/v1", "http://127.0.0.1:39101/v1")
+    source = replace_once(source, "saveTaskData?: (data: Task)", "saveTaskData?: (data: Task | {kind: Task['kind']; submissionId: string})")
+    source = replace_once(source, "    let response: Response;\n    try {\n        response = await context.tool.fetch(apiUrl + path, {", """    // A local checkpoint is durable before the chargeable request begins. The Portal
+    // records this UUID and allows poll-only recovery even when this response is lost.
+    const submissionId = crypto.randomUUID();
+    await context.saveTaskData?.({ kind, submissionId });
+    let response: Response;
+    try {
+        response = await context.tool.fetch(apiUrl + path, {""")
+    source = replace_once(source, "            body: JSON.stringify(payload),", "            body: JSON.stringify({ ...payload, studio_submission_id: submissionId }),")
+    source = replace_once(source, "        const id = taskId(payload.taskId);\n        if ((kind !== 'image' && kind !== 'video') || !id) throw new Error('LLmRoute 恢复任务缺少有效的任务 ID。');", """        if (kind !== 'image' && kind !== 'video') throw new Error('LLmRoute 恢复任务缺少有效的任务类型。');
+        let id = taskId(payload.taskId);
+        if (!id && typeof payload.submissionId === 'string' && /^[a-f0-9-]{36}$/.test(payload.submissionId)) {
+            const submission = await readTask(this, '/studio-submissions/' + payload.submissionId, keyFor());
+            if (submission.kind === kind) id = taskId(submission.task_id);
+            if (!id) throw new Error('LLmRoute 原提交暂未获得任务 ID，请检查调用日志后再决定是否重新生成。提交 ID ' + payload.submissionId);
+            await this.saveTaskData?.({ kind, taskId: id });
+        }
+        if (!id) throw new Error('LLmRoute 恢复任务缺少有效的任务 ID。');""")
     start = source.index("function keyFor(")
     end = source.index("function deadline(", start)
     source = source[:start] + "function keyFor(): string {\n    return 'llmroute-managed';\n}\n\n" + source[end:]
@@ -158,9 +176,36 @@ def apply(root):
          'export function isEnabled() { return !hostedEnabled() && conf.get("settings", {}).multiTenantEnabled === true; }'),
     ])
 
+    # Hosted generation must have a persisted execution record even when an
+    # older client omits taskId and the native Toonflow gateway is disabled.
+    edit("apps/server/src/routes/ai/media/generate.ts", [
+        ('import u from "@/utils";', 'import u from "@/utils";\nimport { hostedEnabled } from "@/utils/llmroute/hosted";'),
+        ('const executionTaskId = u.multiTenant.modelGateway.enabled() ? randomUUID() : undefined;',
+         'const executionTaskId = (hostedEnabled() || u.multiTenant.modelGateway.enabled()) ? randomUUID() : undefined;'),
+        ('if (executionTaskId && controller.signal.aborted) { await u.mediaTasks.cancel(cwd, [executionTaskId], owner); return; }',
+         'if (executionTaskId && controller.signal.aborted) { if (!hostedEnabled()) await u.mediaTasks.cancel(cwd, [executionTaskId], owner); return; }'),
+        ('await u.mediaTasks.wait(cwd, executionTaskId, owner, controller.signal)',
+         'await u.mediaTasks.wait(cwd, executionTaskId, owner, controller.signal, !hostedEnabled())'),
+    ])
+
+    edit("apps/server/src/agent/tools/index.ts", [
+        ('import * as mediaTasks from "@/utils/media/tasks";', 'import * as mediaTasks from "@/utils/media/tasks";\nimport { hostedEnabled } from "@/utils/llmroute/hosted";'),
+        ('if (!modelGateway.enabled()) return generateMedia(cwd, mediaType, request, signal);', 'if (!hostedEnabled() && !modelGateway.enabled()) return generateMedia(cwd, mediaType, request, signal);'),
+        ('if (!actor) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });', 'if (!actor && !hostedEnabled()) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });'),
+        ('return mediaTasks.wait(cwd, taskId, actor, signal);', 'return mediaTasks.wait(cwd, taskId, actor, signal, !hostedEnabled());'),
+    ])
+
+    edit("apps/server/src/utils/media/tasks.ts", [
+        ('owner?: AuthIdentity | null, signal?: AbortSignal): Promise<GeneratedMedia[]> {', 'owner?: AuthIdentity | null, signal?: AbortSignal, cancelOnAbort = true): Promise<GeneratedMedia[]> {'),
+        ('if (signal?.aborted) { await cancel(cwd, [taskId], owner); signal.throwIfAborted(); }', 'if (signal?.aborted) { if (cancelOnAbort) await cancel(cwd, [taskId], owner); signal.throwIfAborted(); }'),
+        ('void cancel(cwd, [taskId], owner).catch(() => { console.warn("取消媒体任务失败"); });', 'if (cancelOnAbort) void cancel(cwd, [taskId], owner).catch(() => { console.warn("取消媒体任务失败"); });'),
+    ])
+
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
+        ('import { createHash } from "node:crypto";', 'import { createHash, randomUUID } from "node:crypto";'),
         ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID } } : {}),\n  }, { codeGeneration:'),
         ('export async function getMediaProvider(id: string) {', '''export async function getMediaProvider(id: string) {
   if (hostedEnabled()) {
     if (id !== "llmRoute") invalid("当前工作台只支持 LLmRoute 统一模型供应商", 403);

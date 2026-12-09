@@ -54,7 +54,7 @@ const emptyForm: FormData = {
     support_email: '',
     support_wechat: '',
     signup_enabled: true,
-    toonflow_enabled: false,
+    toonflow_enabled: true,
     status: 'active',
 };
 

@@ -5,6 +5,9 @@ import {
     exchangeLaunchTicket,
     resolveActiveStudioAccount,
     issueLaunchTicket,
+    issueShellTicket,
+    exchangeSelfServiceTicket,
+    authenticateShellSession,
 } from './grants';
 
 const db = vi.hoisted(() => ({
@@ -17,6 +20,9 @@ const db = vi.hoisted(() => ({
         upsert: vi.fn(),
         deleteMany: vi.fn(),
     },
+    toonflowResourcePolicy: { findUnique: vi.fn() },
+    toonflowLaunchTicket: { findUnique: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
+    $transaction: vi.fn(),
     verifySession: vi.fn(),
 }));
 
@@ -79,11 +85,78 @@ beforeEach(() => {
     db.toonflowGrant.updateMany.mockResolvedValue({ count: 1 });
     db.toonflowGrant.upsert.mockResolvedValue({ revoked_at: null, tenant_id: tenantId, portal_origin: partnerOrigin });
     db.verifySession.mockResolvedValue({ userId, tokenVersion: 1, expiresAt: new Date(Date.now() + 120_000) });
+    db.$transaction.mockImplementation(async (fn) => fn(db));
+    db.toonflowResourcePolicy.findUnique.mockResolvedValue({ enabled: true });
+    db.toonflowLaunchTicket.deleteMany.mockResolvedValue({ count: 1 });
 });
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe('Studio tenant-bound grants', () => {
+    it('allows eligible accounts without a static allowlist in self-service mode and honors individual and tenant pauses', async () => {
+        vi.stubEnv('TOONFLOW_SELF_SERVICE_ENABLED', 'true');
+        vi.stubEnv('TOONFLOW_ACCOUNTS', '');
+        expect(await issueShellTicket(userId, 1, credential, partnerOrigin)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(db.toonflowLaunchTicket.create).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ kind: 'shell' }) }),
+        );
+        db.user.findUnique.mockResolvedValueOnce({ ...partnerUser, toonflow_disabled: true });
+        expect(await issueShellTicket(userId, 1, credential, partnerOrigin)).toBeNull();
+        db.user.findUnique.mockResolvedValueOnce({
+            ...partnerUser,
+            tenant: { ...partner, toonflow_customer_enabled: false },
+        });
+        expect(await issueShellTicket(userId, 1, credential, partnerOrigin)).toBeNull();
+        db.toonflowResourcePolicy.findUnique.mockResolvedValueOnce({ enabled: false });
+        expect(await issueShellTicket(userId, 1, credential, partnerOrigin)).toBeNull();
+    });
+
+    it('maintains independent launch tickets for multiple tabs of one Portal grant', async () => {
+        vi.stubEnv('TOONFLOW_SELF_SERVICE_ENABLED', 'true');
+        vi.stubEnv('TOONFLOW_ACCOUNTS', '');
+        const [first, second] = await Promise.all([
+            issueShellTicket(userId, 1, credential, partnerOrigin),
+            issueShellTicket(userId, 1, credential, partnerOrigin),
+        ]);
+        expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(first).not.toBe(second);
+        expect(db.toonflowLaunchTicket.create).toHaveBeenCalledTimes(2);
+        expect(db.toonflowLaunchTicket.create.mock.calls[0][0].data.ticket_hash).not.toBe(
+            db.toonflowLaunchTicket.create.mock.calls[1][0].data.ticket_hash,
+        );
+    });
+
+    it('consumes shell and frame tickets only for the bound tenant, origin and valid grant', async () => {
+        vi.stubEnv('TOONFLOW_SELF_SERVICE_ENABLED', 'true');
+        vi.stubEnv('TOONFLOW_ACCOUNTS', '');
+        const current = { ...grant(), shell_expires_at: new Date(Date.now() + 30_000), portal_session_hash: 'grant' };
+        db.toonflowLaunchTicket.findUnique.mockResolvedValue({
+            kind: 'workspace',
+            expires_at: new Date(Date.now() + 10_000),
+            portal_session_hash: 'grant',
+            grant: current,
+        });
+        expect(await exchangeSelfServiceTicket('workspace', credential, partnerOrigin, userId, tenantId)).toBeNull();
+        expect(
+            await exchangeSelfServiceTicket(
+                'workspace',
+                credential,
+                'https://studio.portal.test',
+                userId,
+                PLATFORM_TENANT_ID,
+            ),
+        ).toBeNull();
+        expect(
+            await exchangeSelfServiceTicket('workspace', credential, 'https://studio.portal.test', userId, tenantId),
+        ).not.toBeNull();
+        db.toonflowLaunchTicket.deleteMany.mockResolvedValueOnce({ count: 0 });
+        expect(
+            await exchangeSelfServiceTicket('workspace', credential, 'https://studio.portal.test', userId, tenantId),
+        ).toBeNull();
+        db.toonflowGrant.findUnique.mockResolvedValueOnce({ ...current, revoked_at: new Date() });
+        expect(await authenticateShellSession(credential)).toBeNull();
+    });
     it('issues a ticket only for the provisioned tenant and its current primary origin', async () => {
         expect(await issueLaunchTicket(userId, 1, credential, platformOrigin)).toBeNull();
         expect(db.toonflowGrant.upsert).not.toHaveBeenCalled();

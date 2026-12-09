@@ -1,0 +1,15 @@
+# Override the pilot's reboot policy. The node manager verifies every mount
+# before starting either service, including after a host reboot.
+services:
+    studio:
+        restart: 'no'
+    relay:
+        restart: 'no'
+        entrypoint: ['bun', '/etc/toonflow/worker-relay.cjs']
+        volumes:
+            - type: bind
+              source: ./worker/relay.cjs
+              target: /etc/toonflow/worker-relay.cjs
+              read_only: true
+              bind:
+                  create_host_path: false

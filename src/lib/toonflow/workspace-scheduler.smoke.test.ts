@@ -1,0 +1,205 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+
+const databaseUrl = process.env.STUDIO_SCHEDULER_TEST_DATABASE_URL;
+const db = databaseUrl ? new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) }) : null;
+vi.mock('@/lib/db', () => ({
+    get prisma() {
+        return db;
+    },
+}));
+vi.mock('./access', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./access')>()),
+    getToonflowConfig: () => ({
+        selfService: true,
+        sameSiteWorkspace: true,
+        baseDomain: 'studio.example.test',
+        portalOrigin: 'https://example.test',
+    }),
+}));
+const tenant = '00000000-0000-0000-0000-000000000001';
+const gib = 1024n * 1024n * 1024n;
+const revision = 'f'.repeat(40);
+const auth = (node: { id: string; bearer: string }) => [node.id, node.bearer] as const;
+
+describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', () => {
+    let service: typeof import('./workspace-scheduler');
+    let first: { id: string; bearer: string };
+    let second: { id: string; bearer: string };
+    let userA: string;
+    let userB: string;
+    const fakeReport = {
+        cpuMillis: 8_000,
+        memoryBytes: 16n * gib,
+        diskBytes: 30n * gib,
+        imageRevision: revision,
+        workspaces: [],
+    };
+    beforeAll(async () => {
+        service = await import('./workspace-scheduler');
+        await db!.tenant.create({ data: { id: tenant, slug: 'platform-test', brand_name: 'Platform Test' } });
+        userA = (await db!.user.create({ data: { email: randomUUID() + '@example.test', tenant_id: tenant } })).id;
+        userB = (await db!.user.create({ data: { email: randomUUID() + '@example.test', tenant_id: tenant } })).id;
+        await db!.toonflowResourcePolicy.create({
+            data: {
+                enabled: true,
+                storage_quota_bytes: gib,
+                cpu_millis: 500,
+                memory_bytes: gib,
+                max_running: 1,
+                disk_reserve_bytes: gib,
+                idle_timeout_seconds: 5,
+                heartbeat_timeout_seconds: 30,
+            },
+        });
+        const config = {
+            imageRevision: revision,
+            cpuMillis: 8000,
+            memoryBytes: 16n * gib,
+            diskBytes: 30n * gib,
+            maxRunning: 8,
+        };
+        first = await service.registerWorkerNode({ ...config, name: 'first', privateOrigin: 'https://10.1.0.1' });
+        second = await service.registerWorkerNode({ ...config, name: 'second', privateOrigin: 'https://10.1.0.2' });
+        await service.pollWorkerNode(...auth(first), fakeReport);
+        await service.pollWorkerNode(...auth(second), fakeReport);
+    });
+    afterAll(async () => {
+        await db?.$disconnect();
+    });
+
+    it('authenticates fixtures, serializes concurrent allocation, reclaims idempotently, protects active work and staged migration', async () => {
+        expect(await service.authenticateWorkerNode(first.id, second.bearer)).toBeNull();
+        expect(await service.authenticateWorkerNode(first.id, first.bearer)).toMatchObject({ id: first.id });
+        const repeated = await Promise.all(Array.from({ length: 8 }, () => service.ensureWorkspace(tenant, userA)));
+        expect(new Set(repeated.map((row) => row.id)).size).toBe(1);
+        expect(await db!.toonflowWorkspaceOperation.count()).toBe(1);
+        const workspace = repeated[0];
+        const node = workspace.node_id === first.id ? first : second;
+        const other = node.id === first.id ? second : first;
+        expect((await service.ensureWorkspace(tenant, userB)).state).toBe('waiting');
+        const claim = (await service.pollWorkerNode(...auth(node), fakeReport)).operation!;
+        expect(claim.kind).toBe('start');
+        expect((await service.pollWorkerNode(...auth(other), fakeReport)).operation).toBeNull();
+        await db!.toonflowWorkspaceOperation.update({
+            where: { id: claim.id },
+            data: { lease_until: new Date(Date.now() - 1000) },
+        });
+        const renewed = (await service.pollWorkerNode(...auth(node), fakeReport)).operation!;
+        expect(renewed).toMatchObject({ id: claim.id, generation: claim.generation });
+        await expect(
+            service.completeWorkerOperation(...auth(node), {
+                id: claim.id,
+                generation: claim.generation,
+                claimToken: claim.claimToken,
+                outcome: 'succeeded',
+            }),
+        ).rejects.toThrow('stale_operation');
+        await expect(
+            service.completeWorkerOperation(...auth(other), {
+                id: renewed.id,
+                generation: renewed.generation,
+                claimToken: renewed.claimToken,
+                outcome: 'succeeded',
+            }),
+        ).rejects.toThrow('stale_operation');
+        const success = {
+            id: renewed.id,
+            generation: renewed.generation,
+            claimToken: renewed.claimToken,
+            outcome: 'succeeded',
+        } as const;
+        await service.completeWorkerOperation(...auth(node), success);
+        await service.completeWorkerOperation(...auth(node), success);
+        expect((await service.getWorkspace(tenant, userA))?.state).toBe('ready');
+        const workspaces = [
+            {
+                instanceKey: workspace.instance_key,
+                generation: renewed.generation,
+                state: 'ready' as const,
+                storageUsedBytes: 100n,
+                activeOperations: 0,
+                activeTasks: 1,
+            },
+        ];
+        await db!.toonflowWorkspace.update({
+            where: { id: workspace.id },
+            data: { last_activity_at: new Date(Date.now() - 60_000) },
+        });
+        expect((await service.pollWorkerNode(...auth(node), { ...fakeReport, workspaces })).operation).toBeNull();
+        const activeId = await service.beginWorkspaceActivity(tenant, userA);
+        await db!.toonflowWorkspace.update({
+            where: { id: workspace.id },
+            data: { last_activity_at: new Date(Date.now() - 60_000) },
+        });
+        expect(
+            (
+                await service.pollWorkerNode(...auth(node), {
+                    ...fakeReport,
+                    workspaces: [{ ...workspaces[0], activeTasks: 0 }],
+                })
+            ).operation,
+        ).toBeNull();
+        await service.endWorkspaceActivity(activeId);
+        await db!.toonflowWorkspace.update({
+            where: { id: workspace.id },
+            data: { last_activity_at: new Date(Date.now() - 60_000) },
+        });
+        const stop = (
+            await service.pollWorkerNode(...auth(node), {
+                ...fakeReport,
+                workspaces: [{ ...workspaces[0], activeTasks: 0 }],
+            })
+        ).operation!;
+        expect(stop.kind).toBe('stop');
+        await service.completeWorkerOperation(...auth(node), {
+            id: stop.id,
+            generation: stop.generation,
+            claimToken: stop.claimToken,
+            outcome: 'succeeded',
+        });
+        // User B remains queued after entitlement is paused.
+        await db!.user.update({ where: { id: userB }, data: { toonflow_disabled: true } });
+        await db!.toonflowWorkspace.update({
+            where: { id: workspace.id },
+            data: { runtime_active_operations: 0, runtime_active_tasks: 0 },
+        });
+        const backupWorkspace = await service.requestWorkspaceBackup(workspace.id);
+        const backup = (await service.pollWorkerNode(...auth(node), fakeReport)).operation!;
+        expect(backup.kind).toBe('backup');
+        expect(backup.generation).toBe(backupWorkspace.generation);
+        await service.completeWorkerOperation(...auth(node), {
+            id: backup.id,
+            generation: backup.generation,
+            claimToken: backup.claimToken,
+            outcome: 'succeeded',
+            backupId: backup.id,
+            backupSha256: 'a'.repeat(64),
+        });
+        await service.requestWorkspaceMigration(workspace.id, backup.id, other.id);
+        const restore = (await service.pollWorkerNode(...auth(other), fakeReport)).operation!;
+        expect(restore.kind).toBe('restore');
+        expect((await service.getWorkspace(tenant, userA))?.node_id).toBe(node.id);
+        await service.completeWorkerOperation(...auth(other), {
+            id: restore.id,
+            generation: restore.generation,
+            claimToken: restore.claimToken,
+            outcome: 'failed',
+            errorCode: 'restore_checksum_mismatch',
+        });
+        expect((await service.ensureWorkspace(tenant, userA)).state).toBe('migrating');
+        await service.requestWorkspaceMigration(workspace.id, backup.id, other.id);
+        const retry = (await service.pollWorkerNode(...auth(other), fakeReport)).operation!;
+        await service.completeWorkerOperation(...auth(other), {
+            id: retry.id,
+            generation: retry.generation,
+            claimToken: retry.claimToken,
+            outcome: 'succeeded',
+        });
+        expect((await service.getWorkspace(tenant, userA))?.node_id).toBe(other.id);
+        expect((await service.getWorkspace(tenant, userA))?.state).toBe('stopped');
+        await expect(service.ensureWorkspace(tenant, userB)).rejects.toThrow('invalid_identity');
+    }, 30_000);
+});

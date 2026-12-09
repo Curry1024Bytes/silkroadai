@@ -89,6 +89,7 @@ describe('POST /api/admin/tenants — create partner', () => {
         expect(data.domains).toEqual(['acme.com', 'www.acme.com']); // lowercased, port-stripped, deduped
         expect(data.primary_color).toBeUndefined(); // → Prisma default #17201E
         expect(data.signup_enabled).toBe(true);
+        expect(data.toonflow_enabled).toBe(true);
         expect(data.status).toBe('active');
     });
 

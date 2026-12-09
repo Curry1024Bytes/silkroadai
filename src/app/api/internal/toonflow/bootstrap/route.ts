@@ -1,13 +1,15 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { getToonflowConfig, identifyWorkspace, STUDIO_COOKIE } from '@/lib/toonflow/access';
-import { exchangeLaunchTicket } from '@/lib/toonflow/grants';
+import { getToonflowConfig, STUDIO_COOKIE } from '@/lib/toonflow/access';
+import { exchangeLaunchTicket, exchangeSelfServiceTicket } from '@/lib/toonflow/grants';
+import { resolveGatewayWorkspace } from '@/lib/toonflow/workspace-access';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: NextRequest) {
     const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
     const config = getToonflowConfig();
-    const userId = config && identifyWorkspace(request.headers, config);
+    const binding = await resolveGatewayWorkspace(request.headers);
+    const userId = binding?.userId;
     if (!config || !userId) return new NextResponse(null, { status: 404, headers });
     if (request.headers.get('content-type') !== 'application/x-www-form-urlencoded') {
         return new NextResponse(null, { status: 415, headers });
@@ -18,7 +20,15 @@ export async function POST(request: NextRequest) {
     const ticket = /^ticket=([A-Za-z0-9_-]{43})$/.exec(body)?.[1];
     if (!ticket) return new NextResponse(null, { status: 400, headers });
 
-    const studio = await exchangeLaunchTicket(userId, ticket, request.headers.get('origin'));
+    const studio = config.selfService
+        ? await exchangeSelfServiceTicket(
+              'workspace',
+              ticket,
+              request.headers.get('origin'),
+              userId,
+              binding?.workspace?.tenant_id,
+          )
+        : await exchangeLaunchTicket(userId, ticket, request.headers.get('origin'));
     if (!studio) return new NextResponse(null, { status: 403, headers });
     const response = new NextResponse(null, { status: 303, headers: { ...headers, Location: '/' } });
     response.cookies.set(STUDIO_COOKIE, studio.session, {

@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import * as mediaTasks from "@/utils/media/tasks";
+
+const stage = process.argv[2];
+const cwd = join(process.env.TOONFLOW_DATA_DIR!, "workspaces", "recovery");
+const request = { providerId: "llmRoute", modelId: "gpt-image-2-1k", prompt: "demo", ratio: "1:1", size: "1024x1024" };
+const lostTask = "46e7e828-0c64-4290-be84-8782542a2e42";
+const deliveryTask = "1112db2d-a1de-4067-b058-1b5767c554c4";
+const detachedTask = "6b9cdcf7-005f-473b-961b-427a019c6321";
+const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+async function complete(taskId: string) {
+  const files = await mediaTasks.wait(cwd, taskId);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].mimeType, "image/png");
+  assert.deepEqual(await readFile(join(cwd, files[0].path)), Buffer.from(image, "base64"));
+  assert.equal((await mediaTasks.status(cwd, [taskId]))[0].state, "succeeded");
+}
+
+if (stage) {
+  await mkdir(cwd, { recursive: true });
+  if (stage === "lost" || stage === "delivery") {
+    const taskId = stage === "lost" ? lostTask : deliveryTask;
+    await mediaTasks.start(cwd, taskId, "image", request);
+    await assert.rejects(mediaTasks.wait(cwd, taskId));
+    const state = (await mediaTasks.status(cwd, [taskId]))[0];
+    assert.equal(state.state, "interrupted");
+    assert.equal(state.resumable, true);
+    if (stage === "lost") assert.equal(typeof state.providerData?.submissionId, "string");
+    else assert.equal(state.providerData?.taskId, "image_2");
+  } else if (stage === "recover-lost" || stage === "recover-delivery") {
+    const taskId = stage === "recover-lost" ? lostTask : deliveryTask;
+    const before = (await mediaTasks.status(cwd, [taskId]))[0];
+    assert.equal(before.state, "interrupted");
+    assert.equal(before.resumable, true);
+    await mediaTasks.status(cwd, [taskId], true);
+    await complete(taskId);
+    await mediaTasks.start(cwd, taskId, "image", request);
+    await complete(taskId);
+  } else if (stage === "detach") {
+    await mediaTasks.start(cwd, detachedTask, "image", request);
+    const controller = new AbortController();
+    const waiting = mediaTasks.wait(cwd, detachedTask, null, controller.signal, false);
+    controller.abort(new Error("browser disconnected"));
+    await assert.rejects(waiting, /browser disconnected/);
+    await complete(detachedTask);
+  } else throw new Error("Unknown smoke stage");
+  process.exit(0);
+}
+
+// Each child runs the real media task store in a fresh process against the same
+// data directory. The parent provides an isolated fake Portal over loopback.
+const requests: string[] = [];
+const submissions = new Map<string, string>();
+let scenario = "lost";
+const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(req) {
+  const path = new URL(req.url).pathname;
+  requests.push(req.method + " " + path);
+  assert.equal(req.headers.get("authorization"), "Bearer llmroute-managed");
+  if (path === "/v1/models") return Response.json({ data: [{ id: "gpt-image-2-1k", modality: "image" }] });
+  if (req.method === "POST" && path === "/v1/images/generations") {
+    const payload = await req.json() as Record<string, unknown>;
+    const submissionId = String(payload.studio_submission_id);
+    assert.match(submissionId, /^[a-f0-9-]{36}$/);
+    assert.equal(submissions.has(submissionId), false);
+    const taskId = "image_" + (submissions.size + 1);
+    submissions.set(submissionId, taskId);
+    if (scenario === "lost") return Response.json({error: {message: "response lost after acceptance"}}, {status: 503});
+    if (scenario === "detach") await Bun.sleep(250);
+    return Response.json({data: {task_id: taskId}});
+  }
+  if (path.startsWith("/v1/studio-submissions/")) {
+    const taskId = submissions.get(path.split("/").at(-1)!);
+    return Response.json({kind: "image", task_id: taskId});
+  }
+  if (path.startsWith("/v1/images/tasks/")) {
+    const taskId = path.split("/").at(-1);
+    const item = scenario === "delivery" ? {} : {b64_json: image};
+    return Response.json({data: {task_id: taskId, status: "SUCCESS", data: {data: [item]}}});
+  }
+  return new Response(null, {status: 404});
+}});
+
+try {
+  for (const phase of ["lost", "recover-lost", "delivery", "recover-delivery", "detach"]) {
+    scenario = phase;
+    const first = requests.length;
+    const proc = Bun.spawn([process.execPath, "run", import.meta.path, phase], {stdout: "inherit", stderr: "inherit"});
+    assert.equal(await proc.exited, 0, phase);
+    const phaseRequests = requests.slice(first);
+    assert.equal(phaseRequests.filter(value => value.startsWith("POST")).length, phase.startsWith("recover") ? 0 : 1, phase);
+    if (phase === "recover-lost") {
+      assert.ok(phaseRequests.some(value => value.startsWith("GET /v1/studio-submissions/")));
+      assert.ok(phaseRequests.includes("GET /v1/images/tasks/image_1"));
+    } else if (phase === "recover-delivery") {
+      assert.ok(phaseRequests.includes("GET /v1/images/tasks/image_2"));
+    }
+  }
+  assert.equal(submissions.size, 3);
+  console.log("Persistent media task recovery across five fresh processes passed; three POSTs total");
+} finally { server.stop(true); }

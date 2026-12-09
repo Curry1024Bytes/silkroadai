@@ -150,6 +150,20 @@ describe('GET /api/internal/toonflow/account', () => {
         expect(await response.json()).toMatchObject({ balanceCny: 8, spentCny: 7, stale: true });
     });
 
+    it('keeps the account panel available with no remaining model balance', async () => {
+        mocks.getCustomerBalance.mockResolvedValueOnce({ balanceCny: 0, spentCny: 7, stale: false });
+        const response = await GET(request());
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+            user: { email: user.email },
+            balanceCny: 0,
+            spentCny: 7,
+            stale: false,
+        });
+        expect(mocks.getCustomerBalance).toHaveBeenCalledTimes(1);
+        expect(mocks.getOwnedPartnerOperatingBalance).not.toHaveBeenCalled();
+    });
+
     it('returns identity and unknown balance when the billing service is unavailable', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         try {

@@ -4,10 +4,16 @@ import { getModelGroupMap } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
 import { getToonflowConfig } from './access';
 import { resolveActiveStudioAccount } from './grants';
-import { handleManagedModels } from './managed-models';
+import { handleManagedModels, handleManagedModelsForUser } from './managed-models';
 
-const { tasks } = vi.hoisted(() => ({ tasks: { upsert: vi.fn(), findUnique: vi.fn() } }));
-vi.mock('@/lib/db', () => ({ prisma: { toonflowModelTask: tasks } }));
+const { tasks, submissions } = vi.hoisted(() => ({
+    tasks: { upsert: vi.fn(), findUnique: vi.fn() },
+    submissions: { findUnique: vi.fn(), createMany: vi.fn(), update: vi.fn() },
+}));
+vi.mock('@/lib/db', () => {
+    const client = { toonflowModelTask: tasks, toonflowModelSubmission: submissions };
+    return { prisma: { ...client, $transaction: (action: (tx: typeof client) => unknown) => action(client) } };
+});
 vi.mock('@/lib/chat/model-groups', () => ({ getModelGroupMap: vi.fn() }));
 vi.mock('@/lib/newapi/system-token', () => ({ getOrCreateSystemToken: vi.fn() }));
 vi.mock('./access', () => ({ getToonflowConfig: vi.fn(), identifyWorkspace: vi.fn(() => 'customer') }));
@@ -15,6 +21,7 @@ vi.mock('./grants', () => ({ resolveActiveStudioAccount: vi.fn() }));
 vi.mock('@/lib/seedance/tools-proxy-base', () => ({ PORTAL_SELF_V1_BASE: 'http://localhost:3002' }));
 
 const account = { id: 'customer', tenant_id: 'partner' };
+const submissionId = 'e32ea3f4-63c3-4c24-9344-9179280c215e';
 const fetchMock = vi.fn<typeof fetch>();
 const componentPrice = {
     billing_details: {
@@ -38,6 +45,15 @@ function request(path: string, body?: object, service = true) {
 async function call(path: string, body?: object, service = true) {
     return handleManagedModels(request(path, body, service), path.split('?')[0].split('/'));
 }
+async function callWorkspace(path: string, body?: object) {
+    return handleManagedModelsForUser(
+        request(path, body),
+        path.split('?')[0].split('/'),
+        account.id,
+        account.tenant_id,
+        'workspace',
+    );
+}
 beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal('fetch', fetchMock);
@@ -57,6 +73,9 @@ beforeEach(() => {
     );
     tasks.upsert.mockResolvedValue({ group: 'image' });
     tasks.findUnique.mockResolvedValue(null);
+    submissions.findUnique.mockResolvedValue(null);
+    submissions.createMany.mockResolvedValue({ count: 1 });
+    submissions.update.mockResolvedValue({});
 });
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -266,6 +285,160 @@ describe('managed Studio model relay', () => {
             }),
         );
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'original-group', account.tenant_id, true);
+    });
+    it('associates an accepted task with its workspace and reads it using the original group on later visits', async () => {
+        tasks.upsert.mockResolvedValue({ group: 'image', workspace_id: 'workspace' });
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123' } }));
+        expect((await callWorkspace('images/generations?async=true', { model: 'gpt-image-2-1k' })).status).toBe(200);
+        expect(tasks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: {
+                    kind: 'image',
+                    task_id: 'image_123',
+                    user_id: account.id,
+                    tenant_id: account.tenant_id,
+                    group: 'image',
+                    workspace_id: 'workspace',
+                },
+            }),
+        );
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map());
+        tasks.findUnique.mockResolvedValue({ group: 'image', workspace_id: 'workspace' });
+        for (let i = 0; i < 2; i++) {
+            fetchMock.mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123', status: 'IN_PROGRESS' } }));
+            expect((await callWorkspace('images/tasks/image_123')).status).toBe(200);
+        }
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'GET']);
+        expect(getOrCreateSystemToken).toHaveBeenLastCalledWith(account.id, 'image', account.tenant_id, true);
+    });
+    it('retains owner-scoped legacy task access and denies a mismatched workspace', async () => {
+        tasks.findUnique.mockResolvedValueOnce({ group: 'image', workspace_id: 'other-workspace' });
+        expect((await callWorkspace('images/tasks/image_123')).status).toBe(404);
+        expect(fetchMock).not.toHaveBeenCalled();
+        tasks.findUnique.mockResolvedValueOnce({ group: 'image', workspace_id: null });
+        fetchMock.mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123', status: 'IN_PROGRESS' } }));
+        expect((await callWorkspace('images/tasks/image_123')).status).toBe(200);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+    });
+    it('preserves an unknown outcome and does not submit again after a task ownership conflict or lost response', async () => {
+        tasks.upsert.mockResolvedValue({ group: 'image', workspace_id: 'other-workspace' });
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(Response.json({ data: { task_id: 'image_123' } }));
+        const result = await callWorkspace('images/generations?async=true', { model: 'gpt-image-2-1k' });
+        expect(result.status).toBe(503);
+        expect(await result.text()).toContain('image_123');
+        fetchMock.mockResolvedValueOnce(imageCatalog()).mockRejectedValueOnce(new Error('connection closed'));
+        expect((await callWorkspace('images/generations?async=true', { model: 'gpt-image-2-1k' })).status).toBe(502);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
+    });
+    it('records one submission and allows poll-only recovery of an accepted ID after the response is lost', async () => {
+        tasks.upsert.mockResolvedValue({ group: 'image', workspace_id: 'workspace' });
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(
+                Response.json({ data: { task_id: 'image_123' } }, { headers: { 'X-Oneapi-Request-Id': 'req-test' } }),
+            );
+        expect(
+            (
+                await callWorkspace('images/generations?async=true', {
+                    model: 'gpt-image-2-1k',
+                    studio_submission_id: submissionId,
+                })
+            ).status,
+        ).toBe(200);
+        expect(submissions.createMany).toHaveBeenCalledWith({
+            data: {
+                id: submissionId,
+                user_id: account.id,
+                tenant_id: account.tenant_id,
+                workspace_id: 'workspace',
+                kind: 'image',
+                group: 'image',
+            },
+            skipDuplicates: true,
+        });
+        expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).not.toHaveProperty('studio_submission_id');
+        expect(submissions.update).toHaveBeenCalledWith(
+            expect.objectContaining({ data: { request_id: 'req-test', status_code: 200 } }),
+        );
+        expect(submissions.update).toHaveBeenCalledWith(expect.objectContaining({ data: { task_id: 'image_123' } }));
+        submissions.findUnique.mockResolvedValue({
+            workspace_id: 'workspace',
+            kind: 'image',
+            group: 'image',
+            task_id: 'image_123',
+            request_id: 'req-test',
+            status_code: 200,
+        });
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map());
+        expect(
+            (
+                await callWorkspace('images/generations?async=true', {
+                    model: 'gpt-image-2-1k',
+                    studio_submission_id: submissionId,
+                })
+            ).status,
+        ).toBe(409);
+        const recovered = await callWorkspace('studio-submissions/' + submissionId);
+        expect(await recovered.json()).toEqual({
+            kind: 'image',
+            task_id: 'image_123',
+            request_id: 'req-test',
+            status_code: 200,
+        });
+        expect(submissions.findUnique).toHaveBeenCalledWith({
+            where: { id_user_id_tenant_id: { id: submissionId, user_id: account.id, tenant_id: account.tenant_id } },
+        });
+        submissions.findUnique.mockResolvedValueOnce({ workspace_id: 'other-workspace' });
+        expect((await callWorkspace('studio-submissions/' + submissionId)).status).toBe(404);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+    });
+    it('keeps a durable unknown outcome when the generation response cannot be received and refuses duplicate claims', async () => {
+        const body = { model: 'gpt-image-2-1k', studio_submission_id: submissionId };
+        fetchMock.mockResolvedValueOnce(imageCatalog()).mockRejectedValueOnce(new Error('connection closed'));
+        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(502);
+        submissions.findUnique.mockResolvedValue({
+            workspace_id: 'workspace',
+            kind: 'image',
+            group: 'image',
+            task_id: null,
+            request_id: null,
+            status_code: null,
+        });
+        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(409);
+        expect(await (await callWorkspace('studio-submissions/' + submissionId)).json()).toEqual({
+            kind: 'image',
+            task_id: null,
+            request_id: null,
+            status_code: null,
+        });
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        expect(tasks.upsert).not.toHaveBeenCalled();
+        submissions.findUnique.mockResolvedValue(null);
+        submissions.createMany.mockResolvedValue({ count: 0 });
+        fetchMock.mockResolvedValueOnce(imageCatalog());
+        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(409);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
+    });
+    it('returns an insufficient balance refusal from the normal model path without extra charged calls', async () => {
+        const insufficient = { error: { message: '余额不足', code: 'insufficient_quota' } };
+        fetchMock
+            .mockResolvedValueOnce(imageCatalog())
+            .mockResolvedValueOnce(Response.json(insufficient, { status: 429 }));
+        const refused = await callWorkspace('images/generations?async=true', {
+            model: 'gpt-image-2-1k',
+            studio_submission_id: submissionId,
+        });
+        expect(refused.status).toBe(429);
+        expect(await refused.json()).toEqual(insufficient);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        expect(tasks.upsert).not.toHaveBeenCalled();
+        expect(submissions.update).toHaveBeenCalledWith(
+            expect.objectContaining({ data: { request_id: null, status_code: 429 } }),
+        );
     });
     it('refuses unapproved media redirects with zero secondary fetches', async () => {
         tasks.findUnique.mockResolvedValue({ group: 'original-group' });

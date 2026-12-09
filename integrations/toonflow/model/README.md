@@ -14,6 +14,8 @@ Build the patched Toonflow source with its official Dockerfile. Enable the manag
 - Variable image models expose 1K, 2K and 4K size choices, with 1:1, 3:2, 2:3, 16:9 and 9:16 aspect ratios. The provider maps these to explicit supported pixel dimensions. GPT Image 2 exposes low, medium and high quality. GPT Image 2.5 adds xhigh and max quality. Each submission generates one image and can include one reference image.
 - Image delivery requires image base64 or a data URI in the completed task result. Missing media produces the original task ID for recovery. Video delivery requires MP4 bytes from the authenticated content endpoint.
 - Provider settings are managed by the service. Existing stored preferences and project files are preserved.
+- Opening or resuming a workspace, saving project edits, and storing files within the workspace allowance are free. Model generation uses the signed-in account's existing LLmRoute balance and model pricing. Insufficient balance prevents new chargeable model requests while project editing and catalog access remain available.
+- Hosted media generation creates a persistent execution record even when a client omits the task ID. Before submission the workspace saves a submission UUID, and Portal records that UUID with the account, billing group, workspace and eventual provider task ID. Browser disconnection leaves the media task recoverable. Reopening a workspace can recover the provider ID after the original response was lost and poll the existing task using its original billing group. If the upstream response never identifies an accepted task, the submission record retains the unknown outcome and any available request ID for checking the existing billing log before requesting generation again.
 
 To reproduce the mock contract smoke, apply the patch and copy `smoke.ts.txt` into the checkout as `apps/server/src/managed-model-smoke.ts`. In the built Toonflow image run the following with the patched source mounted at `/app/apps/server/src`.
 
@@ -23,3 +25,10 @@ TOONFLOW_LLMROUTE_HOSTED=true TOONFLOW_DATA_DIR=/tmp/toonflow-managed \
 ```
 
 The smoke binds the local bridge port, uses a fake catalog and mocked media results, and checks model configuration, managed read-only settings, submission, task checkpoints and polling. It incurs no real model costs.
+
+Copy `recovery-smoke.ts.txt` as `apps/server/src/recovery-smoke.ts` to exercise the persistent task manager through five fresh Bun processes sharing an isolated data directory. The mock covers a lost accepted response, delayed media delivery, reopening and repeating the same task, and a disconnected wait. It checks that recovery uses GET requests and creates only the three intended media submissions.
+
+```sh
+TOONFLOW_LLMROUTE_HOSTED=true TOONFLOW_DATA_DIR=/tmp/toonflow-recovery \
+  bun --cwd /app/apps/server run ./src/recovery-smoke.ts
+```

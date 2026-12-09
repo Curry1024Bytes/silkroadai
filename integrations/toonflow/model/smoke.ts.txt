@@ -9,6 +9,10 @@ const imageSubmissions: Record<string, unknown>[] = [];
 let imageDeliveryUnavailable = false;
 let returnTopLevelFormat = false;
 let imageSubmitFails = false;
+let loseImageResponse = false;
+let lastSubmissionId: string | undefined;
+let checkpointSubmissionId: string | undefined;
+const submissions = new Map<string, {kind: string; task_id: string | null}>();
 const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(request) {
   const path = new URL(request.url).pathname;
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
@@ -24,9 +28,19 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
   ] });
   if (request.method === "POST" && ["/v1/images/generations", "/v1/images/edits"].includes(path)) {
     assert.equal(new URL(request.url).searchParams.get("async"), "true");
-    imageSubmissions.push(await request.json() as Record<string, unknown>);
+    const { studio_submission_id, ...payload } = await request.json() as Record<string, unknown>;
+    assert.equal(typeof studio_submission_id, "string");
+    assert.equal(studio_submission_id, checkpointSubmissionId);
+    lastSubmissionId = String(studio_submission_id);
+    assert.equal(submissions.has(lastSubmissionId), false);
+    imageSubmissions.push(payload);
+    submissions.set(lastSubmissionId, {kind:"image", task_id:imageSubmitFails ? null : "image_123"});
     if (imageSubmitFails) return Response.json({error:{message:"unknown submit outcome"}},{status:503});
+    if (loseImageResponse) return Response.json({error:{message:"response interrupted"}},{status:503});
     return Response.json({ code: "success", data: { task_id: "image_123", status: "IN_PROGRESS" } });
+  }
+  if (request.method === "GET" && path.startsWith("/v1/studio-submissions/")) {
+    return Response.json(submissions.get(path.split("/").at(-1)!));
   }
   if (request.method === "GET" && path === "/v1/images/tasks/image_123") {
     assert.equal(tasks.at(-1), "image_123");
@@ -75,7 +89,10 @@ try {
   await assert.rejects(getMediaProvider("unmanaged"));
   const info = await getMediaProvider("llmRoute");
   await assert.rejects(addMediaProvider(info.source));
-  const provider = await loadMediaProviderSource(info.source, { imageApiKey:"ignore", videoApiKey:"ignore" }, undefined, fetch, undefined, async task=> { tasks.push(String(task.taskId)); });
+  const provider = await loadMediaProviderSource(info.source, { imageApiKey:"ignore", videoApiKey:"ignore" }, undefined, fetch, undefined, async task=> {
+    if (task.submissionId) checkpointSubmissionId = String(task.submissionId);
+    if (task.taskId) tasks.push(String(task.taskId));
+  });
   assert.deepEqual(provider.config,{});
   const images = await provider.generateImage!({model:"gpt-image-2-1k",prompt:"test",ratio:"1:1",size:"1024x1024"});
   assert.deepEqual(JSON.parse(JSON.stringify(images)), [{type:"base64",mediaType:"image",mimeType:"image/webp",data:"BAUG"}]);
@@ -109,5 +126,15 @@ try {
   const requestsBeforeFailure = requests.length;
   await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1"}), /提交结果未知/);
   assert.deepEqual(requests.slice(requestsBeforeFailure), ["POST /v1/images/generations"]);
+  const unknownId = lastSubmissionId!;
+  await assert.rejects(provider.resumeTask!({kind:"image",submissionId:unknownId}), /原提交暂未获得任务 ID/);
+  assert.deepEqual(requests.slice(requestsBeforeFailure + 1), ["GET /v1/studio-submissions/" + unknownId]);
+  imageSubmitFails = false;
+  loseImageResponse = true;
+  await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1"}), /提交结果未知/);
+  const lostId = lastSubmissionId!;
+  const recovered = await provider.resumeTask!({kind:"image",submissionId:lostId});
+  assert.equal(recovered[0].type,"base64");
+  assert.deepEqual(requests.slice(-3), ["POST /v1/images/generations", "GET /v1/studio-submissions/" + lostId, "GET /v1/images/tasks/image_123"]);
   console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
 } finally { server.stop(true); }

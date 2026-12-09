@@ -16,6 +16,7 @@ import { resolveActiveStudioAccount } from './grants';
 const VIDEO_MODEL = 'sd-2-mini';
 const VIDEO_SKUS = ['sd-2-mini-480-novideo', 'sd-2-mini-720-novideo'];
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const BODY_LIMIT = 16 * 1024 * 1024;
 const MEDIA_LIMIT = 100 * 1024 * 1024;
 type Kind = 'image' | 'video';
@@ -192,7 +193,35 @@ function taskKey(account: Account, kind: Kind, taskId: string) {
     return { kind, task_id: taskId, user_id: account.id, tenant_id: account.tenant_id ?? PLATFORM_TENANT_ID };
 }
 
-async function acceptTask(upstream: Response, account: Account, kind: Kind, group: string) {
+function submissionKey(account: Account, id: string) {
+    return { id, user_id: account.id, tenant_id: account.tenant_id ?? PLATFORM_TENANT_ID };
+}
+
+async function findSubmission(account: Account, id: string, workspaceId?: string) {
+    const row = await prisma.toonflowModelSubmission.findUnique({
+        where: { id_user_id_tenant_id: submissionKey(account, id) },
+    });
+    if (!row || row.workspace_id !== (workspaceId ?? null)) return null;
+    return row;
+}
+
+async function acceptTask(
+    upstream: Response,
+    account: Account,
+    kind: Kind,
+    group: string,
+    workspaceId?: string,
+    submissionId?: string,
+) {
+    const submitted = submissionId ? submissionKey(account, submissionId) : undefined;
+    const requestId = upstream.headers.get('x-oneapi-request-id') || upstream.headers.get('x-request-id');
+    if (submitted) {
+        // Keep a response correlation even if its body cannot be decoded or the provider has no task ID.
+        await prisma.toonflowModelSubmission.update({
+            where: { id_user_id_tenant_id: submitted },
+            data: { request_id: requestId, status_code: upstream.status },
+        });
+    }
     if (!upstream.ok) return response(upstream);
     let payload: JsonObject;
     try {
@@ -206,17 +235,28 @@ async function acceptTask(upstream: Response, account: Account, kind: Kind, grou
         return error('任务可能已受理，返回的任务 ID 无效。请检查调用日志，勿立即重新提交。', 502);
     const key = taskKey(account, kind, id);
     try {
-        const row = await prisma.toonflowModelTask.upsert({
-            where: { kind_task_id_user_id_tenant_id: key },
-            create: { ...key, group },
-            update: {},
-            select: { group: true },
+        await prisma.$transaction(async (tx) => {
+            const row = await tx.toonflowModelTask.upsert({
+                where: { kind_task_id_user_id_tenant_id: key },
+                create: { ...key, group, ...(workspaceId ? { workspace_id: workspaceId } : {}) },
+                update: {},
+                select: { group: true, workspace_id: true },
+            });
+            if (row.group !== group || (workspaceId && row.workspace_id !== workspaceId))
+                throw new Error('task scope conflict');
+            if (submitted) {
+                await tx.toonflowModelSubmission.update({
+                    where: { id_user_id_tenant_id: submitted },
+                    data: { task_id: id },
+                });
+            }
         });
-        if (row.group !== group) throw new Error('task scope conflict');
     } catch {
         return error('任务已受理，但任务记录保存失败，请保留任务 ID ' + id + ' 并检查调用日志。', 503);
     }
-    return NextResponse.json(payload, { status: upstream.status, headers: { 'Cache-Control': 'no-store' } });
+    const headers = new Headers({ 'Cache-Control': 'no-store' });
+    if (requestId) headers.set('X-Request-Id', requestId);
+    return NextResponse.json(payload, { status: upstream.status, headers });
 }
 
 async function imageContent(upstream: Response, taskId: string) {
@@ -280,15 +320,28 @@ async function videoContent(upstream: Response, taskId: string, key: string, sig
 
 export async function handleManagedModels(req: NextRequest, segments: string[]) {
     const config = getToonflowConfig();
-    const userId = config && identifyWorkspace(req.headers, config);
+    const userId = config && !config.selfService && identifyWorkspace(req.headers, config);
     if (
         !userId ||
         process.env.TOONFLOW_MANAGED_MODELS_ENABLED !== 'true' ||
         req.headers.get('x-toonflow-model-service') !== '1'
     )
         return error('模型服务暂不可用。', 404);
+    return handleManagedModelsForUser(req, segments, userId);
+}
+
+/** Only internal routes may invoke this after validating the workspace binding. */
+export async function handleManagedModelsForUser(
+    req: NextRequest,
+    segments: string[],
+    userId: string,
+    tenantId?: string,
+    workspaceId?: string,
+) {
+    if (process.env.TOONFLOW_MANAGED_MODELS_ENABLED !== 'true') return error('模型服务暂不可用。', 404);
     const account = await resolveActiveStudioAccount(userId);
     if (!account) return error('请从 Portal 重新进入创作工作台。', 401);
+    if (tenantId && (account.tenant_id ?? PLATFORM_TENANT_ID) !== tenantId) return error('模型服务暂不可用。', 403);
 
     const path = segments.join('/');
     const search = req.nextUrl.search;
@@ -300,6 +353,15 @@ export async function handleManagedModels(req: NextRequest, segments: string[]) 
             const isVideo = ['videos', 'video/generations'].includes(path) && !search;
             if (!isText && !isImage && !isVideo) return error('该模型接口未开放。', 404);
             const body = await readJson(req);
+            const submissionId = body.studio_submission_id;
+            if (
+                submissionId !== undefined &&
+                (isText || typeof submissionId !== 'string' || !SUBMISSION_ID.test(submissionId))
+            )
+                return error('工作台任务标识无效。', 400);
+            delete body.studio_submission_id;
+            if (submissionId && (await findSubmission(account, submissionId, workspaceId)))
+                return error('该工作台已登记提交，待核对原任务。', 409);
             const expectedModel = isVideo ? VIDEO_MODEL : body.model;
             if (
                 typeof expectedModel !== 'string' ||
@@ -334,6 +396,20 @@ export async function handleManagedModels(req: NextRequest, segments: string[]) 
                 if (imagePriceLabel(record(model?.silkroadai).pricing) === undefined)
                     return error('当前账号没有可用图片模型价格或路由。', 403);
             }
+            if (submissionId) {
+                // Claim once in PostgreSQL before sending a potentially charged generation. Retain
+                // the claim on ambiguous transport errors and let the client query it later.
+                const claimed = await prisma.toonflowModelSubmission.createMany({
+                    data: {
+                        ...submissionKey(account, submissionId),
+                        workspace_id: workspaceId,
+                        kind: isImage ? 'image' : 'video',
+                        group,
+                    },
+                    skipDuplicates: true,
+                });
+                if (!claimed.count) return error('该工作台已登记提交，待核对原任务。', 409);
+            }
             // Once forwarded, never retry generation or chat automatically.
             const upstream = await relay(
                 (isVideo ? 'videos' : path) + search,
@@ -343,18 +419,33 @@ export async function handleManagedModels(req: NextRequest, segments: string[]) 
                 isText ? req.signal : undefined,
             );
             if (isText) return response(upstream);
-            return await acceptTask(upstream, account, isImage ? 'image' : 'video', group);
+            return await acceptTask(upstream, account, isImage ? 'image' : 'video', group, workspaceId, submissionId);
         }
         if (req.method === 'GET' && !search) {
+            if (segments.length === 2 && segments[0] === 'studio-submissions' && SUBMISSION_ID.test(segments[1])) {
+                const row = await findSubmission(account, segments[1], workspaceId);
+                if (!row) return error('未找到该工作台提交记录。', 404);
+                return NextResponse.json(
+                    {
+                        kind: row.kind,
+                        task_id: row.task_id,
+                        request_id: row.request_id,
+                        status_code: row.status_code,
+                    },
+                    { headers: { 'Cache-Control': 'no-store' } },
+                );
+            }
             const match = /^(images\/tasks|videos)\/([A-Za-z0-9_-]{1,128})(\/content)?$/.exec(path);
             if (!match || (match[1] === 'images/tasks' && match[3])) return error('该模型接口未开放。', 404);
             const kind = match[1] === 'images/tasks' ? 'image' : 'video';
             const id = match[2];
             const row = await prisma.toonflowModelTask.findUnique({
                 where: { kind_task_id_user_id_tenant_id: taskKey(account, kind, id) },
-                select: { group: true },
+                select: { group: true, workspace_id: true },
             });
-            if (!row) return error('未找到该工作台任务。', 404);
+            if (!row || (workspaceId && row.workspace_id && row.workspace_id !== workspaceId)) {
+                return error('未找到该工作台任务。', 404);
+            }
             const key = await token(account, row.group);
             const upstream = await relay(path, key, 'GET', undefined, req.signal);
             if (kind === 'image') return await imageContent(upstream, id);

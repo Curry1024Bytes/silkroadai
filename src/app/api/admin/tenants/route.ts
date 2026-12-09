@@ -42,7 +42,7 @@ const createSchema = z.object({
     support_email: z.string().email().max(254).nullable().optional(),
     support_wechat: z.string().max(64).nullable().optional(),
     signup_enabled: z.boolean().optional().default(true),
-    toonflow_enabled: z.boolean().optional().default(false),
+    toonflow_enabled: z.boolean().optional().default(true),
     status: z.enum(['active', 'suspended']).optional().default('active'),
 });
 

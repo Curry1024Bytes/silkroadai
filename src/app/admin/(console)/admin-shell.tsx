@@ -26,6 +26,7 @@ const NAV_ITEMS: NavItem[] = [
     { path: '/admin/pricing', label: { zh: '定价', en: 'Pricing' }, superadminOnly: true },
     { path: '/admin/margin-report', label: { zh: '模型毛利', en: 'Model Margin' }, superadminOnly: true },
     { path: '/admin/tenants', label: { zh: '租户管理', en: 'Tenants' }, superadminOnly: true },
+    { path: '/admin/creative-studio', label: { zh: '创作台管理', en: 'Creative Studio' }, superadminOnly: true },
     { path: '/admin/partner-programs', label: { zh: '代理模式', en: 'Partner Programs' }, superadminOnly: true },
     { path: '/admin/partner-withdrawals', label: { zh: '代理提现', en: 'Partner Withdrawals' }, superadminOnly: true },
     { path: '/admin/announcements', label: { zh: '公告管理', en: 'Announcements' }, superadminOnly: true },

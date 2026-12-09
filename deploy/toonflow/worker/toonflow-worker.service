@@ -1,0 +1,21 @@
+[Unit]
+Description=LLmRoute Toonflow private worker
+Requires=docker.service nginx.service
+After=docker.service nginx.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data/toonflow
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/llmroute/deploy/toonflow/worker/worker.py --config /etc/toonflow-worker/config.json
+Restart=on-failure
+RestartSec=5s
+RuntimeDirectory=toonflow-worker
+RuntimeDirectoryMode=0700
+StateDirectory=toonflow-worker
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStopSec=7200
+
+[Install]
+WantedBy=multi-user.target

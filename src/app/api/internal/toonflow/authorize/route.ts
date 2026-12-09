@@ -1,15 +1,31 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { getToonflowConfig, identifyWorkspace, STUDIO_COOKIE } from '@/lib/toonflow/access';
-import { authorizeStudioSession } from '@/lib/toonflow/grants';
+import { STUDIO_COOKIE } from '@/lib/toonflow/access';
+import { authenticateStudioSession } from '@/lib/toonflow/grants';
+import { resolveGatewayWorkspace } from '@/lib/toonflow/workspace-access';
+import { touchWorkspace } from '@/lib/toonflow/workspace-scheduler';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
     const headers = { 'Cache-Control': 'no-store' };
-    const config = getToonflowConfig();
-    const userId = config && identifyWorkspace(request.headers, config);
-    if (!userId) return new NextResponse(null, { status: 403, headers });
+    const binding = await resolveGatewayWorkspace(request.headers);
+    if (!binding) return new NextResponse(null, { status: 403, headers });
     const session = request.cookies.get(STUDIO_COOKIE)?.value;
-    const authorized = session && (await authorizeStudioSession(userId, session));
-    return new NextResponse(null, { status: authorized ? 204 : 401, headers });
+    const account = session && (await authenticateStudioSession(binding.userId, session));
+    if (!account) return new NextResponse(null, { status: 401, headers });
+    const workspace = binding.workspace;
+    if (workspace) {
+        if (workspace.tenant_id !== account.tenant.id) return new NextResponse(null, { status: 403, headers });
+        await touchWorkspace(workspace.tenant_id, workspace.user_id);
+        return new NextResponse(null, {
+            status: 204,
+            headers: {
+                ...headers,
+                'X-Toonflow-Node-Origin': workspace.node!.private_origin,
+                'X-Toonflow-Node-Tls-Name': new URL(workspace.node!.private_origin).hostname,
+                'X-Toonflow-Workspace-Key': workspace.instance_key,
+            },
+        });
+    }
+    return new NextResponse(null, { status: 204, headers });
 }

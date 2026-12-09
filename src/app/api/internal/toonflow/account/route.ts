@@ -2,21 +2,23 @@ import 'server-only';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getCustomerBalance } from '@/lib/billing/customer-balance';
 import { getOwnedPartnerOperatingBalance, getPartnerOperatingSpend } from '@/lib/partner/operating-activity';
-import { getToonflowConfig, identifyWorkspace, STUDIO_COOKIE } from '@/lib/toonflow/access';
+import { STUDIO_COOKIE } from '@/lib/toonflow/access';
 import { authenticateStudioSession } from '@/lib/toonflow/grants';
+import { resolveGatewayWorkspace } from '@/lib/toonflow/workspace-access';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
     const headers = { 'Cache-Control': 'no-store, must-revalidate' };
-    const config = getToonflowConfig();
-    const userId = config && identifyWorkspace(request.headers, config);
-    if (!config || !userId) return new NextResponse(null, { status: 403, headers });
+    const binding = await resolveGatewayWorkspace(request.headers);
+    if (!binding) return new NextResponse(null, { status: 403, headers });
+    const userId = binding.userId;
 
     try {
         const session = request.cookies.get(STUDIO_COOKIE)?.value;
         const account = session && (await authenticateStudioSession(userId, session));
-        if (!account) return new NextResponse(null, { status: 401, headers });
+        if (!account || (binding.workspace && binding.workspace.tenant_id !== account.tenant.id))
+            return new NextResponse(null, { status: 401, headers });
 
         const { user, tenant, portalOrigin } = account;
         const owner = user.role === 'staff' && tenant.partner_owner_id === user.id;

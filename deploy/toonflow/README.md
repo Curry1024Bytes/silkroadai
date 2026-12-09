@@ -65,3 +65,32 @@ Portal 启动页用 POST 把 60 秒有效的单次票据发送到该账号的 /_
 截至 2026-12-08 生产只读核查，共两个租户行的 `toonflow_enabled` 均为 false，允许名单仅有一个平台试点账号。白标实例分配与真实跨租户浏览器验收待完成。
 
 模型目录按登录账号可使用的现行分组查询 `/v1/models`，聊天模型动态加载。图片和视频当前仅实现 `gpt-image-2-1k` 与 `sd-2-mini` 的协议，模型未启用或没有账号价格时不会出现。生成任务记录接受时的原计费组与账号、租户，续查原任务。图片结果需要 base64，视频文件需要既有认证内容接口或准确的任务缓存地址，外部媒体地址交付仍待单独接入。
+
+## 自助开放模式
+
+`TOONFLOW_SELF_SERVICE_ENABLED=true` 使用 PostgreSQL 工作台登记及节点调度，统一入口为 `https://studio.llmroute.club`。当前试点的静态模式可用于迁移前的现有服务。自助模式启用前需要完成以下部署与验收。
+
+- 在独立工作负载服务器配置 [worker](./worker/README.md) 的数据文件系统、固定已校验镜像、私有网络及 双向 TLS 证书。Portal 上 `TOONFLOW_WORKER_DATA_ORIGINS` 为允许的节点数据面 HTTPS origin 的逗号分隔精确清单，节点注册与实际转发都会核对它。节点控制面与数据面的 TLS 证书、信任 CA 及端口由运营按实际私网配置。
+- `shell.conf.template` 使用准确的 `TOONFLOW_SHELL_HOST`（`studio.llmroute.club`）；`gateway.dynamic.conf.template` 使用只匹配已支持工作台标签的域名正则，例如 `"~^studio-(?:[uw][0-9a-f]{32}|t[0-9a-f]{40})\\.llmroute\\.club$"`。按实际私有网络设置 `TOONFLOW_PRIVATE_RESOLVER`、`TOONFLOW_NODE_CA`、`TOONFLOW_GATEWAY_CLIENT_CERT`、`TOONFLOW_GATEWAY_CLIENT_KEY`。网关只根据 Portal 授权结果转发对应节点及已登记的实例。切换配置时将动态与旧静态网关作为同一发布变更，避免重复定义映射和日志格式。保留有效 TLS 验证及公共入口内部 API 拒绝规则。
+- `node-control.conf.template` 仅绑定 `TOONFLOW_PRIVATE_CONTROL_ADDRESS` 和 `TOONFLOW_PRIVATE_CONTROL_PORT` 指定的私有地址及端口，使用 `TOONFLOW_PRIVATE_CONTROL_HOST`、`TOONFLOW_PRIVATE_CONTROL_CERT`、`TOONFLOW_PRIVATE_CONTROL_KEY` 和 `TOONFLOW_WORKER_CLIENT_CA` 配置独立控制面的 TLS。节点提交其专属身份凭据，不能通过公开 Portal 路由调用内部节点接口。
+- 在平台 `/admin/creative-studio` 登记节点、配置存储额度和 CPU、内存、并发、磁盘保留及空闲时间，核对节点心跳。实际资源额度以节点容量及并发压测为准。已有租户的授权数据保持原值，根据全面开放目标启用符合条件的租户。代理商通过自己的管理入口控制客户的访问。
+- 使用 `scripts/import-toonflow-workspace.ts` 的登记与备份校验流程导入既有试点。先备份并在独立目录完成恢复演练，停止旧实例后确认归属、源数据摘要以及已存在的任务，再将该工作台纳入调度。生产切换时保持单一可写实例。
+- 用户从门户侧栏打开统一入口，不需要额外登录或输入模型 Key。等待首次启动或容量恢复后，页面自动嵌入本人独立工作台。额度内存储、工作台访问及项目编辑免费，模型调用按适用账号价格与实际消费结算。空闲工作台停止运行并保留数据。工作台返回的余额、充值、账单链接使用该用户的所属门户。
+- 上线前分别使用平台客户、代理商和代理客户验收启动与恢复、统一地址栏、登录/退出、账号切换、多标签、嵌入、下载上传、实时连接、跨账号数据隔离、异常重试与计费。节点安装、DNS 与边缘/源站 TLS、容量及真实生成按实际生产条件验证。
+
+### 2026-12-09 本地浏览器嵌入验收
+
+使用官方固定提交的 ARM64 缓存镜像离线构建托管补丁后的 Web 和 Server，镜像标签为 `llmroute/toonflow:browser-final`。在独立 Docker 数据卷、无外网 Studio/relay、实际 Nginx 动态入口及节点 mTLS 转发下，用 Chromium 和模拟 Portal 身份/模型服务进行 HTTPS 浏览器验收。保持真实 shell 路由生成的 HTML 和 CSP，并使用本地测试域名及证书。
+
+- 白标门户 POST 启动、shell 内嵌工作台、刷新和再次进入均成功。顶层地址保持统一入口，独立工作台在不同浏览器来源运行。修复 shell 的 Referrer-Policy，Chrome 跨来源表单会发送有效 Origin，继续校验目标身份与来源。将链接样式移入 nonce CSS，避免 CSP 拦截。
+- 零余额账户新建项目、创建并命名画布、重新进入保存的项目均成功。本地上传 PNG 后素材列表显示该文件，预览解码成功（1×1），下载文件名和完整字节一致。更新托管镜像后同一数据卷的项目和素材仍可用。
+- 账户面板充值链接实际打开所属模拟白标门户的 `/pay` 页面，顶层工作台地址保持稳定。通过真实浏览器 EventSource 收到 `/api/ffmpeg/events` 的进度事件。Toonflow 浏览器主界面的插件通信使用 HTTP/SSE，独立插件网关的动态端口未纳入托管公开入口，其 WebSocket 业务流程仍待相应插件支持后验收。
+- 本组模拟模型服务收到 6 次目录 GET，收费模型 POST 为 0。ARM64 Linux 镜像运行 Bun 用户 UID 1000，FFmpeg 可执行，Nginx 配置语法通过。当前浏览器控制台仍有上游移动端探测 404/403、官方社区接口 502、首次目录列表 404，以及创建画布过程中一次 409 文件保存冲突，实际项目及画布文件存在，以上操作完成。生产原生 amd64 镜像、真实 TLS/DNS、账号鉴权和付费联机链路继续按发布验收任务验证。
+
+### 2026-12-09 自助模式开发验收
+
+- PostgreSQL 16 的生产备份隔离副本成功应用 `20261209150000_add_toonflow_workspace_registry` 和 `20261209152000_link_toonflow_workspace_tasks`。实际试点登记依次返回 verified、registered、already_registered，保留唯一工作台、原授权和 1 条历史任务的账号及计费分组关联。独立 schema 副本中的登记约束及调度、重复操作、迁移状态检查通过。
+- 现有试点数据已独立保存至本机 `~/Backups/LLmRoute/creative-studio/20261209-local-pilot-restore/`。源文件在归档复制前后的 SHA-256 清单一致，恢复的 136 个文件逐项匹配（33,818,632 字节），历史 provider task ID 仍在恢复数据中。使用 worker 接管工具恢复至隔离 ext4 卷并重复校验通过。
+- 双隔离 Linux 节点使用 Docker Compose、Studio HTTP 测试服务、实际 relay、Nginx mTLS 与 ext4，验证创建及重试、同名文件隔离、资源配额、空闲停止与恢复、活跃任务保护、部分失败后的对账，以及源实例停止后迁移至目标实例的文件摘要一致性。11 项 worker Python 测试通过；物理生产节点的容量与原生 amd64 托管镜像仍待上线验收。
+- 托管模型在隔离的实际任务管理器中通过五次独立 Bun 进程验证提交响应丢失、已受理任务恢复及媒体交付失败，恢复期间未出现额外生成 POST。Portal 模拟余额不足按既有模型消费路径返回 `429 insufficient_quota`，账户面板和工作台仍可访问。供应商受理但没有返回任务 ID 的情况持久记录为未知结果，供后续核对真实账单。
+- Portal 完整非 smoke 测试 488 files、7442 passed、1 skipped。Prisma validate、typecheck、生产构建和 OpenSpec 严格校验通过，lint 0 errors / 101 warnings。实际生产节点规格、免费存储额度、并发阈值与三个账号类型的真实付费联机验收尚待确定和执行。
