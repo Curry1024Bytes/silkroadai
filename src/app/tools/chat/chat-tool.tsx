@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { useMessages } from '@/lib/i18n/client';
 import { toolsMessages } from '@/lib/i18n/messages/tools';
+import { chatErrorMessage, readChatStream } from './read-chat-stream';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
 
@@ -20,12 +21,13 @@ export function ChatTool() {
     const boxRef = useRef<HTMLDivElement>(null);
 
     const loadModels = useCallback(async () => {
+        if (!key.trim() || loadingModels || sending) return;
         setErr('');
         setLoadingModels(true);
         try {
             const r = await fetch('/api/tools/chat/models', { headers: { Authorization: `Bearer ${key.trim()}` } });
             const j = await r.json();
-            if (!r.ok) throw new Error(m.shared.apiError(j?.error?.message || j?.error || m.shared.loadFailed));
+            if (!r.ok) throw new Error(m.shared.apiError(chatErrorMessage(j) || m.shared.loadFailed));
             const ms: string[] = j.models || [];
             if (!ms.length) throw new Error(m.chat.noModels);
             setModels(ms);
@@ -37,11 +39,11 @@ export function ChatTool() {
         } finally {
             setLoadingModels(false);
         }
-    }, [key, m]);
+    }, [key, loadingModels, sending, m]);
 
     const send = useCallback(async () => {
         const text = input.trim();
-        if (!text || sending || !model) return;
+        if (!text || sending || loadingModels || !model || !key.trim()) return;
         setErr('');
         const next: Msg[] = [...msgs, { role: 'user', content: text }];
         setMsgs([...next, { role: 'assistant', content: '' }]);
@@ -55,43 +57,17 @@ export function ChatTool() {
             });
             if (!r.ok || !r.body) {
                 const j = await r.json().catch(() => ({}));
-                throw new Error(
-                    m.shared.apiError(j?.error?.message || j?.message || j?.error || m.shared.requestFailed(r.status)),
-                );
+                throw new Error(m.shared.apiError(chatErrorMessage(j) || m.shared.requestFailed(r.status)));
             }
-            const reader = r.body.getReader();
-            const dec = new TextDecoder();
-            let buf = '';
-            let acc = '';
-            for (;;) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                buf += dec.decode(value, { stream: true });
-                const lines = buf.split('\n');
-                buf = lines.pop() || '';
-                for (const line of lines) {
-                    const s = line.trim();
-                    if (!s.startsWith('data:')) continue;
-                    const data = s.slice(5).trim();
-                    if (!data || data === '[DONE]') continue;
-                    try {
-                        const j = JSON.parse(data);
-                        const delta = j?.choices?.[0]?.delta?.content;
-                        if (typeof delta === 'string') {
-                            acc += delta;
-                            setMsgs((prev) => {
-                                const c = [...prev];
-                                c[c.length - 1] = { role: 'assistant', content: acc };
-                                return c;
-                            });
-                            boxRef.current?.scrollTo({ top: boxRef.current.scrollHeight });
-                        }
-                    } catch {
-                        /* 非 JSON data 行忽略 */
-                    }
-                }
-            }
-            if (!acc) {
+            const content = await readChatStream(
+                r,
+                (acc) => {
+                    setMsgs((prev) => [...prev.slice(0, -1), { role: 'assistant', content: acc }]);
+                    boxRef.current?.scrollTo({ top: boxRef.current.scrollHeight });
+                },
+                m.chat.streamInterrupted,
+            );
+            if (!content) {
                 setErr(m.chat.noContent);
                 setMsgs((prev) => prev.slice(0, -1));
             }
@@ -105,7 +81,7 @@ export function ChatTool() {
         } finally {
             setSending(false);
         }
-    }, [input, sending, model, msgs, key, m]);
+    }, [input, sending, loadingModels, model, msgs, key, m]);
 
     return (
         <div className="space-y-5">
@@ -116,7 +92,14 @@ export function ChatTool() {
                     <input
                         type={showKey ? 'text' : 'password'}
                         value={key}
-                        onChange={(e) => setKey(e.target.value)}
+                        disabled={loadingModels || sending}
+                        onChange={(e) => {
+                            setKey(e.target.value);
+                            setModels([]);
+                            setModel('');
+                            setMsgs([]);
+                            setErr('');
+                        }}
                         placeholder={m.shared.apiKeyPlaceholder}
                         className="flex-1 rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                     />
@@ -128,7 +111,7 @@ export function ChatTool() {
                     </button>
                     <button
                         onClick={loadModels}
-                        disabled={!key.trim() || loadingModels}
+                        disabled={!key.trim() || loadingModels || sending}
                         className="rounded bg-brand-accent px-4 text-sm font-medium text-white disabled:opacity-50"
                     >
                         {loadingModels ? m.shared.loading : m.shared.loadModels}
@@ -143,6 +126,7 @@ export function ChatTool() {
                         <label className="text-sm font-medium text-navy">{m.shared.model}</label>
                         <select
                             value={model}
+                            disabled={loadingModels || sending}
                             onChange={(e) => setModel(e.target.value)}
                             className="rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono flex-1 min-w-48"
                         >
@@ -154,6 +138,7 @@ export function ChatTool() {
                         </select>
                         <button
                             onClick={() => setMsgs([])}
+                            disabled={sending}
                             className="rounded border border-brand-border px-3 py-2 text-sm text-muted-ink"
                         >
                             {m.chat.newChat}
@@ -187,7 +172,7 @@ export function ChatTool() {
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
                             onKeyDown={(e) => {
-                                if (e.key === 'Enter' && !e.shiftKey) {
+                                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                     e.preventDefault();
                                     send();
                                 }
@@ -198,7 +183,7 @@ export function ChatTool() {
                         />
                         <button
                             onClick={send}
-                            disabled={sending || !input.trim()}
+                            disabled={sending || loadingModels || !input.trim()}
                             className="mt-2 rounded bg-brand-accent px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
                         >
                             {sending ? m.shared.generating : m.chat.send}

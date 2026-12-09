@@ -4086,15 +4086,15 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
     }
 
     // 视频轮询:seedance-cn 任务(我们记录过的)走端到端自扣轮询 + 扣费;其余走 new-api + 客户 OSS 转存。
-    if (req.method === 'GET' && /^\/video\/generations\/[^/]+$/.test(path)) {
+    if (req.method === 'GET' && /^\/(?:video\/generations|videos)\/[^/]+$/.test(path)) {
         const taskId = path.slice(path.lastIndexOf('/') + 1);
         if (await isSeedanceCnTask(taskId)) return handleSeedanceVideoPoll(req, taskId);
         if (await isKlingVideoTask(taskId)) return handleKlingVideoPoll(req, taskId);
         return handleVideoPoll(req, path, search);
     }
 
-    // new-api 的 OpenAI 视频查询形也可能携带本机 video-cache 地址。
-    if (req.method === 'GET' && /^\/videos\/(?:generations\/)?[^/]+$/.test(path)) {
+    // 保留旧的 /videos/generations/{id} 查询别名。
+    if (req.method === 'GET' && /^\/videos\/generations\/[^/]+$/.test(path)) {
         return handleVideoPoll(req, path, search);
     }
 

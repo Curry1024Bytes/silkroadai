@@ -73,6 +73,7 @@ const mockImageTaskFindUnique = vi.fn(async (..._a: unknown[]): Promise<Record<s
 // 机器可读模型目录:catalogModel mock(默认空目录 = 增强仍工作,pricing 全 null)
 const mockCatalogFindMany = vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []);
 const mockCatalogRevision = vi.fn();
+const mockCnVideoTask = vi.fn();
 const mockCatalogGroup = vi.fn();
 const mockCatalogMultipliers = vi.fn();
 vi.mock('@/lib/newapi/user-tier-multiplier', () => ({
@@ -96,7 +97,7 @@ vi.mock('@/lib/db', () => ({
             findUnique: (...a: unknown[]) => mockImageTaskFindUnique(...a),
         },
         // seedance-cn 视频任务表:默认返 null → isSeedanceCnTask=false → 视频轮询走 new-api 原路径。
-        seedanceVideoTask: { findUnique: async () => null },
+        seedanceVideoTask: { findUnique: (...args: unknown[]) => mockCnVideoTask(...args) },
         // kling 视频任务表:同上,默认非 kling 任务 → 轮询走 new-api 原路径。
         klingVideoTask: { findUnique: async () => null },
     },
@@ -154,6 +155,7 @@ beforeEach(() => {
     mockCatalogRevision.mockReset().mockResolvedValue({ revision: 0 });
     mockCatalogGroup.mockReset().mockResolvedValue({ newapi_group: 'Enterprise' });
     mockCatalogMultipliers.mockReset().mockResolvedValue([]);
+    mockCnVideoTask.mockReset().mockResolvedValue(null);
     global.fetch = mockFetch as typeof fetch;
 });
 
@@ -3589,6 +3591,18 @@ describe('/v1 proxy — video poll customer-OSS rehost', () => {
     function pollReq() {
         return makeReq('/video/generations/task_abc', { method: 'GET', headers: { authorization: 'Bearer sk-x' } });
     }
+
+    it('canonical OpenAI-video query preserves the recorded Seedance CN task ownership check', async () => {
+        mockCnVideoTask.mockResolvedValue({ id: 'cn-task-1', user_id: 'owner' });
+        mockTokenFindUnique.mockResolvedValueOnce(null);
+        const res = await GET(
+            makeReq('/videos/cn-task-1', { method: 'GET', headers: { authorization: 'Bearer sk-x' } }),
+            ctx('videos', 'cn-task-1'),
+        );
+        expect(res.status).toBe(404);
+        expect(mockCnVideoTask).toHaveBeenCalledWith({ where: { id: 'cn-task-1' }, select: { id: true } });
+        expect(mockFetch).not.toHaveBeenCalled();
+    });
 
     it('completed + R2 video + customer OSS → rehosts + rewrites video_url', async () => {
         mockResolveUserId.mockResolvedValueOnce('user-1');

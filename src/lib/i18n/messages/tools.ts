@@ -11,11 +11,20 @@
 import { defineMessages } from '../index';
 import { BRAND_NAME } from '@/lib/public-config';
 
-const SOURCE_LABELS_ZH = { overseas: '海外满血', reverse: '逆向低价', cn: '国内企业级', normal: '普通' } as const;
+const SOURCE_LABELS_ZH = {
+    overseas: '海外满血',
+    reverse: '逆向低价',
+    cn: '国内企业级',
+    official: 'SD官转',
+    special: 'SD特惠',
+    normal: '普通',
+} as const;
 const SOURCE_LABELS_EN = {
     overseas: 'Overseas (full)',
     reverse: 'Reverse (budget)',
     cn: 'CN enterprise',
+    official: 'Official Seedance',
+    special: 'Budget Seedance',
     normal: 'Standard',
 } as const;
 
@@ -27,6 +36,10 @@ const EN_API_ERROR_EXACT: Record<string, string> = {
     目标不是图片: 'Target is not an image',
     图片过大: 'Image too large',
     无效的任务号: 'Invalid task ID',
+    '请求 JSON 无效': 'Invalid request JSON',
+    缺少模型名称: 'Missing model name',
+    缺少提示词: 'Missing prompt',
+    图生图需要参考图: 'Image-to-image requires a reference image',
 };
 const EN_API_ERROR_PREFIX: Array<[string, string]> = [
     ['上游不可达: ', 'Upstream unreachable: '],
@@ -103,6 +116,7 @@ export const toolsMessages = defineMessages(
             intro: '填入你的 API Key,选模型,直接在线测试对话(逐字流式)。覆盖你这把 key 能用的全部对话模型。Key 仅用于本次调用、不保存。',
             noModels: '这把 key 下没有可用的对话模型',
             noContent: '未收到内容(可能模型不对或参数问题)',
+            streamInterrupted: '对话响应中断，已收到的内容可能不完整。',
             newChat: '新对话',
             emptyHint: '下方输入消息开始对话。',
             placeholder: '输入消息,Enter 发送 / Shift+Enter 换行',
@@ -145,6 +159,7 @@ export const toolsMessages = defineMessages(
             generate: '生成图片',
             download: '下载图片',
             sizeDefault: '默认',
+            sizeFixed: '模型固定',
             sizeSquare: '1024×1024 方',
             sizeLandscape: '1536×1024 横',
             sizePortrait: '1024×1536 竖',
@@ -176,6 +191,7 @@ export const toolsMessages = defineMessages(
             framesLabel: '首帧 + 尾帧(按顺序选 2 张)',
             multiLabel: '参考图(可多张,≤9)',
             singleLabel: '参考图(1 张)',
+            imageUrlsLabel: '参考图 URL（每行一个）',
             clear: '清除',
             audioLabel: '参考音频(上传或填直链)',
             audioUploaded: '(已上传音频文件)',
@@ -185,6 +201,8 @@ export const toolsMessages = defineMessages(
             result: '生成结果',
             rawDebug: '原始响应(调试)',
             submitting: '提交中…',
+            fetchingVideo: '视频生成完成，正在获取成片…',
+            download: '下载视频',
             jsonInvalid: '请求 JSON 格式错误',
             needMedia: '这个玩法需要参考素材 —— 请在上方重新选择参考图 / 首尾帧 / 音频后再生成',
             submitFailed: (status: number) => `提交失败 (${status})`,
@@ -256,6 +274,7 @@ export const toolsMessages = defineMessages(
             intro: 'Paste your API key, pick a model and test chat online (token-by-token streaming). Covers every chat model your key can use. The key is used for this call only and never stored.',
             noModels: 'No chat models are available for this key',
             noContent: 'No content received (wrong model or parameters?)',
+            streamInterrupted: 'The chat response was interrupted. The received content may be incomplete.',
             newChat: 'New chat',
             emptyHint: 'Type a message below to start.',
             placeholder: 'Type a message — Enter to send, Shift+Enter for a new line',
@@ -299,6 +318,7 @@ export const toolsMessages = defineMessages(
             generate: 'Generate image',
             download: 'Download image',
             sizeDefault: 'Default',
+            sizeFixed: 'Fixed by model',
             sizeSquare: '1024×1024 square',
             sizeLandscape: '1536×1024 landscape',
             sizePortrait: '1024×1536 portrait',
@@ -331,6 +351,7 @@ export const toolsMessages = defineMessages(
             framesLabel: 'First + last frame (pick 2 in order)',
             multiLabel: 'Reference images (up to 9)',
             singleLabel: 'Reference image (1)',
+            imageUrlsLabel: 'Reference image URLs (one per line)',
             clear: 'Clear',
             audioLabel: 'Reference audio (upload or paste a direct link)',
             audioUploaded: '(audio file uploaded)',
@@ -340,6 +361,8 @@ export const toolsMessages = defineMessages(
             result: 'Result',
             rawDebug: 'Raw response (debug)',
             submitting: 'Submitting…',
+            fetchingVideo: 'Generation completed, retrieving the video…',
+            download: 'Download video',
             jsonInvalid: 'Request JSON is malformed',
             needMedia:
                 'This mode needs reference media — re-select the reference image / frames / audio above, then generate again',

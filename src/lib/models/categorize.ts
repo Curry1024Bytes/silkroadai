@@ -153,6 +153,7 @@ export function categorizeByType(modelName: string): TypeName {
         n.includes('dall-e') ||
         n.includes('flux') ||
         n.includes('midjourney') ||
+        n.includes('seedream') ||
         n.includes('imagen') ||
         n.includes('stable-diffusion') ||
         n.includes('sdxl') ||

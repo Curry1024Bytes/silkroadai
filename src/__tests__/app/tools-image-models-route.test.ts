@@ -21,7 +21,7 @@ describe('GET /api/tools/image/models', () => {
         expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it('temporarily hides canonical and fixed-price GPT image SKUs from the size-editable tool', async () => {
+    it('lists key-authorized GPT image variants and Seedream while excluding chat, hidden names and duplicates', async () => {
         mockFetch.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -31,6 +31,9 @@ describe('GET /api/tools/image/models', () => {
                         { id: 'gpt-image-2-2k' },
                         { id: 'gpt-image-2-4k' },
                         { id: 'gemini-3-pro-image-preview' },
+                        { id: 'gemini_3.1_flash_image_preview' },
+                        { id: 'seedream-5-0-pro' },
+                        { id: 'gpt-image-2-1k' },
                         { id: 'gpt-5.4' },
                     ],
                 }),
@@ -40,7 +43,21 @@ describe('GET /api/tools/image/models', () => {
 
         const res = await GET(req());
         expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ models: ['gemini-3-pro-image-preview'] });
+        expect(await res.json()).toEqual({
+            models: [
+                'gemini-3-pro-image-preview',
+                'gpt-image-2',
+                'gpt-image-2-1k',
+                'gpt-image-2-2k',
+                'gpt-image-2-4k',
+                'seedream-5-0-pro',
+            ],
+        });
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(mockFetch).toHaveBeenCalledWith('http://127.0.0.1:3002/v1/models', {
+            headers: { Authorization: 'Bearer sk-test' },
+            cache: 'no-store',
+        });
     });
 
     it('preserves an upstream authentication error', async () => {

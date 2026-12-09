@@ -98,6 +98,10 @@ describe('categorizeByType', () => {
         expect(categorizeByType('gemini_3.1_flash_image_preview')).toBe('image-gen');
         expect(categorizeByType('Nano Banana 2')).toBe('image-gen');
         expect(categorizeByType('nano-banana-pro')).toBe('image-gen');
+        expect(categorizeByType('doubao-seedream-5-0-pro-260902')).toBe('image-gen');
+        expect(categorizeByType('doubao-seedream-5-0-flash-261023')).toBe('image-gen');
+        expect(categorizeByType('seedream-5-0-pro')).toBe('image-gen');
+        expect(categorizeByType('seedream-5-0-flash')).toBe('image-gen');
     });
 
     it('image-gen: "image" must be a standalone token — embedded substring stays chat', () => {

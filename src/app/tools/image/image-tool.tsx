@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useMessages } from '@/lib/i18n/client';
 import { toolsMessages } from '@/lib/i18n/messages/tools';
+import { buildImageBody, fixedImageSize, isSeedreamImageModel, type ImageMode } from './request';
 
 type ImageToolMessages = (typeof toolsMessages)['zh']['image'];
 
-type Mode = 'text' | 'edit';
 type TaskStatus = 'IDLE' | 'IN_PROGRESS' | 'SUCCESS' | 'FAILURE';
 const ASPECTS = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '2:3', '3:2'];
 const LAST_TASK_STORAGE_KEY = 'llmroute:image-tool:last-task';
@@ -16,6 +16,16 @@ const LAST_TASK_STORAGE_KEY = 'llmroute:image-tool:last-task';
 type SizeOpt = { v: string; label: string };
 function sizeOptionsFor(model: string, t: ImageToolMessages): SizeOpt[] {
     const m = model.toLowerCase();
+    if (isSeedreamImageModel(model)) {
+        return [
+            { v: '', label: t.sizeDefault },
+            { v: '1K', label: '1K' },
+            { v: '1.5K', label: '1.5K' },
+            { v: '2K', label: '2K' },
+            { v: '1536x1024', label: t.sizeLandscape },
+            { v: '1024x1536', label: t.sizePortrait },
+        ];
+    }
     if (m.includes('gpt-image') || m.includes('dall-e') || m.includes('dalle')) {
         return [
             { v: '', label: t.sizeDefault },
@@ -33,34 +43,15 @@ function sizeOptionsFor(model: string, t: ImageToolMessages): SizeOpt[] {
     ];
 }
 
-function buildBody(
-    model: string,
-    mode: Mode,
-    prompt: string,
-    aspect: string,
-    size: string,
-    n: number,
-    image: string,
-): string {
-    const b: Record<string, unknown> = { model, prompt };
-    // GPT 图片的像素尺寸已经决定画幅;同时传相反的比例会被代理层改成另一个尺寸。
-    if (aspect && aspect !== 'auto' && !(model.toLowerCase().includes('gpt-image') && size)) {
-        b.aspect_ratio = aspect;
-    }
-    if (size) b.size = size;
-    if (n > 1) b.n = n;
-    if (mode === 'edit' && image) b.image = image;
-    return JSON.stringify(b, null, 2);
-}
-
 export function ImageTool() {
     const m = useMessages(toolsMessages);
     const [key, setKey] = useState('');
     const [showKey, setShowKey] = useState(false);
     const [models, setModels] = useState<string[]>([]);
+    const [loadedKey, setLoadedKey] = useState('');
     const [loadingModels, setLoadingModels] = useState(false);
     const [model, setModel] = useState('');
-    const [mode, setMode] = useState<Mode>('text');
+    const [mode, setMode] = useState<ImageMode>('text');
     const [prompt, setPrompt] = useState('');
     const [aspect, setAspect] = useState('1:1');
     const [size, setSize] = useState('');
@@ -73,6 +64,9 @@ export function ImageTool() {
     const [err, setErr] = useState('');
     const [taskId, setTaskId] = useState('');
     const [taskStatus, setTaskStatus] = useState<TaskStatus>('IDLE');
+    const [taskAccessDenied, setTaskAccessDenied] = useState(false);
+    const fixedSize = fixedImageSize(model);
+    const modelsCurrent = loadedKey !== '' && loadedKey === key.trim();
 
     useEffect(() => {
         try {
@@ -111,6 +105,7 @@ export function ImageTool() {
                 };
                 if (stopped) return;
                 if (r.status === 401 || j.code === 'not_found') {
+                    setTaskAccessDenied(true);
                     setErr(m.image.taskNotFound);
                     return;
                 }
@@ -123,6 +118,7 @@ export function ImageTool() {
                         ),
                     );
                 }
+                setTaskAccessDenied(false);
                 if (j.data.status === 'SUCCESS') {
                     const result = j.data.data;
                     const urls = (result?.data || [])
@@ -174,23 +170,30 @@ export function ImageTool() {
     }, [model]);
 
     useEffect(() => {
-        if (model) setBodyJson(buildBody(model, mode, prompt, aspect, size, n, image));
+        if (model) setBodyJson(buildImageBody(model, mode, prompt, aspect, size, n, image));
     }, [model, mode, prompt, aspect, size, n, image]);
 
     const loadModels = useCallback(async () => {
+        const currentKey = key.trim();
+        if (!currentKey) return;
         setErr('');
         setLoadingModels(true);
         try {
-            const r = await fetch('/api/tools/image/models', { headers: { Authorization: `Bearer ${key.trim()}` } });
+            const r = await fetch('/api/tools/image/models', {
+                headers: { Authorization: `Bearer ${currentKey}` },
+                cache: 'no-store',
+            });
             const j = await r.json();
             if (!r.ok) throw new Error(m.shared.apiError(j?.error?.message || j?.error || m.shared.loadFailed));
             const ms: string[] = j.models || [];
             if (!ms.length) throw new Error(m.image.noModels);
             setModels(ms);
+            setLoadedKey(currentKey);
             setModel(ms[0]);
         } catch (e) {
             setErr(String(e instanceof Error ? e.message : e));
             setModels([]);
+            setLoadedKey('');
             setModel('');
         } finally {
             setLoadingModels(false);
@@ -223,13 +226,13 @@ export function ImageTool() {
     }, []);
 
     const generate = useCallback(async () => {
-        if (busy || taskStatus === 'IN_PROGRESS' || !model || !prompt.trim()) return;
+        if (busy || taskStatus === 'IN_PROGRESS' || !model || !modelsCurrent) return;
         setErr('');
         setImgs([]);
         setRaw('');
         setBusy(true);
         try {
-            const r = await fetch('/api/tools/image/generate', {
+            const r = await fetch(`/api/tools/image/generate?mode=${mode}`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' },
                 body: bodyJson,
@@ -263,12 +266,13 @@ export function ImageTool() {
             }
             setTaskId(task.task_id);
             setTaskStatus('IN_PROGRESS');
+            setTaskAccessDenied(false);
         } catch (e) {
             setErr(String(e instanceof Error ? e.message : e));
         } finally {
             setBusy(false);
         }
-    }, [busy, taskStatus, model, prompt, bodyJson, key, m]);
+    }, [busy, taskStatus, model, modelsCurrent, mode, bodyJson, key, m]);
 
     return (
         <div className="space-y-5">
@@ -279,7 +283,14 @@ export function ImageTool() {
                     <input
                         type={showKey ? 'text' : 'password'}
                         value={key}
-                        onChange={(e) => setKey(e.target.value)}
+                        disabled={busy}
+                        onChange={(e) => {
+                            setKey(e.target.value);
+                            setTaskAccessDenied(false);
+                            if (taskId) setTaskStatus('IN_PROGRESS');
+                            setImgs([]);
+                            setRaw('');
+                        }}
                         placeholder={m.shared.apiKeyPlaceholder}
                         className="flex-1 rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                     />
@@ -307,13 +318,13 @@ export function ImageTool() {
                         <code className="font-mono break-all">{taskId}</code>
                     </p>
                     <p className="m-0 text-muted-ink">
-                        {taskStatus === 'SUCCESS'
-                            ? m.image.taskDone
-                            : taskStatus === 'FAILURE'
-                              ? m.image.taskFailedHint
-                              : key.trim()
-                                ? m.image.taskPolling
-                                : m.image.taskNeedKey}
+                        {taskAccessDenied || !key.trim()
+                            ? m.image.taskNeedKey
+                            : taskStatus === 'SUCCESS'
+                              ? m.image.taskDone
+                              : taskStatus === 'FAILURE'
+                                ? m.image.taskFailedHint
+                                : m.image.taskPolling}
                     </p>
                     <button
                         type="button"
@@ -325,6 +336,7 @@ export function ImageTool() {
                             }
                             setTaskId('');
                             setTaskStatus('IDLE');
+                            setTaskAccessDenied(false);
                             setErr('');
                         }}
                         className="mt-2 rounded border border-brand-border px-3 py-1 text-xs text-muted-ink"
@@ -334,7 +346,7 @@ export function ImageTool() {
                 </div>
             )}
 
-            {models.length > 0 && (
+            {modelsCurrent && models.length > 0 && (
                 <>
                     {/* 模型 + 模式 */}
                     <div className="rounded-lg border border-brand-border bg-surface p-4 space-y-3">
@@ -353,7 +365,7 @@ export function ImageTool() {
                             </select>
                         </div>
                         <div className="flex gap-2">
-                            {(['text', 'edit'] as Mode[]).map((md) => (
+                            {(['text', 'edit'] as ImageMode[]).map((md) => (
                                 <button
                                     key={md}
                                     onClick={() => setMode(md)}
@@ -382,44 +394,60 @@ export function ImageTool() {
                             />
                         </div>
                         <div className="flex items-center gap-4 flex-wrap">
-                            <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-navy">{m.image.aspect}</label>
-                                <select
-                                    value={aspect}
-                                    onChange={(e) => {
-                                        setAspect(e.target.value);
-                                        if (model.toLowerCase().includes('gpt-image') && e.target.value !== 'auto') {
-                                            setSize('');
-                                        }
-                                    }}
-                                    className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
-                                >
-                                    {ASPECTS.map((a) => (
-                                        <option key={a} value={a}>
-                                            {a}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-navy">{m.image.resolution}</label>
-                                <select
-                                    value={size}
-                                    onChange={(e) => {
-                                        setSize(e.target.value);
-                                        if (model.toLowerCase().includes('gpt-image') && e.target.value) {
-                                            setAspect('auto');
-                                        }
-                                    }}
-                                    className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
-                                >
-                                    {sizeOptionsFor(model, m.image).map((o) => (
-                                        <option key={o.v} value={o.v}>
-                                            {o.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                            {fixedSize ? (
+                                <div className="flex items-center gap-2">
+                                    <label className="text-sm font-medium text-navy">{m.image.resolution}</label>
+                                    <span className="rounded border border-brand-border bg-paper-muted px-2 py-1.5 text-sm">
+                                        {fixedSize.replace('x', '×')} ({m.image.sizeFixed})
+                                    </span>
+                                </div>
+                            ) : (
+                                <>
+                                    {!isSeedreamImageModel(model) && (
+                                        <div className="flex items-center gap-2">
+                                            <label className="text-sm font-medium text-navy">{m.image.aspect}</label>
+                                            <select
+                                                value={aspect}
+                                                onChange={(e) => {
+                                                    setAspect(e.target.value);
+                                                    if (
+                                                        model.toLowerCase().includes('gpt-image') &&
+                                                        e.target.value !== 'auto'
+                                                    ) {
+                                                        setSize('');
+                                                    }
+                                                }}
+                                                className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
+                                            >
+                                                {ASPECTS.map((a) => (
+                                                    <option key={a} value={a}>
+                                                        {a}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    )}
+                                    <div className="flex items-center gap-2">
+                                        <label className="text-sm font-medium text-navy">{m.image.resolution}</label>
+                                        <select
+                                            value={size}
+                                            onChange={(e) => {
+                                                setSize(e.target.value);
+                                                if (model.toLowerCase().includes('gpt-image') && e.target.value) {
+                                                    setAspect('auto');
+                                                }
+                                            }}
+                                            className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
+                                        >
+                                            {sizeOptionsFor(model, m.image).map((o) => (
+                                                <option key={o.v} value={o.v}>
+                                                    {o.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </>
+                            )}
                             <div className="flex items-center gap-2">
                                 <label className="text-sm font-medium text-navy">{m.image.count}</label>
                                 <input
@@ -427,10 +455,14 @@ export function ImageTool() {
                                     min={1}
                                     max={4}
                                     value={n}
-                                    onChange={(e) => setN(Math.max(1, Math.min(4, Number(e.target.value) || 1)))}
+                                    onChange={(e) =>
+                                        setN(Math.max(1, Math.min(4, Math.trunc(Number(e.target.value) || 1))))
+                                    }
                                     className="w-16 rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
                                 />
-                                <span className="text-xs text-minor-ink">{m.image.geminiSingle}</span>
+                                {/gemini|nano[ _-]+banana/i.test(model) && (
+                                    <span className="text-xs text-minor-ink">{m.image.geminiSingle}</span>
+                                )}
                             </div>
                         </div>
                         {mode === 'edit' && (
@@ -466,7 +498,7 @@ export function ImageTool() {
 
                     <button
                         onClick={generate}
-                        disabled={busy || taskStatus === 'IN_PROGRESS' || !prompt.trim()}
+                        disabled={busy || taskStatus === 'IN_PROGRESS' || !bodyJson.trim()}
                         className="rounded bg-brand-accent px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
                     >
                         {busy

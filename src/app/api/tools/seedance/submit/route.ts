@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     if (!auth) return NextResponse.json({ error: '缺少 API Key' }, { status: 401 });
     const body = await req.text();
     try {
-        const up = await fetch(`${BASE}/v1/video/generations`, {
+        const up = await fetch(`${BASE}/v1/videos`, {
             method: 'POST',
             headers: { Authorization: auth, 'Content-Type': 'application/json' },
             body,

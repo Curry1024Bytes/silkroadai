@@ -11,7 +11,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     if (!auth) return NextResponse.json({ error: '缺少 API Key' }, { status: 401 });
     const { id } = await ctx.params;
     try {
-        const up = await fetch(`${BASE}/v1/video/generations/${encodeURIComponent(id)}`, {
+        const up = await fetch(`${BASE}/v1/videos/${encodeURIComponent(id)}`, {
             headers: { Authorization: auth },
         });
         return new NextResponse(await up.text(), {

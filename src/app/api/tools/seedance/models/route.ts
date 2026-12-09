@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
  * 只回该 key 能调的 seedance/dreamina 视频模型(自动按 key 的档位过滤,避免选错档)。
  */
 import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
+import { isActiveSdSpecialModel, isSdSpecialPublicModel, sdSpecialSpecs } from '@/lib/sd-special-video';
 
 // 走 portal /v1 代理(透传 /v1/models 到 new-api;与 submit/poll 同一条路,见 tools-proxy-base.ts)。
 const BASE = PORTAL_SELF_V1_BASE;
@@ -27,6 +28,14 @@ export async function GET(req: NextRequest) {
     } catch {
         return NextResponse.json({ error: { message: '模型列表解析失败' } }, { status: 502 });
     }
-    const video = ids.filter((id) => /seedance|dreamina/i.test(id)).sort();
-    return NextResponse.json({ models: video });
+    const video = ids.filter((id) => /seedance|dreamina/i.test(id) || isActiveSdSpecialModel(id)).sort();
+    const specialResolutions = Object.fromEntries(
+        video
+            .filter(isSdSpecialPublicModel)
+            .map((model) => [model, sdSpecialSpecs(model).map(([resolution]) => resolution)]),
+    );
+    return NextResponse.json({
+        models: video,
+        ...(Object.keys(specialResolutions).length ? { specialResolutions } : {}),
+    });
 }

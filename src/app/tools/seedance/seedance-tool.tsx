@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMessages } from '@/lib/i18n/client';
 import { toolsMessages } from '@/lib/i18n/messages/tools';
+import { isSdSpecialPublicModel, sdSpecialZone } from '@/lib/sd-special-video';
 
 type Mode = 'text' | 'image' | 'multi' | 'frames' | 'audio';
-type Source = 'overseas' | 'reverse' | 'cn' | 'normal';
+type Source = 'overseas' | 'reverse' | 'cn' | 'official' | 'special' | 'normal';
 
 const MODE_KEYS: Mode[] = ['text', 'image', 'multi', 'frames', 'audio'];
 const RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
@@ -13,18 +14,59 @@ const RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
 function detectSource(id: string): Source {
     if (/^dreamina-/i.test(id)) return 'overseas';
     if (/^seedance-2\.0-(720|1080)$/i.test(id)) return 'reverse';
-    if (/^seedance2\.0-pro/i.test(id)) return 'cn';
+    if (/^seedance2\.[05]-/i.test(id)) return 'cn';
+    if (/^doubao-seedance-(?:2-[05]|flash)-/i.test(id)) return 'official';
+    if (isSdSpecialPublicModel(id)) return 'special';
     return 'normal';
 }
 function groupModels(models: string[]): { source: Source; ids: string[] }[] {
-    const by: Record<Source, string[]> = { overseas: [], reverse: [], cn: [], normal: [] };
+    const by: Record<Source, string[]> = { overseas: [], reverse: [], cn: [], official: [], special: [], normal: [] };
     for (const m of models) by[detectSource(m)].push(m);
-    return (['overseas', 'reverse', 'cn', 'normal'] as Source[])
+    return (['official', 'special', 'overseas', 'reverse', 'cn', 'normal'] as Source[])
         .filter((s) => by[s].length)
         .map((s) => ({ source: s, ids: by[s] }));
 }
 
-// 按模型来源 + 玩法拼请求体(海外满血 / 逆向 / 国内企业级 / 普通 四套字段约定不同)。
+function isOfficialFlash(model: string) {
+    return model === 'doubao-seedance-flash-261101';
+}
+
+function officialResolutions(model: string): string[] {
+    if (model === 'doubao-seedance-2-0-260128') return ['480p', '720p', '1080p', '4k'];
+    if (model === 'doubao-seedance-2-5-260628') return ['480p', '720p', '1080p'];
+    return ['480p', '720p'];
+}
+
+function resolutionOptions(model: string, specialResolutions: Record<string, string[]>): string[] {
+    const source = detectSource(model);
+    if (source === 'official') return officialResolutions(model);
+    if (source === 'special') return specialResolutions[model] ?? ['480p', '720p'];
+    return [];
+}
+
+function modelForMode(model: string, mode: Mode): string {
+    const source = detectSource(model);
+    if (source !== 'overseas' && source !== 'cn') return model;
+    const base = model.replace(/-ref$/i, '');
+    return mode === 'text' ? base : `${base}-ref`;
+}
+
+function modesForModel(model: string, models: string[]): Mode[] {
+    return MODE_KEYS.filter((mode) => {
+        if (isSdSpecialPublicModel(model) && mode === 'frames') return false;
+        return models.includes(modelForMode(model, mode));
+    });
+}
+
+function defaultRatio(model: string, mode: Mode, ratio: string) {
+    if (isOfficialFlash(model)) return '16:9';
+    if (model === 'doubao-seedance-2-5-260628' && mode === 'frames') return 'adaptive';
+    if (ratio === 'adaptive' && detectSource(model) !== 'official') return '16:9';
+    if (ratio === '21:9' && isSdSpecialPublicModel(model) && sdSpecialZone(model) !== 'activity') return '16:9';
+    return ratio;
+}
+
+// 按模型协议与玩法填写请求字段。
 export function buildBody(
     model: string,
     mode: Mode,
@@ -33,13 +75,50 @@ export function buildBody(
     ratio: string,
     images: string[],
     audio: string,
+    resolution = '720p',
 ): Record<string, unknown> {
     const src = detectSource(model);
-    // 图生类玩法:海外满血 / 国内企业级 需 -ref 模型,自动补
-    let m = model;
-    if ((src === 'overseas' || src === 'cn') && mode !== 'text' && !/-ref$/.test(m)) m = m + '-ref';
-    const b: Record<string, unknown> = { model: m, prompt };
-    if (src === 'normal' || src === 'cn') b.duration = Number(seconds) || 5;
+    const duration = Number(seconds) || 5;
+    if (src === 'official') {
+        const content: Record<string, unknown>[] = [{ type: 'text', text: prompt }];
+        if (mode !== 'text') {
+            const count = mode === 'frames' ? 2 : mode === 'multi' ? 9 : 1;
+            for (const [index, url] of images.slice(0, count).entries()) {
+                if (!url) continue;
+                const role = mode === 'frames' ? (index === 0 ? 'first_frame' : 'last_frame') : 'reference_image';
+                content.push({ type: 'image_url', role, image_url: { url } });
+            }
+            if (mode === 'audio' && audio)
+                content.push({ type: 'audio_url', role: 'reference_audio', audio_url: { url: audio } });
+        }
+        return {
+            model,
+            content,
+            duration: isOfficialFlash(model) ? 4 : duration,
+            ratio: defaultRatio(model, mode, ratio),
+            resolution,
+        };
+    }
+    if (src === 'special') {
+        const references: Record<string, string>[] = [];
+        if (mode !== 'text') {
+            const count = mode === 'multi' ? 9 : 1;
+            for (const url of images.slice(0, count)) {
+                if (url) references.push({ type: 'image', role: 'reference', url });
+            }
+            if (mode === 'audio' && audio) references.push({ type: 'audio', role: 'reference', url: audio });
+        }
+        return {
+            model,
+            prompt,
+            duration,
+            aspect_ratio: ratio,
+            resolution,
+            ...(references.length ? { references } : {}),
+        };
+    }
+    const b: Record<string, unknown> = { model: modelForMode(model, mode), prompt };
+    if (src === 'normal' || src === 'cn') b.duration = duration;
     else b.seconds = String(seconds || '5');
     if (ratio) b.aspect_ratio = ratio;
 
@@ -67,6 +146,18 @@ export function buildBody(
         b.audio_url = audio;
     }
     return b;
+}
+
+function hasFormMedia(model: string, mode: Mode, images: string[], audio: string): boolean {
+    if (mode === 'text') return true;
+    const valid = isSdSpecialPublicModel(model)
+        ? (url: string | undefined) => /^https?:\/\/\S+$/i.test(url ?? '')
+        : (url: string | undefined) => Boolean(url?.trim());
+    if (!valid(images[0])) return false;
+    if (mode === 'frames') return valid(images[1]);
+    if (mode === 'multi') return images.every(valid);
+    if (mode === 'audio') return valid(audio);
+    return true;
 }
 
 function findStr(obj: unknown, key: string): string | null {
@@ -117,6 +208,8 @@ export function SeedanceTool() {
     const [prompt, setPrompt] = useState(t.defaultPrompt);
     const [seconds, setSeconds] = useState('5');
     const [ratio, setRatio] = useState('16:9');
+    const [resolution, setResolution] = useState('720p');
+    const [specialResolutions, setSpecialResolutions] = useState<Record<string, string[]>>({});
     const [images, setImages] = useState<string[]>([]);
     const [audio, setAudio] = useState('');
     const [bodyJson, setBodyJson] = useState('');
@@ -129,13 +222,64 @@ export function SeedanceTool() {
 
     const grouped = useMemo(() => groupModels(models), [models]);
     const src = model ? detectSource(model) : null;
+    const modes = modesForModel(model, models);
+    const availableResolutions = resolutionOptions(model, specialResolutions);
+    const fixedRatio = isOfficialFlash(model) || (model === 'doubao-seedance-2-5-260628' && mode === 'frames');
+    const availableRatios = fixedRatio
+        ? [defaultRatio(model, mode, ratio)]
+        : src === 'official'
+          ? [...RATIOS, 'adaptive']
+          : src === 'special' && sdSpecialZone(model) !== 'activity'
+            ? RATIOS.filter((r) => r !== '21:9')
+            : RATIOS;
+
+    const selectModel = useCallback(
+        (next: string, available: string[], options: Record<string, string[]>) => {
+            const nextModes = modesForModel(next, available);
+            const nextMode = nextModes.includes(mode) ? mode : (nextModes[0] ?? 'text');
+            const resolutions = resolutionOptions(next, options);
+            setModel(next);
+            setMode(nextMode);
+            setResolution(resolutions.includes('720p') ? '720p' : (resolutions[0] ?? '720p'));
+            setRatio(defaultRatio(next, nextMode, ratio));
+            setSeconds(isOfficialFlash(next) ? '4' : '5');
+            if (detectSource(next) !== src || mode !== nextMode) {
+                setImages([]);
+                setAudio('');
+            }
+        },
+        [mode, ratio, src],
+    );
+
+    // Authenticated downloads use a local object URL. Release the underlying
+    // file when the next result arrives or the page is closed.
+    useEffect(() => {
+        return () => {
+            if (videoUrl.startsWith('blob:')) URL.revokeObjectURL(videoUrl);
+        };
+    }, [videoUrl]);
 
     // 表单变化 → 自动重建请求 JSON + 退出"手改"模式(改任意表单项会覆盖手改内容)
     useEffect(() => {
         if (!model) return;
-        setBodyJson(JSON.stringify(buildBody(model, mode, prompt, seconds, ratio, images, audio), null, 2));
+        setBodyJson(
+            JSON.stringify(
+                buildBody(
+                    model,
+                    mode,
+                    prompt,
+                    seconds,
+                    ratio,
+                    images.map((url) => url.trim()).filter(Boolean),
+                    audio.trim(),
+                    resolution,
+                ),
+                null,
+                2,
+            ),
+        );
         setManualEdit(false);
-    }, [model, mode, prompt, seconds, ratio, images, audio]);
+    }, [model, mode, prompt, seconds, ratio, images, audio, resolution]);
 
     const loadModels = useCallback(async () => {
         setErr('');
@@ -146,16 +290,19 @@ export function SeedanceTool() {
             if (!r.ok) throw new Error(m.shared.apiError(j?.error?.message || j?.error || m.shared.loadFailed));
             const ms: string[] = j.models || [];
             if (!ms.length) throw new Error(t.noModels);
+            const options: Record<string, string[]> = j.specialResolutions ?? {};
+            setSpecialResolutions(options);
             setModels(ms);
-            setModel(ms[0]);
+            selectModel(ms[0], ms, options);
         } catch (e) {
             setErr(String(e instanceof Error ? e.message : e));
             setModels([]);
             setModel('');
+            setSpecialResolutions({});
         } finally {
             setLoadingModels(false);
         }
-    }, [key, m, t]);
+    }, [key, m, t, selectModel]);
 
     const onUpload = useCallback((files: FileList | null, multi: boolean) => {
         if (!files || !files.length) return;
@@ -182,6 +329,7 @@ export function SeedanceTool() {
     }, []);
 
     const generate = useCallback(async () => {
+        if (!key.trim() || !model) return;
         setErr('');
         setVideoUrl('');
         setRaw('');
@@ -193,35 +341,22 @@ export function SeedanceTool() {
         if (manualEdit) {
             try {
                 body = JSON.parse(bodyJson) as Record<string, unknown>;
+                if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(t.jsonInvalid);
             } catch {
                 setErr(t.jsonInvalid);
                 setStatus('error');
+                setProgress('');
                 return;
             }
         } else {
-            body = buildBody(model, mode, prompt, seconds, ratio, images, audio);
-        }
-        // 需要参考媒体的玩法:body 里必须真有媒体,防"选了文件但没进请求"(比如切档把已选图清空了)
-        if (mode !== 'text') {
-            const mediaKeys = [
-                'image',
-                'image_url',
-                'images',
-                'reference_image_urls',
-                'first_frame',
-                'last_frame',
-                'audio_url',
-                'reference_videos',
-            ];
-            const hasMedia = mediaKeys.some((k) => {
-                const v = body[k];
-                return typeof v === 'string' ? !!v : Array.isArray(v) ? v.length > 0 : false;
-            });
-            if (!hasMedia) {
+            const referenceImages = images.map((url) => url.trim()).filter(Boolean);
+            if (!hasFormMedia(model, mode, referenceImages, audio.trim())) {
                 setErr(t.needMedia);
                 setStatus('error');
+                setProgress('');
                 return;
             }
+            body = buildBody(model, mode, prompt, seconds, ratio, referenceImages, audio.trim(), resolution);
         }
         const headers = { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' };
         let taskId = '';
@@ -236,33 +371,63 @@ export function SeedanceTool() {
                 throw new Error(
                     m.shared.apiError(j?.error?.message || j?.message || j?.error || t.submitFailed(r.status)),
                 );
-            taskId = j.task_id || j.id || j?.data?.task_id;
-            if (!taskId) throw new Error(t.noTaskId(JSON.stringify(j).slice(0, 200)));
+            taskId = j.task_id || j.id || j?.data?.task_id || j?.data?.id;
+            if (typeof taskId !== 'string' || !taskId) throw new Error(t.noTaskId(JSON.stringify(j).slice(0, 200)));
         } catch (e) {
             setErr(String(e instanceof Error ? e.message : e));
             setStatus('error');
+            setProgress('');
             return;
         }
         // 轮询(最多约 15 分钟)
         for (let i = 0; i < 150; i++) {
             await new Promise((r) => setTimeout(r, 6000));
             try {
-                const r = await fetch(`/api/tools/seedance/poll/${encodeURIComponent(taskId)}`, { headers });
+                const pollPath = `/api/tools/seedance/poll/${encodeURIComponent(taskId)}`;
+                const r = await fetch(pollPath, { headers, cache: 'no-store' });
                 const j = await r.json();
                 setRaw(JSON.stringify(j, null, 2));
+                if (!r.ok) {
+                    if (r.status === 429 || r.status >= 500) continue;
+                    setErr(m.shared.apiError(j?.error?.message || j?.message || j?.error || t.submitFailed(r.status)));
+                    setStatus('error');
+                    setProgress('');
+                    return;
+                }
                 const st = (findStatus(j) || '').toUpperCase();
-                setProgress(t.progress(st || 'PROCESSING', Math.round(((i + 1) * 6) / 6) * 6));
+                setProgress(t.progress(st || 'PROCESSING', (i + 1) * 6));
                 if (['SUCCESS', 'COMPLETED', 'SUCCEEDED'].includes(st)) {
-                    const url = findStr(j, 'video_url') || findStr(j, 'url');
+                    let url = findStr(j, 'video_url') || findStr(j, 'url') || findStr(j, 'result_url');
+                    if (!url || /\/v1\/videos\/[^/]+\/content(?:[?#]|$)/.test(url)) {
+                        // The rc.51 OpenAI-video plugins return status without an
+                        // artifact URL. Use the authenticated content endpoint.
+                        setProgress(t.fetchingVideo);
+                        try {
+                            const content = await fetch(`${pollPath}/content`, { headers, cache: 'no-store' });
+                            if (!content.ok) throw new Error(t.doneNoUrl);
+                            const type = content.headers.get('content-type')?.toLowerCase() || '';
+                            if (!type.startsWith('video/') && !type.startsWith('application/octet-stream')) {
+                                throw new Error(t.doneNoUrl);
+                            }
+                            const blob = await content.blob();
+                            if (!blob.size) throw new Error(t.doneNoUrl);
+                            url = URL.createObjectURL(blob);
+                        } catch {
+                            setErr(t.doneNoUrl);
+                            setStatus('error');
+                            setProgress('');
+                            return;
+                        }
+                    }
                     setVideoUrl(url || '');
                     setStatus('done');
                     setProgress('');
-                    if (!url) setErr(t.doneNoUrl);
                     return;
                 }
-                if (['FAILED', 'FAILURE', 'ERROR'].includes(st)) {
-                    setErr(t.failed);
+                if (['FAILED', 'FAILURE', 'ERROR', 'CANCELED', 'CANCELLED', 'EXPIRED'].includes(st)) {
+                    setErr(m.shared.apiError(j?.error?.message || j?.data?.error?.message || t.failed));
                     setStatus('error');
+                    setProgress('');
                     return;
                 }
             } catch {
@@ -271,7 +436,8 @@ export function SeedanceTool() {
         }
         setErr(t.timeout);
         setStatus('error');
-    }, [manualEdit, bodyJson, key, model, mode, prompt, seconds, ratio, images, audio, m, t]);
+        setProgress('');
+    }, [manualEdit, bodyJson, key, model, mode, prompt, seconds, ratio, images, audio, resolution, m, t]);
 
     const needImages = mode !== 'text';
     const imgCount = mode === 'frames' ? 2 : mode === 'multi' ? 9 : 1;
@@ -285,7 +451,18 @@ export function SeedanceTool() {
                     <input
                         type={showKey ? 'text' : 'password'}
                         value={key}
-                        onChange={(e) => setKey(e.target.value)}
+                        onChange={(e) => {
+                            setKey(e.target.value);
+                            setModels([]);
+                            setModel('');
+                            setSpecialResolutions({});
+                            setVideoUrl('');
+                            setRaw('');
+                            setErr('');
+                            setProgress('');
+                            setStatus('idle');
+                        }}
+                        disabled={loadingModels || status === 'running'}
                         placeholder={m.shared.apiKeyPlaceholder}
                         className="flex-1 rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                     />
@@ -297,7 +474,7 @@ export function SeedanceTool() {
                     </button>
                     <button
                         onClick={loadModels}
-                        disabled={!key.trim() || loadingModels}
+                        disabled={!key.trim() || loadingModels || status === 'running'}
                         className="rounded bg-brand-accent px-4 text-sm font-medium text-white disabled:opacity-50"
                     >
                         {loadingModels ? m.shared.loading : m.shared.loadModels}
@@ -313,7 +490,8 @@ export function SeedanceTool() {
                         <label className="block text-sm font-medium text-navy mb-1">{m.shared.model}</label>
                         <select
                             value={model}
-                            onChange={(e) => setModel(e.target.value)}
+                            onChange={(e) => selectModel(e.target.value, models, specialResolutions)}
+                            disabled={status === 'running' || loadingModels}
                             className="w-full rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                         >
                             {grouped.map((g) => (
@@ -330,7 +508,7 @@ export function SeedanceTool() {
                             <p className="m-0 mt-1 text-xs text-minor-ink">
                                 {t.tierLine(
                                     sourceLabel(src),
-                                    src === 'normal' || src === 'cn' ? 'duration' : 'seconds',
+                                    src === 'overseas' || src === 'reverse' ? 'seconds' : 'duration',
                                 )}
                                 {src === 'reverse' ? t.reverseDurationHint : ''}
                             </p>
@@ -341,13 +519,15 @@ export function SeedanceTool() {
                     <div className="rounded-lg border border-brand-border bg-surface p-4">
                         <label className="block text-sm font-medium text-navy mb-2">{t.playMode}</label>
                         <div className="flex flex-wrap gap-2 mb-3">
-                            {MODE_KEYS.map((k) => (
+                            {modes.map((k) => (
                                 <button
                                     key={k}
                                     onClick={() => {
                                         if (k === mode) return; // 再点当前玩法不清空已选素材
                                         setMode(k);
                                         setImages([]);
+                                        setAudio('');
+                                        setRatio(defaultRatio(model, k, ratio));
                                     }}
                                     className={`rounded-full px-3 py-1 text-sm border ${mode === k ? 'bg-brand-accent text-white border-brand-accent' : 'border-brand-border text-muted-ink'}`}
                                     title={t.modes[k].hint}
@@ -368,12 +548,13 @@ export function SeedanceTool() {
                             <p className="m-0 mt-1 text-xs text-minor-ink">{t.multiHint}</p>
                         )}
 
-                        <div className="flex gap-4 mt-3">
+                        <div className="flex flex-wrap gap-4 mt-3">
                             <div>
                                 <label className="block text-xs text-muted-ink mb-1">{t.duration}</label>
                                 <input
                                     value={seconds}
                                     onChange={(e) => setSeconds(e.target.value)}
+                                    disabled={isOfficialFlash(model)}
                                     className="w-24 rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
                                 />
                             </div>
@@ -382,13 +563,28 @@ export function SeedanceTool() {
                                 <select
                                     value={ratio}
                                     onChange={(e) => setRatio(e.target.value)}
+                                    disabled={fixedRatio}
                                     className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
                                 >
-                                    {RATIOS.map((r) => (
+                                    {availableRatios.map((r) => (
                                         <option key={r}>{r}</option>
                                     ))}
                                 </select>
                             </div>
+                            {availableResolutions.length > 0 && (
+                                <div>
+                                    <label className="block text-xs text-muted-ink mb-1">{m.image.resolution}</label>
+                                    <select
+                                        value={resolution}
+                                        onChange={(e) => setResolution(e.target.value)}
+                                        className="rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
+                                    >
+                                        {availableResolutions.map((r) => (
+                                            <option key={r}>{r}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
                         </div>
 
                         {needImages && (
@@ -400,14 +596,25 @@ export function SeedanceTool() {
                                           ? t.multiLabel
                                           : t.singleLabel}
                                 </label>
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    multiple={imgCount > 1}
-                                    onChange={(e) => onUpload(e.target.files, imgCount > 1)}
-                                    className="text-xs"
-                                />
-                                {images.length > 0 && (
+                                {src === 'special' ? (
+                                    <textarea
+                                        aria-label={t.imageUrlsLabel}
+                                        placeholder={t.imageUrlsLabel}
+                                        value={images.join('\n')}
+                                        onChange={(e) => setImages(e.target.value.split('\n').slice(0, imgCount))}
+                                        rows={imgCount > 1 ? 3 : 1}
+                                        className="w-full rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
+                                    />
+                                ) : (
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple={imgCount > 1}
+                                        onChange={(e) => onUpload(e.target.files, imgCount > 1)}
+                                        className="text-xs"
+                                    />
+                                )}
+                                {src !== 'special' && images.length > 0 && (
                                     <div className="flex flex-wrap gap-2 mt-2">
                                         {images.map((u, i) => (
                                             // eslint-disable-next-line @next/next/no-img-element
@@ -432,12 +639,14 @@ export function SeedanceTool() {
                         {mode === 'audio' && (
                             <div className="mt-3">
                                 <label className="block text-xs text-muted-ink mb-1">{t.audioLabel}</label>
-                                <input
-                                    type="file"
-                                    accept="audio/*"
-                                    onChange={(e) => onAudio(e.target.files)}
-                                    className="text-xs block mb-1"
-                                />
+                                {src !== 'special' && (
+                                    <input
+                                        type="file"
+                                        accept="audio/*"
+                                        onChange={(e) => onAudio(e.target.files)}
+                                        className="text-xs block mb-1"
+                                    />
+                                )}
                                 <input
                                     value={audio.startsWith('data:') ? t.audioUploaded : audio}
                                     onChange={(e) => setAudio(e.target.value)}
@@ -463,7 +672,7 @@ export function SeedanceTool() {
                         />
                         <button
                             onClick={generate}
-                            disabled={status === 'running'}
+                            disabled={status === 'running' || loadingModels || !key.trim() || !model}
                             className="mt-3 rounded bg-brand-accent px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
                         >
                             {status === 'running' ? m.shared.generating : t.generate}
@@ -486,11 +695,12 @@ export function SeedanceTool() {
                     <video src={videoUrl} controls className="w-full rounded border border-brand-border" />
                     <a
                         href={videoUrl}
+                        download={videoUrl.startsWith('blob:') ? 'video.mp4' : undefined}
                         target="_blank"
                         rel="noreferrer"
                         className="mt-2 inline-block text-sm text-brand-accent hover:underline break-all"
                     >
-                        {videoUrl}
+                        {videoUrl.startsWith('blob:') ? t.download : videoUrl}
                     </a>
                 </div>
             )}
