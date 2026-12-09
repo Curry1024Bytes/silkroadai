@@ -89,3 +89,11 @@ nginx -t
 - 12:45 发布 Portal `45e586ec80717efb88ad40036e251f37feebe291`，修复高频模型目录查询触发 native Key reveal 限流的问题。保留实时 native TokenAuth、归属、状态及分组核验。完整 CI 477 files / 7331 passed / 1 skipped，typecheck、lint（0 errors）及变更文件格式检查通过。
 - 同一运行账号在候选和正式 Portal 各连续查询 6 次模型目录，均返回 16 个带价格文本模型和 `sd-2-mini`（带价格）。主站与白标登录页公网 200，未登录 Studio 入口 307 至登录，公开内部账号路由 404，API 假 Key 401，Nginx 检查通过。Portal、new-api、Studio、relay 均 running、restart count 0，候选已删除。
 - 最终发布前备份 `release-20261208T043019Z-c2acaf9c` 在 VPS 和 Mac 两端 SHA256 清单校验一致。旧 Portal `ea5b1dfc5015fc2609ccab066c711008992e0e8b` 保留用于回滚。此次未发起收费调用，图片目录暂未提供已启用模型，实际生成及扣费仍待专门验收。
+
+## 2026-12-09 图片模型托管接入与真实验收
+
+- Portal 运行应用 `b0ca378b202a7146bf3a679a3276c4dd6c34a75b`，Toonflow 及 relay 运行 `v2.0.12-hosted-f61db65f59d455b0f54b6fd362c3ba1f1a1b1518`。保持现有工作台授权与双 Unix Socket 隔离。123 条 migration 已应用且无待执行项。VPS 和 Mac 发布备份 `release-20261209T025647Z-7a026b90` 校验一致，独立工作台数据备份位于 `/data/llmroute-studio-image-release/release-originals-20261209T031554Z`。
+- 候选与正式实例均通过 16 个带价文本模型、`sd-2-mini` 和三个已启用图片模型 `gpt-image-2`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst` 的目录检查。图片价格读取当前账号的定价目录，验收时仍为 component_token 计费。适配支持单张生成、参考图片编辑、可用尺寸和画质档次，按任务 ID 轮询。
+- 北京时间 11:22:50 在真实浏览器工作台新建「图片生成验收-20261209」，用 `gpt-image-2`、1024×1024、low、n=1 提交一次生图。11:23:51 Portal 任务 `9720aef543bc43998f5afb5318c56761` 为 SUCCESS，对应 Toonflow 本地任务 `e0467ea4-ffaa-4088-bf07-4c86df4449a3` 为 succeeded。生成 PNG 为 1,656,416 bytes，SHA-256 `706260023efc6560dd9643babb6afbb054fa4b6802685597e5e0fc8f1d90b2bb`，与工作台 checkpoint 一致，刷新画布后仍显示该图片。
+- new-api ch29 的 Request ID `202612090322507074566068268d9d6W3Cw8qHQ` 仅一条 type=2 消费，输入 26 token、输出 272 token，实际扣 4145 quota = ¥0.00829，与当时生产 token 单价及用户余额变动相符。两个 2.5 型号目录与模拟生成/编辑通过，实际付费推理及代理账号实机工作台仍待后续授权验收。
+- CI 482 个测试文件 / 7403 passed / 1 skipped，typecheck 通过，lint 0 errors。组合上游补丁、Bun 托管模拟生成和恢复轮询通过；正式 Portal、new-api、Studio/relay 均 running，restart count 0。候选已移除，原 Portal `f9d8a170` 和原 hosted Studio 镜像保留用于回滚，闲置 `45e586ec` 镜像已独立归档并校验后释放系统盘缓存。
