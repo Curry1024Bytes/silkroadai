@@ -61,6 +61,13 @@ def object_entry(key, size, modified, etag):
 class CosMaintenanceBackend(CosBackend):
     """Object inventory and single-object deletion using operator credentials."""
 
+    def __init__(self, config):
+        super().__init__(config)
+        prefix = config.get("prefix")
+        require(isinstance(prefix, str) and re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*", prefix),
+                "retention_invalid_prefix")
+        self.authorized_prefix = prefix + "/"
+
     def ensure_versioning_disabled(self):
         try:
             value = self.client.get_bucket_versioning(Bucket=self.bucket)
@@ -69,22 +76,37 @@ class CosMaintenanceBackend(CosBackend):
         require(isinstance(value, dict) and value.get("Status") in (None, ""), "retention_versioning_enabled")
 
     def inventory(self, prefix):
+        require(isinstance(prefix, str) and prefix.startswith(self.authorized_prefix),
+                "retention_scope_mismatch")
         values = []
         marker = ""
         while True:
             try:
-                page = self.client.list_objects(Bucket=self.bucket, Prefix=prefix, Marker=marker, MaxKeys=1000)
-                for row in page.get("Contents", []):
+                # CAM restricts this maintenance identity to the exact managed
+                # root prefix. List that scope and filter the workspace locally.
+                page = self.client.list_objects(Bucket=self.bucket, Prefix=self.authorized_prefix,
+                                                Marker=marker, MaxKeys=1000)
+                entries = page.get("Contents", [])
+                require(isinstance(entries, list), "retention_invalid_inventory")
+                last_key = None
+                for row in entries:
                     entry = object_entry(row["Key"], row["Size"], row["LastModified"], row["ETag"])
-                    require(entry["key"].startswith(prefix), "retention_scope_mismatch")
-                    values.append(entry)
+                    key = entry["key"]
+                    require(key.startswith(self.authorized_prefix)
+                            and key > marker and (last_key is None or key > last_key),
+                            "retention_scope_mismatch")
+                    last_key = key
+                    if key.startswith(prefix):
+                        values.append(entry)
                 truncated = page.get("IsTruncated")
                 require(truncated in ("true", "false", True, False), "retention_invalid_inventory")
                 require(len(values) <= MAX_OBJECTS, "retention_inventory_limit")
                 if truncated in ("false", False):
                     return values
-                next_marker = page.get("NextMarker") or (values[-1]["key"] if values else None)
-                require(isinstance(next_marker, str) and next_marker > marker and next_marker.startswith(prefix),
+                next_marker = page.get("NextMarker", last_key)
+                require(last_key is not None and isinstance(next_marker, str) and next_marker == last_key
+                        and next_marker > marker
+                        and next_marker.startswith(self.authorized_prefix),
                         "retention_invalid_inventory")
                 marker = next_marker
             except StorageError:

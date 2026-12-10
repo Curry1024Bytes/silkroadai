@@ -106,6 +106,7 @@ class StorageBudget:
         require(len(inventory) <= MAX_OBJECTS, 'storage_budget_too_many_objects')
         for key, size in inventory.items():
             validate_item(key, size)
+            require(key.startswith(prefix + '/'), 'storage_budget_prefix_mismatch')
         total = sum(inventory.values())
         require(total <= MAX_BYTES, 'storage_budget_invalid_inventory')
         ledger_id = str(uuid4())
@@ -200,6 +201,7 @@ class StorageBudget:
     def observe(self, key, size):
         """An existing, positively verified object counts even if it exceeds budget."""
         validate_item(key, size)
+        require(key.startswith(self.prefix + '/'), 'storage_budget_prefix_mismatch')
         with self.connection(write=True) as db:
             existing = db.execute('SELECT size FROM objects WHERE key = ?', (key,)).fetchone()
             if existing is not None:
@@ -213,14 +215,16 @@ class StorageBudget:
         require(len(inventory) <= MAX_OBJECTS, 'storage_budget_too_many_objects')
         for key, size in inventory.items():
             validate_item(key, size)
+            require(key.startswith(self.prefix + '/'), 'storage_budget_prefix_mismatch')
         total = sum(inventory.values())
         require(total <= MAX_BYTES, 'storage_budget_invalid_inventory')
         with self.connection(write=True) as db:
             for key, size in inventory.items():
-                # Existing inventory outside the managed prefix can be overwritten by an
-                # operator. Retain the higher accounted size until explicitly reconciled.
                 db.execute('''INSERT INTO objects VALUES (?, ?, 1, ?)
                     ON CONFLICT(key) DO UPDATE SET size = MAX(size, excluded.size), confirmed = 1''', (key, size, now()))
+            scope = self.prefix + '/'
+            db.execute('UPDATE objects SET confirmed = 0 WHERE substr(key, 1, ?) != ?',
+                       (len(scope), scope))
             for key, size, deleted_at in deletions:
                 require(key.startswith(self.prefix + '/') and key != self.owner_key and key not in inventory,
                         'storage_budget_invalid_deletion')
@@ -247,30 +251,40 @@ class StorageBudget:
                 'inventoryAt': inventory_at, 'warning': warning}
 
 
-def inventory_once(backend):
-    """Read a full dedicated-bucket inventory with a bounded, advancing marker."""
+def inventory_once(backend, prefix):
+    """Read a managed-prefix inventory with a bounded, advancing marker."""
+    require(isinstance(prefix, str) and len(prefix) <= 128
+            and re.fullmatch(r'[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*', prefix),
+            'storage_budget_invalid_prefix')
+    scope = prefix + '/'
     objects = {}
     marker = None
     while True:
         try:
-            params = {'Bucket': backend.bucket, 'MaxKeys': 1000}
+            params = {'Bucket': backend.bucket, 'MaxKeys': 1000, 'Prefix': scope}
             if marker is not None:
                 params['Marker'] = marker
             response = backend.client.list_objects(**params)
             entries = response.get('Contents', [])
             require(isinstance(entries, list), 'storage_budget_invalid_inventory')
+            last_key = None
             for item in entries:
                 key, size = item['Key'], int(item['Size'])
                 validate_item(key, size)
-                require(key not in objects and (marker is None or key > marker), 'storage_budget_inventory_changed')
+                require(key.startswith(scope), 'storage_budget_inventory_scope')
+                require(key not in objects and (marker is None or key > marker)
+                        and (last_key is None or key > last_key),
+                        'storage_budget_inventory_changed')
                 objects[key] = size
                 require(len(objects) <= MAX_OBJECTS, 'storage_budget_too_many_objects')
+                last_key = key
             truncated = str(response['IsTruncated']).lower()
             require(truncated in ('true', 'false'), 'storage_budget_invalid_inventory')
             if truncated == 'false':
                 return objects
             next_marker = response.get('NextMarker')
-            require(isinstance(next_marker, str) and next_marker and (marker is None or next_marker > marker),
+            require(last_key is not None and isinstance(next_marker, str) and next_marker == last_key
+                    and (marker is None or next_marker > marker),
                     'storage_budget_invalid_marker')
             marker = next_marker
         except StorageError:
@@ -279,9 +293,9 @@ def inventory_once(backend):
             raise StorageError('storage_budget_inventory_failed') from None
 
 
-def stable_inventory(backend):
-    first = inventory_once(backend)
-    require(inventory_once(backend) == first, 'storage_budget_inventory_changed')
+def stable_inventory(backend, prefix):
+    first = inventory_once(backend, prefix)
+    require(inventory_once(backend, prefix) == first, 'storage_budget_inventory_changed')
     return first
 
 
@@ -330,14 +344,14 @@ def main():
         # A paginated observation may omit new objects during concurrent writes.
         # Reservations already cover those bytes. Reconciliation only adds or
         # confirms observed objects, and never removes absent keys in this mode.
-        inventory = inventory_once(maintenance)
+        inventory = inventory_once(maintenance, settings['prefix'])
         budget.verify_owner(runtime)
         budget.reconcile(inventory)
         print(json.dumps(budget.status(), ensure_ascii=False))
         return
     with (state_root / 'worker.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        inventory = stable_inventory(maintenance)
+        inventory = stable_inventory(maintenance, settings['prefix'])
         if arguments.action == 'initialize':
             if Path(settings['budgetFile']).exists():
                 budget = StorageBudget(*args)

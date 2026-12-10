@@ -1,7 +1,9 @@
 """Storage capacity is reserved durably, including incomplete snapshots."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -65,12 +67,19 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.status()['accountedBytes'], str(accounted + 80))
         self.assertTrue(budget.status()['warning'])
 
+    def test_inventory_older_than_24_hours_warns(self):
+        checked_at = (datetime.now(timezone.utc) - timedelta(days=1, seconds=1))
+        checked_at = checked_at.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+        with sqlite3.connect(self.path) as db:
+            db.execute('UPDATE inventory SET checked_at = ? WHERE id = 1', (checked_at,))
+        self.assertTrue(self.budget.status()['warning'])
+
     def test_unknown_reservation_held_until_explicit_confirmed_deletion(self):
         key = PREFIX + '/workspace/a'
         self.budget.reserve(key, 80)
         self.budget.reconcile({})
         self.assertEqual(self.budget.status()['pendingBytes'], '80')
-        self.budget.reconcile({key: 80, 'external-metadata': 50})
+        self.budget.reconcile({key: 80, PREFIX + '/external-metadata': 50})
         self.assertEqual(self.budget.status()['pendingBytes'], '0')
         self.assertEqual(self.budget.status()['inventoryBytes'], '130')
         accounted = int(self.budget.status()['accountedBytes'])
@@ -85,15 +94,34 @@ class BudgetTests(unittest.TestCase):
         self.budget.reconcile({}, [receipt])
         self.assertEqual(self.budget.status()['pendingBytes'], '80')
 
-    def test_inventory_counts_preexisting_unmanaged_objects(self):
-        second = self.initialize({'root-test.png': 125}, self.root / 'second.sqlite')
+    def test_inventory_counts_preexisting_unmanaged_objects_inside_managed_prefix(self):
+        unmanaged_key = PREFIX + '/unmanaged/root-test.png'
+        second = self.initialize({unmanaged_key: 125}, self.root / 'second.sqlite')
         self.assertEqual(second.status()['inventoryBytes'], '125')
         self.assertEqual(second.status()['accountedBytes'], '125')
-        second.reconcile({'root-test.png': 200})
+        second.reconcile({unmanaged_key: 200})
         self.assertEqual(second.status()['accountedBytes'], '200')
-        second.reconcile({'root-test.png': 0})
+        second.reconcile({unmanaged_key: 0})
         self.assertEqual(second.status()['inventoryBytes'], '0')
         self.assertEqual(second.status()['accountedBytes'], '200')
+
+    def test_inventory_rejects_objects_outside_managed_prefix(self):
+        with self.assertRaisesRegex(StorageError, 'storage_budget_prefix_mismatch'):
+            self.initialize({'outside-prefix.png': 1}, self.root / 'outside.sqlite')
+        with self.assertRaisesRegex(StorageError, 'storage_budget_prefix_mismatch'):
+            self.budget.reconcile({'outside-prefix.png': 1})
+        with self.assertRaisesRegex(StorageError, 'storage_budget_prefix_mismatch'):
+            self.budget.observe('outside-prefix.png', 1)
+
+    def test_legacy_outside_prefix_reservation_stays_pending(self):
+        outside_key = 'legacy-outside-prefix.png'
+        with sqlite3.connect(self.path) as db:
+            db.execute('INSERT INTO objects VALUES (?, ?, 1, ?)', (outside_key, 95_828, now()))
+        before = self.budget.status()['accountedBytes']
+        self.budget.reconcile({})
+        status = self.budget.status()
+        self.assertEqual(status['accountedBytes'], before)
+        self.assertEqual(status['pendingBytes'], '95828')
 
     def test_owner_marker_prevents_independent_second_writer(self):
         second = self.initialize(path=self.root / 'second.sqlite')
@@ -168,15 +196,66 @@ class InventoryTests(unittest.TestCase):
     def test_pagination_requires_advancing_marker(self):
         class Client:
             def list_objects(self, **params):
-                return {'IsTruncated': 'true', 'NextMarker': 'a',
-                        'Contents': [{'Key': 'a', 'Size': '10'}]} if 'Marker' not in params else {
-                             'IsTruncated': 'false', 'Contents': [{'Key': 'b', 'Size': '2'}]}
+                if params['Prefix'] != PREFIX + '/':
+                    raise AssertionError('inventory must be prefix scoped')
+                return {'IsTruncated': 'true', 'NextMarker': PREFIX + '/a',
+                        'Contents': [{'Key': PREFIX + '/a', 'Size': '10'}]} if 'Marker' not in params else {
+                             'IsTruncated': 'false', 'Contents': [{'Key': PREFIX + '/b', 'Size': '2'}]}
 
         backend = type('Backend', (), {'bucket': BUCKET, 'client': Client()})()
-        self.assertEqual(stable_inventory(backend), {'a': 10, 'b': 2})
-        backend.client.list_objects = lambda **params: {'IsTruncated': 'true', 'NextMarker': 'a'}
+        self.assertEqual(stable_inventory(backend, PREFIX), {PREFIX + '/a': 10, PREFIX + '/b': 2})
+        backend.client.list_objects = lambda **params: {'IsTruncated': 'true', 'NextMarker': PREFIX + '/a'}
         with self.assertRaisesRegex(StorageError, 'storage_budget_invalid_marker'):
-            inventory_once(backend)
+            inventory_once(backend, PREFIX)
+
+    def test_pagination_rejects_marker_beyond_page_and_truncated_empty_page(self):
+        class Client:
+            def __init__(self, response):
+                self.response = response
+
+            def list_objects(self, **params):
+                return self.response
+
+        backend = type('Backend', (), {'bucket': BUCKET, 'client': Client({
+            'IsTruncated': 'true',
+            'NextMarker': PREFIX + '/z',
+            'Contents': [{'Key': PREFIX + '/a', 'Size': '10'}],
+        })})()
+        with self.assertRaisesRegex(StorageError, 'storage_budget_invalid_marker'):
+            inventory_once(backend, PREFIX)
+
+        backend.client.response = {
+            'IsTruncated': 'true',
+            'NextMarker': PREFIX + '/a',
+            'Contents': [],
+        }
+        with self.assertRaisesRegex(StorageError, 'storage_budget_invalid_marker'):
+            inventory_once(backend, PREFIX)
+
+    def test_pagination_rejects_nonincreasing_keys_within_page(self):
+        class Client:
+            def list_objects(self, **params):
+                return {
+                    'IsTruncated': 'true',
+                    'NextMarker': PREFIX + '/b',
+                    'Contents': [
+                        {'Key': PREFIX + '/b', 'Size': '10'},
+                        {'Key': PREFIX + '/a', 'Size': '10'},
+                    ],
+                }
+
+        backend = type('Backend', (), {'bucket': BUCKET, 'client': Client()})()
+        with self.assertRaisesRegex(StorageError, 'storage_budget_inventory_changed'):
+            inventory_once(backend, PREFIX)
+
+    def test_inventory_rejects_out_of_scope_response(self):
+        class Client:
+            def list_objects(self, **params):
+                return {'IsTruncated': 'false', 'Contents': [{'Key': 'outside-prefix.png', 'Size': '10'}]}
+
+        backend = type('Backend', (), {'bucket': BUCKET, 'client': Client()})()
+        with self.assertRaisesRegex(StorageError, 'storage_budget_inventory_scope'):
+            inventory_once(backend, PREFIX)
 
     def test_inconsistent_inventory_cannot_initialize(self):
         class Client:
@@ -185,11 +264,11 @@ class InventoryTests(unittest.TestCase):
 
             def list_objects(self, **params):
                 self.count += 1
-                return {'IsTruncated': 'false', 'Contents': [{'Key': 'a', 'Size': str(self.count)}]}
+                return {'IsTruncated': 'false', 'Contents': [{'Key': PREFIX + '/a', 'Size': str(self.count)}]}
 
         backend = type('Backend', (), {'bucket': BUCKET, 'client': Client()})()
         with self.assertRaisesRegex(StorageError, 'storage_budget_inventory_changed'):
-            stable_inventory(backend)
+            stable_inventory(backend, PREFIX)
 
 
 if __name__ == '__main__':

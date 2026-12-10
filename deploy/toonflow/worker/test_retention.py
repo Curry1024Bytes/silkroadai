@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from object_store import StorageError, WorkspaceStorage, canonical_json
-from retention import Retention, GRACE, MAX_BATCH, object_entry, validate_registry
+from retention import CosMaintenanceBackend, Retention, GRACE, MAX_BATCH, object_entry, validate_registry
 from test_object_store import MemoryBackend, NODE, NODE_B, PREFIX, WORKSPACE
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
@@ -56,6 +56,16 @@ class MaintenanceMemoryBackend(MemoryBackend):
             del self.modified[key]
 
 
+class ListingClient:
+    def __init__(self, pages):
+        self.pages = iter(pages)
+        self.calls = []
+
+    def list_objects(self, **params):
+        self.calls.append(params)
+        return next(self.pages)
+
+
 class RetentionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -76,6 +86,79 @@ class RetentionTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_cos_inventory_uses_authorized_root_prefix_and_filters_workspace_locally(self):
+        def row(key):
+            return {'Key': key, 'Size': 7, 'LastModified': NOW.isoformat(), 'ETag': '"etag"'}
+
+        client = ListingClient([
+            {'Contents': [row('creative-studio/v1/000-other/blobs/a')], 'IsTruncated': 'true'},
+            {'Contents': [row(self.prefix + 'blobs/a')], 'IsTruncated': 'false'},
+        ])
+        backend = object.__new__(CosMaintenanceBackend)
+        backend.authorized_prefix = 'creative-studio/v1/'
+        backend.client = client
+        backend.bucket = 'test-1234567890'
+
+        result = backend.inventory(self.prefix)
+
+        self.assertEqual([entry['key'] for entry in result], [self.prefix + 'blobs/a'])
+        self.assertEqual([call['Prefix'] for call in client.calls],
+                         ['creative-studio/v1/', 'creative-studio/v1/'])
+        self.assertEqual(client.calls[1]['Marker'], 'creative-studio/v1/000-other/blobs/a')
+
+    def test_cos_inventory_refuses_keys_outside_authorized_prefix(self):
+        row = {'Key': 'other-prefix/workspace/blobs/a', 'Size': 7,
+               'LastModified': NOW.isoformat(), 'ETag': '"etag"'}
+        client = ListingClient([{'Contents': [row], 'IsTruncated': 'false'}])
+        backend = object.__new__(CosMaintenanceBackend)
+        backend.authorized_prefix = 'creative-studio/v1/'
+        backend.client = client
+        backend.bucket = 'test-1234567890'
+
+        with self.assertRaisesRegex(StorageError, 'retention_scope_mismatch'):
+            backend.inventory('creative-studio/v1/workspace/')
+
+    def test_cos_inventory_rejects_marker_beyond_page_and_truncated_empty_page(self):
+        def row(key):
+            return {'Key': key, 'Size': 7, 'LastModified': NOW.isoformat(), 'ETag': '"etag"'}
+
+        backend = object.__new__(CosMaintenanceBackend)
+        backend.authorized_prefix = 'creative-studio/v1/'
+        backend.bucket = 'test-1234567890'
+        backend.client = ListingClient([{
+            'Contents': [row('creative-studio/v1/000-other/blobs/a')],
+            'IsTruncated': 'true',
+            'NextMarker': 'creative-studio/v1/zzz',
+        }])
+        with self.assertRaisesRegex(StorageError, 'retention_invalid_inventory'):
+            backend.inventory('creative-studio/v1/workspace/')
+
+        backend.client = ListingClient([{
+            'Contents': [],
+            'IsTruncated': 'true',
+            'NextMarker': 'creative-studio/v1/workspace/blobs/a',
+        }])
+        with self.assertRaisesRegex(StorageError, 'retention_invalid_inventory'):
+            backend.inventory('creative-studio/v1/workspace/')
+
+    def test_cos_inventory_rejects_nonincreasing_keys_within_page(self):
+        def row(key):
+            return {'Key': key, 'Size': 7, 'LastModified': NOW.isoformat(), 'ETag': '"etag"'}
+
+        backend = object.__new__(CosMaintenanceBackend)
+        backend.authorized_prefix = 'creative-studio/v1/'
+        backend.bucket = 'test-1234567890'
+        backend.client = ListingClient([{
+            'Contents': [
+                row('creative-studio/v1/000-other/blobs/b'),
+                row('creative-studio/v1/000-other/blobs/a'),
+            ],
+            'IsTruncated': 'true',
+            'NextMarker': 'creative-studio/v1/000-other/blobs/b',
+        }])
+        with self.assertRaisesRegex(StorageError, 'retention_scope_mismatch'):
+            backend.inventory('creative-studio/v1/workspace/')
 
     def snapshot(self, generation):
         (self.data / 'file').write_bytes(f'snapshot {generation}'.encode())

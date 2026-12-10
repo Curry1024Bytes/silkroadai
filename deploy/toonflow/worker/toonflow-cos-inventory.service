@@ -1,0 +1,22 @@
+[Unit]
+Description=Observe LLmRoute Studio COS managed-prefix usage
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data/llmroute-studio-worker-release-20261209
+ConditionFileIsExecutable=/data/llmroute-studio-worker-release-20261209/venv/bin/python
+ConditionPathExists=/etc/toonflow-worker/config.json
+ConditionPathExists=/etc/toonflow-worker/cos-maintenance.json
+ConditionPathExists=/var/lib/toonflow-worker/object-budget.sqlite
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/data/llmroute-studio-worker-release-20261209/venv/bin/python /opt/llmroute/deploy/toonflow/worker/storage_budget.py --config /etc/toonflow-worker/config.json --inventory-credentials /etc/toonflow-worker/cos-maintenance.json observe
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/toonflow-worker

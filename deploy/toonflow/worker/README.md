@@ -83,25 +83,47 @@ Studio 与 relay 从已验证固定镜像创建，两者均无公开端口或外
 
 ### COS 容量盘点与历史对象保留
 
-2026-12-09 核对腾讯云控制台：自购中国大陆标准存储容量包为 10 GB，至 2027-01-09 23:59:59；赠送的公有云标准存储容量包为 1 TB，至 2027-06-09 23:59:59。两种额度抵扣存储用量。请求和流量为分别计费项。已启用默认资源包余量预警（剩余 30%、20%、10%）。初期候选配置为每新账号 2 GiB，试点 4 GiB，全局逻辑额度 50 GiB，独立 COS 实际容量上限 100 GiB，使用量达到 80% 或盘点超过 24 小时产生告警。上线前核实实际容量及并发；赠送额度到期前复核费用与容量政策。
+2026-12-09 核对腾讯云控制台：自购中国大陆标准存储容量包为 10 GB，至 2027-01-09 23:59:59；赠送的公有云标准存储容量包为 1 TB，至 2027-06-09 23:59:59。两种额度抵扣存储用量。请求和流量为分别计费项。已启用默认资源包余量预警（剩余 30%、20%、10%）。初期配置为每新账号 1 GiB、试点 4 GiB、全局逻辑额度 50 GiB，独立 COS 实际容量上限 100 GiB，`creative-studio/v1/` 前缀用量达到 80% 或盘点超过 24 小时产生告警。上线前核实实际容量及并发；赠送额度到期前复核费用与容量政策。
 
-运行节点的 SQLite 账本在每次不可变对象写入前预留实际字节（含清单、历史对象和结果未知的上传）。只有已验证的删除凭证才能释放对应预留。初始化需要关闭写入、使用独立维护凭据完整盘点桶、登记真实节点身份，并保存账本及其备份。一个 COS 桶当前只能配置一个负责实际容量预留的写入节点。独立节点扩容需要协调共享账本或分配独立桶。
+运行节点的 SQLite 账本在每次不可变对象写入前预留实际字节（含清单、历史对象和结果未知的上传）。只有已验证的删除凭证才能释放对应预留。初始化需要关闭写入、使用独立维护凭据完整盘点 `creative-studio/v1/` 前缀、登记真实节点身份，并保存账本及其备份。维护凭据的 `GetBucket` 仅允许查询此前缀，其他前缀对象不会列出。一个 COS 桶当前只能配置一个负责实际容量预留的写入节点。独立节点扩容需要协调共享账本或分配独立桶。
 
 ```sh
-worker_python=/opt/llmroute/toonflow-worker-venv/bin/python
+worker_python=/data/llmroute-studio-worker-release-20261209/venv/bin/python
 worker_dir=/opt/llmroute/deploy/toonflow/worker
 "$worker_python" "$worker_dir/storage_budget.py" \
     --config /etc/toonflow-worker/config.json \
     --inventory-credentials /etc/toonflow-worker/cos-maintenance.json initialize
 ```
 
-初始化和依据删除凭证对账需要节点管理进程停止。日常每 6 小时通过同一命令的 `observe` 动作更新真实桶盘点数据，允许节点正常运行；该动作只增补已观测到的对象用量。Portal 管理台显示账本占用、未确认预留、最近盘点容量及时间。维护与监控身份仅对独立桶有列表及版本状态查询权限，对创作台目录有读取、查询与受限删除权限；其密钥单独以 root 0600 保存，工作台及常规节点模型服务无法访问。
+初始化和依据删除凭证对账需要节点管理进程停止。日常由 `toonflow-cos-inventory.timer` 每 6 小时调用同一命令的 `observe` 动作更新前缀盘点数据，允许节点正常运行；该动作只增补已观测到的对象用量。service 以 root 运行，使用 `UMask=0077`，并仅允许账本目录写入。Portal 管理台显示账本占用、未确认预留、最近盘点容量及时间。维护与监控身份仅可查询专用桶基本用量及版本状态，并且对象列举、读取及删除仅限 `creative-studio/v1/`；其密钥单独以 root 0600 保存，工作台及常规节点模型服务无法访问。worker 发布目录或 Python 环境路径变更时，同步更新 inventory service。
+
+安装并启用定时盘点：
+
+```sh
+install -o root -g root -m 0644 deploy/toonflow/worker/toonflow-cos-inventory.service /etc/systemd/system/
+install -o root -g root -m 0644 deploy/toonflow/worker/toonflow-cos-inventory.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now toonflow-cos-inventory.timer
+systemctl start toonflow-cos-inventory.service
+systemctl status toonflow-cos-inventory.timer --no-pager
+systemctl list-timers toonflow-cos-inventory.timer --no-pager
+```
 
 清理使用 `retention.py`。在独立维护窗口关闭全局调度、停止所属节点管理服务，确认目标工作台已安全停止并释放本地缓存。工具持有节点文件锁和数据库全局资源政策行锁，核对当前已提交的快照和操作记录。默认保护当前与上一份已提交快照，7 天以内的历史对象不参与清理。先输出独立 JSON 计划，复核后分阶段执行，每批最多 20 个对象。应用时重复验证清单、保护快照及文件摘要，生成删除凭证。真实删除后以 `storage_budget.py reconcile --deletion-receipts ...` 对账。操作前使用独立虚拟环境安装 `requirements-retention.txt`，并准备 root 0600 的只供维护工具使用的 Portal PostgreSQL DSN JSON（字段 `dsn`）。
 
 运行中的编辑一直保存在独立 ext4 工作区，主机正常重启后能够继续使用。外层界面的被动状态轮询不会延长工作台活跃时间，实际进入或恢复才触发启动。活动结束的安全停止形成 COS 恢复点，正在运行的未同步编辑在本地磁盘损坏时仍可能丢失。
 
-2026-12-09 从现有 VPS 通过真实 COS API 测试成功：独立试验记录的快照提交、重复提交、禁止覆盖、授权目录外拒绝均符合预期。第二组试验通过真实 Linux 128 MiB ext4 工作卷，将合成 PNG 与中文目录画布同步至 COS，验证清单后释放工作卷，再恢复相同文件摘要及 UID 1000，第二次停止成功。两组测试只使用合成文件。32 项 worker Python 测试通过。
+2026-12-09 从现有 VPS 通过真实 COS API 测试成功：独立试验记录的快照提交、重复提交、禁止覆盖、授权目录外拒绝均符合预期。第二组试验通过真实 Linux 128 MiB ext4 工作卷，将合成 PNG 与中文目录画布同步至 COS，验证清单后释放工作卷，再恢复相同文件摘要及 UID 1000，第二次停止成功。两组测试只使用合成文件。
+
+#### 前缀盘点生产验收
+
+2026-12-09 将维护策略 `LLmRouteStudioCosMaintenance` 更新至版本 2。`cos:GetBucket` 使用 `cos:prefix` 精确限制为 `creative-studio%2Fv1%2F`，版本状态查询保留在专用桶，读取、查询及删除对象仅允许 `creative-studio/v1/*`。策略已绑定 `llmroute-studio-maintenance`。维护密钥与普通 worker 凭据分开保存，均为 root 所有及 0600。生产盘点执行成功，确认 COS 仅返回受管前缀对象。
+
+受管前缀最近一次盘点为 98,338 字节。原账本另有 95,828 字节属于前缀外历史记录。由于维护权限不列出前缀外对象，该预留保持未确认并继续占用预算，不将其计入前缀实际用量。账本备份应通过 SQLite 在线备份 API 创建，并以 0600 保存；源账本完整性须通过 `integrity_check`。80% 告警针对逻辑对象预算，24 小时告警针对盘点新鲜度，不读取腾讯云账单或请求流量费用。
+
+当日生产复查确认全局自动分配仍关闭。Portal 中每个新工作台免费存储为 1 GiB，COS 总预算为 50 GiB，单实例 CPU / 内存为 1500m / 2 GiB，运行上限 3，节点磁盘保留 4 GiB，空闲停止 900 秒，心跳超时 60 秒。已登记同机节点为 active，资源上限为 6000m CPU、7 GiB 内存、16 GiB 磁盘。根分区可用 7.2 GiB，低于运维手册 10 GiB 的发布告警线；`/data` 可用 19 GiB，距离共享盘 16 GiB 保留线约 3 GiB。外层专用 ext4 卷 `/data/toonflow-managed.ext4` 为 16 GiB，实际分配 16,911,454,208 字节并挂载于 `/data/toonflow-managed`。生产并发峰值与卷满额隔离演练仍待完成，Portal 全面开放保持关闭。
+
+worker 目录内的 Python 套件共 66 项测试通过，覆盖前缀限定、越界返回拒绝、对象预留、超额拦截、80% 告警及盘点过期告警。
 
 ### 接管旧试点数据
 
