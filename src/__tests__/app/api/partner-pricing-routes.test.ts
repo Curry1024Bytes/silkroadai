@@ -72,45 +72,45 @@ beforeEach(() => {
 describe('partner model self-use prices', () => {
     const price = { group_key: 'sd', model: 'seedance', condition: '480p·video', ratio: 0.65 };
 
-    it('passes wholesale changes and cleared self-use overrides in one save', async () => {
+    it('requires a tier template for wholesale changes and saves self-use edits separately', async () => {
         mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
         const ownerEdit = { ...price, ratio: null };
-        const response = await ADMIN_MODEL_PUT(
+        const wholesaleResponse = await ADMIN_MODEL_PUT(
             modelPriceRequest('PUT', 'admin', { prices: [price], owner_prices: [ownerEdit] }),
             context(TENANT),
         );
 
-        expect(response.status).toBe(200);
+        expect(wholesaleResponse.status).toBe(400);
+        expect(await wholesaleResponse.json()).toMatchObject({ error: 'wholesale_template_required' });
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
+
+        const ownerResponse = await ADMIN_MODEL_PUT(
+            modelPriceRequest('PUT', 'admin', { owner_prices: [ownerEdit] }),
+            context(TENANT),
+        );
+        expect(ownerResponse.status).toBe(200);
         expect(mockSaveModelPriceChanges).toHaveBeenCalledExactlyOnceWith(
             TENANT,
-            { wholesale: [price], owner: [ownerEdit] },
-            { wholesale: undefined, owner: undefined },
-            undefined,
+            { owner: [ownerEdit] },
+            { owner: undefined },
         );
     });
 
-    it('accepts owner-only edits and preserves wholesale-only requests', async () => {
+    it('accepts owner-only edits and directs wholesale-only requests to tier templates', async () => {
         mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
 
         expect(
             (await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', { owner_prices: [price] }), context(TENANT)))
                 .status,
         ).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
-            TENANT,
-            { wholesale: undefined, owner: [price] },
-            { wholesale: undefined, owner: undefined },
-            undefined,
+        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(TENANT, { owner: [price] }, { owner: undefined });
+        const wholesaleResponse = await ADMIN_MODEL_PUT(
+            modelPriceRequest('PUT', 'admin', { prices: [price] }),
+            context(TENANT),
         );
-        expect(
-            (await ADMIN_MODEL_PUT(modelPriceRequest('PUT', 'admin', { prices: [price] }), context(TENANT))).status,
-        ).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
-            TENANT,
-            { wholesale: [price], owner: undefined },
-            { wholesale: undefined, owner: undefined },
-            undefined,
-        );
+        expect(wholesaleResponse.status).toBe(400);
+        expect(await wholesaleResponse.json()).toMatchObject({ error: 'wholesale_template_required' });
+        expect(mockSaveModelPriceChanges).toHaveBeenCalledTimes(1);
     });
 
     it('rejects missing or invalid edits and caps combined edits', async () => {
@@ -145,7 +145,7 @@ describe('partner model self-use prices', () => {
         expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
     });
 
-    it('saves a group default with model overrides and returns procurement only to the superadmin', async () => {
+    it('reads group defaults for admins, rejects template-owned writes, and keeps partner retail edits', async () => {
         const group = { group_key: 'text', ratio: 0.12 };
         const defaults = [
             {
@@ -165,23 +165,22 @@ describe('partner model self-use prices', () => {
         mockAdminComparison.mockResolvedValue(comparison);
         mockResolveAdmin.mockImplementation(async (_request, role: string) => ({ role, tenant_id: TENANT }));
 
-        const adminResponse = await ADMIN_MODEL_PUT(
-            modelPriceRequest('PUT', 'admin', { group_prices: [group], prices: [price] }),
-            context(TENANT),
-        );
-        expect(adminResponse.status).toBe(200);
-        expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
-            TENANT,
-            { wholesale: [price], owner: undefined },
-            { wholesale: [group], owner: undefined },
-            undefined,
-        );
-        expect(await adminResponse.json()).toEqual({
+        const adminRead = await ADMIN_MODEL_GET(modelPriceRequest('GET', 'admin'), context(TENANT));
+        expect(adminRead.status).toBe(200);
+        expect(await adminRead.json()).toEqual({
             prices: [],
             group_defaults: defaults,
             group_purchase_markups: [],
             ...comparison,
         });
+
+        const adminWrite = await ADMIN_MODEL_PUT(
+            modelPriceRequest('PUT', 'admin', { group_prices: [group], prices: [price] }),
+            context(TENANT),
+        );
+        expect(adminWrite.status).toBe(400);
+        expect(await adminWrite.json()).toMatchObject({ error: 'wholesale_template_required' });
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
 
         const retail = { ...group, ratio: 0.15 };
         const partnerResponse = await PARTNER_MODEL_PUT(
@@ -229,7 +228,7 @@ describe('partner model self-use prices', () => {
 describe('partner group purchase markup API', () => {
     const markup = { group_key: 'text', markup_percent: 20 };
 
-    it('returns and updates purchase rules on the administrator route', async () => {
+    it('returns purchase rules to admins and directs updates to tier templates', async () => {
         mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
         mockListPurchaseMarkups.mockResolvedValue([markup]);
         const read = await ADMIN_MODEL_GET(modelPriceRequest('GET', 'admin'), context(TENANT));
@@ -243,14 +242,10 @@ describe('partner group purchase markup API', () => {
                 modelPriceRequest('PUT', 'admin', { group_purchase_markups: [edit] }),
                 context(TENANT),
             );
-            expect(response.status).toBe(200);
-            expect(mockSaveModelPriceChanges).toHaveBeenLastCalledWith(
-                TENANT,
-                { wholesale: undefined, owner: undefined },
-                { wholesale: undefined, owner: undefined },
-                [edit],
-            );
+            expect(response.status).toBe(400);
+            expect(await response.json()).toMatchObject({ error: 'wholesale_template_required' });
         }
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
     });
 
     it('validates the percent range and the aggregate edit limit', async () => {

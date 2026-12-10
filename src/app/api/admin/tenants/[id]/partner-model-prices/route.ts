@@ -46,12 +46,15 @@ async function respond(request: NextRequest, context: Context, write: boolean) {
             const parsed = adminUpdates.safeParse(await request.json().catch(() => null));
             if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
             const { prices, owner_prices, group_prices, owner_group_prices, group_purchase_markups } = parsed.data;
-            await savePartnerModelPriceChanges(
-                id,
-                { wholesale: prices, owner: owner_prices },
-                { wholesale: group_prices, owner: owner_group_prices },
-                group_purchase_markups,
-            );
+            if (prices?.length || group_prices?.length || group_purchase_markups?.length)
+                return NextResponse.json(
+                    {
+                        error: 'wholesale_template_required',
+                        message: '代理拿货价请通过 A/B 等级模板设置。',
+                    },
+                    { status: 400 },
+                );
+            await savePartnerModelPriceChanges(id, { owner: owner_prices }, { owner: owner_group_prices });
         }
         const [prices, group_defaults, group_purchase_markups] = await Promise.all([
             listPartnerModelPrices(id, 'wholesale'),

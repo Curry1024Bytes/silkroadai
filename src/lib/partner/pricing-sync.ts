@@ -551,11 +551,14 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
     ]
         .map(tenantIdFromPartnerGroup)
         .filter((id): id is string => id !== null);
-    const [priced, modelPriced, groupPriced, pending] = await Promise.all([
+    const [priced, modelPriced, groupPriced, partners] = await Promise.all([
         prisma.partnerGroupPrice.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } }),
         prisma.partnerModelPrice.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } }),
         prisma.partnerModelGroupDefault.findMany({ distinct: ['tenant_id'], select: { tenant_id: true } }),
-        prisma.tenant.findMany({ where: { partner_price_sync_pending: true }, select: { id: true } }),
+        prisma.tenant.findMany({
+            where: { OR: [{ partner_owner_id: { not: null } }, { partner_price_sync_pending: true }] },
+            select: { id: true },
+        }),
     ]);
     const candidates = [
         ...new Set([
@@ -563,7 +566,7 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
             ...modelPriced.map((row) => row.tenant_id),
             ...groupPriced.map((row) => row.tenant_id),
             ...fromOptions,
-            ...pending.map((row) => row.id),
+            ...partners.map((row) => row.id),
         ]),
     ];
     if (!candidates.length) return [];

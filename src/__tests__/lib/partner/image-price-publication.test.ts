@@ -7,10 +7,14 @@ const mocks = vi.hoisted(() => ({
     groups: vi.fn(),
     defaults: vi.fn(),
     manual: vi.fn(),
+    templateDefaults: vi.fn(),
+    templateModels: vi.fn(),
+    tierPartners: vi.fn(),
     costs: vi.fn(),
     guardTenant: vi.fn(),
     unsettled: vi.fn(),
     updateMarkup: vi.fn(),
+    updateTemplateMarkup: vi.fn(),
 }));
 
 vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resync }));
@@ -44,9 +48,11 @@ const tx = {
     catalogModel: { findMany: mocks.models },
     channelGroup: { findMany: mocks.groups },
     partnerModelPrice: { findMany: mocks.manual },
-    partnerModelGroupDefault: { findMany: mocks.defaults, update: mocks.updateMarkup },
+    partnerModelGroupDefault: { findMany: mocks.defaults },
+    partnerWholesaleTierModelPrice: { findMany: mocks.templateModels },
+    partnerWholesaleTierGroupDefault: { findMany: mocks.templateDefaults, update: mocks.updateTemplateMarkup },
     pricingCostRule: { findMany: mocks.costs },
-    tenant: { updateMany: mocks.guardTenant },
+    tenant: { updateMany: mocks.guardTenant, findMany: mocks.tierPartners },
     partnerRequest: { findFirst: mocks.unsettled },
 } as unknown as Prisma.TransactionClient;
 
@@ -78,11 +84,20 @@ beforeEach(() => {
             tier_level: 1,
         },
     ]);
-    mocks.manual.mockResolvedValue([{ tenant_id: manualTenant }]);
+    mocks.manual.mockResolvedValue([{ tenant_id: manualTenant, group_key: tier, condition: '1k', retail_ratio: null }]);
     mocks.defaults.mockResolvedValue([
         {
             tenant_id: tenant,
             group_key: tier,
+            retail_ratio: null,
+            retail_markup_percent: null,
+        },
+    ]);
+    mocks.templateDefaults.mockResolvedValue([
+        {
+            tier: 'A',
+            group_key: tier,
+            wholesale_ratio: null,
             purchase_markup_percent: 20,
             purchase_markup_ratios: [
                 { model: modelName, condition: '', ratio: 0.7 },
@@ -90,6 +105,8 @@ beforeEach(() => {
             ],
         },
     ]);
+    mocks.templateModels.mockResolvedValue([]);
+    mocks.tierPartners.mockResolvedValue([{ id: tenant, partner_wholesale_tier: 'A' }]);
     mocks.costs.mockResolvedValue([
         {
             model_id: 'catalog-model',
@@ -120,6 +137,7 @@ beforeEach(() => {
     ]);
     mocks.guardTenant.mockResolvedValue({ count: 1 });
     mocks.unsettled.mockResolvedValue(null);
+    mocks.updateTemplateMarkup.mockResolvedValue({});
 });
 
 describe('image publication and partner price synchronization', () => {
@@ -130,9 +148,9 @@ describe('image publication and partner price synchronization', () => {
                 where: { id, partner_price_sync_pending: false },
                 data: { partner_price_sync_pending: true, price_revision: { increment: 1 } },
             });
-        expect(mocks.updateMarkup).toHaveBeenCalledOnce();
-        expect(mocks.updateMarkup).toHaveBeenCalledWith({
-            where: { tenant_id_group_key: { tenant_id: tenant, group_key: tier } },
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledOnce();
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledWith({
+            where: { tier_group_key: { tier: 'A', group_key: tier } },
             data: {
                 purchase_markup_ratios: [
                     { model: modelName, condition: '1k', ratio: 0.75 },
@@ -148,7 +166,7 @@ describe('image publication and partner price synchronization', () => {
         const [rule] = await mocks.costs();
         mocks.costs.mockResolvedValue([{ ...rule, channel_id: 31 }]);
         await stagePartnerImagePricePublication(tx, modelName, base);
-        expect(mocks.updateMarkup).toHaveBeenCalledWith(
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: { purchase_markup_ratios: [{ model: 'unrelated', condition: '', ratio: 0.8 }] },
             }),
@@ -158,7 +176,30 @@ describe('image publication and partner price synchronization', () => {
     it('rejects an unsettled partner invocation before staging new price rows', async () => {
         mocks.unsettled.mockResolvedValue({ id: 'pending-request' });
         await expect(stagePartnerImagePricePublication(tx, modelName, base)).rejects.toMatchObject({ status: 409 });
-        expect(mocks.updateMarkup).not.toHaveBeenCalled();
+        expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
+    });
+
+    it('gates partners that only inherit a configured tier template', async () => {
+        mocks.defaults.mockResolvedValue([]);
+        mocks.manual.mockResolvedValue([]);
+        mocks.tierPartners.mockResolvedValue([
+            { id: tenant, partner_wholesale_tier: 'A' },
+            { id: manualTenant, partner_wholesale_tier: 'A' },
+        ]);
+
+        expect(await stagePartnerImagePricePublication(tx, modelName, base)).toEqual([tenant, manualTenant]);
+        expect(mocks.guardTenant).toHaveBeenCalledTimes(2);
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledOnce();
+    });
+
+    it('rejects a procurement refresh that would put a partner retail rate below wholesale', async () => {
+        mocks.manual.mockResolvedValue([{ tenant_id: tenant, group_key: tier, condition: '1k', retail_ratio: 0.7 }]);
+
+        await expect(stagePartnerImagePricePublication(tx, modelName, base)).rejects.toMatchObject({
+            code: 'partner_retail_below_wholesale',
+            status: 409,
+        });
+        expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
     });
 
     it('reports failed native reconciliation and still processes remaining tenants', async () => {

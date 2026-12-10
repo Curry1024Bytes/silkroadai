@@ -52,6 +52,7 @@ async function creditPartnerFunding(
                 slug: `partner-${userId}`,
                 brand_name: `${order.userName || 'LLmRoute'} 代理站`,
                 partner_owner_id: userId,
+                partner_price_sync_pending: true,
                 signup_enabled: false,
             },
             select: { id: true },
@@ -119,7 +120,7 @@ export async function creditLegacyPartnerOwnerRecharge(order: Order, userId: str
 }
 
 export async function executePartnerFunding(orderId: string): Promise<void> {
-    const owner = await prisma.$transaction(async (tx) => {
+    const activation = await prisma.$transaction(async (tx) => {
         const order = await tx.order.findUnique({ where: { id: orderId } });
         if (!order?.user_id || !isPartnerFundingOrder(order.orderType)) {
             throw new OrderError('INVALID_ORDER', '代理订单无效', 400);
@@ -142,10 +143,10 @@ export async function executePartnerFunding(orderId: string): Promise<void> {
 
         const user = await lockFundingUser(tx, order.user_id);
         if (!user) throw new OrderError('USER_INACTIVE', '申请人账户不可用', 409);
-        await creditPartnerFunding(tx, order, order.user_id, user, 'system');
-        return order.orderType === 'partner_activation' ? order.user_id : undefined;
+        const tenantId = await creditPartnerFunding(tx, order, order.user_id, user, 'system');
+        return order.orderType === 'partner_activation' ? { userId: order.user_id, tenantId } : undefined;
     });
-    if (owner) await consolidateAfterActivation(owner, 'system:activation');
+    if (activation) await finishPartnerActivation(activation.userId, activation.tenantId, 'system:activation');
 }
 
 export async function activatePartnerOffline(userId: string, operator: string) {
@@ -212,17 +213,26 @@ export async function activatePartnerOffline(userId: string, operator: string) {
         const tenantId = await creditPartnerFunding(tx, order, userId, user, operator);
         return { tenantId, alreadyActivated: false };
     });
-    if (!result.alreadyActivated) await consolidateAfterActivation(userId, operator);
+    if (!result.alreadyActivated) await finishPartnerActivation(userId, result.tenantId, operator);
     return result;
 }
 
-async function consolidateAfterActivation(userId: string, operator: string) {
+async function finishPartnerActivation(userId: string, tenantId: string, operator: string) {
     try {
         const { transferPartnerOwnerBalance } = await import('@/lib/partner/owner-balance-transfer');
         await transferPartnerOwnerBalance(userId, operator);
     } catch (error) {
         console.warn('[partner-funding] owner balance consolidation pending', {
             userId,
+            kind: error instanceof Error ? error.name : 'unknown',
+        });
+    }
+    try {
+        const { resyncPartnerPricing } = await import('@/lib/partner/pricing-sync');
+        await resyncPartnerPricing(tenantId);
+    } catch (error) {
+        console.warn('[partner-funding] inherited wholesale price synchronization pending', {
+            tenantId,
             kind: error instanceof Error ? error.name : 'unknown',
         });
     }

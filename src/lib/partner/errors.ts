@@ -15,8 +15,18 @@ export class PartnerPricingError extends Error {
     }
 }
 
+/** A pricing change is committed locally, but new-api still needs reconciliation. */
+export class PartnerPricingSyncPendingError extends PartnerPricingError {
+    constructor(message: string) {
+        super(message, 503);
+        this.name = 'PartnerPricingSyncPendingError';
+    }
+}
+
 /** 把代理相关错误映射成接口响应；未知错误只记日志，不把内部信息返回给前端。 */
 export function partnerErrorResponse(error: unknown): { body: { error: string; message: string }; status: number } {
+    if (error instanceof PartnerPricingSyncPendingError)
+        return { body: { error: 'partner_pricing_sync_pending', message: error.message }, status: 503 };
     if (error instanceof PartnerPricingError)
         return { body: { error: 'partner_pricing', message: error.message }, status: error.status };
     if (error instanceof UserTierMultiplierError)

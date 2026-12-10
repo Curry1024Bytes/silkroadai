@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
     write: vi.fn(),
     patchPolicy: vi.fn(),
     tenant: vi.fn(),
+    tenants: vi.fn(),
+    groupPriced: vi.fn(),
+    modelPriced: vi.fn(),
+    defaultsPriced: vi.fn(),
     markPending: vi.fn(),
     clearPending: vi.fn(),
     unsettled: vi.fn(),
@@ -15,11 +19,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/db', () => {
-    const tenant = { findUniqueOrThrow: mocks.tenant, update: mocks.markPending, updateMany: mocks.clearPending };
+    const tenant = {
+        findUniqueOrThrow: mocks.tenant,
+        findMany: mocks.tenants,
+        update: mocks.markPending,
+        updateMany: mocks.clearPending,
+    };
     const partnerRequest = { findFirst: mocks.unsettled, groupBy: mocks.tasks };
     return {
         prisma: {
             tenant,
+            partnerGroupPrice: { findMany: mocks.groupPriced },
+            partnerModelPrice: { findMany: mocks.modelPriced },
+            partnerModelGroupDefault: { findMany: mocks.defaultsPriced },
             partnerRequest,
             $transaction: (work: (tx: unknown) => Promise<unknown>) => work({ tenant, partnerRequest }),
         },
@@ -39,7 +51,7 @@ vi.mock('@/lib/newapi/user-tier-multiplier', () => ({
 }));
 vi.mock('@/lib/partner/model-pricing', () => ({ loadPartnerNativePriceCells: mocks.prices }));
 
-import { resyncPartnerPricing } from '@/lib/partner/pricing-sync';
+import { reconcilePartnerPricing, resyncPartnerPricing } from '@/lib/partner/pricing-sync';
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
@@ -125,6 +137,10 @@ beforeEach(() => {
     );
     mocks.channels.mockResolvedValue([PUBLIC_CHANNEL, PRIVATE_CHANNEL]);
     mocks.tenant.mockResolvedValue({ partner_price_sync_pending: true });
+    mocks.tenants.mockResolvedValue([]);
+    mocks.groupPriced.mockResolvedValue([]);
+    mocks.modelPriced.mockResolvedValue([]);
+    mocks.defaultsPriced.mockResolvedValue([]);
     mocks.markPending.mockResolvedValue({ price_revision: 7 });
     mocks.clearPending.mockResolvedValue({ count: 1 });
     mocks.unsettled.mockResolvedValue(null);
@@ -138,6 +154,33 @@ beforeEach(() => {
             retail: 0.09,
         },
     ]);
+});
+
+describe('reconcilePartnerPricing', () => {
+    it('publishes inherited wholesale owner rates for activated partners without tenant-specific prices', async () => {
+        live.GroupGroupRatio = JSON.stringify({ vip: { Claude: 0.9 } });
+        mocks.tenant.mockResolvedValue({ partner_price_sync_pending: false });
+        mocks.tenants.mockResolvedValue([{ id: TENANT }]);
+        mocks.prices.mockResolvedValue([
+            { ...ROUTE, sourceGroup: 'SD官转', sourceChannelIds: [13], owner: 0.085, retail: null },
+        ]);
+
+        await expect(reconcilePartnerPricing()).resolves.toEqual([TENANT]);
+
+        expect(mocks.tenants).toHaveBeenNthCalledWith(1, {
+            where: { OR: [{ partner_owner_id: { not: null } }, { partner_price_sync_pending: true }] },
+            select: { id: true },
+        });
+        expect(mocks.tenants).toHaveBeenNthCalledWith(2, {
+            where: { id: { in: [TENANT] } },
+            select: { id: true },
+        });
+        expect(JSON.parse(live.GroupGroupRatio)).toEqual({
+            vip: { Claude: 0.9 },
+            [OWNER]: { [ROUTE.billingGroup]: 0.085 },
+        });
+        expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual({ '-:Claude': '', '-:SD官转': '' });
+    });
 });
 
 describe('resyncPartnerPricing', () => {

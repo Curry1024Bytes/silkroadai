@@ -6,6 +6,9 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { activatePartnerOffline, confirmPartnerFunding } from '@/lib/order/partner-funding';
 import { WHITE_LABEL_SETTING } from '@/lib/partner-programs';
 
+const syncPricing = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: syncPricing }));
+
 const ids: string[] = [];
 
 async function applicant() {
@@ -42,7 +45,13 @@ function confirm(orderId: string, tradeNo: string, amount: number, offline = fal
 }
 
 describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner order PostgreSQL transactions', () => {
-    beforeAll(() => vi.stubEnv('PARTNER_ACTIVATION_ENABLED', 'true'));
+    beforeAll(() => {
+        vi.stubEnv('PARTNER_ACTIVATION_ENABLED', 'true');
+        syncPricing.mockImplementation(async (tenantId: string) => {
+            await prisma.tenant.update({ where: { id: tenantId }, data: { partner_price_sync_pending: false } });
+            return true;
+        });
+    });
 
     afterAll(async () => {
         vi.unstubAllEnvs();
@@ -67,6 +76,9 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
         const tenant = await prisma.tenant.findUniqueOrThrow({ where: { partner_owner_id: user.id } });
         expect(tenant.prepaid_balance_cny.toNumber()).toBe(2000);
         expect(tenant.signup_enabled).toBe(false);
+        expect(tenant.partner_wholesale_tier).toBe('A');
+        expect(tenant.partner_price_sync_pending).toBe(false);
+        expect(syncPricing.mock.calls.filter(([id]) => id === tenant.id)).toHaveLength(1);
         expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({
             tenant_id: tenant.id,
             role: 'staff',
@@ -127,6 +139,9 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
         expect(activations.every((result) => result.tenantId === tenant.id)).toBe(true);
         expect(activations.filter((result) => !result.alreadyActivated)).toHaveLength(1);
         expect(tenant.prepaid_balance_cny.toNumber()).toBe(2000);
+        expect(tenant.partner_wholesale_tier).toBe('A');
+        expect(tenant.partner_price_sync_pending).toBe(false);
+        expect(syncPricing.mock.calls.filter(([id]) => id === tenant.id)).toHaveLength(1);
         expect(await prisma.user.findUnique({ where: { id: user.id } })).toMatchObject({
             role: 'staff',
             tenant_id: tenant.id,
@@ -148,6 +163,23 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')('partner or
                 expect.objectContaining({ action: 'PARTNER_ACTIVATED', operator }),
             ]),
         );
+    });
+
+    it('keeps a newly activated Tier A partner pending when inherited prices cannot be synchronized', async () => {
+        const user = await applicant();
+        syncPricing.mockRejectedValueOnce(new Error('new-api unavailable'));
+
+        const result = await activatePartnerOffline(user.id, 'admin:fixture');
+
+        expect(result.alreadyActivated).toBe(false);
+        const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: result.tenantId } });
+        expect(tenant).toMatchObject({ partner_wholesale_tier: 'A', partner_price_sync_pending: true });
+        expect(tenant.prepaid_balance_cny.toNumber()).toBe(2000);
+        expect(syncPricing).toHaveBeenLastCalledWith(tenant.id);
+        expect(await prisma.order.findFirstOrThrow({ where: { user_id: user.id } })).toMatchObject({
+            status: 'COMPLETED',
+            tenant_id: tenant.id,
+        });
     });
 
     it('reuses a pending offline application and leaves a pending online order untouched', async () => {

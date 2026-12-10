@@ -88,6 +88,11 @@ enum OrderStatus {
   REFUND_FAILED
 }
 
+enum PartnerWholesaleTier {
+  A
+  B
+}
+
 model AuditLog {
   id        String   @id @default(cuid())
   orderId   String   @map("order_id")
@@ -216,6 +221,7 @@ model Tenant {
   partner_price_sync_pending Boolean @default(false)
   partner_owner_id    String? @unique @db.Uuid
   partner_owner       User?   @relation("PartnerOwner", fields: [partner_owner_id], references: [id], onDelete: Restrict)
+  partner_wholesale_tier PartnerWholesaleTier @default(A)
 
   // ── 品牌/域名配置(P6a)──
   // 客户侧按请求 Host 解析到 tenant 后,用这些字段渲染 header/logo/品牌色/客服联系。
@@ -2285,6 +2291,32 @@ model PartnerModelGroupDefault {
 
   @@id([tenant_id, group_key])
   @@map("partner_model_group_defaults")
+}
+
+/// Shared platform-controlled wholesale prices for every partner in a tier.
+model PartnerWholesaleTierModelPrice {
+  tier            PartnerWholesaleTier
+  group_key       String               @db.VarChar(80)
+  model           String               @db.VarChar(180)
+  condition       String               @default("") @db.VarChar(32)
+  wholesale_ratio Decimal              @db.Decimal(12, 6)
+  updated_at      DateTime             @updatedAt
+
+  @@id([tier, group_key, model, condition])
+  @@map("partner_wholesale_tier_model_prices")
+}
+
+/// Shared group-level wholesale defaults and purchasing markup rules per tier.
+model PartnerWholesaleTierGroupDefault {
+  tier                    PartnerWholesaleTier
+  group_key               String               @db.VarChar(80)
+  wholesale_ratio         Decimal?             @db.Decimal(12, 6)
+  purchase_markup_percent Decimal?             @db.Decimal(8, 4)
+  purchase_markup_ratios  Json?
+  updated_at              DateTime             @updatedAt
+
+  @@id([tier, group_key])
+  @@map("partner_wholesale_tier_group_defaults")
 }
 
 /// One transfer per owner. A committed debit intent is never replayed against new-api.

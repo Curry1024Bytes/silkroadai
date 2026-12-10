@@ -12,6 +12,7 @@ import { PartnerModelPrices } from '@/components/partner/PartnerModelPrices';
 import { resolveLocale, type Locale } from '@/lib/locale';
 
 const PLATFORM_TENANT_ID = '00000000-0000-0000-0000-000000000001';
+type PartnerWholesaleTier = 'A' | 'B';
 
 interface Tenant {
     id: string;
@@ -28,6 +29,8 @@ interface Tenant {
     status: string;
     prepaid_balance_cny: string | number;
     partner_owner_id: string | null;
+    partner_wholesale_tier?: PartnerWholesaleTier;
+    partner_price_sync_pending?: boolean;
 }
 
 interface FormData {
@@ -72,11 +75,21 @@ function getTexts(locale: Locale) {
               colBrand: 'Brand',
               colSlug: 'Slug',
               colDomains: 'Domains',
+              colPartnerTier: 'Wholesale tier',
               colSignup: 'Signup',
               colStatus: 'Status',
               colActions: 'Actions',
               edit: 'Edit',
               partnerPrices: 'Partner prices',
+              tierTemplates: 'Wholesale templates',
+              editTierTemplate: 'Edit shared wholesale template',
+              templateTierLabel: 'Template tier',
+              templateImpact: 'Changes affect all partners assigned to this tier.',
+              tierA: 'Tier A',
+              tierB: 'Tier B',
+              tierSaveFailed: 'Unable to update wholesale tier',
+              tierPending: 'Wholesale price sync pending',
+              partnerNotActivated: 'Tier A · not activated',
               operatingBalance: 'Operating balance',
               platform: 'platform',
               fieldSlug: 'Slug',
@@ -112,11 +125,21 @@ function getTexts(locale: Locale) {
               colBrand: '品牌',
               colSlug: 'Slug',
               colDomains: '域名',
+              colPartnerTier: '拿货等级',
               colSignup: '注册',
               colStatus: '状态',
               colActions: '操作',
               edit: '编辑',
               partnerPrices: '代理定价',
+              tierTemplates: '代理拿货价模板',
+              editTierTemplate: '编辑共享拿货价模板',
+              templateTierLabel: '模板等级',
+              templateImpact: '修改将影响分配到该等级的所有代理。',
+              tierA: 'A级',
+              tierB: 'B级',
+              tierSaveFailed: '等级更新失败',
+              tierPending: '拿货价同步待重试',
+              partnerNotActivated: 'A级 · 尚未开通',
               operatingBalance: '运营余额',
               platform: '平台主体',
               fieldSlug: 'Slug',
@@ -188,11 +211,15 @@ function TenantsContent() {
     // 代理定价弹窗
     const [priceTenant, setPriceTenant] = useState<Tenant | null>(null);
     const [priceModalOpen, setPriceModalOpen] = useState(false);
+    const [templateModalOpen, setTemplateModalOpen] = useState(false);
+    const [templateTier, setTemplateTier] = useState<PartnerWholesaleTier>('A');
     const [priceError, setPriceError] = useState('');
     const [partnerCustomers, setPartnerCustomers] = useState<PartnerCustomer[] | null>(null);
     const [customersLoading, setCustomersLoading] = useState(false);
     const [assigning, setAssigning] = useState(false);
     const [assignResults, setAssignResults] = useState<AssignResult[]>([]);
+    const [tierUpdating, setTierUpdating] = useState<string | null>(null);
+    const [tierErrors, setTierErrors] = useState<Record<string, string>>({});
 
     const fetchTenants = useCallback(async () => {
         setLoading(true);
@@ -247,6 +274,77 @@ function TenantsContent() {
         setPartnerCustomers(null);
         setAssignResults([]);
         setPriceModalOpen(true);
+    };
+
+    const openTierTemplates = () => {
+        setTemplateTier('A');
+        setTemplateModalOpen(true);
+    };
+
+    const savePartnerTier = async (tenant: Tenant, tier: PartnerWholesaleTier) => {
+        if (tierUpdating || (tenant.partner_wholesale_tier ?? 'A') === tier) return;
+        setTierUpdating(tenant.id);
+        setTierErrors((current) => ({ ...current, [tenant.id]: '' }));
+        try {
+            const response = await fetch(`/api/admin/tenants/${tenant.id}/partner-wholesale-tier`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tier }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if (data.partner_wholesale_tier === 'A' || data.partner_wholesale_tier === 'B') {
+                    setTenants((current) =>
+                        current.map((row) =>
+                            row.id === tenant.id
+                                ? {
+                                      ...row,
+                                      partner_wholesale_tier: data.partner_wholesale_tier,
+                                      partner_price_sync_pending: Boolean(data.partner_price_sync_pending),
+                                  }
+                                : row,
+                        ),
+                    );
+                    setPriceTenant((current) =>
+                        current?.id === tenant.id
+                            ? {
+                                  ...current,
+                                  partner_wholesale_tier: data.partner_wholesale_tier,
+                                  partner_price_sync_pending: Boolean(data.partner_price_sync_pending),
+                              }
+                            : current,
+                    );
+                }
+                throw new Error(data.message || data.error || t.tierSaveFailed);
+            }
+            setTenants((current) =>
+                current.map((row) =>
+                    row.id === tenant.id
+                        ? {
+                              ...row,
+                              partner_wholesale_tier: data.partner_wholesale_tier ?? tier,
+                              partner_price_sync_pending: Boolean(data.partner_price_sync_pending),
+                          }
+                        : row,
+                ),
+            );
+            setPriceTenant((current) =>
+                current?.id === tenant.id
+                    ? {
+                          ...current,
+                          partner_wholesale_tier: data.partner_wholesale_tier ?? tier,
+                          partner_price_sync_pending: Boolean(data.partner_price_sync_pending),
+                      }
+                    : current,
+            );
+        } catch (reason) {
+            setTierErrors((current) => ({
+                ...current,
+                [tenant.id]: reason instanceof Error ? reason.message : t.tierSaveFailed,
+            }));
+        } finally {
+            setTierUpdating(null);
+        }
     };
 
     const loadPartnerCustomers = async () => {
@@ -383,7 +481,10 @@ function TenantsContent() {
                 </div>
             )}
 
-            <div className="mb-4 flex justify-end">
+            <div className="mb-4 flex justify-end gap-2">
+                <button type="button" onClick={openTierTemplates} className={btnBase}>
+                    {t.tierTemplates}
+                </button>
                 <button
                     type="button"
                     onClick={openCreate}
@@ -418,6 +519,7 @@ function TenantsContent() {
                                 <th className="px-4 py-3 text-left font-medium">{t.colBrand}</th>
                                 <th className="px-4 py-3 text-left font-medium">{t.colSlug}</th>
                                 <th className="px-4 py-3 text-left font-medium">{t.colDomains}</th>
+                                <th className="px-4 py-3 text-center font-medium">{t.colPartnerTier}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colSignup}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colStatus}</th>
                                 <th className="px-4 py-3 text-right font-medium">{t.colActions}</th>
@@ -461,6 +563,45 @@ function TenantsContent() {
                                             className={`px-4 py-3 font-mono text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
                                         >
                                             {(tn.domains ?? []).join(', ') || '—'}
+                                        </td>
+                                        <td className="px-4 py-3 text-center">
+                                            {!isPlatform && tn.partner_owner_id ? (
+                                                <div className="flex flex-col items-center gap-1">
+                                                    <select
+                                                        aria-label={`${tn.brand_name} ${t.colPartnerTier}`}
+                                                        value={tn.partner_wholesale_tier ?? 'A'}
+                                                        disabled={
+                                                            tierUpdating !== null ||
+                                                            tn.partner_price_sync_pending === true
+                                                        }
+                                                        onChange={(event) =>
+                                                            void savePartnerTier(
+                                                                tn,
+                                                                event.target.value as PartnerWholesaleTier,
+                                                            )
+                                                        }
+                                                        className={`rounded-md border px-2 py-1 text-xs ${isDark ? 'border-slate-600 bg-slate-700 text-slate-100' : 'border-slate-300 bg-white text-slate-800'} disabled:opacity-60`}
+                                                    >
+                                                        <option value="A">{t.tierA}</option>
+                                                        <option value="B">{t.tierB}</option>
+                                                    </select>
+                                                    {tn.partner_price_sync_pending && (
+                                                        <span className="text-[10px] text-amber-500">
+                                                            {t.tierPending}
+                                                        </span>
+                                                    )}
+                                                    {tierErrors[tn.id] && (
+                                                        <span
+                                                            role="alert"
+                                                            className="max-w-40 text-[10px] text-red-500"
+                                                        >
+                                                            {tierErrors[tn.id]}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            ) : !isPlatform ? (
+                                                <span className="text-xs opacity-70">{t.partnerNotActivated}</span>
+                                            ) : null}
                                         </td>
                                         <td className="px-4 py-3 text-center">{tn.signup_enabled ? '✓' : '✕'}</td>
                                         <td
@@ -724,6 +865,7 @@ function TenantsContent() {
                             side="wholesale"
                             locale={locale}
                             dark={isDark}
+                            allowWholesalePriceEdit={false}
                         />
                         {priceError && (
                             <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">
@@ -809,6 +951,59 @@ function TenantsContent() {
                                 ].join(' ')}
                             >
                                 关闭
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {templateModalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                    <div
+                        className={[
+                            'relative w-full max-w-7xl overflow-y-auto rounded-2xl border p-6 shadow-2xl',
+                            isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white',
+                        ].join(' ')}
+                        style={{ maxHeight: '90vh' }}
+                    >
+                        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h2 className={`text-lg font-semibold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                                    {t.editTierTemplate}
+                                </h2>
+                                <p className={`mt-1 text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                    {t.templateImpact}
+                                </p>
+                            </div>
+                            <label className="flex items-center gap-2 text-sm">
+                                <span>{t.templateTierLabel}</span>
+                                <select
+                                    value={templateTier}
+                                    onChange={(event) => setTemplateTier(event.target.value as PartnerWholesaleTier)}
+                                    className={inputCls}
+                                >
+                                    <option value="A">{t.tierA}</option>
+                                    <option value="B">{t.tierB}</option>
+                                </select>
+                            </label>
+                        </div>
+                        <PartnerModelPrices
+                            key={templateTier}
+                            endpoint={`/api/admin/partner-wholesale-templates/${templateTier}`}
+                            side="wholesale"
+                            locale={locale}
+                            dark={isDark}
+                            allowOwnerPriceEdit={false}
+                        />
+                        <div className="mt-4 flex justify-end">
+                            <button
+                                type="button"
+                                onClick={() => setTemplateModalOpen(false)}
+                                className={[
+                                    'rounded-lg px-4 py-2 text-sm font-medium',
+                                    isDark ? 'text-slate-400 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100',
+                                ].join(' ')}
+                            >
+                                {t.cancel}
                             </button>
                         </div>
                     </div>

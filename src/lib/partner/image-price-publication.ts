@@ -7,9 +7,9 @@ import { costMapping } from '@/lib/admin/pricing-cost-store';
 import { PricingPublishError } from '@/lib/admin/pricing-publish-lock';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { roundPrice } from '@/lib/customer-pricing/math';
-import { purchaseMarkupRatio } from './purchase-markup';
+import { markupWholesaleRatio, purchaseMarkupRatio } from './purchase-markup';
 import type { PartnerModelPricingRow } from './model-pricing-types';
-import { markupSnapshotSchema } from './model-pricing';
+import { markupSnapshotSchema, type PartnerWholesaleTier } from './model-pricing';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { resyncPartnerPricing } from './pricing-sync';
 
@@ -31,20 +31,36 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
         }),
     );
     const groupKeys = [...new Set(mappings.map(({ group }) => group.key))];
-    const [defaults, manual, costs] = await Promise.all([
+    const [defaults, manual, templateDefaults, templateModels, costs] = await Promise.all([
         tx.partnerModelGroupDefault.findMany({ where: { group_key: { in: groupKeys } } }),
         tx.partnerModelPrice.findMany({
             where: { model: modelName, group_key: { in: groupKeys } },
-            select: { tenant_id: true },
+            select: { tenant_id: true, group_key: true, condition: true, retail_ratio: true },
+        }),
+        tx.partnerWholesaleTierGroupDefault.findMany({ where: { group_key: { in: groupKeys } } }),
+        tx.partnerWholesaleTierModelPrice.findMany({
+            where: { model: modelName, group_key: { in: groupKeys } },
         }),
         tx.pricingCostRule.findMany({
             where: { model_id: { in: models.map((model) => model.id) }, tier: { in: groupKeys } },
         }),
     ]);
-    const tenants = [...new Set([...defaults, ...manual].map((row) => row.tenant_id))]
+    const configuredTiers = [
+        ...new Set([...templateDefaults.map((row) => row.tier), ...templateModels.map((row) => row.tier)]),
+    ] as PartnerWholesaleTier[];
+    const tierPartners = configuredTiers.length
+        ? await tx.tenant.findMany({
+              where: { partner_owner_id: { not: null }, partner_wholesale_tier: { in: configuredTiers } },
+              select: { id: true, partner_wholesale_tier: true },
+              orderBy: { id: 'asc' },
+          })
+        : [];
+    const tenants = [
+        ...new Set([...defaults, ...manual].map((row) => row.tenant_id).concat(tierPartners.map((row) => row.id))),
+    ]
         .filter((id) => id !== PLATFORM_TENANT_ID)
         .sort();
-    return { mappings, defaults, costs, tenants };
+    return { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, tenants };
 }
 
 export interface PartnerImagePriceGate {
@@ -90,7 +106,8 @@ export async function stagePartnerImagePricePublication(
     base: EditableBasePrice,
     prepared?: PartnerImagePriceGate[],
 ): Promise<string[]> {
-    const { mappings, defaults, costs, tenants } = await imagePriceContext(tx, modelName);
+    const { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, tenants } =
+        await imagePriceContext(tx, modelName);
     if (!prepared) await gatePartnerImagePrices(tx, tenants);
     else {
         if (tenants.length !== prepared.length || tenants.some((id) => !prepared.some((gate) => gate.tenantId === id)))
@@ -107,8 +124,17 @@ export async function stagePartnerImagePricePublication(
             await assertPartnerPriceChangeSafe(tx, gate.tenantId);
         }
     }
-    for (const defaultsRow of defaults) {
-        if (defaultsRow.purchase_markup_percent == null || !tenants.includes(defaultsRow.tenant_id)) continue;
+    const nextSnapshots = new Map<string, Array<{ model: string; condition: string; ratio: number }>>();
+    const snapshotsToPersist: Array<{
+        tier: PartnerWholesaleTier;
+        group_key: string;
+        ratios: Array<{ model: string; condition: string; ratio: number }>;
+    }> = [];
+    const baseConditions =
+        base.mode === 'image_resolution' ? base.cells.map((cell) => cell.resolution.toLowerCase()) : [];
+
+    for (const defaultsRow of templateDefaults) {
+        if (defaultsRow.purchase_markup_percent == null) continue;
         const { model, group, mapping } = mappings.find(({ group }) => group.key === defaultsRow.group_key)!;
         const previous = markupSnapshotSchema.safeParse(defaultsRow.purchase_markup_ratios);
         if (!previous.success) throw new PricingPublishError('partner_markup_invalid', '代理采购加价配置无法核对。');
@@ -160,9 +186,69 @@ export async function stagePartnerImagePricePublication(
             }
         }
         ratios.sort((a, b) => a.model.localeCompare(b.model) || a.condition.localeCompare(b.condition));
-        await tx.partnerModelGroupDefault.update({
-            where: { tenant_id_group_key: { tenant_id: defaultsRow.tenant_id, group_key: defaultsRow.group_key } },
-            data: { purchase_markup_ratios: ratios },
+        nextSnapshots.set(`${defaultsRow.tier}\u0000${defaultsRow.group_key}`, ratios);
+        snapshotsToPersist.push({ tier: defaultsRow.tier, group_key: defaultsRow.group_key, ratios });
+    }
+
+    if (base.mode === 'image_resolution' && baseConditions.length) {
+        const retailGroups = new Map(defaults.map((row) => [`${row.tenant_id}\u0000${row.group_key}`, row]));
+        const tenantModels = new Map(
+            manual.map((row) => [`${row.tenant_id}\u0000${row.group_key}\u0000${row.condition}`, row]),
+        );
+        const templateModelRates = new Map(
+            templateModels.map((row) => [
+                `${row.tier}\u0000${row.group_key}\u0000${row.condition}`,
+                Number(row.wholesale_ratio),
+            ]),
+        );
+        const templateGroupRates = new Map(templateDefaults.map((row) => [`${row.tier}\u0000${row.group_key}`, row]));
+        const tierByTenant = new Map(tierPartners.map((row) => [row.id, row.partner_wholesale_tier]));
+        for (const tenantId of tenants) {
+            const tier = tierByTenant.get(tenantId);
+            if (!tier) continue;
+            for (const { group } of mappings) {
+                const templateDefault = templateGroupRates.get(`${tier}\u0000${group.key}`);
+                const retailDefault = retailGroups.get(`${tenantId}\u0000${group.key}`);
+                for (const condition of baseConditions) {
+                    const own = tenantModels.get(`${tenantId}\u0000${group.key}\u0000${condition}`);
+                    const fallback = tenantModels.get(`${tenantId}\u0000${group.key}\u0000`);
+                    const exactWholesale = templateModelRates.get(`${tier}\u0000${group.key}\u0000${condition}`);
+                    const fallbackWholesale = templateModelRates.get(`${tier}\u0000${group.key}\u0000`);
+                    const snapshot = nextSnapshots.get(`${tier}\u0000${group.key}`);
+                    const calculated = snapshot?.find(
+                        (entry) => entry.model === modelName && entry.condition === condition,
+                    )?.ratio;
+                    const wholesale =
+                        exactWholesale ??
+                        fallbackWholesale ??
+                        (templateDefault?.purchase_markup_percent != null
+                            ? calculated
+                            : templateDefault?.wholesale_ratio == null
+                              ? undefined
+                              : Number(templateDefault.wholesale_ratio));
+                    const explicitRetail = own?.retail_ratio == null ? fallback?.retail_ratio : own.retail_ratio;
+                    const retail =
+                        explicitRetail == null
+                            ? retailDefault?.retail_markup_percent == null || wholesale == null
+                                ? retailDefault?.retail_ratio == null
+                                    ? undefined
+                                    : Number(retailDefault.retail_ratio)
+                                : markupWholesaleRatio(wholesale, Number(retailDefault.retail_markup_percent))
+                            : Number(explicitRetail);
+                    if (wholesale != null && retail != null && retail < wholesale)
+                        throw new PricingPublishError(
+                            'partner_retail_below_wholesale',
+                            `图片价格发布将使代理 ${tenantId} 的 ${group.key}/${modelName} ${condition} 零售价低于拿货价。`,
+                        );
+                }
+            }
+        }
+    }
+
+    for (const snapshot of snapshotsToPersist) {
+        await tx.partnerWholesaleTierGroupDefault.update({
+            where: { tier_group_key: { tier: snapshot.tier, group_key: snapshot.group_key } },
+            data: { purchase_markup_ratios: snapshot.ratios },
         });
     }
     return tenants;

@@ -27,6 +27,7 @@ const PLATFORM_FALLBACK: Tenant = {
     price_revision: 0,
     partner_price_sync_pending: false,
     partner_owner_id: null,
+    partner_wholesale_tier: 'A',
     logo_url: null,
     primary_color: '#0e1a2a',
     support_email: 'support@llmroute.club',

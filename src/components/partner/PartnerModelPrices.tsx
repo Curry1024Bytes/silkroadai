@@ -27,6 +27,7 @@ interface PricingResponse {
     group_comparisons?: PartnerAdminGroupComparison[];
     model_comparisons?: PartnerAdminModelComparison[];
     comparison_unavailable?: boolean;
+    pending_tenant_count?: number;
 }
 
 function cellId(group: string, model: string, condition: string): string {
@@ -168,14 +169,19 @@ export function PartnerModelPrices({
     side,
     locale = 'zh',
     dark = false,
+    allowWholesalePriceEdit = true,
+    allowOwnerPriceEdit = true,
 }: {
     endpoint: string;
     side: Side;
     locale?: string;
     dark?: boolean;
+    allowWholesalePriceEdit?: boolean;
+    allowOwnerPriceEdit?: boolean;
 }) {
     const en = locale === 'en';
     const adminEdit = side === 'wholesale';
+    const showOwnerColumn = !adminEdit || allowOwnerPriceEdit;
     const [pricing, setPricing] = useState<PricingResponse>({ prices: [] });
     const { prices: rows, group_defaults: groupDefaults = [], group_comparisons, model_comparisons } = pricing;
     const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -272,20 +278,26 @@ export function PartnerModelPrices({
                 ];
             }),
         );
-    const changes = collectChanges(drafts, field);
-    const ownerChanges = adminEdit ? collectChanges(ownerDrafts, 'owner_ratio') : [];
+    const changes = adminEdit && !allowWholesalePriceEdit ? [] : collectChanges(drafts, field);
+    const ownerChanges = adminEdit && allowOwnerPriceEdit ? collectChanges(ownerDrafts, 'owner_ratio') : [];
     const collectGroupChanges = (edited: Record<string, string>, rateField: EditableRatio) =>
         groupDefaults.flatMap((row) => {
             const ratio = draftRatio(edited[row.group_key], row[rateField]);
             return ratio === row[rateField] ? [] : [{ group_key: row.group_key, ratio }];
         });
-    const groupChanges = collectGroupChanges(groupDrafts, field);
-    const groupOwnerChanges = adminEdit ? collectGroupChanges(groupOwnerDrafts, 'owner_ratio') : [];
+    const groupChanges = adminEdit && !allowWholesalePriceEdit ? [] : collectGroupChanges(groupDrafts, field);
+    const groupOwnerChanges =
+        adminEdit && allowOwnerPriceEdit ? collectGroupChanges(groupOwnerDrafts, 'owner_ratio') : [];
     const editedMarkups = Object.entries(markupDrafts);
-    const markupChanges = editedMarkups.flatMap(([group_key, draft]) => {
-        const markup_percent = draftRatio(draft, null);
-        return markup_percent === (markupsByGroup.get(group_key) ?? null) ? [] : [{ group_key, markup_percent }];
-    });
+    const markupChanges =
+        !adminEdit || !allowWholesalePriceEdit
+            ? []
+            : editedMarkups.flatMap(([group_key, draft]) => {
+                  const markup_percent = draftRatio(draft, null);
+                  return markup_percent === (markupsByGroup.get(group_key) ?? null)
+                      ? []
+                      : [{ group_key, markup_percent }];
+              });
     const invalidMarkupGroups = new Set(
         editedMarkups
             .filter(([, draft]) => {
@@ -411,7 +423,17 @@ export function PartnerModelPrices({
                 }),
             });
             const result = await response.json();
-            if (!response.ok) throw new Error(result.message || (en ? 'Unable to save prices.' : '价格保存失败。'));
+            if (!response.ok) {
+                if (result.error === 'partner_pricing_sync_pending' && Array.isArray(result.prices)) {
+                    setPricing(result);
+                    setDrafts({});
+                    setOwnerDrafts({});
+                    setGroupDrafts({});
+                    setGroupOwnerDrafts({});
+                    setMarkupDrafts({});
+                }
+                throw new Error(result.message || (en ? 'Unable to save prices.' : '价格保存失败。'));
+            }
             setPricing(result);
             setDrafts({});
             setOwnerDrafts({});
@@ -490,9 +512,11 @@ export function PartnerModelPrices({
                             <th scope="col" className="p-3">
                                 {primaryLabel}
                             </th>
-                            <th scope="col" className="p-3">
-                                {ownerLabel}
-                            </th>
+                            {showOwnerColumn && (
+                                <th scope="col" className="p-3">
+                                    {ownerLabel}
+                                </th>
+                            )}
                         </tr>
                     </thead>
                     {groupRows.map((row) => {
@@ -682,105 +706,139 @@ export function PartnerModelPrices({
                                                 )}
                                             </td>
                                             <td className="p-2">
-                                                <input
-                                                    type="number"
-                                                    step="any"
-                                                    min="0"
-                                                    max={secondBase === null ? 100 : secondBase * 100}
-                                                    aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
-                                                    className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                    disabled={!allowed || saving}
-                                                    value={draft ?? inputValue(ratio, secondBase)}
-                                                    placeholder={inputValue(inherited ?? autoRatio, secondBase) || '—'}
-                                                    onChange={(event) => {
-                                                        setDrafts((current) => ({
-                                                            ...current,
-                                                            [id]: event.target.value,
-                                                        }));
-                                                        setSaved(false);
-                                                    }}
-                                                />
-                                                {draftRatio(draft, ratio) === null && inheritedSource !== null && (
-                                                    <span className="mt-1 block whitespace-nowrap text-xs">
-                                                        {inheritedSource === 'model'
-                                                            ? en
-                                                                ? 'Model price'
-                                                                : '继承整模型'
-                                                            : en
-                                                              ? 'Group default'
-                                                              : '继承分组'}
-                                                    </span>
-                                                )}
-                                                {autoRatio !== null && manualPrice === null && inherited === null && (
-                                                    <span className="mt-1 block whitespace-nowrap text-xs">
-                                                        {pendingPriceGroups.has(row.group_key)
-                                                            ? markupPreviewLabel
-                                                            : markupSourceLabel}
-                                                    </span>
-                                                )}
-                                                {secondBase === null ? (
-                                                    <PriceAmounts
-                                                        row={row}
-                                                        conditionBase={cell.base_cny}
-                                                        ratio={priceRatio}
-                                                        en={en}
-                                                    />
-                                                ) : (
-                                                    <span className="mt-1 block text-xs opacity-80">{secondUnit}</span>
-                                                )}
-                                            </td>
-                                            <td className="p-2">
-                                                {adminEdit ? (
-                                                    <input
-                                                        type="number"
-                                                        step="any"
-                                                        min="0"
-                                                        max={secondBase === null ? 100 : secondBase * 100}
-                                                        aria-label={`${ownerLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
-                                                        className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                        disabled={saving}
-                                                        value={ownerDraft ?? inputValue(cell.owner_ratio, secondBase)}
-                                                        placeholder={
-                                                            secondBase === null
-                                                                ? (ownerInherited?.toString() ?? '—')
-                                                                : row.basis === 'image_resolution'
-                                                                  ? inputValue(ownerInherited, secondBase) || '—'
-                                                                  : (draft ??
-                                                                        inputValue(ratio ?? autoRatio, secondBase)) ||
-                                                                    '—'
-                                                        }
-                                                        onChange={(event) => {
-                                                            setOwnerDrafts((current) => ({
-                                                                ...current,
-                                                                [id]: event.target.value,
-                                                            }));
-                                                            setSaved(false);
-                                                        }}
-                                                    />
+                                                {allowWholesalePriceEdit ? (
+                                                    <>
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            max={secondBase === null ? 100 : secondBase * 100}
+                                                            aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
+                                                            className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                            disabled={!allowed || saving}
+                                                            value={draft ?? inputValue(ratio, secondBase)}
+                                                            placeholder={
+                                                                inputValue(inherited ?? autoRatio, secondBase) || '—'
+                                                            }
+                                                            onChange={(event) => {
+                                                                setDrafts((current) => ({
+                                                                    ...current,
+                                                                    [id]: event.target.value,
+                                                                }));
+                                                                setSaved(false);
+                                                            }}
+                                                        />
+                                                        {draftRatio(draft, ratio) === null &&
+                                                            inheritedSource !== null && (
+                                                                <span className="mt-1 block whitespace-nowrap text-xs">
+                                                                    {inheritedSource === 'model'
+                                                                        ? en
+                                                                            ? 'Model price'
+                                                                            : '继承整模型'
+                                                                        : en
+                                                                          ? 'Group default'
+                                                                          : '继承分组'}
+                                                                </span>
+                                                            )}
+                                                        {autoRatio !== null &&
+                                                            manualPrice === null &&
+                                                            inherited === null && (
+                                                                <span className="mt-1 block whitespace-nowrap text-xs">
+                                                                    {pendingPriceGroups.has(row.group_key)
+                                                                        ? markupPreviewLabel
+                                                                        : markupSourceLabel}
+                                                                </span>
+                                                            )}
+                                                        {secondBase === null ? (
+                                                            <PriceAmounts
+                                                                row={row}
+                                                                conditionBase={cell.base_cny}
+                                                                ratio={priceRatio}
+                                                                en={en}
+                                                            />
+                                                        ) : (
+                                                            <span className="mt-1 block text-xs opacity-80">
+                                                                {secondUnit}
+                                                            </span>
+                                                        )}
+                                                    </>
                                                 ) : (
                                                     <div className="font-mono">
                                                         {secondBase === null
-                                                            ? (ownerPrice ?? '—')
-                                                            : ownerPrice === null
+                                                            ? (cell.effective_wholesale_ratio ?? '—')
+                                                            : cell.effective_wholesale_ratio == null
                                                               ? '—'
-                                                              : `${inputValue(ownerPrice, secondBase)} ${secondUnit}`}
+                                                              : `${inputValue(cell.effective_wholesale_ratio, secondBase)} ${secondUnit}`}
+                                                        {secondBase === null && (
+                                                            <PriceAmounts
+                                                                row={row}
+                                                                conditionBase={cell.base_cny}
+                                                                ratio={cell.effective_wholesale_ratio}
+                                                                en={en}
+                                                            />
+                                                        )}
                                                     </div>
                                                 )}
-                                                {secondBase === null ? (
-                                                    <PriceAmounts
-                                                        row={row}
-                                                        conditionBase={cell.base_cny}
-                                                        ratio={ownerPrice}
-                                                        en={en}
-                                                    />
-                                                ) : (
-                                                    adminEdit && (
-                                                        <span className="mt-1 block text-xs opacity-80">
-                                                            {secondUnit}
-                                                        </span>
-                                                    )
-                                                )}
                                             </td>
+                                            {showOwnerColumn && (
+                                                <td className="p-2">
+                                                    {adminEdit ? (
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            max={secondBase === null ? 100 : secondBase * 100}
+                                                            aria-label={`${ownerLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
+                                                            className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                            disabled={saving}
+                                                            value={
+                                                                ownerDraft ?? inputValue(cell.owner_ratio, secondBase)
+                                                            }
+                                                            placeholder={
+                                                                secondBase === null
+                                                                    ? (ownerInherited?.toString() ?? '—')
+                                                                    : row.basis === 'image_resolution'
+                                                                      ? inputValue(ownerInherited, secondBase) || '—'
+                                                                      : (draft ??
+                                                                            inputValue(
+                                                                                ratio ?? autoRatio,
+                                                                                secondBase,
+                                                                            )) ||
+                                                                        '—'
+                                                            }
+                                                            onChange={(event) => {
+                                                                setOwnerDrafts((current) => ({
+                                                                    ...current,
+                                                                    [id]: event.target.value,
+                                                                }));
+                                                                setSaved(false);
+                                                            }}
+                                                        />
+                                                    ) : (
+                                                        <div className="font-mono">
+                                                            {secondBase === null
+                                                                ? (ownerPrice ?? '—')
+                                                                : ownerPrice === null
+                                                                  ? '—'
+                                                                  : `${inputValue(ownerPrice, secondBase)} ${secondUnit}`}
+                                                        </div>
+                                                    )}
+                                                    {secondBase === null ? (
+                                                        <PriceAmounts
+                                                            row={row}
+                                                            conditionBase={cell.base_cny}
+                                                            ratio={ownerPrice}
+                                                            en={en}
+                                                        />
+                                                    ) : (
+                                                        adminEdit && (
+                                                            <span className="mt-1 block text-xs opacity-80">
+                                                                {secondUnit}
+                                                            </span>
+                                                        )
+                                                    )}
+                                                </td>
+                                            )}
                                         </tr>
                                     );
                                 })}
@@ -893,6 +951,14 @@ export function PartnerModelPrices({
                                 : '支持默认倍率的模型可按分组填写。单模型及计费条件设价优先，留空时继承分组设置。'}
                         </p>
                     )}
+                    {pricing.pending_tenant_count != null && pricing.pending_tenant_count > 0 && (
+                        <p role="status" className="text-sm text-amber-600 dark:text-amber-400">
+                            {pricing.pending_tenant_count}{' '}
+                            {en
+                                ? 'partners are waiting for price synchronization. Requests remain paused until synchronization succeeds.'
+                                : '个代理等待价格同步。同步完成前，这些代理无法接收新请求。'}
+                        </p>
+                    )}
                     <p id={markupHelpId} className="text-xs">
                         {adminEdit
                             ? en
@@ -935,9 +1001,11 @@ export function PartnerModelPrices({
                                             </th>
                                         </>
                                     )}
-                                    <th scope="col" className="p-3">
-                                        {ownerLabel}
-                                    </th>
+                                    {showOwnerColumn && (
+                                        <th scope="col" className="p-3">
+                                            {ownerLabel}
+                                        </th>
+                                    )}
                                 </tr>
                             </thead>
                             <tbody>
@@ -1012,7 +1080,7 @@ export function PartnerModelPrices({
                                                         : markupAppliedLabel}
                                                 </span>
                                             </div>
-                                            {rates && (
+                                            {allowWholesalePriceEdit && rates && (
                                                 <details className="mt-2 text-xs">
                                                     <summary className="cursor-pointer whitespace-nowrap">
                                                         {en ? 'Manual group rate' : '手填分组倍率'}
@@ -1100,7 +1168,13 @@ export function PartnerModelPrices({
                                                                 <GroupRatio value={comparison.purchase_ratio} />
                                                             )}
                                                         </td>
-                                                        <td className="p-3">{markupInput}</td>
+                                                        <td className="p-3">
+                                                            {allowWholesalePriceEdit
+                                                                ? markupInput
+                                                                : markupsByGroup.get(key) == null
+                                                                  ? '—'
+                                                                  : `${markupsByGroup.get(key)}%`}
+                                                        </td>
                                                         <td className="p-3">
                                                             {comparison?.platform_image_range ? (
                                                                 <GroupSecondRange
@@ -1132,7 +1206,7 @@ export function PartnerModelPrices({
                                                     </>
                                                 )}
                                                 <td className="p-3">
-                                                    {adminEdit ? (
+                                                    {adminEdit && allowWholesalePriceEdit ? (
                                                         usesMarkup ? (
                                                             pricingSummary
                                                         ) : rates ? (
@@ -1142,6 +1216,8 @@ export function PartnerModelPrices({
                                                         ) : (
                                                             '—'
                                                         )
+                                                    ) : usesMarkup ? (
+                                                        pricingSummary
                                                     ) : (
                                                         <GroupRatio value={wholesale} />
                                                     )}
@@ -1160,44 +1236,51 @@ export function PartnerModelPrices({
                                                         </td>
                                                     </>
                                                 )}
-                                                <td className="p-3">
-                                                    {adminEdit && rates ? (
-                                                        <input
-                                                            type="number"
-                                                            step="any"
-                                                            min="0"
-                                                            max="100"
-                                                            aria-label={`${name} ${ownerLabel}`}
-                                                            aria-describedby={groupHelpId}
-                                                            className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
-                                                            disabled={saving}
-                                                            value={groupOwnerDrafts[key] ?? inputValue(selfUse, null)}
-                                                            placeholder={
-                                                                (usesMarkup
-                                                                    ? en
-                                                                        ? 'Inherit wholesale'
-                                                                        : '继承批发价'
-                                                                    : inputValue(groupRatio, null)) || '—'
-                                                            }
-                                                            onChange={(event) => {
-                                                                setGroupOwnerDrafts((current) => ({
-                                                                    ...current,
-                                                                    [key]: event.target.value,
-                                                                }));
-                                                                setSaved(false);
-                                                            }}
-                                                        />
-                                                    ) : (
-                                                        <GroupRatio value={selfUse ?? wholesale} />
-                                                    )}
-                                                </td>
+                                                {showOwnerColumn && (
+                                                    <td className="p-3">
+                                                        {adminEdit && rates ? (
+                                                            <input
+                                                                type="number"
+                                                                step="any"
+                                                                min="0"
+                                                                max="100"
+                                                                aria-label={`${name} ${ownerLabel}`}
+                                                                aria-describedby={groupHelpId}
+                                                                className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
+                                                                disabled={saving}
+                                                                value={
+                                                                    groupOwnerDrafts[key] ?? inputValue(selfUse, null)
+                                                                }
+                                                                placeholder={
+                                                                    (usesMarkup
+                                                                        ? en
+                                                                            ? 'Inherit wholesale'
+                                                                            : '继承批发价'
+                                                                        : inputValue(groupRatio, null)) || '—'
+                                                                }
+                                                                onChange={(event) => {
+                                                                    setGroupOwnerDrafts((current) => ({
+                                                                        ...current,
+                                                                        [key]: event.target.value,
+                                                                    }));
+                                                                    setSaved(false);
+                                                                }}
+                                                            />
+                                                        ) : (
+                                                            <GroupRatio value={selfUse ?? wholesale} />
+                                                        )}
+                                                    </td>
+                                                )}
                                             </tr>
                                             {groupRows.length > 0 && (
                                                 <tr
                                                     hidden={!expanded}
                                                     className="border-b border-portal-line last:border-0"
                                                 >
-                                                    <td colSpan={adminEdit ? 6 : 5} className="p-3 pt-1">
+                                                    <td
+                                                        colSpan={adminEdit ? (showOwnerColumn ? 6 : 5) : 5}
+                                                        className="p-3 pt-1"
+                                                    >
                                                         <div id={panelId}>
                                                             {expanded && renderModelPrices(groupRows, name)}
                                                         </div>
@@ -1212,7 +1295,7 @@ export function PartnerModelPrices({
                     </div>
                 </section>
             )}
-            {adminEdit && (
+            {adminEdit && allowOwnerPriceEdit && (
                 <p className="text-xs opacity-80">
                     {en
                         ? 'The partner pays the self-use price for their own requests. A blank price inherits the applicable self-use default, then the wholesale price.'

@@ -10,6 +10,13 @@ const mocks = vi.hoisted(() => ({
     groupUpsert: vi.fn(),
     groupUpdate: vi.fn(),
     groupDelete: vi.fn(),
+    wholesaleTemplates: vi.fn(),
+    wholesaleGroupTemplates: vi.fn(),
+    wholesaleTemplateUpsert: vi.fn(),
+    wholesaleTemplateDelete: vi.fn(),
+    wholesaleGroupUpsert: vi.fn(),
+    wholesaleGroupUpdate: vi.fn(),
+    wholesaleGroupDelete: vi.fn(),
     comparison: vi.fn(),
     modelDelete: vi.fn(),
     options: vi.fn(),
@@ -18,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     channels: vi.fn(),
     policyVersion: vi.fn(),
     tenant: vi.fn(),
+    tenants: vi.fn(),
     tenantUpdate: vi.fn(),
     tenantUpdateMany: vi.fn(),
 }));
@@ -35,8 +43,25 @@ vi.mock('@/lib/db', () => {
             update: mocks.groupUpdate,
             deleteMany: mocks.groupDelete,
         },
+        partnerWholesaleTierModelPrice: {
+            findMany: mocks.wholesaleTemplates,
+            upsert: mocks.wholesaleTemplateUpsert,
+            deleteMany: mocks.wholesaleTemplateDelete,
+        },
+        partnerWholesaleTierGroupDefault: {
+            findMany: mocks.wholesaleGroupTemplates,
+            upsert: mocks.wholesaleGroupUpsert,
+            updateMany: mocks.wholesaleGroupUpdate,
+            deleteMany: mocks.wholesaleGroupDelete,
+        },
         partnerRequest: { findFirst: async () => null },
-        tenant: { update: mocks.tenantUpdate, updateMany: mocks.tenantUpdateMany, findUnique: mocks.tenant },
+        tenant: {
+            update: mocks.tenantUpdate,
+            updateMany: mocks.tenantUpdateMany,
+            findUnique: mocks.tenant,
+            findMany: mocks.tenants,
+        },
+        $queryRaw: async () => [],
     };
     return { prisma: { ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) } };
 });
@@ -67,11 +92,14 @@ import {
     partnerRateEditSchema,
     refreshPartnerPurchaseMarkups,
     resolvePartnerModelPrice,
+    savePartnerWholesaleTemplate,
     savePartnerModelPriceChanges,
     savePartnerModelPrices,
+    updatePartnerWholesaleTier,
 } from '@/lib/partner/model-pricing';
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
+import { PartnerPricingSyncPendingError } from '@/lib/partner/errors';
 
 const tenantId = '11111111-2222-3333-4444-555555555555';
 const groupKey = 'sd-official';
@@ -108,14 +136,178 @@ beforeEach(() => {
     });
     mocks.prices.mockResolvedValue(rows);
     mocks.groupDefaults.mockResolvedValue([]);
+    // Existing fixtures seed legacy wholesale rows. Model the migration's A-tier
+    // template while keeping retail and owner fields tenant-scoped in partner rows.
+    mocks.wholesaleTemplates.mockImplementation(async () =>
+        (await mocks.prices()).flatMap((row: (typeof rows)[number]) =>
+            row.wholesale_ratio == null
+                ? []
+                : [
+                      {
+                          group_key: row.group_key,
+                          model: row.model,
+                          condition: row.condition,
+                          wholesale_ratio: row.wholesale_ratio,
+                      },
+                  ],
+        ),
+    );
+    mocks.wholesaleGroupTemplates.mockImplementation(async () =>
+        (await mocks.groupDefaults()).flatMap((row: Record<string, unknown>) => {
+            const hasWholesale = row.wholesale_ratio != null;
+            const hasMarkup = row.purchase_markup_percent != null;
+            if (!hasWholesale && !hasMarkup) return [];
+            return [
+                {
+                    tier: 'A',
+                    group_key: row.group_key,
+                    wholesale_ratio: row.wholesale_ratio,
+                    purchase_markup_percent: row.purchase_markup_percent,
+                    purchase_markup_ratios: row.purchase_markup_ratios,
+                    updated_at: row.updated_at ?? new Date('2026-12-10T00:00:00Z'),
+                },
+            ];
+        }),
+    );
     mocks.live.mockResolvedValue({});
     mocks.channels.mockResolvedValue([]);
     mocks.tenantUpdateMany.mockResolvedValue({ count: 1 });
+    mocks.tenant.mockResolvedValue({
+        id: tenantId,
+        partner_owner_id: 'owner-id',
+        partner_wholesale_tier: 'A',
+        price_revision: 1,
+        partner_price_sync_pending: false,
+    });
+    mocks.tenants.mockResolvedValue([{ id: tenantId, price_revision: 1 }]);
+    mocks.wholesaleTemplateUpsert.mockResolvedValue({});
+    mocks.wholesaleTemplateDelete.mockResolvedValue({ count: 1 });
+    mocks.wholesaleGroupUpsert.mockResolvedValue({});
+    mocks.wholesaleGroupUpdate.mockResolvedValue({ count: 1 });
+    mocks.wholesaleGroupDelete.mockResolvedValue({ count: 1 });
 });
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe('partner video prices', () => {
+    it('reads wholesale from the assigned tier while retaining tenant retail and owner rates', async () => {
+        mocks.tenant.mockResolvedValue({ partner_wholesale_tier: 'B' });
+        mocks.prices.mockResolvedValue([{ ...rows[1], wholesale_ratio: 0.99, retail_ratio: 0.8, owner_ratio: 0.9 }]);
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { group_key: groupKey, model, condition: '480p·video', wholesale_ratio: 0.75 },
+        ]);
+
+        const listed = await listPartnerModelPrices(tenantId, 'wholesale');
+
+        expect(mocks.wholesaleTemplates).toHaveBeenCalledWith({
+            where: { tier: 'B', group_key: undefined, model: undefined },
+        });
+        expect(listed[0].cells).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    condition: '480p·video',
+                    wholesale_ratio: 0.75,
+                    effective_wholesale_ratio: 0.75,
+                    retail_ratio: 0.8,
+                    owner_ratio: 0.9,
+                }),
+            ]),
+        );
+    });
+
+    it('updates only tier A and synchronizes every assigned partner', async () => {
+        const secondTenantId = '22222222-3333-4444-5555-666666666666';
+        mocks.tenants.mockResolvedValue([
+            { id: tenantId, price_revision: 1 },
+            { id: secondTenantId, price_revision: 4 },
+        ]);
+
+        await savePartnerWholesaleTemplate('A', [{ group_key: groupKey, model, condition: '480p·video', ratio: 0.75 }]);
+
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                where: {
+                    tier_group_key_model_condition: {
+                        tier: 'A',
+                        group_key: groupKey,
+                        model,
+                        condition: '480p·video',
+                    },
+                },
+                create: expect.objectContaining({ tier: 'A', wholesale_ratio: 0.75 }),
+            }),
+        );
+        expect(mocks.tenantUpdateMany).toHaveBeenNthCalledWith(1, {
+            where: { id: tenantId, price_revision: 1, partner_price_sync_pending: false },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+        expect(mocks.tenantUpdateMany).toHaveBeenNthCalledWith(2, {
+            where: { id: secondTenantId, price_revision: 4, partner_price_sync_pending: false },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+        expect(mocks.resync).toHaveBeenNthCalledWith(1, tenantId);
+        expect(mocks.resync).toHaveBeenNthCalledWith(2, secondTenantId);
+    });
+
+    it('keeps a committed tier template pending when any partner sync fails', async () => {
+        mocks.resync.mockRejectedValueOnce(new Error('new-api unavailable'));
+
+        await expect(
+            savePartnerWholesaleTemplate('A', [{ group_key: groupKey, model, condition: '480p·video', ratio: 0.75 }]),
+        ).rejects.toBeInstanceOf(PartnerPricingSyncPendingError);
+
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledOnce();
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledWith({
+            where: { id: tenantId, price_revision: 1, partner_price_sync_pending: false },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+    });
+
+    it('assigns a partner to the new tier after validating its preserved retail price', async () => {
+        mocks.wholesaleTemplates.mockImplementation(async ({ where }) =>
+            where.tier === 'B'
+                ? [
+                      { group_key: groupKey, model, condition: '', wholesale_ratio: 0.6 },
+                      { group_key: groupKey, model, condition: '480p·video', wholesale_ratio: 0.75 },
+                  ]
+                : [{ group_key: groupKey, model, condition: '', wholesale_ratio: 0.6 }],
+        );
+
+        await updatePartnerWholesaleTier(tenantId, 'B');
+
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledWith({
+            where: {
+                id: tenantId,
+                partner_wholesale_tier: 'A',
+                price_revision: 1,
+                partner_price_sync_pending: false,
+            },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+        expect(mocks.tenantUpdate).toHaveBeenCalledWith({
+            where: { id: tenantId },
+            data: { partner_wholesale_tier: 'B' },
+        });
+        expect(mocks.upsert).not.toHaveBeenCalled();
+        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+    });
+
+    it('rejects a tier assignment when the existing retail price is below the destination wholesale price', async () => {
+        mocks.wholesaleTemplates.mockImplementation(async ({ where }) =>
+            where.tier === 'B'
+                ? [
+                      { group_key: groupKey, model, condition: '', wholesale_ratio: 0.6 },
+                      { group_key: groupKey, model, condition: '480p·video', wholesale_ratio: 0.85 },
+                  ]
+                : [{ group_key: groupKey, model, condition: '', wholesale_ratio: 0.6 }],
+        );
+
+        await expect(updatePartnerWholesaleTier(tenantId, 'B')).rejects.toMatchObject({ status: 409 });
+
+        expect(mocks.tenantUpdate).not.toHaveBeenCalled();
+        expect(mocks.resync).not.toHaveBeenCalled();
+    });
+
     it('inherits each side independently and prices Flash against the official condition', async () => {
         const noVideo = await resolvePartnerModelPrice({ ...baseArgs, resolution: '480p', hasVideo: false });
         expect(noVideo).toMatchObject({
@@ -237,9 +429,9 @@ describe('partner video prices', () => {
         await savePartnerModelPrices(tenantId, 'wholesale', [
             { group_key: groupKey, model, condition: '480p·video', ratio: 0.75 },
         ]);
-        expect(mocks.upsert).toHaveBeenCalledWith(
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
-                update: { wholesale_ratio: 0.75, retail_ratio: 0.8, owner_ratio: null },
+                update: { wholesale_ratio: 0.75 },
             }),
         );
         expect(mocks.resync).toHaveBeenCalledWith(tenantId);
@@ -298,7 +490,7 @@ describe('partner video prices', () => {
         ).toBeNull();
     });
 
-    it('saves wholesale and self-use edits on the same condition in one upsert', async () => {
+    it('saves shared wholesale and tenant self-use edits independently', async () => {
         const edit = { group_key: groupKey, model, condition: '480p·video' };
         await savePartnerModelPriceChanges(tenantId, {
             wholesale: [{ ...edit, ratio: 0.75 }],
@@ -306,10 +498,13 @@ describe('partner video prices', () => {
         });
         expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
-                update: { wholesale_ratio: 0.75, retail_ratio: 0.8, owner_ratio: 0.9 },
+                update: { wholesale_ratio: null, retail_ratio: 0.8, owner_ratio: 0.9 },
             }),
         );
-        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 0.75 } }),
+        );
+        expect(mocks.resync).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -418,18 +613,22 @@ describe('partner group purchase markup', () => {
             {},
             setMarkup,
         );
-        expect(mocks.groupUpsert).toHaveBeenCalledExactlyOnceWith(
+        expect(mocks.wholesaleGroupUpsert).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
-                where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+                where: { tier_group_key: { tier: 'A', group_key: groupKey } },
                 create: expect.objectContaining({ purchase_markup_percent: 20, purchase_markup_ratios: snapshot }),
             }),
         );
-        expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ update: { wholesale_ratio: 0.65, retail_ratio: null, owner_ratio: null } }),
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ update: { wholesale_ratio: 0.65 } }),
         );
-        expect(mocks.tenantUpdate).toHaveBeenCalledWith(
-            expect.objectContaining({ data: { price_revision: { increment: 1 }, partner_price_sync_pending: true } }),
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { id: tenantId, price_revision: 1, partner_price_sync_pending: false },
+                data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+            }),
         );
+        expect(mocks.upsert).not.toHaveBeenCalled();
         expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
     });
 
@@ -437,8 +636,9 @@ describe('partner group purchase markup', () => {
         mocks.groupDefaults.mockResolvedValue([{ ...activeMarkup, wholesale_ratio: 0.5 }]);
         await savePartnerModelPriceChanges(tenantId, {}, {}, [{ group_key: groupKey, markup_percent: null }]);
         expect(mocks.groupDelete).not.toHaveBeenCalled();
-        expect(mocks.groupUpsert).toHaveBeenCalledExactlyOnceWith(
+        expect(mocks.wholesaleGroupUpsert).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
+                where: { tier_group_key: { tier: 'A', group_key: groupKey } },
                 update: expect.objectContaining({
                     wholesale_ratio: 0.5,
                     purchase_markup_percent: null,
@@ -458,14 +658,20 @@ describe('partner group purchase markup', () => {
 
     it('stages an updated procurement snapshot for pricing reconciliation', async () => {
         mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.tenants.mockResolvedValue([{ id: tenantId, price_revision: 4 }]);
         mocks.comparison.mockResolvedValue(purchaseComparison(24, 17.5));
         await refreshPartnerPurchaseMarkups();
         expect(mocks.tenantUpdateMany).toHaveBeenCalledExactlyOnceWith({
-            where: { id: tenantId, price_revision: 4 },
+            where: { id: tenantId, price_revision: 4, partner_price_sync_pending: false },
             data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
         });
-        expect(mocks.groupUpdate).toHaveBeenCalledExactlyOnceWith({
-            where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+        expect(mocks.wholesaleGroupUpdate).toHaveBeenCalledExactlyOnceWith({
+            where: {
+                tier: 'A',
+                group_key: groupKey,
+                updated_at: new Date('2026-12-10T00:00:00Z'),
+                purchase_markup_percent: 20,
+            },
             data: { purchase_markup_ratios: [{ ...snapshot[0], ratio: 0.626087 }, snapshot[1]] },
         });
     });
@@ -486,16 +692,37 @@ describe('partner group purchase markup', () => {
 
     it('recomputes when costs are missing and skips writing when a concurrent edit has advanced the revision', async () => {
         mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.tenants.mockResolvedValue([{ id: tenantId, price_revision: 4 }]);
         mocks.comparison.mockResolvedValue({ group_comparisons: [], model_comparisons: [] });
         mocks.tenantUpdateMany.mockResolvedValueOnce({ count: 0 });
         await refreshPartnerPurchaseMarkups();
-        expect(mocks.groupUpdate).not.toHaveBeenCalled();
+        expect(mocks.wholesaleGroupUpdate).not.toHaveBeenCalled();
 
         await refreshPartnerPurchaseMarkups();
-        expect(mocks.groupUpdate).toHaveBeenCalledExactlyOnceWith({
-            where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+        expect(mocks.wholesaleGroupUpdate).toHaveBeenCalledExactlyOnceWith({
+            where: {
+                tier: 'A',
+                group_key: groupKey,
+                updated_at: new Date('2026-12-10T00:00:00Z'),
+                purchase_markup_percent: 20,
+            },
             data: { purchase_markup_ratios: [] },
         });
+    });
+
+    it('defers a stale snapshot when the template rule changed before the refresh acquired its lock', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.comparison.mockResolvedValue(purchaseComparison(24, 17.5));
+        mocks.wholesaleGroupUpdate.mockResolvedValueOnce({ count: 0 });
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.wholesaleGroupUpdate).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    updated_at: new Date('2026-12-10T00:00:00Z'),
+                    purchase_markup_percent: 20,
+                }),
+            }),
+        );
     });
 });
 
@@ -684,8 +911,8 @@ describe('partner SD特惠 fixed-second prices', () => {
     it('converts direct 元/秒 input with the native SKU expression and stages correct native ratios', async () => {
         const edit = partnerRateEditSchema.parse({ ...modelIdentity, price_cny_per_second: 1.3 });
         await savePartnerModelPrices(tenantId, 'wholesale', [edit]);
-        expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ update: { wholesale_ratio: 1.3, retail_ratio: 1.5, owner_ratio: null } }),
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ update: { wholesale_ratio: 1.3 } }),
         );
         expect(mocks.resync).toHaveBeenCalledWith(tenantId);
         expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toMatchObject({
@@ -779,8 +1006,8 @@ describe('partner SD特惠 fixed-second prices', () => {
         ]);
         expect(await listPartnerModelPrices(tenantId, 'retail')).toEqual([]);
         await savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.2 }]);
-        expect(mocks.upsert).toHaveBeenCalledWith(
-            expect.objectContaining({ update: { wholesale_ratio: 1.2, retail_ratio: null, owner_ratio: null } }),
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 1.2 } }),
         );
         mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2 }]);
         expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
@@ -1169,7 +1396,7 @@ describe('partner text group defaults', () => {
         await savePartnerModelPrices(tenantId, 'wholesale', [
             { group_key: textGroup, model: imageModel, condition: '1k', price_cny_per_image: 0.02 },
         ]);
-        expect(mocks.upsert).toHaveBeenCalledWith(
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
                 create: expect.objectContaining({ condition: '1k', wholesale_ratio: 0.5 }),
             }),
@@ -1286,12 +1513,16 @@ describe('partner text group defaults', () => {
         await expect(savePartnerModelPriceChanges(tenantId, {}, groupChanges)).rejects.toMatchObject({ status: 409 });
         expect(mocks.groupUpsert).not.toHaveBeenCalled();
         expect(mocks.resync).not.toHaveBeenCalled();
-        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelOverride, ratio: null }] }, groupChanges);
+        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelOverride, ratio: null }] });
         expect(mocks.modelDelete).toHaveBeenCalledWith({ where: { tenant_id: tenantId, ...modelOverride } });
-        expect(mocks.groupUpsert).toHaveBeenCalledWith(
-            expect.objectContaining({ update: { wholesale_ratio: 0.58, retail_ratio: 0.6, owner_ratio: 0.45 } }),
+        mocks.prices.mockResolvedValue([
+            { ...modelOverride, wholesale_ratio: null, retail_ratio: null, owner_ratio: null },
+        ]);
+        await savePartnerModelPriceChanges(tenantId, {}, groupChanges);
+        expect(mocks.wholesaleGroupUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { wholesale_ratio: 0.58 } }),
         );
-        expect(mocks.resync).toHaveBeenCalledExactlyOnceWith(tenantId);
+        expect(mocks.resync).toHaveBeenCalledTimes(2);
     });
 
     it('does not open unpriced models and disallows new group retail until a model has wholesale', async () => {

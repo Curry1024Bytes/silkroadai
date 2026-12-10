@@ -25,7 +25,7 @@ import {
 } from '@/lib/newapi/catalog-sync-advanced';
 import { arkOfficialPrice } from '@/lib/seedance/official-rates';
 import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku, sdSpecialSpecs } from '@/lib/sd-special-video';
-import { PartnerPricingError } from './errors';
+import { PartnerPricingError, PartnerPricingSyncPendingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { ratioSchema } from './ratio';
 import type {
@@ -49,6 +49,7 @@ import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { markupWholesaleRatio, quotePurchaseMarkup } from './purchase-markup';
 import { llmroutePricingEnabled, parseLLmRoutePricingRules } from '@/lib/newapi/llmroute-pricing';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
+import { loadPartnerAdminPriceComparison } from './admin-price-comparison';
 
 const partnerRateEditIdentity = {
     group_key: z.string().min(1).max(80),
@@ -107,6 +108,7 @@ type StoredRates = {
     retailMarkups: Map<string, number>;
 };
 type PriceInput = { groupKey?: string; model?: string };
+export type PartnerWholesaleTier = 'A' | 'B';
 const EMPTY_RATES: Rates = { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
 const EMPTY_STORED_RATES: StoredRates = {
     models: new Map(),
@@ -403,18 +405,65 @@ function numericRates(row: Record<keyof Rates, Prisma.Decimal | null>): Rates {
     };
 }
 
-async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Promise<StoredRates> {
-    const [rows, groups] = await Promise.all([
+async function partnerWholesaleTier(db: DB, tenantId: string): Promise<PartnerWholesaleTier> {
+    const tenant = await db.tenant.findUnique({
+        where: { id: tenantId },
+        select: { partner_wholesale_tier: true },
+    });
+    return tenant?.partner_wholesale_tier ?? 'A';
+}
+
+async function loadRates(
+    db: DB,
+    tenantId: string,
+    filter: PriceInput = {},
+    tierOverride?: PartnerWholesaleTier,
+): Promise<StoredRates> {
+    const tier = tierOverride ?? (await partnerWholesaleTier(db, tenantId));
+    const [rows, groups, templateModels, templateGroups] = await Promise.all([
         db.partnerModelPrice.findMany({
             where: { tenant_id: tenantId, group_key: filter.groupKey, model: filter.model },
         }),
         db.partnerModelGroupDefault.findMany({ where: { tenant_id: tenantId, group_key: filter.groupKey } }),
+        db.partnerWholesaleTierModelPrice.findMany({
+            where: { tier, group_key: filter.groupKey, model: filter.model },
+        }),
+        db.partnerWholesaleTierGroupDefault.findMany({ where: { tier, group_key: filter.groupKey } }),
     ]);
-    const models = new Map(rows.map((row) => [rateKey(row.group_key, row.model, row.condition), numericRates(row)]));
+    const tenantModels = new Map(
+        rows.map((row) => [rateKey(row.group_key, row.model, row.condition), numericRates(row)]),
+    );
+    const wholesaleModels = new Map(
+        templateModels.map((row) => [rateKey(row.group_key, row.model, row.condition), Number(row.wholesale_ratio)]),
+    );
+    const models = new Map<string, Rates>();
+    for (const key of new Set([...tenantModels.keys(), ...wholesaleModels.keys()])) {
+        const tenantRates = tenantModels.get(key) ?? EMPTY_RATES;
+        models.set(key, {
+            wholesale_ratio: wholesaleModels.get(key) ?? null,
+            retail_ratio: tenantRates.retail_ratio,
+            owner_ratio: tenantRates.owner_ratio,
+        });
+    }
+    const tenantGroups = new Map(groups.map((row) => [row.group_key, numericRates(row)]));
+    const wholesaleGroups = new Map(
+        templateGroups.map((row) => [row.group_key, row.wholesale_ratio == null ? null : Number(row.wholesale_ratio)]),
+    );
+    const mergedGroups = new Map<string, Rates>();
+    for (const key of new Set([...tenantGroups.keys(), ...wholesaleGroups.keys()])) {
+        const tenantRates = tenantGroups.get(key) ?? EMPTY_RATES;
+        mergedGroups.set(key, {
+            wholesale_ratio: wholesaleGroups.get(key) ?? null,
+            retail_ratio: tenantRates.retail_ratio,
+            owner_ratio: tenantRates.owner_ratio,
+        });
+    }
     const markups: StoredRates['markups'] = new Map();
     const retailMarkups: StoredRates['retailMarkups'] = new Map();
     for (const row of groups) {
         if (row.retail_markup_percent != null) retailMarkups.set(row.group_key, Number(row.retail_markup_percent));
+    }
+    for (const row of templateGroups) {
         if (row.purchase_markup_percent == null) continue;
         const snapshot = markupSnapshotSchema.safeParse(row.purchase_markup_ratios);
         markups.set(row.group_key, {
@@ -427,7 +476,71 @@ async function loadRates(db: DB, tenantId: string, filter: PriceInput = {}): Pro
             ),
         });
     }
-    return { models, groups: new Map(groups.map((row) => [row.group_key, numericRates(row)])), markups, retailMarkups };
+    return { models, groups: mergedGroups, markups, retailMarkups };
+}
+
+async function loadWholesaleTemplateRates(
+    db: DB,
+    tier: PartnerWholesaleTier,
+    filter: PriceInput = {},
+): Promise<StoredRates> {
+    const [models, groups] = await Promise.all([
+        db.partnerWholesaleTierModelPrice.findMany({
+            where: { tier, group_key: filter.groupKey, model: filter.model },
+        }),
+        db.partnerWholesaleTierGroupDefault.findMany({ where: { tier, group_key: filter.groupKey } }),
+    ]);
+    const modelRates = new Map<string, Rates>(
+        models.map((row) => [
+            rateKey(row.group_key, row.model, row.condition),
+            { ...EMPTY_RATES, wholesale_ratio: Number(row.wholesale_ratio) },
+        ]),
+    );
+    const groupRates = new Map<string, Rates>(
+        groups.map((row) => [
+            row.group_key,
+            { ...EMPTY_RATES, wholesale_ratio: row.wholesale_ratio == null ? null : Number(row.wholesale_ratio) },
+        ]),
+    );
+    const markups: StoredRates['markups'] = new Map();
+    for (const row of groups) {
+        if (row.purchase_markup_percent == null) continue;
+        const snapshot = markupSnapshotSchema.safeParse(row.purchase_markup_ratios);
+        markups.set(row.group_key, {
+            percent: Number(row.purchase_markup_percent),
+            ratios: new Map(
+                (snapshot.data ?? []).map((entry) => [
+                    rateKey(row.group_key, entry.model, entry.condition),
+                    entry.ratio,
+                ]),
+            ),
+        });
+    }
+    return { models: modelRates, groups: groupRates, markups, retailMarkups: new Map() };
+}
+
+function mergeWholesaleTemplateRates(template: StoredRates, partner: StoredRates): StoredRates {
+    const models = new Map<string, Rates>();
+    for (const key of new Set([...template.models.keys(), ...partner.models.keys()])) {
+        const templateRates = template.models.get(key) ?? EMPTY_RATES;
+        const partnerRates = partner.models.get(key) ?? EMPTY_RATES;
+        models.set(key, {
+            wholesale_ratio: templateRates.wholesale_ratio,
+            retail_ratio: partnerRates.retail_ratio,
+            owner_ratio: partnerRates.owner_ratio,
+        });
+    }
+    const groups = new Map<string, Rates>();
+    for (const key of new Set([...template.groups.keys(), ...partner.groups.keys()])) {
+        const templateRates = template.groups.get(key) ?? EMPTY_RATES;
+        const partnerRates = partner.groups.get(key) ?? EMPTY_RATES;
+        groups.set(key, {
+            wholesale_ratio: templateRates.wholesale_ratio,
+            retail_ratio: partnerRates.retail_ratio,
+            owner_ratio: partnerRates.owner_ratio,
+        });
+    }
+    return { models, groups, markups: template.markups, retailMarkups: partner.retailMarkups };
 }
 
 function cellRates(model: EligibleModel, condition: string, rates: StoredRates) {
@@ -507,7 +620,6 @@ async function loadPurchaseMarkupSource(models: EligibleModel[], groupKeys: Set<
     const rows = models
         .filter((model) => groupKeys.has(model.groupKey))
         .map((model) => pricingRow(model, listCells(model, EMPTY_STORED_RATES)));
-    const { loadPartnerAdminPriceComparison } = await import('./admin-price-comparison');
     const { model_comparisons: comparisons } = await loadPartnerAdminPriceComparison(
         { role: 'superadmin', tenant_id: null, user: null, viaBreakGlass: false },
         rows,
@@ -770,12 +882,16 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     return result;
 }
 
-export async function listPartnerModelPrices(tenantId: string, side: 'wholesale' | 'retail') {
+export async function listPartnerModelPrices(
+    tenantId: string,
+    side: 'wholesale' | 'retail',
+    tierOverride?: PartnerWholesaleTier,
+) {
     const policy = await llmroutePricingEnabled();
     const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
     const [models, stored, channels, options] = await Promise.all([
         loadEligibleModels(prisma, {}, policy),
-        loadRates(prisma, tenantId),
+        loadRates(prisma, tenantId, {}, tierOverride),
         listChannelsForCatalogSync(),
         getSaleRuleOptions(),
     ]);
@@ -865,24 +981,22 @@ export async function listPartnerModelPrices(tenantId: string, side: 'wholesale'
 export async function listPartnerModelGroupDefaults(
     tenantId: string,
     side: 'wholesale' | 'retail' = 'wholesale',
+    tierOverride?: PartnerWholesaleTier,
 ): Promise<PartnerModelGroupDefault[]> {
     const [models, stored] = await Promise.all([
         loadEligibleModels(prisma),
-        prisma.partnerModelGroupDefault.findMany({ where: { tenant_id: tenantId } }),
+        loadRates(prisma, tenantId, {}, tierOverride),
     ]);
     const groups = new Map(
         models
             .filter((model) => model.supportsGroupDefault)
             .map((model) => [model.groupKey, { group_name: model.groupName, billing_group: model.billingGroup }]),
     );
-    const rates = new Map<string, Rates>();
+    const rates = new Map<string, Rates>(stored.groups);
     const remainingKeys: string[] = [];
-    for (const row of stored) {
-        const defaults = numericRates(row);
-        if (side === 'retail' && row.purchase_markup_percent != null) defaults.wholesale_ratio = null;
-        rates.set(row.group_key, defaults);
-        if (!groups.has(row.group_key) && Object.values(defaults).some((rate) => rate != null))
-            remainingKeys.push(row.group_key);
+    for (const [groupKey, defaults] of rates) {
+        if (side === 'retail' && stored.markups.has(groupKey)) defaults.wholesale_ratio = null;
+        if (!groups.has(groupKey) && Object.values(defaults).some((rate) => rate != null)) remainingKeys.push(groupKey);
     }
     const savedGroups = await loadPartnerPricingGroupLabels(remainingKeys);
     for (const key of remainingKeys) {
@@ -916,13 +1030,56 @@ async function describePartnerMarkupGroups(markups: GroupMarkupEdit[]): Promise<
 }
 
 export async function listPartnerPurchaseMarkups(tenantId: string): Promise<PartnerGroupPricingMarkup[]> {
-    const rows = await prisma.partnerModelGroupDefault.findMany({
-        where: { tenant_id: tenantId, purchase_markup_percent: { not: null } },
+    return listPartnerTierPurchaseMarkups(await partnerWholesaleTier(prisma, tenantId));
+}
+
+async function listPartnerTierPurchaseMarkups(tier: PartnerWholesaleTier): Promise<PartnerGroupPricingMarkup[]> {
+    const rows = await prisma.partnerWholesaleTierGroupDefault.findMany({
+        where: { tier, purchase_markup_percent: { not: null } },
         select: { group_key: true, purchase_markup_percent: true },
     });
     return describePartnerMarkupGroups(
         rows.map((row) => ({ group_key: row.group_key, markup_percent: Number(row.purchase_markup_percent) })),
     );
+}
+
+export async function listPartnerWholesaleTemplate(tier: PartnerWholesaleTier) {
+    const [listed, group_defaults, group_purchase_markups] = await Promise.all([
+        listPartnerModelPrices(PLATFORM_TENANT_ID, 'wholesale', tier),
+        listPartnerModelGroupDefaults(PLATFORM_TENANT_ID, 'wholesale', tier),
+        listPartnerTierPurchaseMarkups(tier),
+    ]);
+    const prices = listed.map((row) => ({
+        ...row,
+        cells: row.cells.map((cell) => ({
+            ...cell,
+            retail_ratio: null,
+            owner_ratio: null,
+            effective_retail_ratio: null,
+            effective_owner_ratio: null,
+        })),
+    }));
+    const templateDefaults = group_defaults.map((row) => ({
+        ...row,
+        retail_ratio: null,
+        owner_ratio: null,
+    }));
+    const comparison = await loadPartnerAdminPriceComparison(
+        { role: 'superadmin', tenant_id: null, user: null, viaBreakGlass: false },
+        prices,
+    ).catch((error: unknown) => {
+        console.warn('[partner-pricing] 读取采购价和主站售价失败', {
+            name: error instanceof Error ? error.name : typeof error,
+        });
+        return { group_comparisons: [], model_comparisons: [], comparison_unavailable: true };
+    });
+    return {
+        prices,
+        group_defaults: templateDefaults,
+        group_purchase_markups,
+        ...comparison,
+        wholesale_tier: tier,
+    };
 }
 
 export async function listPartnerRetailMarkups(tenantId: string): Promise<PartnerGroupPricingMarkup[]> {
@@ -939,6 +1096,339 @@ export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits:
     return savePartnerModelPriceChanges(tenantId, { [side]: edits });
 }
 
+async function lockWholesaleTier(tx: Prisma.TransactionClient, tier: PartnerWholesaleTier) {
+    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`partner-wholesale-tier:${tier}`}))`);
+}
+
+/** Save one shared template, protecting every partner that currently uses it. */
+export async function savePartnerWholesaleTemplate(
+    tier: PartnerWholesaleTier,
+    prices: ModelRateEdit[] = [],
+    groupChanges: GroupDefaultEdit[] = [],
+    markupEdits: GroupMarkupEdit[] = [],
+) {
+    if (!['A', 'B'].includes(tier)) throw new PartnerPricingError('代理等级无效。', 400);
+    if (!prices.length && !groupChanges.length && !markupEdits.length)
+        throw new PartnerPricingError('请至少修改一项价格。', 400);
+
+    let tenantIds: string[] = [];
+    try {
+        await prisma.$transaction(
+            async (tx) => {
+                await assertPricingCatalogWritable(tx);
+                await lockWholesaleTier(tx, tier);
+                const partners = await tx.tenant.findMany({
+                    where: { partner_owner_id: { not: null }, partner_wholesale_tier: tier },
+                    select: { id: true, price_revision: true },
+                    orderBy: { id: 'asc' },
+                });
+                tenantIds = partners.map((partner) => partner.id);
+                for (const partner of partners) {
+                    const guarded = await tx.tenant.updateMany({
+                        where: {
+                            id: partner.id,
+                            price_revision: partner.price_revision,
+                            partner_price_sync_pending: false,
+                        },
+                        data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+                    });
+                    if (guarded.count !== 1)
+                        throw new PartnerPricingError('该等级有代理价格正在同步，请完成同步后重试。', 409);
+                    await assertPartnerPriceChangeSafe(tx, partner.id);
+                }
+
+                const eligibleRows = await loadEligibleModels(tx);
+                const eligible = new Map(
+                    eligibleRows.map((model) => [groupModelKey(model.groupKey, model.model), model]),
+                );
+                const defaultGroups = new Map<string, EligibleModel[]>();
+                const eligibleGroups = new Map<string, EligibleModel[]>();
+                for (const model of eligible.values()) {
+                    const group = eligibleGroups.get(model.groupKey);
+                    if (group) group.push(model);
+                    else eligibleGroups.set(model.groupKey, [model]);
+                    if (!model.supportsGroupDefault) continue;
+                    const members = defaultGroups.get(model.groupKey);
+                    if (members) members.push(model);
+                    else defaultGroups.set(model.groupKey, [model]);
+                }
+
+                const template = await loadWholesaleTemplateRates(tx, tier);
+                const previousTemplate: StoredRates = {
+                    models: new Map(template.models),
+                    groups: new Map(template.groups),
+                    markups: new Map(template.markups),
+                    retailMarkups: new Map(),
+                };
+                const editedModels = new Map<string, ModelRateEdit>();
+                const editedGroups = new Set<string>();
+                const affected = new Set<EligibleModel>();
+                for (const { group_key, ratio } of groupChanges) {
+                    if (editedGroups.has(group_key)) throw new PartnerPricingError('同一档次只能设置一次默认倍率。');
+                    const members = defaultGroups.get(group_key);
+                    if (!members && ratio != null) throw new PartnerPricingError('该档次没有支持默认倍率的模型。');
+                    if (!members && !template.groups.has(group_key)) continue;
+                    const defaults = template.groups.get(group_key) ?? EMPTY_RATES;
+                    template.groups.set(group_key, { ...defaults, wholesale_ratio: ratio });
+                    editedGroups.add(group_key);
+                    for (const member of members ?? []) affected.add(member);
+                }
+
+                for (const edit of prices) {
+                    const key = rateKey(edit.group_key, edit.model, edit.condition);
+                    if (editedModels.has(key)) throw new PartnerPricingError('同一模型的计费条件只能出现一次。');
+                    editedModels.set(key, edit);
+                    const model = eligible.get(groupModelKey(edit.group_key, edit.model));
+                    let ratio = 'ratio' in edit ? edit.ratio : null;
+                    const amount = 'price_cny_per_second' in edit ? edit.price_cny_per_second : null;
+                    if (amount != null) {
+                        if (model?.base.mode !== 'video_second')
+                            throw new PartnerPricingError('该模型的按秒计价基准无法核验。');
+                        const parsed = ratioSchema.safeParse(amount / model.base.rateCny);
+                        if (!parsed.success) throw new PartnerPricingError('按秒价格超出该型号的可设范围。');
+                        ratio = parsed.data;
+                    }
+                    const imageAmount = 'price_cny_per_image' in edit ? edit.price_cny_per_image : null;
+                    if (imageAmount != null) {
+                        const base =
+                            model?.base.mode === 'image_resolution'
+                                ? model.conditionCells.find((cell) => cell.condition === edit.condition)?.native
+                                : undefined;
+                        if (!positive(base)) throw new PartnerPricingError('该图片规格的计价基准无法核验。');
+                        const parsed = ratioSchema.safeParse(Number((imageAmount / base).toFixed(6)));
+                        if (!parsed.success) throw new PartnerPricingError('按张价格超出该规格的可设范围。');
+                        ratio = parsed.data;
+                    }
+                    if (
+                        (!model ||
+                            (edit.condition &&
+                                !model.conditionCells.some((cell) => cell.condition === edit.condition))) &&
+                        ratio != null
+                    )
+                        throw new PartnerPricingError('该模型或计费条件未开放，或计价基准无法核验。');
+                    if (model) affected.add(model);
+                    const previous = template.models.get(key) ?? EMPTY_RATES;
+                    template.models.set(key, { ...previous, wholesale_ratio: ratio });
+                }
+
+                const markupSnapshots = new Map<string, { percent: number | null; ratios: MarkupSnapshot }>();
+                if (markupEdits.length) {
+                    const pricedGroups = new Set(
+                        markupEdits.filter((edit) => edit.markup_percent != null).map((edit) => edit.group_key),
+                    );
+                    const source = pricedGroups.size
+                        ? await loadPurchaseMarkupSource(eligibleRows, pricedGroups)
+                        : null;
+                    for (const { group_key, markup_percent } of markupEdits) {
+                        if (markupSnapshots.has(group_key))
+                            throw new PartnerPricingError('同一档次只能设置一次采购加价。');
+                        const ratios = markup_percent == null ? [] : markupSnapshot(source!, group_key, markup_percent);
+                        if (markup_percent != null && !ratios.length)
+                            throw new PartnerPricingError('该档次没有可核验采购价的模型，暂时无法设置采购加价。');
+                        markupSnapshots.set(group_key, { percent: markup_percent, ratios });
+                        if (markup_percent == null) template.markups.delete(group_key);
+                        else
+                            template.markups.set(group_key, {
+                                percent: markup_percent,
+                                ratios: new Map(
+                                    ratios.map(({ model, condition, ratio }) => [
+                                        rateKey(group_key, model, condition),
+                                        ratio,
+                                    ]),
+                                ),
+                            });
+                        editedGroups.add(group_key);
+                        for (const model of eligibleGroups.get(group_key) ?? []) affected.add(model);
+                    }
+                }
+
+                if (affected.size && tenantIds.length) {
+                    for (const tenantId of tenantIds) {
+                        const partnerRates = await loadRates(tx, tenantId);
+                        const previousRates = mergeWholesaleTemplateRates(previousTemplate, partnerRates);
+                        const nextRates = mergeWholesaleTemplateRates(template, partnerRates);
+                        for (const model of affected) {
+                            for (const cell of listCells(model, nextRates)) {
+                                const previous = cellRates(model, cell.condition, previousRates);
+                                if (
+                                    cell.effective_wholesale_ratio != null &&
+                                    cell.effective_retail_ratio != null &&
+                                    cell.effective_retail_ratio < cell.effective_wholesale_ratio &&
+                                    (cell.effective_wholesale_ratio !== previous.effective_wholesale_ratio ||
+                                        cell.effective_retail_ratio !== previous.effective_retail_ratio)
+                                )
+                                    throw new PartnerPricingError(
+                                        `${model.displayName} ${cell.label} 的代理客户售价低于批发价，无法更新该等级模板。`,
+                                        409,
+                                    );
+                            }
+                        }
+                    }
+                }
+
+                for (const groupKey of editedGroups) {
+                    const rates = template.groups.get(groupKey) ?? EMPTY_RATES;
+                    const markup = markupSnapshots.get(groupKey);
+                    if (!template.markups.has(groupKey) && rates.wholesale_ratio == null) {
+                        await tx.partnerWholesaleTierGroupDefault.deleteMany({ where: { tier, group_key: groupKey } });
+                        continue;
+                    }
+                    await tx.partnerWholesaleTierGroupDefault.upsert({
+                        where: { tier_group_key: { tier, group_key: groupKey } },
+                        create: {
+                            tier,
+                            group_key: groupKey,
+                            wholesale_ratio: rates.wholesale_ratio,
+                            ...(markup?.percent != null && {
+                                purchase_markup_percent: markup.percent,
+                                purchase_markup_ratios: markup.ratios,
+                            }),
+                        },
+                        update: {
+                            wholesale_ratio: rates.wholesale_ratio,
+                            ...(markup && {
+                                purchase_markup_percent: markup.percent,
+                                purchase_markup_ratios: markup.percent == null ? Prisma.DbNull : markup.ratios,
+                            }),
+                        },
+                    });
+                }
+                for (const [key, edit] of editedModels) {
+                    const identity = { tier, group_key: edit.group_key, model: edit.model, condition: edit.condition };
+                    const wholesale = template.models.get(key)?.wholesale_ratio ?? null;
+                    if (wholesale == null) {
+                        await tx.partnerWholesaleTierModelPrice.deleteMany({ where: identity });
+                    } else {
+                        await tx.partnerWholesaleTierModelPrice.upsert({
+                            where: {
+                                tier_group_key_model_condition: {
+                                    tier,
+                                    group_key: edit.group_key,
+                                    model: edit.model,
+                                    condition: edit.condition,
+                                },
+                            },
+                            create: { ...identity, wholesale_ratio: wholesale },
+                            update: { wholesale_ratio: wholesale },
+                        });
+                    }
+                }
+            },
+            { timeout: 30000 },
+        );
+    } catch (error) {
+        if (error instanceof PricingPublishError) throw new PartnerPricingError(error.message, error.status);
+        throw error;
+    }
+
+    const { resyncPartnerPricing } = await import('./pricing-sync');
+    const failed: string[] = [];
+    for (const tenantId of tenantIds) {
+        try {
+            await resyncPartnerPricing(tenantId);
+        } catch (error) {
+            failed.push(tenantId);
+            console.warn('[partner-model-pricing] tier template saved, synchronization pending', {
+                tenantId,
+                tier,
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+    if (failed.length)
+        throw new PartnerPricingSyncPendingError(
+            `等级 ${tier} 模板已保存，${failed.length} 个代理的新-api 同步待重试。`,
+        );
+}
+
+export async function updatePartnerWholesaleTier(tenantId: string, tier: PartnerWholesaleTier) {
+    if (!isPartnerTenant(tenantId)) throw new PartnerPricingError('平台主体不能设置代理等级。', 400);
+    if (!['A', 'B'].includes(tier)) throw new PartnerPricingError('代理等级无效。', 400);
+
+    let changed = false;
+    try {
+        await prisma.$transaction(
+            async (tx) => {
+                await assertPricingCatalogWritable(tx);
+                const current = await tx.tenant.findUnique({
+                    where: { id: tenantId },
+                    select: {
+                        id: true,
+                        partner_owner_id: true,
+                        partner_wholesale_tier: true,
+                        price_revision: true,
+                        partner_price_sync_pending: true,
+                    },
+                });
+                if (!current?.partner_owner_id) throw new PartnerPricingError('代理租户不存在。', 404);
+                if (current.partner_wholesale_tier === tier) return;
+                for (const lockTier of [current.partner_wholesale_tier, tier].sort())
+                    await lockWholesaleTier(tx, lockTier);
+
+                const guarded = await tx.tenant.updateMany({
+                    where: {
+                        id: tenantId,
+                        partner_wholesale_tier: current.partner_wholesale_tier,
+                        price_revision: current.price_revision,
+                        partner_price_sync_pending: false,
+                    },
+                    data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+                });
+                if (guarded.count !== 1) throw new PartnerPricingError('该代理的价格正在同步，请完成同步后重试。', 409);
+                await assertPartnerPriceChangeSafe(tx, tenantId);
+
+                const [eligible, previousRates, template] = await Promise.all([
+                    loadEligibleModels(tx),
+                    loadRates(tx, tenantId),
+                    loadWholesaleTemplateRates(tx, tier),
+                ]);
+                const nextRates = mergeWholesaleTemplateRates(template, previousRates);
+                for (const model of eligible) {
+                    for (const cell of listCells(model, nextRates)) {
+                        const previous = cellRates(model, cell.condition, previousRates);
+                        const next = cellRates(model, cell.condition, nextRates);
+                        if (previous.effective_retail_ratio != null && next.effective_wholesale_ratio == null)
+                            throw new PartnerPricingError(
+                                `等级 ${tier} 尚未配置 ${model.displayName} ${cell.label} 的拿货价。`,
+                                409,
+                            );
+                        if (
+                            next.effective_retail_ratio != null &&
+                            next.effective_wholesale_ratio != null &&
+                            next.effective_retail_ratio < next.effective_wholesale_ratio
+                        )
+                            throw new PartnerPricingError(
+                                `该代理 ${model.displayName} ${cell.label} 的零售价低于等级 ${tier} 拿货价。`,
+                                409,
+                            );
+                    }
+                }
+                await tx.tenant.update({
+                    where: { id: tenantId },
+                    data: { partner_wholesale_tier: tier },
+                });
+                changed = true;
+            },
+            { timeout: 30000 },
+        );
+    } catch (error) {
+        if (error instanceof PricingPublishError) throw new PartnerPricingError(error.message, error.status);
+        throw error;
+    }
+    if (!changed) return;
+    const { resyncPartnerPricing } = await import('./pricing-sync');
+    try {
+        await resyncPartnerPricing(tenantId);
+    } catch (error) {
+        console.warn('[partner-model-pricing] tier assignment saved, synchronization pending', {
+            tenantId,
+            tier,
+            error: error instanceof Error ? error.message : String(error),
+        });
+        throw new PartnerPricingSyncPendingError('代理等级已更新，new-api 同步待重试。');
+    }
+}
+
 export async function savePartnerModelPriceChanges(
     tenantId: string,
     changes: ModelPriceChanges,
@@ -947,6 +1437,25 @@ export async function savePartnerModelPriceChanges(
     retailMarkupEdits: GroupMarkupEdit[] = [],
 ) {
     if (!isPartnerTenant(tenantId)) throw new PartnerPricingError('平台主体无需设置代理模型价格。');
+    const wholesaleEdits = changes.wholesale ?? [];
+    const wholesaleGroupEdits = groupChanges.wholesale ?? [];
+    if (wholesaleEdits.length || wholesaleGroupEdits.length || markupEdits.length) {
+        await savePartnerWholesaleTemplate(
+            await partnerWholesaleTier(prisma, tenantId),
+            wholesaleEdits,
+            wholesaleGroupEdits,
+            markupEdits,
+        );
+        changes = { ...changes, wholesale: undefined };
+        groupChanges = { ...groupChanges, wholesale: undefined };
+        markupEdits = [];
+    }
+    if (
+        !Object.values(changes).some((edits) => edits?.length) &&
+        !Object.values(groupChanges).some((edits) => edits?.length) &&
+        !retailMarkupEdits.length
+    )
+        return;
     const sides = ['wholesale', 'retail', 'owner'] as const;
     try {
         await prisma.$transaction(
@@ -1207,48 +1716,73 @@ export async function savePartnerModelPriceChanges(
 
 /** Stage changed purchase-based quotes for the regular new-api reconciliation. */
 export async function refreshPartnerPurchaseMarkups() {
-    const rules = await prisma.partnerModelGroupDefault.findMany({
+    const rules = await prisma.partnerWholesaleTierGroupDefault.findMany({
         where: { purchase_markup_percent: { not: null } },
-        include: { tenant: { select: { price_revision: true } } },
     });
     if (!rules.length) return;
     const source = await loadPurchaseMarkupSource(
         await loadEligibleModels(prisma),
         new Set(rules.map((rule) => rule.group_key)),
     );
-    const changed = new Map<string, { revision: number; groups: Map<string, MarkupSnapshot> }>();
+    const changed = new Map<
+        PartnerWholesaleTier,
+        Map<string, { ratios: MarkupSnapshot; updatedAt: Date; percent: Prisma.Decimal | null }>
+    >();
     for (const rule of rules) {
         const ratios = markupSnapshot(source, rule.group_key, Number(rule.purchase_markup_percent));
         const previous = markupSnapshotSchema.safeParse(rule.purchase_markup_ratios);
         if (previous.success && JSON.stringify(previous.data) === JSON.stringify(ratios)) continue;
-        const entry = changed.get(rule.tenant_id) ?? { revision: rule.tenant.price_revision, groups: new Map() };
-        entry.groups.set(rule.group_key, ratios);
-        changed.set(rule.tenant_id, entry);
+        const groups = changed.get(rule.tier) ?? new Map();
+        groups.set(rule.group_key, {
+            ratios,
+            updatedAt: rule.updated_at,
+            percent: rule.purchase_markup_percent,
+        });
+        changed.set(rule.tier, groups);
     }
 
-    for (const [tenantId, { revision, groups }] of changed) {
+    for (const [tier, groups] of changed) {
         try {
             await prisma.$transaction(
                 async (tx) => {
                     await assertPricingCatalogWritable(tx);
-                    const matched = await tx.tenant.updateMany({
-                        where: { id: tenantId, price_revision: revision },
-                        data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+                    await lockWholesaleTier(tx, tier);
+                    const partners = await tx.tenant.findMany({
+                        where: { partner_owner_id: { not: null }, partner_wholesale_tier: tier },
+                        select: { id: true, price_revision: true },
+                        orderBy: { id: 'asc' },
                     });
-                    if (matched.count !== 1) return;
-                    await assertPartnerPriceChangeSafe(tx, tenantId);
-                    for (const [groupKey, ratios] of groups) {
-                        await tx.partnerModelGroupDefault.update({
-                            where: { tenant_id_group_key: { tenant_id: tenantId, group_key: groupKey } },
+                    for (const partner of partners) {
+                        const matched = await tx.tenant.updateMany({
+                            where: {
+                                id: partner.id,
+                                price_revision: partner.price_revision,
+                                partner_price_sync_pending: false,
+                            },
+                            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+                        });
+                        if (matched.count !== 1)
+                            throw new PartnerPricingError('该等级有代理价格正在同步，采购加价刷新已延后。', 409);
+                        await assertPartnerPriceChangeSafe(tx, partner.id);
+                    }
+                    for (const [groupKey, { ratios, updatedAt, percent }] of groups) {
+                        const matched = await tx.partnerWholesaleTierGroupDefault.updateMany({
+                            where: {
+                                tier,
+                                group_key: groupKey,
+                                updated_at: updatedAt,
+                                purchase_markup_percent: percent,
+                            },
                             data: { purchase_markup_ratios: ratios },
                         });
+                        if (matched.count !== 1) throw new PartnerPricingError('采购加价规则已变更，刷新已延后。', 409);
                     }
                 },
                 { timeout: 30000 },
             );
         } catch (error) {
             console.warn('[partner-model-pricing] purchase markup refresh deferred', {
-                tenantId,
+                tier,
                 message: error instanceof Error ? error.message : String(error),
             });
         }
