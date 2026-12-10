@@ -3,8 +3,10 @@
 services:
     studio:
         restart: 'no'
+        cgroup_parent: '${TOONFLOW_CGROUP_PARENT:-}'
     relay:
         restart: 'no'
+        cgroup_parent: '${TOONFLOW_CGROUP_PARENT:-}'
         entrypoint: ['bun', '/etc/toonflow/worker-relay.cjs']
         volumes:
             - type: bind

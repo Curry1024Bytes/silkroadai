@@ -222,6 +222,16 @@ class WorkerTests(unittest.TestCase):
         self.runtime.storage = SimpleNamespace(budget_status=lambda: budget)
         self.assertEqual(self.worker.report()['objectBudget'], budget)
 
+    def test_report_identifies_dynamic_capacity_only_when_enabled(self):
+        self.runtime.root = '/tmp'
+        self.runtime.revision = 'a' * 40
+        self.runtime.config = {'maxRunning': 3}
+        self.runtime.capacity = lambda: (1000, GIB, GIB, 1)
+        self.runtime.sync_gateway = lambda keys: None
+        self.assertNotIn('capacityMode', self.worker.report())
+        self.runtime.config['maxRunning'] = 0
+        self.assertEqual(self.worker.report()['capacityMode'], 'dynamic')
+
 
 class GatewayTests(unittest.TestCase):
     def test_only_registered_workspace_and_authenticated_origins(self):

@@ -93,6 +93,19 @@ describe('worker control request contract', () => {
             diskBytes: 10737418240n,
         });
     });
+    it('distinguishes measured dynamic node capacity from legacy reports', async () => {
+        const dynamic = { ...poll, capacityMode: 'dynamic' };
+        expect((await handleNodeControl(post(dynamic, 'Bearer ' + bearer), nodeId, 'poll')).status).toBe(200);
+        expect(pollWorkerNode).toHaveBeenCalledWith(
+            nodeId,
+            bearer,
+            expect.objectContaining({ capacityMode: 'dynamic' }),
+        );
+        expect(
+            (await handleNodeControl(post({ ...poll, capacityMode: 'unknown' }, 'Bearer ' + bearer), nodeId, 'poll'))
+                .status,
+        ).toBe(400);
+    });
     it('parses object snapshot completion only with its logical byte count', async () => {
         const receipt = {
             id: nodeId,

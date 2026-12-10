@@ -16,6 +16,7 @@ export const runtime = 'nodejs';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const positiveInteger = z.number().int().min(1).max(2147483647);
+const runningLimit = z.number().int().min(0).max(2147483647);
 const bytes = z
     .string()
     .regex(/^(0|[1-9][0-9]{0,17})$/)
@@ -31,7 +32,7 @@ const updateSchema = z.discriminatedUnion('action', [
         object_storage_budget_bytes: bytes.optional(),
         cpu_millis: positiveInteger,
         memory_bytes: positiveBytes,
-        max_running: positiveInteger,
+        max_running: runningLimit,
         disk_reserve_bytes: bytes,
         idle_timeout_seconds: positiveInteger,
         heartbeat_timeout_seconds: positiveInteger,
@@ -49,7 +50,7 @@ const updateSchema = z.discriminatedUnion('action', [
         memory_bytes: positiveBytes,
         disk_bytes: positiveBytes,
         storage_mode: z.enum(['local', 'object']).optional(),
-        max_running: positiveInteger,
+        max_running: runningLimit,
     }),
 ]);
 

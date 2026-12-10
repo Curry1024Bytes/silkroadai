@@ -192,6 +192,34 @@ class StorageLifecycleTests(unittest.TestCase):
         self.assertTrue(file.exists())
         self.assertEqual(self.store.restores, 0)
 
+    def test_dynamic_capacity_deferral_preserves_hydrated_data_for_retry(self):
+        self.execute("start", 1, start_payload(allowInitialize=True))
+        file = self.write_file(data=b"authoritative saved project")
+        snapshot = self.execute("stop", 2)["objectSnapshot"]
+        payload = start_payload(objectSnapshot=snapshot)
+        self.runtime.config["maxRunning"] = 0
+        self.runtime.config["computeCgroup"] = "toonflow.slice"
+        enough = (4000, 4 * GIB, 16 * GIB, 5)
+        busy = (0, 0, 16 * GIB, 5)
+        with patch.object(self.runtime, "capacity", side_effect=[enough, busy]):
+            result = self.execute("start", 3, payload)
+        self.assertEqual(result["errorCode"], "compute_capacity")
+        self.assertTrue(result["cachePresent"])
+        self.assertEqual(self.record()["storageAuthority"], "local")
+        self.assertTrue(self.runtime.volume(self.record()).exists())
+        self.assertEqual(file.read_bytes(), b"authoritative saved project")
+        self.assertEqual(self.runtime.started, 1)
+        self.assertEqual(self.store.restores, 1)
+        self.records = copy.deepcopy(self.journal[-1])
+        self.worker = Worker(self.runtime, None, self.records, self.save)
+        with patch.object(self.runtime, "capacity", return_value=enough), \
+                patch.object(self.runtime, "pair", return_value=[{"HostConfig": {"CgroupParent": "toonflow.slice"}}] * 2), \
+                patch("runtime.in_compute_slice", return_value=True):
+            reopened = self.execute("start", 4, payload)
+        self.assertEqual(reopened["outcome"], "succeeded")
+        self.assertEqual(file.read_bytes(), b"authoritative saved project")
+        self.assertEqual(self.store.restores, 1)
+
     def test_active_edits_use_local_authority_until_a_safe_stop(self):
         self.assertEqual(self.execute("start", 1, start_payload(allowInitialize=True))["outcome"], "succeeded")
         file = self.write_file(data=b"first save")

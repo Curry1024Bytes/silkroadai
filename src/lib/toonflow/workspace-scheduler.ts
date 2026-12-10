@@ -283,7 +283,7 @@ async function availableNode(
 ) {
     const allocated = await tx.toonflowWorkspace.findMany({ where: { node_id: { not: null } } });
     const running = allocated.filter((row) => row.id !== workspace.id && RUNNING.includes(row.state));
-    if (running.length >= policy.max_running) return null;
+    if (policy.max_running > 0 && running.length >= policy.max_running) return null;
     const nodes = await tx.toonflowWorkerNode.findMany({
         where: {
             state: 'active',
@@ -295,15 +295,20 @@ async function availableNode(
     for (const node of nodes) {
         if (!latestHeartbeat(node, policy, now)) continue;
         const nodeRunning = running.filter((row) => row.node_id === node.id);
-        if (nodeRunning.length >= node.max_running) continue;
+        if (node.max_running > 0 && nodeRunning.length >= node.max_running) continue;
+        const dynamic = policy.max_running === 0 && node.max_running === 0;
         const totalCpu = nodeRunning.reduce((total, row) => total + row.cpu_millis + RELAY_CPU_MILLIS, 0);
         const totalMemory = nodeRunning.reduce((total, row) => total + row.memory_bytes + RELAY_MEMORY_BYTES, 0n);
         // Current measured free capacity may lag recently enqueued starts.
         const pending = nodeRunning.filter((row) => row.state === 'starting' || row.state === 'migrating');
         const pendingCpu = pending.reduce((total, row) => total + row.cpu_millis + RELAY_CPU_MILLIS, 0);
         const pendingMemory = pending.reduce((total, row) => total + row.memory_bytes + RELAY_MEMORY_BYTES, 0n);
-        const maxCpu = Math.min(node.cpu_millis - totalCpu, node.available_cpu_millis - pendingCpu);
-        const maxMemory = smaller(node.memory_bytes - totalMemory, node.available_memory_bytes - pendingMemory);
+        const maxCpu = dynamic
+            ? node.available_cpu_millis - pendingCpu
+            : Math.min(node.cpu_millis - totalCpu, node.available_cpu_millis - pendingCpu);
+        const maxMemory = dynamic
+            ? node.available_memory_bytes - pendingMemory
+            : smaller(node.memory_bytes - totalMemory, node.available_memory_bytes - pendingMemory);
         if (maxCpu < workspace.cpu_millis + RELAY_CPU_MILLIS || maxMemory < workspace.memory_bytes + RELAY_MEMORY_BYTES)
             continue;
         const reservations = await reservedDiskBytes(tx, node.id);
@@ -341,11 +346,17 @@ async function schedule(
     const payload = startPayload(assigned, policy);
     if (assigned.storage_mode === 'object' && !assigned.object_snapshot) {
         const priorStart = await tx.toonflowWorkspaceOperation.findFirst({
-            where: { workspace_id: assigned.id, kind: 'start', state: { not: 'cancelled' } },
+            where: {
+                workspace_id: assigned.id,
+                kind: 'start',
+                state: { not: 'cancelled' },
+                OR: [{ state: { not: 'failed' } }, { error_code: null }, { error_code: { not: 'compute_capacity' } }],
+            },
             select: { id: true },
         });
         // Only a fresh object workspace may initialize an empty cache. Legacy
         // data conversion and retries after an accepted start require its files.
+        // A capacity rejection happens before the new runtime can accept edits.
         return enqueue(tx, assigned, node.id, 'start', 'starting', {
             ...payload,
             allowInitialize: !priorStart && !assigned.legacy_imported_at,
@@ -466,6 +477,7 @@ export type WorkspaceReport = {
 
 export type NodeReport = {
     busy?: boolean;
+    capacityMode?: 'dynamic';
     cpuMillis: number;
     memoryBytes: bigint;
     diskBytes: bigint;
@@ -594,12 +606,18 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
         if (node.storage_mode !== (report.storageMode ?? 'local'))
             throw new StudioSchedulerError('storage_mode_mismatch', 403);
         const now = new Date();
+        // The node registration and worker must agree before admitting workloads
+        // against actual measured headroom. Keep the heartbeat useful during a
+        // rolling configuration change but hold new starts until both agree.
+        const matchingCapacity = (node.max_running === 0) === (report.capacityMode === 'dynamic');
+        const cpuHeadroom = matchingCapacity && !report.busy ? Math.min(report.cpuMillis, node.cpu_millis) : 0;
+        const memoryHeadroom = matchingCapacity && !report.busy ? smaller(report.memoryBytes, node.memory_bytes) : 0n;
         await tx.toonflowWorkerNode.update({
             where: { id: nodeId },
             data: {
                 heartbeat_at: now,
-                available_cpu_millis: Math.min(report.cpuMillis, node.cpu_millis),
-                available_memory_bytes: smaller(report.memoryBytes, node.memory_bytes),
+                available_cpu_millis: cpuHeadroom,
+                available_memory_bytes: memoryHeadroom,
                 available_disk_bytes: smaller(report.diskBytes, node.disk_bytes),
                 object_budget: report.objectBudget ?? Prisma.DbNull,
             },
@@ -634,6 +652,23 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
                                   state: 'pending',
                                   workspace: { operations: { none: { state: 'claimed' } } },
                                   ...(node.state === 'draining' ? { kind: { not: 'start' } } : {}),
+                                  // Defer an unclaimed start until the current measured
+                                  // headroom can fit it. Other lifecycle operations and
+                                  // recovery of expired claims can still proceed.
+                                  ...(node.max_running === 0 || !matchingCapacity
+                                      ? {
+                                            OR: [
+                                                { kind: { not: 'start' } },
+                                                {
+                                                    kind: 'start',
+                                                    workspace: {
+                                                        cpu_millis: { lte: cpuHeadroom - RELAY_CPU_MILLIS },
+                                                        memory_bytes: { lte: memoryHeadroom - RELAY_MEMORY_BYTES },
+                                                    },
+                                                },
+                                            ],
+                                        }
+                                      : {}),
                               },
                           ]
                         : []),
@@ -727,7 +762,7 @@ export type Completion = {
 
 export async function completeWorkerOperation(nodeId: string, bearer: string | null, result: Completion) {
     return coordinated(async (tx) => {
-        await authenticateNode(tx, nodeId, bearer);
+        const node = await authenticateNode(tx, nodeId, bearer);
         const operation = await tx.toonflowWorkspaceOperation.findUnique({
             where: { id: result.id },
             include: { workspace: true },
@@ -827,6 +862,16 @@ export async function completeWorkerOperation(nodeId: string, bearer: string | n
                 throw new StudioSchedulerError('object_snapshot_mismatch');
         }
         const evicted = remote && success && operation.kind === 'stop' && result.cachePresent === false && hasSnapshot;
+        const capacityDeferred =
+            node.max_running === 0 && operation.kind === 'start' && !success && errorCode === 'compute_capacity';
+        if (node.max_running === 0 && (operation.kind === 'start' || operation.kind === 'restore')) {
+            // The preceding heartbeat predates this operation. Prevent new
+            // admission with a freed startup reservation and stale measurements.
+            await tx.toonflowWorkerNode.update({
+                where: { id: nodeId },
+                data: { available_cpu_millis: 0, available_memory_bytes: 0n },
+            });
+        }
         await tx.toonflowWorkspaceOperation.update({
             where: { id: operation.id },
             data: {
@@ -848,9 +893,11 @@ export async function completeWorkerOperation(nodeId: string, bearer: string | n
                       ? operation.kind === 'start'
                           ? 'ready'
                           : 'stopped'
-                      : operation.kind === 'stop' && errorCode === 'workspace_busy'
-                        ? 'ready'
-                        : 'failed';
+                      : capacityDeferred
+                        ? 'waiting'
+                        : operation.kind === 'stop' && errorCode === 'workspace_busy'
+                          ? 'ready'
+                          : 'failed';
         await tx.toonflowWorkspace.update({
             where: { id: workspace.id },
             data: {
@@ -1028,6 +1075,8 @@ export async function setStudioResourcePolicy(input: ResourcePolicyInput) {
         const storageMode = input.storage_mode ?? existing?.storage_mode ?? 'local';
         const objectBudget = input.object_storage_budget_bytes ?? existing?.object_storage_budget_bytes ?? 0n;
         if (
+            !Number.isSafeInteger(input.max_running) ||
+            input.max_running < 0 ||
             !['local', 'object'].includes(storageMode) ||
             objectBudget < 0n ||
             (storageMode === 'object' && objectBudget < input.storage_quota_bytes)
@@ -1065,7 +1114,7 @@ export async function registerWorkerNode(input: {
         input.memoryBytes <= 0n ||
         input.diskBytes <= 0n ||
         !Number.isSafeInteger(input.maxRunning) ||
-        input.maxRunning <= 0 ||
+        input.maxRunning < 0 ||
         !['local', 'object'].includes(input.storageMode ?? 'local')
     )
         throw new StudioSchedulerError('invalid_node_configuration', 400);

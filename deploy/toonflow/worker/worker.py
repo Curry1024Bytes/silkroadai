@@ -65,7 +65,11 @@ def load_config(path):
     file_name(config["stateRoot"])
     file_name(config["nginxGeneratedConfig"])
     integer(config["maxCpuMillis"], 100)
-    integer(config["maxRunning"], 1, 500)
+    integer(config["maxRunning"], 0, 500)
+    if config["maxRunning"] == 0:
+        require(config.get("computeCgroup") == "toonflow.slice", "compute_slice_required")
+    integer(config.get("hostCpuReserveMillis", 2000), 0)
+    byte_count(config.get("hostMemoryReserveBytes", str(4 * 1024 * 1024 * 1024)))
     byte_count(config["maxMemoryBytes"], 128 * 1024 * 1024)
     byte_count(config["maxQuotaBytes"], 128 * 1024 * 1024)
     byte_count(config["diskReserveBytes"])
@@ -237,7 +241,11 @@ class Worker:
         disk = os.statvfs(self.runtime.root)
         return {"cpuMillis": cpu, "memoryBytes": str(memory), "diskBytes": str(disk.f_bavail * disk.f_frsize),
                 "imageRevision": self.runtime.revision, "storageMode": self.runtime.storage_mode(), "workspaces": reports,
+                **({"capacityMode": "dynamic"} if self.dynamic_capacity() else {}),
                 **self.budget_report()}
+
+    def dynamic_capacity(self):
+        return getattr(self.runtime, "config", {}).get("maxRunning") == 0
 
     def step(self):
         response = self.control.post("poll", self.report())
@@ -267,6 +275,7 @@ class Worker:
                             "busy": True,
                             "cpuMillis": 0, "memoryBytes": "0", "diskBytes": "0",
                             "imageRevision": self.runtime.revision, "storageMode": self.runtime.storage_mode(),
+                            **({"capacityMode": "dynamic"} if self.dynamic_capacity() else {}),
                             "workspaces": reports, **self.budget_report(),
                         })
                     except (URLError, WorkerError, OSError, ValueError, StorageError):

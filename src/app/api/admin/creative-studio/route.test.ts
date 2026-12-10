@@ -92,7 +92,8 @@ describe('superadmin creative studio management', () => {
     });
 
     it('requires explicit valid policy settings and roundtrips exact byte quantities', async () => {
-        expect((await PATCH(request({ ...policy, max_running: 0 }))).status).toBe(400);
+        expect((await PATCH(request({ ...policy, max_running: -1 }))).status).toBe(400);
+        expect((await PATCH(request({ ...policy, max_running: 1.5 }))).status).toBe(400);
         expect((await PATCH(request({ ...policy, storage_quota_bytes: '0' }))).status).toBe(400);
         expect((await PATCH(request({ ...policy, memory_bytes: 2147483648 }))).status).toBe(400);
         const response = await PATCH(request(policy));
@@ -101,6 +102,10 @@ describe('superadmin creative studio management', () => {
         expect(mocks.upsert).toHaveBeenCalledWith(
             expect.objectContaining({ storage_quota_bytes: 4294967296n, enabled: true }),
         );
+        const dynamic = await PATCH(request({ ...policy, max_running: 0 }));
+        expect(dynamic.status).toBe(200);
+        expect((await dynamic.json()).policy.max_running).toBe(0);
+        expect(mocks.upsert).toHaveBeenLastCalledWith(expect.objectContaining({ max_running: 0 }));
     });
 
     it('roundtrips object quota budgets, allocation totals and an explicit storage conversion', async () => {
@@ -150,6 +155,8 @@ describe('superadmin creative studio management', () => {
         vi.stubEnv('TOONFLOW_WORKER_DATA_ORIGINS', 'https://worker.internal');
         try {
             expect((await PATCH(request({ ...node, private_origin: 'https://unknown.test' }))).status).toBe(400);
+            expect((await PATCH(request({ ...node, max_running: -1 }))).status).toBe(400);
+            expect((await PATCH(request({ ...node, max_running: 1.5 }))).status).toBe(400);
             expect(mocks.register).not.toHaveBeenCalled();
             const response = await PATCH(request(node));
             expect(response.status).toBe(201);
@@ -158,6 +165,9 @@ describe('superadmin creative studio management', () => {
             expect(mocks.register).toHaveBeenCalledWith(
                 expect.objectContaining({ privateOrigin: 'https://worker.internal' }),
             );
+            const dynamic = await PATCH(request({ ...node, max_running: 0 }));
+            expect(dynamic.status).toBe(201);
+            expect(mocks.register).toHaveBeenLastCalledWith(expect.objectContaining({ maxRunning: 0 }));
         } finally {
             vi.unstubAllEnvs();
         }

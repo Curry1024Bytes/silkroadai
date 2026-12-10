@@ -81,7 +81,7 @@ const policyFields = [
     ['storage_quota_bytes', '每个新工作台免费存储（字节）', 'Free storage per new workspace (bytes)', 'bytes'],
     ['cpu_millis', '每实例 CPU（毫核）', 'CPU per instance (millicores)', 'integer'],
     ['memory_bytes', '每实例内存（字节）', 'Memory per instance (bytes)', 'bytes'],
-    ['max_running', '全局运行实例上限', 'Global running instance limit', 'integer'],
+    ['max_running', '全局运行实例上限（0 = 动态）', 'Global instance limit (0 = dynamic)', 'integer'],
     ['disk_reserve_bytes', '节点保留磁盘（字节）', 'Disk reserve per node (bytes)', 'bytes'],
     ['idle_timeout_seconds', '空闲回收（秒）', 'Idle timeout (seconds)', 'integer'],
     ['heartbeat_timeout_seconds', '心跳超时（秒）', 'Heartbeat timeout (seconds)', 'integer'],
@@ -94,7 +94,7 @@ const nodeFields = [
     ['cpu_millis', 'CPU 容量（毫核）', 'CPU capacity (millicores)', 'integer'],
     ['memory_bytes', '内存容量（字节）', 'Memory capacity (bytes)', 'bytes'],
     ['disk_bytes', '磁盘容量（字节）', 'Disk capacity (bytes)', 'bytes'],
-    ['max_running', '运行实例上限', 'Running instance limit', 'integer'],
+    ['max_running', '运行实例上限（0 = 动态）', 'Running instance limit (0 = dynamic)', 'integer'],
 ] as const;
 
 function gibibytes(bytes: string) {
@@ -347,6 +347,13 @@ function StudioAdminContent() {
                                                     {gibibytes(String(data.policy[field]))}
                                                 </span>
                                             )}
+                                            {field === 'max_running' && (
+                                                <span className={`block text-xs ${muted}`}>
+                                                    {en
+                                                        ? '0 enables resource-based scheduling on nodes configured with a limit of 0.'
+                                                        : '全局与节点运行上限均为 0 时，按节点实际资源动态调度。'}
+                                                </span>
+                                            )}
                                         </label>
                                     ))}
                                 </div>
@@ -397,6 +404,13 @@ function StudioAdminContent() {
                                                                 : undefined
                                                     }
                                                 />
+                                                {field === 'max_running' && (
+                                                    <span className={`block text-xs ${muted}`}>
+                                                        {en
+                                                            ? 'Match maxRunning in the worker configuration.'
+                                                            : '此值须与节点管理进程配置的 maxRunning 一致。'}
+                                                    </span>
+                                                )}
                                             </label>
                                         ))}
                                     </div>
@@ -441,8 +455,8 @@ function StudioAdminContent() {
                                                     ? [
                                                           'Node',
                                                           'State / heartbeat',
-                                                          'CPU available / capacity',
-                                                          'Memory available / capacity',
+                                                          'CPU reported available / budget',
+                                                          'Memory reported available / budget',
                                                           'Disk available / capacity',
                                                           'Instances',
                                                           'Maintenance',
@@ -450,8 +464,8 @@ function StudioAdminContent() {
                                                     : [
                                                           '节点',
                                                           '状态 / 心跳',
-                                                          '可用 / 总 CPU',
-                                                          '可用 / 总内存',
+                                                          '上报可用 / CPU 预算',
+                                                          '上报可用 / 内存预算',
                                                           '可用 / 总磁盘',
                                                           '实例',
                                                           '节点维护',
@@ -551,8 +565,16 @@ function StudioAdminContent() {
                                                         )}
                                                     </td>
                                                     <td className="px-2 py-3">
-                                                        {node._count.workspaces} / {node.max_running}{' '}
-                                                        {en ? 'running limit' : '运行上限'}
+                                                        {node._count.workspaces}{' '}
+                                                        {node.max_running > 0
+                                                            ? `/ ${node.max_running} ${en ? 'running limit' : '运行上限'}`
+                                                            : data.policy?.max_running === 0
+                                                              ? en
+                                                                  ? '· Dynamic'
+                                                                  : '· 动态'
+                                                              : en
+                                                                ? '· Global limit applies'
+                                                                : '· 受全局上限约束'}
                                                     </td>
                                                     <td className="px-2 py-3">
                                                         <form

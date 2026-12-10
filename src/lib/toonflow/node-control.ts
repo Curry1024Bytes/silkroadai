@@ -42,6 +42,7 @@ const objectBudget = z
 const pollBody = z
     .object({
         busy: z.boolean().optional(),
+        capacityMode: z.literal('dynamic').optional(),
         cpuMillis: integer,
         memoryBytes: bytes,
         diskBytes: bytes,

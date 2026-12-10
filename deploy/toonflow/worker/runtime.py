@@ -13,7 +13,7 @@ import grp
 from pathlib import Path
 from datetime import datetime, timezone
 
-from gateway import instance_key, uuid, render
+from gateway import INSTANCE, instance_key, uuid, render
 from object_store import WorkspaceStorage, StorageError
 from checkpoint import CheckpointStorage
 from live_capture import CaptureError, CaptureStateUnknown, capture_exists, capture_workspace, remove_capture
@@ -23,6 +23,8 @@ GIB = 1024 * MIB
 BASE = Path(__file__).resolve().parent.parent
 IMAGE = re.compile(r"llmroute/toonflow:v2\.0\.12-hosted-[a-f0-9]{40}\Z")
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
+STUDIO_SLICE = "toonflow.slice"
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
 class WorkerError(Exception):
@@ -114,6 +116,75 @@ def memory_available():
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) * 1024
     raise WorkerError("memory_unavailable")
+
+
+def memory_total():
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) * 1024
+    raise WorkerError("memory_unavailable")
+
+
+def host_cpu_counters():
+    fields = Path("/proc/stat").read_text().splitlines()[0].split()
+    require(fields[0] == "cpu" and len(fields) >= 9, "cpu_unavailable")
+    # Linux includes guest counters in user/nice. I/O wait and steal time
+    # are not usable idle time for admitting additional workloads.
+    values = [int(field) for field in fields[1:9]]
+    require(all(value >= 0 for value in values), "cpu_unavailable")
+    return sum(values), values[3]
+
+
+def slice_cpu_usage(directory):
+    for line in (directory / "cpu.stat").read_text().splitlines():
+        key, value = line.split()
+        if key == "usage_usec":
+            result = int(value)
+            require(result >= 0, "compute_measurement_unavailable")
+            return result
+    raise WorkerError("compute_measurement_unavailable")
+
+
+def slice_limits(directory):
+    quota, period = (int(value) for value in (directory / "cpu.max").read_text().split())
+    memory = int((directory / "memory.max").read_text())
+    require(quota > 0 and period > 0 and memory > 0, "compute_slice_unlimited")
+    return (1000 * quota + period - 1) // period, memory
+
+
+def workspace_compute_rows():
+    """Inspect the managed running containers together, rather than running
+    a per-container Docker stats command on every admission and report."""
+    expected = {}
+    raw = run(*DOCKER, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}")
+    for line in raw.splitlines():
+        identity, name = line.split("\t")
+        if not name.startswith("toonflow-"):
+            continue
+        key = name.removeprefix("toonflow-").removesuffix("-relay")
+        if not INSTANCE.fullmatch(key):
+            continue
+        require(re.fullmatch(r"[a-f0-9]{64}", identity) and identity not in expected,
+                "compute_inventory_unavailable")
+        expected[identity] = name
+    if not expected:
+        return []
+    rows = json.loads(run(*DOCKER, "inspect", *expected))
+    require(len(rows) == len(expected), "compute_inventory_unavailable")
+    for row in rows:
+        identity = row["Id"]
+        require(expected.pop(identity, None) == row["Name"].removeprefix("/")
+                and row["State"]["Running"] is True, "compute_inventory_unavailable")
+    return rows
+
+
+def in_compute_slice(row, slice_name):
+    pid = row["State"]["Pid"]
+    require(type(pid) is int and pid > 0, "compute_inventory_unavailable")
+    cgroup = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+    unified = [line.removeprefix("0::") for line in cgroup if line.startswith("0::")]
+    require(len(unified) == 1, "compute_inventory_unavailable")
+    return unified[0].startswith(f"/{slice_name}/")
 
 
 def filesystem_bytes(volume):
@@ -487,6 +558,7 @@ class Runtime:
             "TOONFLOW_LLMROUTE_HOSTED": "true",
             "TOONFLOW_CPUS": str(record["cpuMillis"] / 1000),
             "TOONFLOW_MEMORY": str(record["memoryBytes"]),
+            "TOONFLOW_CGROUP_PARENT": self.config.get("computeCgroup", "") if self.config.get("maxRunning") == 0 else "",
         }
         return run(*DOCKER, "compose", "--env-file", "/dev/null", "-p", "toonflow-" + key,
                    "-f", str(BASE / "compose.pilot.yaml"), "-f", str(BASE / "worker/compose.worker.yaml"),
@@ -569,11 +641,80 @@ class Runtime:
         self.gateway_keys = keys
 
     def capacity(self):
+        if self.config["maxRunning"] == 0:
+            return self.dynamic_capacity()
         running = [record for record in self.records.values() if self.running(record)]
         cpu = min(os.cpu_count() * 1000, self.config["maxCpuMillis"])
         memory = min(memory_available(), max(0, byte_count(self.config["maxMemoryBytes"]) - sum(int(row["memoryBytes"]) + 128 * MIB for row in running)))
         reserved_cpu = sum(row["cpuMillis"] + 250 for row in running)
         return max(0, cpu - reserved_cpu), memory, self.disk_headroom(), len(running)
+
+    def dynamic_capacity(self):
+        """Admit against measured usage under a finite aggregate cgroup cap.
+
+        Existing containers created outside this slice keep their full configured
+        maximum reserved until they stop. The slice plus that reservation must
+        fit the configured budget even if every admitted workspace peaks at once.
+        """
+        count = 0
+        available_cpu = 0
+        available_memory = 0
+        try:
+            slice_name = self.config["computeCgroup"]
+            require(slice_name == STUDIO_SLICE, "compute_slice_required")
+            directory = CGROUP_ROOT / slice_name
+            rows = workspace_compute_rows()
+            count = len({row["Name"].removesuffix("-relay") for row in rows})
+            legacy_cpu = 0
+            legacy_memory = 0
+            for row in rows:
+                parent = row["HostConfig"].get("CgroupParent")
+                grouped = in_compute_slice(row, slice_name)
+                require(parent != slice_name or grouped, "compute_slice_mismatch")
+                if not grouped:
+                    limits = row["HostConfig"]
+                    nano_cpus = integer(limits["NanoCpus"], 1, 2**63 - 1)
+                    legacy_cpu += (nano_cpus + 999999) // 1000000
+                    legacy_memory += integer(limits["Memory"], 1, 1024 * GIB)
+            group_cpu, group_memory = slice_limits(directory)
+            host_cpu_reserve = self.config.get("hostCpuReserveMillis", 2000)
+            host_memory_reserve = byte_count(self.config.get("hostMemoryReserveBytes", str(4 * GIB)))
+            host_cpu = os.cpu_count() * 1000
+            require(group_cpu + legacy_cpu <= min(self.config["maxCpuMillis"], host_cpu - host_cpu_reserve)
+                    and group_memory + legacy_memory <= min(byte_count(self.config["maxMemoryBytes"]),
+                                                           memory_total() - host_memory_reserve),
+                    "compute_slice_capacity")
+            before_slice = slice_cpu_usage(directory)
+            before_host, before_idle = host_cpu_counters()
+            before_time = time.monotonic_ns()
+            time.sleep(0.25)
+            after_time = time.monotonic_ns()
+            after_host, after_idle = host_cpu_counters()
+            after_slice = slice_cpu_usage(directory)
+            sample_ns = after_time - before_time
+            total_ticks = after_host - before_host
+            idle_ticks = after_idle - before_idle
+            require(sample_ns > 0 and total_ticks > 0 and 0 <= idle_ticks <= total_ticks and after_slice >= before_slice,
+                    "compute_measurement_unavailable")
+            usage_cpu = ((after_slice - before_slice) * 1000000 + sample_ns - 1) // sample_ns
+            host_idle = host_cpu * idle_ticks // total_ticks
+            usage_memory = int((directory / "memory.current").read_text())
+            require(usage_memory >= 0, "compute_measurement_unavailable")
+            available_cpu = max(0, min(group_cpu - usage_cpu, host_idle - host_cpu_reserve - legacy_cpu))
+            available_memory = max(0, min(group_memory - usage_memory,
+                                          memory_available() - host_memory_reserve - legacy_memory))
+        except (OSError, ValueError, WorkerError, subprocess.SubprocessError, KeyError, TypeError, IndexError):
+            # Retain heartbeat and lifecycle control if measurements fail.
+            # No new workspace can be admitted from an unverified report.
+            available_cpu = 0
+            available_memory = 0
+        return available_cpu, available_memory, self.disk_headroom(), count
+
+    def require_compute_capacity(self, cpu, memory):
+        available_cpu, available_memory, _, running = self.capacity()
+        maximum = self.config["maxRunning"]
+        require(cpu + 250 <= available_cpu and memory + 128 * MIB <= available_memory
+                and (maximum == 0 or running < maximum), "compute_capacity")
 
     def start(self, record, payload):
         quota = byte_count(payload["quotaBytes"], 128 * MIB, byte_count(self.config["maxQuotaBytes"]))
@@ -598,12 +739,26 @@ class Runtime:
                     and studio["NanoCpus"] == cpu * 1000000 and studio["Memory"] == memory, "running_policy_changed")
             record.update(quotaBytes=quota, cpuMillis=cpu, memoryBytes=memory)
         else:
-            available_cpu, available_memory, _, running = self.capacity()
-            require(cpu + 250 <= available_cpu and memory + 128 * MIB <= available_memory and running < self.config["maxRunning"], "compute_capacity")
+            self.require_compute_capacity(cpu, memory)
             record.update(quotaBytes=quota, cpuMillis=cpu, memoryBytes=memory)
             self.ensure_workspace_data(record, quota, reserve)
+            # Storage hydration can take arbitrarily longer than a heartbeat.
+            # Check a fresh resource sample before creating any containers.
+            if self.config["maxRunning"] == 0:
+                self.require_compute_capacity(cpu, memory)
             self.sync_gateway(self.gateway_keys | {record["instanceKey"]})
             self.compose(record, "up", "-d", "--no-build", "--pull", "never", "--force-recreate", "studio", "relay")
+            if self.config["maxRunning"] == 0:
+                try:
+                    rows = self.pair(record)
+                    grouped = len(rows) == 2 and all(
+                        row["HostConfig"]["CgroupParent"] == self.config["computeCgroup"] and
+                        in_compute_slice(row, self.config["computeCgroup"]) for row in rows)
+                except (OSError, WorkerError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                    grouped = False
+                if not grouped:
+                    self.compose(record, "stop", "relay", "studio")
+                    raise WorkerError("compute_slice_mismatch")
         for _ in range(80):
             if self.check_pair(record):
                 try:
