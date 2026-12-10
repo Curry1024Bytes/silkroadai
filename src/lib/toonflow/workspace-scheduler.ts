@@ -1,16 +1,24 @@
 import 'server-only';
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Prisma, type ToonflowResourcePolicy, type ToonflowWorkerNode, type ToonflowWorkspace } from '@prisma/client';
+import {
+    Prisma,
+    type ToonflowResourcePolicy,
+    type ToonflowWorkerNode,
+    type ToonflowWorkspace,
+    type ToonflowWorkspaceOperation,
+} from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { getToonflowConfig, studioPortalOrigin, studioTenantId } from './access';
 
 const RUNNING = ['starting', 'ready', 'stopping', 'migrating', 'failed'];
 const OPEN_OPERATION = ['pending', 'claimed'];
 const CLAIM_MS = 5 * 60 * 1000;
+const MAX_OPEN_CHECKPOINTS = 3;
 const RELAY_CPU_MILLIS = 250;
 const RELAY_MEMORY_BYTES = 128n * 1024n * 1024n;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const SHA = /^[0-9a-f]{64}$/;
 const REVISION = /^[0-9a-f]{40}$/;
@@ -48,6 +56,118 @@ export function getWorkspace(tenantId: string, userId: string) {
     return prisma.toonflowWorkspace.findUnique({
         where: { tenant_id_user_id: { tenant_id: tenantId, user_id: userId } },
     });
+}
+
+export type CheckpointStatus =
+    | { state: 'disabled' | 'unavailable' }
+    | { state: 'pending' | 'failed'; captured?: true }
+    | { state: 'succeeded'; checkpointId: string; checkpointSha256: string };
+
+function liveCheckpointsEnabled() {
+    return process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true';
+}
+
+function checkpointStatus(operation: Pick<ToonflowWorkspaceOperation, 'id' | 'state' | 'payload'>): CheckpointStatus {
+    const { checkpointId, checkpointSha256, captureReady } = operation.payload as Prisma.JsonObject;
+    const captured = captureReady === true ? { captured: true as const } : {};
+    if (OPEN_OPERATION.includes(operation.state)) return { state: 'pending', ...captured };
+    return operation.state === 'succeeded' &&
+        checkpointId === operation.id &&
+        typeof checkpointSha256 === 'string' &&
+        SHA.test(checkpointSha256)
+        ? { state: 'succeeded', checkpointId, checkpointSha256 }
+        : { state: 'failed', ...captured };
+}
+
+/** The Shell caller must authenticate the supplied tenant and user. The request
+ * ID is also the durable operation ID, so a network retry never queues twice. */
+export async function requestWorkspaceCheckpoint(
+    tenantId: string,
+    userId: string,
+    requestId: string,
+): Promise<CheckpointStatus> {
+    if (!UUID.test(tenantId) || !UUID.test(userId) || !UUID4.test(requestId)) return { state: 'unavailable' };
+    return coordinated(async (tx, policy) => {
+        const workspace = await tx.toonflowWorkspace.findUnique({
+            where: { tenant_id_user_id: { tenant_id: tenantId, user_id: userId } },
+            include: { node: true },
+        });
+        const prior = await tx.toonflowWorkspaceOperation.findUnique({ where: { id: requestId } });
+        if (prior) {
+            return prior.kind === 'checkpoint' && prior.workspace_id === workspace?.id
+                ? checkpointStatus(prior)
+                : { state: 'unavailable' };
+        }
+        if (!liveCheckpointsEnabled()) return { state: 'disabled' };
+        const now = new Date();
+        if (
+            !policy?.enabled ||
+            !workspace?.node ||
+            workspace.state !== 'ready' ||
+            workspace.storage_mode !== 'object' ||
+            workspace.node.storage_mode !== 'object' ||
+            !workspace.cache_present ||
+            !['active', 'draining'].includes(workspace.node.state) ||
+            !latestHeartbeat(workspace.node, policy, now) ||
+            !(await confirmEntitlement(tx, tenantId, userId))
+        ) {
+            return { state: 'unavailable' };
+        }
+
+        const open = await tx.toonflowWorkspaceOperation.findMany({
+            where: { workspace_id: workspace.id, state: { in: OPEN_OPERATION } },
+            orderBy: { generation: 'desc' },
+            take: MAX_OPEN_CHECKPOINTS,
+        });
+        if (open.length >= MAX_OPEN_CHECKPOINTS || open.some((operation) => operation.kind !== 'checkpoint')) {
+            return { state: 'unavailable' };
+        }
+        // A queued checkpoint reserves its generation without fencing out the
+        // current worker operation. Advance the workspace generation at claim.
+        const generation = (open[0]?.generation ?? workspace.generation) + 1;
+        await tx.toonflowWorkspace.update({
+            where: { id: workspace.id },
+            data: { last_activity_at: now },
+        });
+        await tx.toonflowWorkspaceOperation.create({
+            data: {
+                id: requestId,
+                workspace_id: workspace.id,
+                node_id: workspace.node.id,
+                generation,
+                kind: 'checkpoint',
+                payload: {},
+            },
+        });
+        return { state: 'pending' };
+    });
+}
+
+export async function getWorkspaceCheckpoint(
+    tenantId: string,
+    userId: string,
+    requestId: string,
+): Promise<CheckpointStatus> {
+    if (!UUID.test(tenantId) || !UUID.test(userId) || !UUID4.test(requestId)) return { state: 'unavailable' };
+    const operation = await prisma.toonflowWorkspaceOperation.findUnique({
+        where: { id: requestId, kind: 'checkpoint', workspace: { tenant_id: tenantId, user_id: userId } },
+        select: { id: true, state: true, payload: true },
+    });
+    if (operation) return checkpointStatus(operation);
+    return { state: liveCheckpointsEnabled() ? 'unavailable' : 'disabled' };
+}
+
+export async function getLatestWorkspaceCheckpoint(
+    tenantId: string,
+    userId: string,
+): Promise<({ requestId: string } & CheckpointStatus) | null> {
+    if (!UUID.test(tenantId) || !UUID.test(userId)) return null;
+    const operation = await prisma.toonflowWorkspaceOperation.findFirst({
+        where: { kind: 'checkpoint', workspace: { tenant_id: tenantId, user_id: userId } },
+        orderBy: { generation: 'desc' },
+        select: { id: true, state: true, payload: true },
+    });
+    return operation ? { requestId: operation.id, ...checkpointStatus(operation) } : null;
 }
 
 function startPayload(workspace: ToonflowWorkspace, policy: ToonflowResourcePolicy) {
@@ -504,12 +624,18 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
         }
         // A disabled global policy prevents new operations while allowing previously
         // dispatched work to reconcile safely. Drain mode still permits stop/backup.
-        const operation = await tx.toonflowWorkspaceOperation.findFirst({
+        let operation = await tx.toonflowWorkspaceOperation.findFirst({
             where: {
                 node_id: nodeId,
                 OR: [
                     ...(policy?.enabled
-                        ? [{ state: 'pending', ...(node.state === 'draining' ? { kind: { not: 'start' } } : {}) }]
+                        ? [
+                              {
+                                  state: 'pending',
+                                  workspace: { operations: { none: { state: 'claimed' } } },
+                                  ...(node.state === 'draining' ? { kind: { not: 'start' } } : {}),
+                              },
+                          ]
                         : []),
                     { state: 'claimed', lease_until: { lte: now } },
                 ],
@@ -518,6 +644,33 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
             include: { workspace: true },
         });
         if (!operation) return { operation: null };
+        if (operation.kind === 'checkpoint' && operation.state === 'pending') {
+            // Transaction start timestamps can predate another request that
+            // first acquired the policy lock. Generation defines queue order.
+            operation = await tx.toonflowWorkspaceOperation.findFirstOrThrow({
+                where: { workspace_id: operation.workspace_id, kind: 'checkpoint', state: 'pending' },
+                orderBy: { generation: 'asc' },
+                include: { workspace: true },
+            });
+            if (operation.generation !== operation.workspace.generation + 1)
+                throw new StudioSchedulerError('operation_generation_mismatch');
+            await tx.toonflowWorkspace.update({
+                where: { id: operation.workspace_id },
+                data: { generation: operation.generation },
+            });
+            if (
+                operation.workspace.state !== 'ready' ||
+                operation.workspace.node_id !== nodeId ||
+                !(await confirmEntitlement(tx, operation.workspace.tenant_id, operation.workspace.user_id))
+            ) {
+                await tx.toonflowWorkspaceOperation.update({
+                    where: { id: operation.id },
+                    data: { state: 'cancelled', error_code: 'workspace_not_ready' },
+                });
+                return { operation: null };
+            }
+            operation.workspace.generation = operation.generation;
+        }
         if (
             operation.kind === 'start' &&
             operation.state === 'pending' &&
@@ -550,7 +703,7 @@ export async function pollWorkerNode(nodeId: string, bearer: string | null, repo
                 generation: operation.generation,
                 claimToken,
                 leaseUntil: leaseUntil.toISOString(),
-                payload: operation.payload,
+                payload: operation.kind === 'checkpoint' ? {} : operation.payload,
             },
         };
     });
@@ -560,7 +713,7 @@ export type Completion = {
     id: string;
     generation: number;
     claimToken: string;
-    outcome: 'succeeded' | 'failed';
+    outcome: 'succeeded' | 'failed' | 'captured';
     storageUsedBytes?: bigint;
     cachePresent?: boolean;
     objectSnapshot?: string;
@@ -568,6 +721,8 @@ export type Completion = {
     errorCode?: string;
     backupId?: string;
     backupSha256?: string;
+    checkpointId?: string;
+    checkpointSha256?: string;
 };
 
 export async function completeWorkerOperation(nodeId: string, bearer: string | null, result: Completion) {
@@ -585,14 +740,59 @@ export async function completeWorkerOperation(nodeId: string, bearer: string | n
         ) {
             throw new StudioSchedulerError('stale_operation');
         }
-        if (operation.state === result.outcome) return { accepted: true };
+        const checkpoint = operation.kind === 'checkpoint';
+        const success = result.outcome === 'succeeded';
+        const payload = (operation.payload ?? {}) as Prisma.JsonObject;
+        if (result.outcome === 'captured') {
+            if (!checkpoint) throw new StudioSchedulerError('invalid_checkpoint_result');
+            // An acknowledged capture can be replayed while uploading, or after
+            // the same operation has reached its terminal outcome.
+            if (payload.captureReady === true && ['succeeded', 'failed'].includes(operation.state))
+                return { accepted: true };
+            if (operation.state !== 'claimed' || operation.workspace.generation !== result.generation)
+                throw new StudioSchedulerError('stale_operation');
+            if (operation.workspace.node_id !== nodeId) throw new StudioSchedulerError('stale_node');
+            if (payload.captureReady !== true) {
+                await tx.toonflowWorkspaceOperation.update({
+                    where: { id: operation.id },
+                    data: { payload: { ...payload, captureReady: true } },
+                });
+            }
+            return { accepted: true };
+        }
+        const { checkpointId, checkpointSha256 } = result;
+        const hasCheckpoint = checkpointId !== undefined || checkpointSha256 !== undefined;
+        if (
+            checkpoint && success
+                ? checkpointId !== operation.id || !checkpointSha256 || !SHA.test(checkpointSha256)
+                : hasCheckpoint
+        ) {
+            throw new StudioSchedulerError('invalid_checkpoint_result');
+        }
+        if (operation.state === result.outcome) {
+            if (checkpoint && success && payload.checkpointSha256 !== checkpointSha256) {
+                throw new StudioSchedulerError('invalid_checkpoint_result');
+            }
+            return { accepted: true };
+        }
         if (operation.state !== 'claimed' || operation.workspace.generation !== result.generation)
             throw new StudioSchedulerError('stale_operation');
         const workspace = operation.workspace;
         if (workspace.node_id !== nodeId && operation.kind !== 'restore') throw new StudioSchedulerError('stale_node');
-        const success = result.outcome === 'succeeded';
         const errorCode = success ? null : (result.errorCode ?? 'node_operation_failed');
-        const payload = (operation.payload ?? {}) as Prisma.JsonObject;
+        if (checkpoint) {
+            await tx.toonflowWorkspaceOperation.update({
+                where: { id: operation.id },
+                data: {
+                    state: result.outcome,
+                    error_code: errorCode,
+                    ...(checkpointSha256
+                        ? { payload: { ...payload, checkpointId: operation.id, checkpointSha256 } }
+                        : {}),
+                },
+            });
+            return { accepted: true };
+        }
         if (
             success &&
             operation.kind === 'backup' &&

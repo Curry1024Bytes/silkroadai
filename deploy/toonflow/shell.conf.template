@@ -35,6 +35,8 @@ server {
         proxy_set_header Origin $http_origin;
         proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
         proxy_set_header X-Toonflow-Frame-Needed $http_x_toonflow_frame_needed;
+        proxy_set_header X-Toonflow-Checkpoint-Action $http_x_toonflow_checkpoint_action;
+        proxy_set_header X-Toonflow-Checkpoint-Id $http_x_toonflow_checkpoint_id;
         include /etc/nginx/toonflow/portal-proxy.conf;
     }
     location / { return 404; }

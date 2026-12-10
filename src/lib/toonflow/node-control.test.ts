@@ -112,6 +112,47 @@ describe('worker control request contract', () => {
             objectStoredBytes: BigInt(objectStoredBytes),
         });
     });
+    it('accepts a successful checkpoint only with a valid ID and digest together', async () => {
+        const receipt = {
+            id: nodeId,
+            generation: 3,
+            claimToken: bearer,
+            outcome: 'succeeded',
+            checkpointId: nodeId,
+            checkpointSha256: '2'.repeat(64),
+        };
+        for (const invalid of [
+            { ...receipt, checkpointId: undefined },
+            { ...receipt, checkpointSha256: undefined },
+            { ...receipt, checkpointSha256: 'bad' },
+            { ...receipt, outcome: 'failed' },
+        ]) {
+            expect((await handleNodeControl(post(invalid, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(400);
+        }
+        expect(completeWorkerOperation).not.toHaveBeenCalled();
+        expect((await handleNodeControl(post(receipt, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(200);
+        expect(completeWorkerOperation).toHaveBeenCalledWith(nodeId, bearer, receipt);
+    });
+    it('accepts capture progress with only the operation identity', async () => {
+        const progress = {
+            id: nodeId,
+            generation: 3,
+            claimToken: bearer,
+            outcome: 'captured',
+        };
+        for (const invalid of [
+            { ...progress, checkpointId: nodeId, checkpointSha256: 'a'.repeat(64) },
+            { ...progress, storageUsedBytes: '1' },
+            { ...progress, cachePresent: true },
+            { ...progress, errorCode: 'capture_failed' },
+            { ...progress, backupId: nodeId },
+        ]) {
+            expect((await handleNodeControl(post(invalid, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(400);
+        }
+        expect(completeWorkerOperation).not.toHaveBeenCalled();
+        expect((await handleNodeControl(post(progress, 'Bearer ' + bearer), nodeId, 'complete')).status).toBe(200);
+        expect(completeWorkerOperation).toHaveBeenCalledWith(nodeId, bearer, progress);
+    });
     it('preserves scheduler authentication and stale completion errors', async () => {
         vi.mocked(pollWorkerNode).mockRejectedValueOnce(new StudioSchedulerError('node_unauthorized', 401));
         expect((await handleNodeControl(post(poll, 'Bearer ' + bearer), nodeId, 'poll')).status).toBe(401);

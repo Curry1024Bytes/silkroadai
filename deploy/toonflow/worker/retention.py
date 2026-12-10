@@ -20,6 +20,7 @@ import re
 import stat
 
 from gateway import file_name, instance_key, uuid
+from checkpoint import CheckpointStorage, checkpoint_record
 from object_store import CosBackend, MAX_MANIFEST_BYTES, SHA256, StorageError, WorkspaceStorage, bounded_read, canonical_json, require
 from runtime import Runtime, WorkerError
 from worker import load_config, load_private_json
@@ -29,6 +30,7 @@ MAX_BATCH = 20
 MAX_OBJECTS = 100000
 MAX_GENERATIONS = 2000
 GENERATION_KEY = re.compile(r"generations/([1-9][0-9]{0,9})\.json\Z")
+CHECKPOINT_GENERATION_KEY = re.compile(r"generations/([1-9][0-9]{0,38})\.json\Z")
 SNAPSHOT_KEY = re.compile(r"snapshots/([0-9a-f]{64})\.json\Z")
 BLOB_KEY = re.compile(r"blobs/([0-9a-f]{64})\Z")
 
@@ -163,7 +165,8 @@ def locked_registry(dsn, workspace_id):
                     """, (workspace_id,)).fetchone()
                     require(row is not None, "retention_workspace_missing")
                     operations = connection.execute("""
-                        SELECT id::text, node_id::text, kind, generation, state
+                        SELECT id::text, node_id::text, kind, generation, state,
+                               CASE WHEN kind = 'checkpoint' THEN payload END AS payload
                         FROM toonflow_workspace_operations WHERE workspace_id = %s::uuid
                         ORDER BY generation DESC LIMIT %s
                     """, (workspace_id, MAX_GENERATIONS + 1)).fetchall()
@@ -200,6 +203,8 @@ def validate_registry(row, operations, record, node_id):
 
 
 class Retention:
+    generation_key = GENERATION_KEY
+
     def __init__(self, store, record, quota, pin, stop_generations):
         self.store = store
         self.backend = store.backend
@@ -217,10 +222,26 @@ class Retention:
             key = row["key"]
             require(key.startswith(self.prefix) and key not in values, "retention_scope_mismatch")
             relative = key[len(self.prefix):]
-            require(any(regex.fullmatch(relative) for regex in (GENERATION_KEY, SNAPSHOT_KEY, BLOB_KEY)),
+            require(any(regex.fullmatch(relative) for regex in (self.generation_key, SNAPSHOT_KEY, BLOB_KEY)),
                     "retention_unknown_object")
             values[key] = row
         return values
+
+    def validate_commit(self, generation, manifest):
+        require(manifest["generation"] == generation, "retention_invalid_commit")
+
+    def validate_orphan(self, value, digest):
+        manifest = self.store.validate_manifest(self.record, value, self.quota, digest)
+        require(manifest["generation"] in self.stop_generations, "retention_unknown_generation")
+        return manifest
+
+    def protect_commits(self, committed, manifests):
+        require(committed.get(self.record["generation"]) == self.pin, "retention_current_snapshot_missing")
+        require(manifests[self.pin]["nodeId"] == self.store.node_id, "retention_current_snapshot_identity")
+        protected_generations = set(sorted(committed, reverse=True)[:2])
+        protected_digests = {committed[generation] for generation in protected_generations}
+        require(self.pin in protected_digests, "retention_current_snapshot_missing")
+        return protected_generations, protected_digests
 
     def plan(self, now, limit=MAX_BATCH, verify_contents=False):
         require(type(limit) is int and 1 <= limit <= MAX_BATCH, "retention_invalid_batch")
@@ -242,20 +263,16 @@ class Retention:
                     "retention_invalid_commit")
             digest = marker["sha256"]
             manifest = self.store.load_manifest({**self.record, "generation": generation}, self.quota, digest)
-            require(manifest["generation"] == generation, "retention_invalid_commit")
+            self.validate_commit(generation, manifest)
             committed[generation] = digest
             manifests[digest] = manifest
-        require(committed.get(self.record["generation"]) == self.pin, "retention_current_snapshot_missing")
-        require(manifests[self.pin]["nodeId"] == self.store.node_id, "retention_current_snapshot_identity")
-        protected_generations = set(sorted(committed, reverse=True)[:2])
-        protected_digests = {committed[generation] for generation in protected_generations}
-        require(self.pin in protected_digests, "retention_current_snapshot_missing")
+        protected_generations, protected_digests = self.protect_commits(committed, manifests)
         # Validate all listed metadata. A fresh orphan manifest is retained and
         # protects its referenced blobs as well. No unknown generation can be
         # assigned a retention decision without a known stop operation.
         for key, item in first.items():
             relative = key[len(self.prefix):]
-            generation_match = GENERATION_KEY.fullmatch(relative)
+            generation_match = self.generation_key.fullmatch(relative)
             snapshot_match = SNAPSHOT_KEY.fullmatch(relative)
             if generation_match:
                 generation = int(generation_match.group(1))
@@ -270,8 +287,7 @@ class Retention:
                 if digest not in manifests:
                     value = self.store.get_json(key, MAX_MANIFEST_BYTES)
                     require(value is not None, "retention_inventory_changed")
-                    manifests[digest] = self.store.validate_manifest(self.record, value, self.quota, digest)
-                    require(manifests[digest]["generation"] in self.stop_generations, "retention_unknown_generation")
+                    manifests[digest] = self.validate_orphan(value, digest)
                 if timestamp(item["lastModified"]) >= cutoff:
                     protected_digests.add(digest)
         require(first == self.inventory(), "retention_inventory_changed")
@@ -349,6 +365,77 @@ class Retention:
         return len(current["objects"])
 
 
+class CheckpointRetention(Retention):
+    """Retain the latest two successful save receipts and recent objects."""
+
+    generation_key = CHECKPOINT_GENERATION_KEY
+
+    def __init__(self, store, record, quota, operations):
+        self.operations = {}
+        successful = []
+        for operation in sorted(operations, key=lambda op: op["generation"], reverse=True):
+            if operation["kind"] != "checkpoint":
+                continue
+            checkpoint = checkpoint_record(record, operation["id"])["generation"]
+            require(checkpoint not in self.operations and operation["state"] in ("succeeded", "failed", "cancelled"),
+                    "retention_operation_uncertain")
+            self.operations[checkpoint] = operation
+            if operation["state"] == "succeeded":
+                payload = operation["payload"]
+                require(isinstance(payload, dict) and payload.get("checkpointId") == operation["id"]
+                        and isinstance(payload.get("checkpointSha256"), str)
+                        and SHA256.fullmatch(payload["checkpointSha256"]), "retention_invalid_checkpoint_receipt")
+                successful.append(checkpoint)
+        self.retained = successful[:2]
+        pin = self.operations[self.retained[0]]["payload"]["checkpointSha256"] if self.retained else None
+        super().__init__(CheckpointStorage(store)._storage, record, quota, pin, self.operations)
+
+    def validate_commit(self, generation, manifest):
+        super().validate_commit(generation, manifest)
+        operation = self.operations[generation]
+        require(manifest["nodeId"] == operation["node_id"], "retention_invalid_checkpoint_receipt")
+        if operation["state"] == "succeeded":
+            require(manifest["sha256"] == operation["payload"]["checkpointSha256"],
+                    "retention_invalid_checkpoint_receipt")
+
+    def validate_orphan(self, value, digest):
+        require(isinstance(value, dict) and type(value.get("generation")) is int
+                and value["generation"] in self.operations, "retention_unknown_generation")
+        generation = value["generation"]
+        manifest = self.store.validate_manifest({**self.record, "generation": generation}, value, self.quota, digest)
+        # A failed capture or a conflicting partial upload may have produced an
+        # additional manifest. Keep it during the grace period, and only remove
+        # its blobs after the manifest itself has been deleted.
+        require(manifest["nodeId"] == self.operations[generation]["node_id"], "retention_invalid_checkpoint_receipt")
+        return manifest
+
+    def protect_commits(self, committed, manifests):
+        retained = set(self.retained)
+        for generation in retained:
+            require(committed.get(generation) == self.operations[generation]["payload"]["checkpointSha256"],
+                    "retention_checkpoint_missing")
+        # A prior batch may have removed an old marker before its manifest.
+        # Directly check the known receipt even if the listing omits the object.
+        for generation, operation in self.operations.items():
+            if operation["state"] != "succeeded" or generation in committed:
+                continue
+            digest = operation["payload"]["checkpointSha256"]
+            value = self.store.get_json(self.prefix + f"snapshots/{digest}.json", MAX_MANIFEST_BYTES)
+            if value is not None:
+                manifest = self.validate_orphan(value, digest)
+                self.validate_commit(generation, manifest)
+                manifests[digest] = manifest
+        return retained, {committed[generation] for generation in retained}
+
+    def plan(self, now, limit=MAX_BATCH, verify_contents=False):
+        plan = super().plan(now, limit, verify_contents)
+        plan.pop("planSha256")
+        plan["namespace"] = "checkpoints"
+        plan["retainedCheckpointIds"] = [self.operations[generation]["id"] for generation in self.retained]
+        plan["planSha256"] = hashlib.sha256(canonical_json(plan)).hexdigest()
+        return plan
+
+
 @contextmanager
 def receipt_writer(path):
     # The journal contains no customer filenames or credentials. Each receipt
@@ -374,6 +461,7 @@ def main():
     parser.add_argument("--workspace", required=True, help="Registered workspace UUID")
     parser.add_argument("--plan", required=True, help="Root-private approved plan JSON path")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--checkpoints", action="store_true", help="Clean independent live-save checkpoint storage")
     parser.add_argument("--receipts", help="Root-private JSONL deletion receipts; required with --apply")
     args = parser.parse_args()
     os.umask(0o077)
@@ -406,8 +494,11 @@ def main():
             revalidate()
             backend = CosMaintenanceBackend({**storage_config, "credentialsFile": args.maintenance_credentials})
             store = WorkspaceStorage(backend, storage_config["prefix"], config["nodeId"])
-            retention = Retention(store, record, row["storage_quota_bytes"], row["object_snapshot"],
-                                  [op["generation"] for op in operations if op["kind"] == "stop"])
+            if args.checkpoints:
+                retention = CheckpointRetention(store, record, row["storage_quota_bytes"], operations)
+            else:
+                retention = Retention(store, record, row["storage_quota_bytes"], row["object_snapshot"],
+                                      [op["generation"] for op in operations if op["kind"] == "stop"])
             now = datetime.now(timezone.utc)
             if args.apply:
                 plan = load_private_json(file_name(args.plan), 1024 * 1024)

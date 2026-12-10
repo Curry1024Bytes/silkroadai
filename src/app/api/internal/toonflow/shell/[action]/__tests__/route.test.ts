@@ -10,7 +10,13 @@ import {
     STUDIO_SHELL_COOKIE,
     STUDIO_SHELL_PENDING_COOKIE,
 } from '@/lib/toonflow/grants';
-import { ensureWorkspace, getWorkspace } from '@/lib/toonflow/workspace-scheduler';
+import {
+    ensureWorkspace,
+    getWorkspace,
+    getLatestWorkspaceCheckpoint,
+    getWorkspaceCheckpoint,
+    requestWorkspaceCheckpoint,
+} from '@/lib/toonflow/workspace-scheduler';
 import { getRoutableWorkspace } from '@/lib/toonflow/workspace-access';
 vi.mock('@/lib/toonflow/grants', () => ({
     authenticateShellSession: vi.fn(),
@@ -20,7 +26,13 @@ vi.mock('@/lib/toonflow/grants', () => ({
     STUDIO_SHELL_COOKIE: '__Host-llmroute_studio_shell',
     STUDIO_SHELL_PENDING_COOKIE: '__Host-llmroute_studio_shell_pending',
 }));
-vi.mock('@/lib/toonflow/workspace-scheduler', () => ({ ensureWorkspace: vi.fn(), getWorkspace: vi.fn() }));
+vi.mock('@/lib/toonflow/workspace-scheduler', () => ({
+    ensureWorkspace: vi.fn(),
+    getWorkspace: vi.fn(),
+    getLatestWorkspaceCheckpoint: vi.fn(),
+    getWorkspaceCheckpoint: vi.fn(),
+    requestWorkspaceCheckpoint: vi.fn(),
+}));
 vi.mock('@/lib/toonflow/workspace-access', () => ({ getRoutableWorkspace: vi.fn() }));
 const shell = 'studio.portal.test';
 const host = `studio-w${'a'.repeat(32)}.portal.test`;
@@ -30,6 +42,7 @@ const userId = 'user';
 const session = 'b'.repeat(43);
 const prior = 'd'.repeat(43);
 const ticket = 'c'.repeat(43);
+const checkpointId = '1d4b96a5-2af2-43cd-9c42-720d2f9a9b4e';
 const expiresAt = new Date(Date.now() + 10 * 60_000);
 const shellAccount = {
     portalOrigin: 'https://partner.test',
@@ -57,6 +70,110 @@ function request(action: string, method = 'POST', overrides: Record<string, stri
 function ctx(action: string) {
     return { params: Promise.resolve({ action }) };
 }
+type FrameMessage = { type: string; channel: string; requestId?: string; dirty?: boolean; ok?: boolean };
+type BrowserEvent = { data?: FrameMessage; origin?: string; source?: object; preventDefault: () => void };
+async function shellBrowser(replies: string[], checkpointReplies: Array<{ state: string; captured?: boolean }> = []) {
+    const page = await GET(request('page', 'GET'), ctx('page'));
+    const script = (await page.text()).match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)?.[1];
+    expect(script).toBeTruthy();
+    const element = () => {
+        const listeners = new Map<string, (event: BrowserEvent) => void>();
+        return {
+            style: { display: '' },
+            hidden: false,
+            disabled: false,
+            inert: false,
+            textContent: '',
+            focus: vi.fn(),
+            remove: vi.fn(),
+            setAttribute: vi.fn(),
+            removeAttribute: vi.fn(),
+            addEventListener: (type: string, listener: (event: BrowserEvent) => void) => listeners.set(type, listener),
+            dispatch: (type: string) => listeners.get(type)?.({ preventDefault: vi.fn() }),
+        };
+    };
+    const origin = 'https://' + host;
+    const frameWindow = { postMessage: vi.fn<(message: FrameMessage, targetOrigin: string) => void>() };
+    const elements = {
+        waiting: element(),
+        state: element(),
+        retry: element(),
+        studio: { ...element(), contentWindow: frameWindow },
+        save: element(),
+        exit: { ...element(), href: shellAccount.portalOrigin + '/studio' },
+        resume: element(),
+        leave: element(),
+        'operation-state': element(),
+        'cloud-state': element(),
+    };
+    const form = { submit: vi.fn(), append: vi.fn(), remove: vi.fn() };
+    const poll = vi.fn(async (url: string, options: { headers: Record<string, string> }) => {
+        expect(url).toBe('/_llmroute/status');
+        if (options.headers['X-Toonflow-Checkpoint-Action']) {
+            expect(options.headers['X-Toonflow-Checkpoint-Id']).toMatch(/^[a-f0-9-]{36}$/);
+            const reply = checkpointReplies.shift();
+            return { ok: Boolean(reply), json: async () => reply };
+        }
+        expect(['0', '1']).toContain(options.headers['X-Toonflow-Frame-Needed']);
+        const state = replies.shift();
+        return {
+            ok: true,
+            json: async () => ({
+                state: state?.startsWith('ready:') ? 'ready' : state,
+                origin,
+                ...(state?.startsWith('ready:') ? { checkpoint: { state: state.split(':')[1] } } : {}),
+                ...(state === 'ready' ? { ticket } : {}),
+            }),
+        };
+    });
+    const listeners = new Map<string, (event: BrowserEvent) => void>();
+    const timeouts = new Map<number, { callback: () => void; delay: number }>();
+    const location = { reload: vi.fn(), assign: vi.fn() };
+    let refresh: () => Promise<void> = async () => {};
+    let id = 0;
+    runInNewContext(script!, {
+        fetch: poll,
+        document: {
+            getElementById: (name: keyof typeof elements) => elements[name],
+            createElement: (tag: string) => (tag === 'form' ? form : {}),
+            body: { append: vi.fn() },
+        },
+        location,
+        AbortSignal,
+        crypto: { randomUUID: () => '1d4b96a5-2af2-43cd-9c42-' + String(++id).padStart(12, '0') },
+        window: {
+            addEventListener: (type: string, listener: (event: BrowserEvent) => void) => listeners.set(type, listener),
+            removeEventListener: (type: string) => listeners.delete(type),
+        },
+        setTimeout: (callback: () => void, delay: number) => {
+            timeouts.set(++id, { callback, delay });
+            return id;
+        },
+        clearTimeout: (timer: number) => timeouts.delete(timer),
+        setInterval: (callback: () => Promise<void>) => (refresh = callback),
+    });
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    await tick();
+    return {
+        elements,
+        form,
+        poll,
+        refresh,
+        tick,
+        location,
+        listeners,
+        messages: frameWindow.postMessage,
+        message(data: FrameMessage, overrides: Partial<BrowserEvent> = {}) {
+            listeners.get('message')?.({ data, origin, source: frameWindow, preventDefault: vi.fn(), ...overrides });
+        },
+        timeout(delay: number) {
+            const entry = [...timeouts].find(([, timer]) => timer.delay === delay);
+            expect(entry).toBeDefined();
+            timeouts.delete(entry![0]);
+            entry![1].callback();
+        },
+    };
+}
 beforeEach(() => {
     vi.clearAllMocks();
     vi.stubEnv('TOONFLOW_ENABLED', 'true');
@@ -65,6 +182,7 @@ beforeEach(() => {
     vi.stubEnv('PORTAL_HOST_ONLY_COOKIES', 'true');
     vi.stubEnv('BRAND_COOKIE_DOMAIN', '.portal.test');
     vi.stubEnv('TOONFLOW_SELF_SERVICE_ENABLED', 'true');
+    vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'false');
     vi.stubEnv('TOONFLOW_ACCOUNTS', '');
     vi.stubEnv('TOONFLOW_GATEWAY_SECRET', secret);
     vi.stubEnv('PORTAL_FLAVOR', '');
@@ -76,6 +194,9 @@ beforeEach(() => {
     );
     vi.mocked(exchangeSelfServiceTicket).mockResolvedValue({ session, expiresAt });
     vi.mocked(issueWorkspaceTicket).mockResolvedValue(ticket);
+    vi.mocked(getLatestWorkspaceCheckpoint).mockResolvedValue(null);
+    vi.mocked(requestWorkspaceCheckpoint).mockResolvedValue({ state: 'pending' });
+    vi.mocked(getWorkspaceCheckpoint).mockResolvedValue({ state: 'pending' });
 });
 afterEach(() => vi.unstubAllEnvs());
 describe('studio shell route', () => {
@@ -171,51 +292,19 @@ describe('studio shell route', () => {
         expect(issueWorkspaceTicket).not.toHaveBeenCalled();
     });
     it('keeps a stopped browser tab passive until the user requests another frame', async () => {
-        const page = await GET(request('page', 'GET'), ctx('page'));
-        const script = (await page.text()).match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)?.[1];
-        expect(script).toBeTruthy();
-        const element = () => ({ style: { display: '' }, hidden: false, textContent: '', append: vi.fn() });
-        let retryClick = () => {};
-        const elements = {
-            waiting: element(),
-            state: element(),
-            retry: {
-                ...element(),
-                addEventListener: (_event: string, listener: () => void) => (retryClick = listener),
-            },
-            studio: element(),
-        };
-        const form = { submit: vi.fn(), append: vi.fn(), remove: vi.fn() };
-        const replies = ['ready', 'stopping', 'stopped', 'stopped', 'ready'];
-        const poll = vi.fn(async (url: string, options: { headers: Record<string, string> }) => {
-            expect(url).toBe('/_llmroute/status');
-            expect(['0', '1']).toContain(options.headers['X-Toonflow-Frame-Needed']);
-            const state = replies.shift();
-            return {
-                ok: true,
-                json: async () => ({ state, origin: 'https://' + host, ...(state === 'ready' ? { ticket } : {}) }),
-            };
-        });
-        let refresh: () => Promise<void> = async () => {};
-        runInNewContext(script!, {
-            fetch: poll,
-            document: {
-                getElementById: (id: keyof typeof elements) => elements[id],
-                createElement: (tag: string) => (tag === 'form' ? form : {}),
-                body: { append: vi.fn() },
-            },
-            location: { reload: vi.fn() },
-            setInterval: (callback: () => Promise<void>) => (refresh = callback),
-        });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await refresh();
-        await refresh();
-        await refresh();
+        const browser = await shellBrowser(['ready', 'stopping', 'stopped', 'stopped', 'ready']);
+        const { elements, form, poll } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = browser.messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        await browser.refresh();
+        await browser.refresh();
+        await browser.refresh();
         expect(elements.retry.textContent).toBe('重新打开');
         expect(elements.retry.hidden).toBe(false);
         expect(form.submit).toHaveBeenCalledTimes(1);
-        retryClick();
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        elements.retry.dispatch('click');
+        await browser.tick();
         expect(poll.mock.calls.map(([, options]) => options.headers['X-Toonflow-Frame-Needed'])).toEqual([
             '1',
             '0',
@@ -224,6 +313,214 @@ describe('studio shell route', () => {
             '1',
         ]);
         expect(form.submit).toHaveBeenCalledTimes(2);
+    });
+    it('retries iframe initialization and only applies dirty state from the active frame', async () => {
+        const browser = await shellBrowser(['ready']);
+        const { messages, listeners, elements } = browser;
+        expect(listeners.has('beforeunload')).toBe(true);
+        elements.studio.dispatch('load');
+        const [init, origin] = messages.mock.calls[0];
+        expect(init.type).toBe('llmroute:studio:init');
+        expect(origin).toBe('https://' + host);
+        browser.timeout(500);
+        expect(messages).toHaveBeenLastCalledWith(init, origin);
+        const ready = { type: 'llmroute:studio:ready', channel: init.channel, dirty: false };
+        browser.message(ready, { origin: 'https://other.test' });
+        browser.message(ready, { source: {} });
+        browser.message({ ...ready, channel: 'prior-channel' });
+        expect(listeners.has('beforeunload')).toBe(true);
+        browser.message(ready);
+        expect(listeners.has('beforeunload')).toBe(false);
+        browser.message({ type: 'llmroute:studio:dirty', channel: init.channel, dirty: true });
+        expect(listeners.has('beforeunload')).toBe(true);
+    });
+    it('waits for the matching local save and exit replies before returning to the portal', async () => {
+        const browser = await shellBrowser(['ready']);
+        const { messages, elements, location } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        elements.save.dispatch('click');
+        const save = messages.mock.lastCall![0];
+        expect(save).toMatchObject({ type: 'llmroute:studio:save-request', channel });
+        browser.message({ ...save, type: 'llmroute:studio:save-result', ok: true });
+        expect(elements['operation-state'].textContent).toBe('已保存到工作台本地。');
+        expect(location.assign).not.toHaveBeenCalled();
+
+        elements.exit.dispatch('click');
+        const exit = messages.mock.lastCall![0];
+        expect(exit).toMatchObject({ type: 'llmroute:studio:exit-request', channel });
+        expect(elements.studio.inert).toBe(true);
+        const result = { ...exit, type: 'llmroute:studio:exit-result', ok: true };
+        browser.message({ ...result, requestId: save.requestId });
+        browser.message(result, { source: {} });
+        expect(location.assign).not.toHaveBeenCalled();
+        browser.message(result);
+        expect(location.assign).toHaveBeenCalledWith(shellAccount.portalOrigin + '/studio');
+        expect(browser.listeners.has('beforeunload')).toBe(false);
+    });
+    it('authenticates checkpoint requests and polls without allocating a new workspace', async () => {
+        const checkpointHeaders = {
+            'x-toonflow-checkpoint-action': 'request',
+            'x-toonflow-checkpoint-id': checkpointId,
+        };
+        const submit = () => POST(request('status', 'POST', checkpointHeaders), ctx('status'));
+        expect(await (await submit()).json()).toEqual({ state: 'pending' });
+        expect(requestWorkspaceCheckpoint).toHaveBeenCalledWith(tenantId, userId, checkpointId);
+        expect(
+            await (
+                await POST(
+                    request('status', 'POST', {
+                        ...checkpointHeaders,
+                        'x-toonflow-checkpoint-action': 'status',
+                    }),
+                    ctx('status'),
+                )
+            ).json(),
+        ).toEqual({ state: 'pending' });
+        expect(getWorkspaceCheckpoint).toHaveBeenCalledWith(tenantId, userId, checkpointId);
+        expect(
+            (
+                await POST(
+                    request('status', 'POST', {
+                        ...checkpointHeaders,
+                        'x-toonflow-checkpoint-id': 'bad',
+                    }),
+                    ctx('status'),
+                )
+            ).status,
+        ).toBe(400);
+        expect(
+            (
+                await POST(
+                    request('status', 'POST', {
+                        ...checkpointHeaders,
+                        origin: 'https://other.test',
+                    }),
+                    ctx('status'),
+                )
+            ).status,
+        ).toBe(403);
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+    });
+    it('reports the latest checkpoint when reopening or passively polling', async () => {
+        vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
+        vi.mocked(getLatestWorkspaceCheckpoint).mockResolvedValue({ requestId: checkpointId, state: 'pending' });
+        expect(await (await POST(request('status'), ctx('status'))).json()).toMatchObject({
+            state: 'ready',
+            checkpoint: { requestId: checkpointId, state: 'pending' },
+        });
+        expect(getLatestWorkspaceCheckpoint).toHaveBeenCalledWith(tenantId, userId);
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+    });
+    it('shows a pending cloud sync after local save and only confirms it after a completed checkpoint', async () => {
+        vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
+        const browser = await shellBrowser(
+            ['ready', 'ready:succeeded'],
+            [{ state: 'pending' }, { state: 'pending', captured: true }],
+        );
+        const { elements, messages, poll } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        elements.save.dispatch('click');
+        const save = messages.mock.lastCall![0];
+        browser.message({ ...save, type: 'llmroute:studio:save-result', ok: true });
+        await browser.tick();
+        expect(poll.mock.lastCall![1].headers).toMatchObject({
+            'X-Toonflow-Checkpoint-Action': 'request',
+            'X-Toonflow-Checkpoint-Id': save.requestId,
+        });
+        expect(elements['cloud-state'].textContent).toContain('准备云端副本');
+        expect(elements.studio.inert).toBe(true);
+        browser.timeout(1000);
+        await browser.tick();
+        expect(poll.mock.lastCall![1].headers).toMatchObject({
+            'X-Toonflow-Checkpoint-Action': 'status',
+            'X-Toonflow-Checkpoint-Id': save.requestId,
+        });
+        expect(elements['cloud-state'].textContent).toContain('正在同步');
+        expect(elements.studio.inert).toBe(false);
+        await browser.refresh();
+        expect(elements['cloud-state'].textContent).toContain('已同步');
+    });
+    it('requires queue acknowledgement before exit and distinguishes a local save from failed cloud queueing', async () => {
+        vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
+        const browser = await shellBrowser(['ready'], [{ state: 'unavailable' }, { state: 'pending', captured: true }]);
+        const { elements, messages, location } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        elements.exit.dispatch('click');
+        browser.message({ ...messages.mock.lastCall![0], type: 'llmroute:studio:exit-result', ok: true });
+        await browser.tick();
+        expect(location.assign).not.toHaveBeenCalled();
+        expect(elements['operation-state'].textContent).toContain('本地已保存');
+        expect(elements.leave.hidden).toBe(false);
+        elements.exit.dispatch('click');
+        browser.message({ ...messages.mock.lastCall![0], type: 'llmroute:studio:exit-result', ok: true });
+        await browser.tick();
+        expect(location.assign).toHaveBeenCalledWith(shellAccount.portalOrigin + '/studio');
+    });
+    it('accepts a matching inner-project checkpoint request without leaving the studio', async () => {
+        vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
+        const browser = await shellBrowser(['ready'], [{ state: 'pending', captured: true }]);
+        const { elements, messages, location } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        const checkpoint = { type: 'llmroute:studio:checkpoint-request', channel, requestId: checkpointId };
+        browser.message(checkpoint, { source: {} });
+        expect(messages.mock.calls).toHaveLength(1);
+        browser.message(checkpoint);
+        await browser.tick();
+        expect(messages.mock.lastCall![0]).toMatchObject({
+            type: 'llmroute:studio:checkpoint-result',
+            channel,
+            requestId: checkpointId,
+            ok: true,
+        });
+        expect(location.assign).not.toHaveBeenCalled();
+    });
+    it('offers an explicit choice after failed or unavailable exit confirmation', async () => {
+        const browser = await shellBrowser(['ready']);
+        const { messages, elements, location } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        elements.exit.dispatch('click');
+        expect(messages.mock.lastCall![0].type).toBe('llmroute:studio:init');
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: true });
+        const first = messages.mock.lastCall![0];
+        browser.message({ ...first, type: 'llmroute:studio:exit-result', ok: false });
+        expect(location.assign).not.toHaveBeenCalled();
+        expect(elements.leave.hidden).toBe(false);
+        expect(elements.resume.hidden).toBe(false);
+        expect(elements.studio.inert).toBe(false);
+        elements.resume.dispatch('click');
+        expect(elements.leave.hidden).toBe(true);
+        elements.exit.dispatch('click');
+        expect(messages.mock.lastCall![0].requestId).not.toBe(first.requestId);
+        browser.timeout(15000);
+        expect(elements.leave.hidden).toBe(false);
+        expect(location.assign).not.toHaveBeenCalled();
+        elements.leave.dispatch('click');
+        expect(location.assign).toHaveBeenCalledWith(shellAccount.portalOrigin + '/studio');
+    });
+    it('invalidates a pending exit if the active iframe loads another document', async () => {
+        const browser = await shellBrowser(['ready']);
+        const { messages, elements, location } = browser;
+        elements.studio.dispatch('load');
+        const { channel } = messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: true });
+        elements.exit.dispatch('click');
+        const oldRequest = messages.mock.lastCall![0];
+        elements.studio.dispatch('load');
+        expect(messages.mock.lastCall![0].channel).not.toBe(channel);
+        browser.message({ ...oldRequest, type: 'llmroute:studio:exit-result', ok: true });
+        expect(location.assign).not.toHaveBeenCalled();
+        expect(elements.leave.hidden).toBe(false);
+        expect(browser.listeners.has('beforeunload')).toBe(true);
     });
     it('prepares and reopens a workspace without contacting any model or billing endpoint', async () => {
         const upstream = vi.fn(async () => {

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from gateway import render, instance_key, private_listener
-from runtime import Runtime, WorkerError, persisted_tasks, byte_count, filesystem_bytes, GIB, MIB
+from runtime import Runtime, WorkerError, CheckpointRetry, CheckpointRecoveryPending, persisted_tasks, byte_count, filesystem_bytes, GIB, MIB
 from adopt_pilot import archive_members
 from worker import Worker
 
@@ -101,6 +101,60 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.worker.execute(op)['errorCode'], 'workspace_busy')
         self.assertEqual(self.runtime.stops, 1)
         self.assertEqual(self.worker.execute(operation())['errorCode'], 'stale_operation')
+
+    def checkpoint_operation(self):
+        self.worker.execute(operation())
+        op = operation()
+        op.update(kind='checkpoint', generation=2, id='8bb94b4e-f943-46dc-9f39-a8fb61d65ecc', payload={})
+        return op
+
+    def test_checkpoint_retry_count_is_durable_and_receipt_is_replayed(self):
+        op = self.checkpoint_operation()
+        details = {"checkpointId": op["id"], "checkpointSha256": "A" * 64}
+        with patch.object(self.runtime, "checkpoint", create=True,
+                          side_effect=[CheckpointRetry("checkpoint_storage_failed"), details]) as method, \
+                patch("worker.time.sleep"):
+            result = self.worker.execute(op)
+            self.assertEqual(result["outcome"], "succeeded")
+            self.assertEqual(result["checkpointId"], op["id"])
+            self.assertEqual(self.worker.execute({**op, "claimToken": "B" * 43})["checkpointSha256"],
+                             details["checkpointSha256"])
+            self.assertEqual(method.call_count, 2)
+        self.assertEqual(self.records[KEY]["state"], "ready")
+        self.assertTrue(any(row[KEY].get("checkpointFailures") == 1 and row[KEY]["result"] is None
+                            for row in self.journal))
+
+    def test_checkpoint_ends_after_three_storage_failures_without_disabling_workspace(self):
+        op = self.checkpoint_operation()
+        with patch.object(self.runtime, "checkpoint", create=True,
+                          side_effect=CheckpointRetry("checkpoint_storage_failed")) as method, \
+                patch("worker.time.sleep"):
+            result = self.worker.execute(op)
+            self.assertEqual(result["outcome"], "failed")
+            self.assertEqual(result["errorCode"], "checkpoint_storage_failed")
+            self.assertEqual(self.worker.execute(op), result)
+            self.assertEqual(method.call_count, 3)
+        self.assertEqual(self.records[KEY]["checkpointFailures"], 3)
+        self.assertEqual(self.records[KEY]["state"], "ready")
+
+    def test_unknown_thaw_keeps_operation_pending_until_same_generation_retries(self):
+        op = self.checkpoint_operation()
+        details = {"checkpointId": op["id"], "checkpointSha256": "A" * 64}
+        with patch.object(self.runtime, "checkpoint", create=True,
+                          side_effect=[CheckpointRecoveryPending("live_capture_thaw_unconfirmed"), details]):
+            with self.assertRaises(CheckpointRecoveryPending):
+                self.worker.execute(op)
+            self.assertIsNone(self.journal[-1][KEY]["result"])
+            self.assertEqual(self.records[KEY]["state"], "ready")
+            self.assertEqual(self.worker.execute(op)["outcome"], "succeeded")
+
+    def test_checkpoint_retry_respects_persisted_limit_after_restart(self):
+        op = self.checkpoint_operation()
+        self.records[KEY].update(generation=op["generation"], operationId=op["id"],
+                                 kind="checkpoint", payload={}, result=None, checkpointFailures=3)
+        with patch.object(self.runtime, "checkpoint", create=True) as method:
+            self.assertEqual(self.worker.execute(op)["errorCode"], "checkpoint_storage_failed")
+            method.assert_not_called()
 
     def test_unknown_paths_and_actions_rejected(self):
         op = operation()
@@ -233,7 +287,8 @@ class CapacityAndActivityTests(unittest.TestCase):
             runtime.image_file = lambda path: path.stat()
             info = os.statvfs(root)
             expected = info.f_bavail * info.f_frsize - (GIB - image.stat().st_blocks * 512)
-            self.assertEqual(runtime.disk_headroom(), max(0, expected))
+            with patch("runtime.os.statvfs", return_value=info):
+                self.assertEqual(runtime.disk_headroom(), max(0, expected))
             with patch.object(runtime, 'disk_headroom', return_value=2 * GIB):
                 runtime.reserve_disk(GIB, 0)
                 with self.assertRaises(WorkerError):

@@ -5,8 +5,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from checkpoint import CheckpointStorage, checkpoint_record
 from object_store import StorageError, WorkspaceStorage, canonical_json
-from retention import CosMaintenanceBackend, Retention, GRACE, MAX_BATCH, object_entry, validate_registry
+from retention import CheckpointRetention, CosMaintenanceBackend, Retention, GRACE, MAX_BATCH, object_entry, validate_registry
 from test_object_store import MemoryBackend, NODE, NODE_B, PREFIX, WORKSPACE
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
@@ -290,6 +291,121 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(len(plan['objects']), MAX_BATCH)
         self.apply(plan)
         self.assertEqual(len(self.retention.plan(NOW)['objects']), 3)
+
+
+class CheckpointRetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.data = self.root / 'data'
+        self.data.mkdir()
+        self.backend = MaintenanceMemoryBackend()
+        self.store = WorkspaceStorage(self.backend, PREFIX, NODE, owner=(os.getuid(), os.getgid()))
+        self.checkpoints = CheckpointStorage(self.store)
+        self.quota = 1024 * 1024
+        self.record = {'workspaceId': WORKSPACE, 'instanceKey': 'w' + WORKSPACE.replace('-', ''), 'generation': 10}
+        self.operations = []
+        self.manifests = {}
+        # UUID integer ordering intentionally contradicts scheduler save ordering.
+        self.ids = ['ffffffff-ffff-4fff-8fff-ffffffffffff', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc']
+        self.prefix = self.checkpoints._storage.base_key(self.record) + '/'
+        (self.data / 'shared').write_bytes(b'shared save data')
+        for number, checkpoint in enumerate(self.ids[:3], 1):
+            self.capture(checkpoint, number)
+        self.stop = self.store.snapshot(self.record, self.data, self.quota)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def capture(self, checkpoint, generation):
+        (self.data / 'scene').write_bytes(f'scene {generation}'.encode())
+        manifest = self.checkpoints.capture(self.record, checkpoint, self.data, self.quota)
+        self.operations.append({'id': checkpoint, 'kind': 'checkpoint', 'state': 'succeeded',
+                                'generation': generation, 'node_id': NODE,
+                                'payload': {'checkpointId': checkpoint, 'checkpointSha256': manifest['sha256']}})
+        self.manifests[checkpoint] = manifest
+        return manifest
+
+    def retention(self):
+        return CheckpointRetention(self.store, self.record, self.quota, self.operations)
+
+    def key(self, checkpoint):
+        generation = checkpoint_record(self.record, checkpoint)['generation']
+        return self.prefix + f'generations/{generation}.json'
+
+    def test_preserves_latest_successes_in_scheduler_order_and_stopped_storage(self):
+        isolated_keys = {key for key in self.backend.objects if not key.startswith(self.prefix)}
+        retained = self.ids[1:3][::-1]
+        old_manifest = self.manifests[self.ids[0]]
+        old_blob = self.prefix + 'blobs/' + next(entry['sha256'] for entry in old_manifest['files'] if entry['path'] == 'scene')
+        retention = self.retention()
+        for phase, key in [('generations', self.key(self.ids[0])),
+                           ('snapshots', self.prefix + 'snapshots/' + old_manifest['sha256'] + '.json'),
+                           ('blobs', old_blob)]:
+            plan = retention.plan(NOW)
+            self.assertEqual(plan['namespace'], 'checkpoints')
+            self.assertEqual(plan['retainedCheckpointIds'], retained)
+            self.assertEqual(plan['phase'], phase)
+            self.assertEqual([item['key'] for item in plan['objects']], [key])
+            self.assertEqual(retention.apply(plan, NOW, lambda: None, lambda _: None), 1)
+        self.assertEqual(retention.plan(NOW)['objects'], [])
+        self.assertTrue(isolated_keys <= set(self.backend.objects))
+        self.assertEqual(self.store.load_manifest(self.record, self.quota), self.stop)
+        for checkout in retained:
+            output = self.root / checkout
+            output.mkdir()
+            self.checkpoints.restore(self.record, checkout, self.manifests[checkout]['sha256'], output, self.quota)
+            self.assertEqual((output / 'shared').read_bytes(), b'shared save data')
+
+    def test_requires_both_exact_receipts_even_if_listing_omits_them(self):
+        for checkpoint in self.ids[1:3]:
+            self.backend.hidden.add(self.key(checkpoint))
+            self.backend.hidden.add(self.prefix + 'snapshots/' + self.manifests[checkpoint]['sha256'] + '.json')
+        retention = self.retention()
+        plan = retention.plan(NOW)
+        self.assertEqual(plan['retainedCheckpointIds'], self.ids[1:3][::-1])
+        self.backend.objects.pop(self.key(self.ids[1]))
+        with self.assertRaisesRegex(StorageError, 'retention_checkpoint_missing'):
+            retention.plan(NOW)
+        self.assertEqual(self.backend.removed, [])
+
+    def test_rejects_receipt_digest_or_identity_mismatch(self):
+        self.operations[-1]['payload']['checkpointSha256'] = 'a' * 64
+        with self.assertRaisesRegex(StorageError, 'retention_invalid_checkpoint_receipt'):
+            self.retention().plan(NOW)
+        self.operations[-1]['payload']['checkpointSha256'] = self.manifests[self.ids[2]]['sha256']
+        self.operations[-1]['payload']['checkpointId'] = self.ids[1]
+        with self.assertRaisesRegex(StorageError, 'retention_invalid_checkpoint_receipt'):
+            self.retention()
+        self.assertEqual(self.backend.removed, [])
+
+    def test_keeps_recent_orphan_manifest_and_older_referenced_blob(self):
+        orphan_content = b'partial checkpoint'
+        orphan_key = self.prefix + 'blobs/' + hashlib.sha256(orphan_content).hexdigest()
+        self.backend.create(orphan_key, orphan_content)
+        self.backend.age = RECENT
+        self.backend.fail_generations = True
+        (self.data / 'scene').write_bytes(orphan_content)
+        with self.assertRaisesRegex(StorageError, 'storage_write_failed'):
+            self.checkpoints.capture(self.record, self.ids[3], self.data, self.quota)
+        self.operations.append({'id': self.ids[3], 'kind': 'checkpoint', 'state': 'failed', 'generation': 4,
+                                'node_id': NODE, 'payload': {}})
+        retention = self.retention()
+        for _ in range(3):
+            retention.apply(retention.plan(NOW), NOW, lambda: None, lambda _: None)
+        self.assertIn(orphan_key, self.backend.objects)
+        self.assertEqual(retention.plan(NOW)['retainedCheckpointIds'], self.ids[1:3][::-1])
+
+    def test_old_receipt_manifest_hidden_and_marker_deleted_still_protects_blobs(self):
+        old = self.ids[0]
+        old_manifest = self.manifests[old]
+        old_blob = self.prefix + 'blobs/' + next(entry['sha256'] for entry in old_manifest['files'] if entry['path'] == 'scene')
+        retention = self.retention()
+        retention.apply(retention.plan(NOW), NOW, lambda: None, lambda _: None)
+        self.backend.hidden.add(self.prefix + 'snapshots/' + old_manifest['sha256'] + '.json')
+        plan = retention.plan(NOW)
+        self.assertNotIn(old_blob, [row['key'] for row in plan['objects']])
 
 
 class RegistryTests(unittest.TestCase):

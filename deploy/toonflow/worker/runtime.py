@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 
 from gateway import instance_key, uuid, render
 from object_store import WorkspaceStorage, StorageError
+from checkpoint import CheckpointStorage
+from live_capture import CaptureError, CaptureStateUnknown, capture_exists, capture_workspace, remove_capture
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -25,6 +27,14 @@ DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 
 class WorkerError(Exception):
     pass
+
+
+class CheckpointRetry(WorkerError):
+    """An interrupted COS request may be retried against the same captured data."""
+
+
+class CheckpointRecoveryPending(WorkerError):
+    """Keep the scheduler operation open while the capture helper reconciles."""
 
 
 def require(condition, code):
@@ -187,6 +197,7 @@ class Runtime:
         require(image["Config"]["Labels"].get("org.llmroute.integration.revision") == self.revision, "image_revision")
         self.storage = WorkspaceStorage.from_config(config)
         self.persist = None
+        self.checkpoint_captured = None
         require(os.path.ismount(self.root), "dedicated_data_mount_required")
         private_directory(self.root, 0o711)
         for name in ("workspaces", "volumes", "backups"):
@@ -215,6 +226,63 @@ class Runtime:
 
     def storage_mode(self):
         return "object" if getattr(self, "storage", None) is not None else "local"
+
+    def live_checkpoint_enabled(self):
+        return self.config.get("liveCheckpoints") is True and self.storage_mode() == "object"
+
+    def checkpoint(self, record, payload):
+        require(self.live_checkpoint_enabled() and record.get("storageMode") == "object",
+                "live_checkpoint_unavailable")
+        operation = record["operationId"]
+        quota = record["quotaBytes"]
+        scratch = self.root / "checkpoints"
+        private_directory(scratch)
+        checkpoints = CheckpointStorage(self.storage)
+        try:
+            existing = capture_exists(scratch, operation)
+            notify = getattr(self, "checkpoint_captured", None)
+            if not existing and record.get("checkpointCaptured"):
+                # Never replace a previously acknowledged version with newer
+                # live edits if its immutable local copy has gone missing.
+                manifest = checkpoints.committed(record, operation, quota)
+                require(manifest is not None, "live_checkpoint_copy_missing")
+                if notify is not None:
+                    notify()
+            else:
+                mount = self.directory(record)
+                loop = None
+                if not existing:
+                    require(record.get("storageAuthority") == "local" and self.check_pair(record),
+                            "live_checkpoint_unavailable")
+                    loop = self.mount_source(record)
+                    require(loop is not None, "workspace_mount_missing")
+                    self.reserve_disk(quota, byte_count(self.config["diskReserveBytes"]))
+                with capture_workspace(self.volume(record), mount, loop, scratch,
+                                       byte_count(self.config["diskReserveBytes"]), operation) as data:
+                    if not record.get("checkpointCaptured"):
+                        self.storage_update(record, checkpointCaptured=True)
+                    if notify is not None:
+                        notify()
+                    manifest = checkpoints.committed(record, operation, quota)
+                    if manifest is None:
+                        manifest = checkpoints.capture(record, operation, data, quota)
+        except CaptureStateUnknown as error:
+            raise CheckpointRecoveryPending(str(error)) from None
+        except CaptureError as error:
+            raise WorkerError(str(error)) from None
+        except StorageError as error:
+            if str(error) in ("storage_read_failed", "storage_write_failed"):
+                raise CheckpointRetry("checkpoint_storage_failed") from None
+            raise WorkerError("checkpoint_storage_failed") from None
+        return {"checkpointId": operation, "checkpointSha256": manifest["sha256"]}
+
+    def cleanup_checkpoint(self, operation):
+        scratch = self.root / "checkpoints"
+        if scratch.exists():
+            try:
+                remove_capture(scratch, operation)
+            except (CaptureError, OSError):
+                print("Checkpoint staging cleanup unavailable", flush=True)
 
     def storage_update(self, record, **changes):
         # Persist authority and the exact committed snapshot before allowing a
@@ -350,6 +418,10 @@ class Runtime:
             instance_key(path.stem)
             entry = self.image_file(path)
             outstanding += max(0, entry.st_size - entry.st_blocks * 512)
+        # A retained reflink may incur copy-on-write allocation anywhere in
+        # its logical range. Reserve that range until the capture is removed.
+        for path in (self.root / "checkpoints").glob("*/snapshot.*"):
+            outstanding += self.image_file(path).st_size
         # Sparse files reserve logical capacity but allocate physical blocks on write.
         return max(0, info.f_bavail * info.f_frsize - outstanding)
 

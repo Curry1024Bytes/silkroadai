@@ -87,7 +87,7 @@ const completeBody = z
         id: uuid,
         generation: integer.min(1),
         claimToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-        outcome: z.enum(['succeeded', 'failed']),
+        outcome: z.enum(['succeeded', 'failed', 'captured']),
         storageUsedBytes: bytes.optional(),
         cachePresent: z.boolean().optional(),
         objectSnapshot: z
@@ -104,12 +104,30 @@ const completeBody = z
             .string()
             .regex(/^[0-9a-f]{64}$/)
             .optional(),
+        checkpointId: uuid.optional(),
+        checkpointSha256: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/)
+            .optional(),
     })
     .strict()
     .refine(
         (value) =>
             (value.objectSnapshot === undefined) === (value.objectStoredBytes === undefined) &&
-            (value.cachePresent !== false || value.objectSnapshot !== undefined),
+            (value.cachePresent !== false || value.objectSnapshot !== undefined) &&
+            (value.checkpointId === undefined) === (value.checkpointSha256 === undefined) &&
+            (value.checkpointId === undefined || value.outcome === 'succeeded'),
+    )
+    .refine(
+        (value) =>
+            value.outcome !== 'captured' ||
+            (value.storageUsedBytes === undefined &&
+                value.cachePresent === undefined &&
+                value.objectSnapshot === undefined &&
+                value.objectStoredBytes === undefined &&
+                value.errorCode === undefined &&
+                value.backupId === undefined &&
+                value.backupSha256 === undefined),
     );
 
 function result(payload: unknown, status = 200) {

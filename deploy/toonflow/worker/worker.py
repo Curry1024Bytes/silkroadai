@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from gateway import instance_key, uuid, file_name, https_origin, render
-from runtime import Runtime, WorkerError, atomic_write, byte_count, integer, read_regular, private_directory, now_iso, require
+from runtime import Runtime, WorkerError, CheckpointRetry, CheckpointRecoveryPending, atomic_write, byte_count, integer, read_regular, private_directory, now_iso, require
 from object_store import StorageError
 
 
@@ -70,6 +70,7 @@ def load_config(path):
     byte_count(config["maxQuotaBytes"], 128 * 1024 * 1024)
     byte_count(config["diskReserveBytes"])
     integer(config.get("pollSeconds", 5), 1, 60)
+    require(type(config.get("liveCheckpoints", False)) is bool, "invalid_live_checkpoint_config")
     return config, token
 
 
@@ -100,12 +101,12 @@ class Worker:
         key = instance_key(op["instanceKey"])
         integer(op["generation"], 1)
         require(re.fullmatch(r"[A-Za-z0-9_-]{43}", op["claimToken"]), "invalid_claim")
-        require(op["kind"] in ("start", "stop", "inspect", "resize", "backup", "restore"), "invalid_operation_kind")
+        require(op["kind"] in ("start", "stop", "inspect", "resize", "backup", "restore", "checkpoint"), "invalid_operation_kind")
         if key.startswith("w"):
             require(key == "w" + op["workspaceId"].replace("-", ""), "workspace_identity_mismatch")
         fields = {
             "start": {"quotaBytes", "cpuMillis", "memoryBytes", "diskReserveBytes"},
-            "stop": set(), "inspect": set(), "resize": {"quotaBytes", "diskReserveBytes"},
+            "stop": set(), "inspect": set(), "checkpoint": set(), "resize": {"quotaBytes", "diskReserveBytes"},
             "backup": set(), "restore": {"backupId", "backupSha256", "quotaBytes", "cpuMillis", "memoryBytes", "diskReserveBytes"},
         }
         payload = op["payload"]
@@ -126,6 +127,16 @@ class Worker:
         else:
             require(not ({"objectSnapshot", "allowInitialize"} & set(payload)), "invalid_operation_payload")
 
+    def checkpoint_captured(self, result):
+        if self.control is None:
+            return
+        try:
+            response = self.control.post("complete", {**result, "outcome": "captured"})
+            if response.get("accepted") is not True:
+                raise CheckpointRetry("checkpoint_progress_failed")
+        except (URLError, OSError, ValueError, TypeError, AttributeError):
+            raise CheckpointRetry("checkpoint_progress_failed") from None
+
     def execute(self, op):
         self.validate_operation(op)
         key = op["instanceKey"]
@@ -139,6 +150,10 @@ class Worker:
             if previous["operationId"] != op["id"] or previous["kind"] != op["kind"] or previous["payload"] != op["payload"]:
                 return {**result, "outcome": "failed", "errorCode": "stale_operation"}
             if previous.get("result"):
+                if op["kind"] == "checkpoint" and isinstance(self.runtime, Runtime):
+                    # A prior journal write may have failed in this process.
+                    self.save()
+                    self.runtime.cleanup_checkpoint(op["id"])
                 return {**result, **previous["result"]}
         if previous is None and op["kind"] not in ("start", "restore"):
             return {**result, "outcome": "failed", "errorCode": "workspace_not_registered"}
@@ -146,27 +161,58 @@ class Worker:
             "workspaceId": op["workspaceId"], "instanceKey": key, "state": "stopped",
             "quotaBytes": 0, "cpuMillis": 0, "memoryBytes": 0, "storageUsedBytes": 0, "lastActivityAt": now_iso(),
         }
+        if previous and previous["generation"] != op["generation"]:
+            if previous["kind"] == "checkpoint" and previous.get("result") and isinstance(self.runtime, Runtime):
+                self.runtime.cleanup_checkpoint(previous["operationId"])
+            record.pop("checkpointFailures", None)
+            record.pop("checkpointFailureCode", None)
+            record.pop("checkpointCaptured", None)
         record.update(generation=op["generation"], operationId=op["id"], kind=op["kind"], payload=op["payload"], result=None)
         # The operation and its parameters are durable before invoking host operations.
         self.records[key] = record
         self.save()
+        if op["kind"] == "checkpoint":
+            self.runtime.checkpoint_captured = lambda: self.checkpoint_captured(result)
         try:
             method = getattr(self.runtime, op["kind"])
-            details = method(record, op["payload"])
+            while True:
+                if op["kind"] == "checkpoint" and record.get("checkpointFailures", 0) >= 3:
+                    raise WorkerError(record.get("checkpointFailureCode", "checkpoint_storage_failed"))
+                try:
+                    details = method(record, op["payload"])
+                    break
+                except CheckpointRetry as error:
+                    failures = record.get("checkpointFailures", 0) + 1
+                    record["checkpointFailures"] = failures
+                    record["checkpointFailureCode"] = str(error)
+                    self.save()
+                    if failures >= 3:
+                        raise WorkerError(str(error)) from None
+                    time.sleep(failures)
             record["storageUsedBytes"] = self.runtime.used(record)
             outcome = {"outcome": "succeeded", "storageUsedBytes": str(record["storageUsedBytes"]), **details}
+        except CheckpointRecoveryPending:
+            # An unknown helper state must keep the generation pinned. Once
+            # the lease expires the scheduler will claim the same operation.
+            raise
         except WorkerError as error:
-            if str(error) != "workspace_busy":
+            if str(error) != "workspace_busy" and op["kind"] != "checkpoint":
                 record["state"] = "failed"
             outcome = {"outcome": "failed", "errorCode": str(error)}
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, StorageError):
-            record["state"] = "failed"
+            if op["kind"] != "checkpoint":
+                record["state"] = "failed"
             outcome = {"outcome": "failed", "errorCode": "node_operation_failed"}
+        finally:
+            if op["kind"] == "checkpoint":
+                self.runtime.checkpoint_captured = None
         if isinstance(self.runtime, Runtime):
             outcome.update(self.runtime.storage_report(record))
         record["lastActivityAt"] = now_iso()
         record["result"] = outcome
         self.save()
+        if op["kind"] == "checkpoint" and isinstance(self.runtime, Runtime):
+            self.runtime.cleanup_checkpoint(op["id"])
         return {**result, **outcome}
 
     def report(self):
@@ -181,6 +227,12 @@ class Worker:
             record["lastActivityAt"] = item["lastActivityAt"]
         self.runtime.sync_gateway(keys)
         self.save()
+        if isinstance(self.runtime, Runtime):
+            # A completed operation may be replayed after a process crash or a
+            # temporary staging cleanup failure. Its result is now durable.
+            for record in self.records.values():
+                if record.get("kind") == "checkpoint" and record.get("result"):
+                    self.runtime.cleanup_checkpoint(record["operationId"])
         cpu, memory, _, _ = self.runtime.capacity()
         disk = os.statvfs(self.runtime.root)
         return {"cpuMillis": cpu, "memoryBytes": str(memory), "diskBytes": str(disk.f_bavail * disk.f_frsize),

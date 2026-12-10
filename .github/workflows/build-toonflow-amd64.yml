@@ -60,6 +60,8 @@ jobs:
                   python3 integrations/toonflow/model/apply.py "$RUNNER_TEMP/toonflow-source"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"
 
             - name: Build using the upstream Dockerfile
               run: |

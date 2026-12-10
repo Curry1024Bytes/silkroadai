@@ -1,0 +1,813 @@
+diff --git a/apps/web/src/App.vue b/apps/web/src/App.vue
+index 536c6b1..1423c4d 100644
+--- a/apps/web/src/App.vue
++++ b/apps/web/src/App.vue
+@@ -67,6 +67,7 @@ import loadingPage from "@/components/loadingPage.vue";
+ import generationCostDialog from "@/components/generationCostDialog.vue";
+ import { useMediaCostReminder } from "@/lib/mediaCostReminder";
+ import { useMcpControl } from "@/lib/mcpControl";
++import { useHostedStudioSaving } from "@/lib/hostedStudioSaving";
+ import ffmpegRequired from "@/components/settings/ffmpegRequired.vue";
+ import desktopQuit from "@/components/desktopQuit.vue";
+ import updateBox from "@/components/updateBox/index.vue";
+@@ -74,6 +75,7 @@ import { useUpdateBox } from "@/components/updateBox/useUpdateBox";
+ import "element-plus/theme-chalk/dark/css-vars.css";
+ 
+ if (currentUser.value?.role !== "user") useMcpControl();
++useHostedStudioSaving();
+ const workspaceStore = useWorkspaceStore();
+ const costPrompt = useMediaCostReminder();
+ 
+diff --git a/apps/web/src/lib/hostedStudioSaving.ts b/apps/web/src/lib/hostedStudioSaving.ts
+new file mode 100644
+index 0000000..2023c2f
+--- /dev/null
++++ b/apps/web/src/lib/hostedStudioSaving.ts
+@@ -0,0 +1,105 @@
++import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
++
++type Editor = {
++  dirty(): boolean;
++  save(): Promise<void>;
++};
++
++const editors = shallowReactive(new Set<Editor>());
++const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
++let enqueueCheckpoint: ((requestId: string) => Promise<boolean>) | undefined;
++
++export function registerHostedStudioEditor(current: Editor) {
++  if (!llmrouteHosted.value) return;
++  editors.add(current);
++  onScopeDispose(() => { editors.delete(current); });
++}
++
++export function requestHostedStudioCheckpoint(requestId: string) {
++  return enqueueCheckpoint?.(requestId) ?? Promise.resolve(true);
++}
++
++export function useHostedStudioSaving() {
++  const host = /^studio-[a-z0-9]{20,64}\.(.+)$/.exec(window.location.hostname);
++  if (!llmrouteHosted.value || window.parent === window || window.location.protocol !== "https:" || !host) return;
++  const parentOrigin = `https://studio.${host[1]}`;
++  const editorDirty = computed(() => [...editors].some(editor => editor.dirty()));
++  const savingLocally = ref(false);
++  const dirty = computed(() => editorDirty.value || savingLocally.value);
++  let channel: string | undefined;
++  let saving: Promise<boolean> | undefined;
++  let checkpoint: { id: string; timer: ReturnType<typeof setTimeout>; resolve(ok: boolean): void } | undefined;
++
++  function save() {
++    return saving ??= (async () => {
++      const active = [...editors];
++      savingLocally.value = true;
++      try {
++        for (const editor of active) await editor.save();
++        return active.length === editors.size && active.every(editor => editors.has(editor)) && !editorDirty.value;
++      } catch {
++        return false;
++      }
++    })().finally(() => {
++      savingLocally.value = false;
++      saving = undefined;
++    });
++  }
++
++  function finishCheckpoint(ok: boolean) {
++    if (!checkpoint) return;
++    const pending = checkpoint;
++    checkpoint = undefined;
++    clearTimeout(pending.timer);
++    pending.resolve(ok);
++  }
++
++  const requestCheckpoint = (requestId: string) => new Promise<boolean>(resolve => {
++    if (!channel || checkpoint || saving) { resolve(false); return; }
++    checkpoint = { id: requestId, resolve, timer: setTimeout(() => finishCheckpoint(false), 40000) };
++    window.parent.postMessage({ type: "llmroute:studio:checkpoint-request", channel, requestId }, parentOrigin);
++  });
++  enqueueCheckpoint = requestCheckpoint;
++
++  async function receive(event: MessageEvent) {
++    if (event.origin !== parentOrigin || event.source !== window.parent) return;
++    const data = event.data;
++    if (!data || typeof data.channel !== "string" || !uuid.test(data.channel)) return;
++    if (data.type === "llmroute:studio:init") {
++      if (channel && data.channel !== channel) return;
++      channel = data.channel;
++      window.parent.postMessage({ type: "llmroute:studio:ready", channel, dirty: dirty.value }, parentOrigin);
++      return;
++    }
++    if (data.channel !== channel || typeof data.requestId !== "string" || !uuid.test(data.requestId)) return;
++    if (data.type === "llmroute:studio:checkpoint-result") {
++      if (checkpoint?.id === data.requestId && typeof data.ok === "boolean") finishCheckpoint(data.ok);
++      return;
++    }
++    const type = data.type === "llmroute:studio:save-request" ? "llmroute:studio:save-result"
++      : data.type === "llmroute:studio:exit-request" ? "llmroute:studio:exit-result" : undefined;
++    if (!type) return;
++    const requestId = data.requestId;
++    const ok = !checkpoint && await save();
++    window.parent.postMessage({ type, channel, requestId, ok }, parentOrigin);
++  }
++
++  function beforeUnload(event: BeforeUnloadEvent) {
++    if (!dirty.value) return;
++    event.preventDefault();
++    event.returnValue = "";
++  }
++
++  window.addEventListener("message", receive);
++  window.addEventListener("beforeunload", beforeUnload);
++  watch(dirty, value => {
++    if (channel) window.parent.postMessage({ type: "llmroute:studio:dirty", channel, dirty: value }, parentOrigin);
++  }, { flush: "sync" });
++  onScopeDispose(() => {
++    window.removeEventListener("message", receive);
++    window.removeEventListener("beforeunload", beforeUnload);
++    finishCheckpoint(false);
++    if (enqueueCheckpoint === requestCheckpoint) enqueueCheckpoint = undefined;
++  });
++}
+diff --git a/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue b/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
+index 2022268..e50d901 100644
+--- a/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
++++ b/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
+@@ -9,13 +9,17 @@
+ 
+ <script setup lang="ts">
+ import axios from "axios";
+-import { markRaw, onBeforeUnmount, onMounted, provide, shallowRef, watch } from "vue";
+-import { ElMessage } from "element-plus";
++import { markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowReactive, shallowRef, watch } from "vue";
++import { ElMessage, ElMessageBox } from "element-plus";
++import { onBeforeRouteLeave } from "vue-router";
+ import { VueFlow, useVueFlow, type Node, type NodeTypesObject } from "@vue-flow/core";
+-import type { NodePersistenceContext, NodeProjectContext } from "@toonflow/nodes-scaffold/nodeDocument";
++import type { NodeDocumentContext, NodePersistenceContext, NodeProjectContext } from "@toonflow/nodes-scaffold/nodeDocument";
++import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
+ import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
+ import { uploadNodeFile } from "@toonflow/nodes-scaffold/workspaceFiles";
+ import useWorkspaceFiles from "@/lib/workspaceFiles";
++import { registerHostedStudioEditor, requestHostedStudioCheckpoint } from "@/lib/hostedStudioSaving";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { currentUser } from "@/stores/multiTenant";
+ import { useWorkspaceStore } from "@/stores/workspace";
+ import { loadNodeComponent } from "@/pages/workspace/panels/canvas/loadNodeComponent";
+@@ -48,17 +52,83 @@ const nodeId = shallowRef("");
+ const lifetime = new AbortController();
+ onBeforeUnmount(() => lifetime.abort());
+ let saving = Promise.resolve();
++const projectWrites = ref(0);
++const projectWriteFailed = ref(false);
++const leaving = ref(false);
++const nodeDocument: NodeDocumentContext = { targets: shallowReactive(new Map()), mounts: new Map(), states: shallowReactive(new Map()) };
++provide("nodeDocument", nodeDocument);
++function hasUnsavedChanges() {
++  const state = nodeDocument.states.get(nodeId.value);
++  return !state || state.dirty || projectWrites.value > 0 || projectWriteFailed.value;
++}
++async function flushHostedSave() {
++  if (!project || !nodeDocument.states.has(nodeId.value)) throw new Error("场景尚未就绪，请稍后重试");
++  await useNodeEvent(nodeId.value, flow).emit("save");
++  await saveProject();
++  await nextTick();
++  if (hasUnsavedChanges()) throw new Error("场景仍有未确认的改动");
++}
++registerHostedStudioEditor({
++  dirty: hasUnsavedChanges,
++  async save() {
++    if (leaving.value) throw new Error("场景正在退出");
++    await flushHostedSave();
++  },
++});
++async function confirmHostedClose(localSaved: boolean) {
++  if (leaving.value) return false;
++  leaving.value = true;
++  let requestId = crypto.randomUUID();
++  try {
++    for (;;) {
++      try {
++        if (!localSaved || hasUnsavedChanges()) {
++          localSaved = false;
++          await flushHostedSave();
++          localSaved = true;
++        }
++        const accepted = await requestHostedStudioCheckpoint(requestId);
++        await nextTick();
++        if (hasUnsavedChanges()) {
++          localSaved = false;
++          requestId = crypto.randomUUID();
++          throw new Error("退出期间场景又有未确认的改动");
++        }
++        if (accepted) return true;
++        throw new Error("暂无法提交云端保存");
++      } catch (error) {
++        const message = localSaved ? "已保存到工作台本地，云端同步请求未确认。"
++          : error instanceof Error ? error.message : "场景保存失败";
++        const option = await ElMessageBox.confirm(
++          message + " 可重试保存、仍然退出，或关闭提示留在场景。",
++          "保存未确认",
++          { type: "warning", confirmButtonText: "重试保存", cancelButtonText: "仍然退出",
++            distinguishCancelAndClose: true, closeOnClickModal: false },
++        ).then(() => "retry", action => action);
++        if (option === "retry") continue;
++        return option === "cancel";
++      }
++    }
++  } finally {
++    leaving.value = false;
++  }
++}
++onBeforeRouteLeave(() => llmrouteHosted.value ? confirmHostedClose(false) : true);
+ 
+ function showError(error: unknown) {
+   ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "操作失败，请重试");
+ }
+ 
+ function saveProject() {
++  projectWrites.value++;
+   const task = saving.then(() => {
+     if (!files || !project) throw new Error("请先选择工作目录");
+     const data = flow.findNode(nodeId.value)?.data;
+     return files.writeJson(projectPath, { ...project, nodes: project.nodes.map(item => item.id === nodeId.value && data ? { ...item, data } : item) });
+-  });
++  }).then(() => { projectWriteFailed.value = false; }, error => {
++    projectWriteFailed.value = true;
++    throw error;
++  }).finally(() => { projectWrites.value--; });
+   saving = task.catch(() => {});
+   return task;
+ }
+@@ -85,6 +155,7 @@ provide("nodeProject", {
+     if (error) showError(error);
+     emit("close");
+   },
++  confirmClose: llmrouteHosted.value ? confirmHostedClose : undefined,
+   chooseAssetFolder: canSaveAssets ? async (name: string) => assetLibraryRef.value?.chooseFolder(name) : undefined,
+   saveAssets: canSaveAssets ? saveAssets : undefined,
+ } satisfies NodeProjectContext);
+diff --git a/apps/web/src/pages/workspace/components/workspaceMenu.vue b/apps/web/src/pages/workspace/components/workspaceMenu.vue
+index 9008e00..fc61c77 100644
+--- a/apps/web/src/pages/workspace/components/workspaceMenu.vue
++++ b/apps/web/src/pages/workspace/components/workspaceMenu.vue
+@@ -2,7 +2,7 @@
+   <div class="workspaceMenu">
+     <el-card shadow="never" :bodyStyle="{ padding: '2px 4px' }">
+       <div class="menuContent">
+-        <el-button class="toolButton" text aria-label="退出项目" title="退出项目" @click="exitVisible = true">
++        <el-button class="toolButton" text aria-label="退出项目" title="退出项目" :loading="leaving" @click="llmrouteHosted ? exitProject() : (exitVisible = true)">
+           <icon-logout :size="18" aria-hidden="true" />
+         </el-button>
+         <el-button class="toolButton" text :aria-label="hasDesktopUpdate ? '设置，有新版本可用' : '设置'" title="设置" @click="emit('openSettings')">
+@@ -27,6 +27,7 @@ import { ref } from "vue";
+ import { useRouter } from "vue-router";
+ import { IconLogout, IconSettings } from "@tabler/icons-vue";
+ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ 
+ const emit = defineEmits<{ openSettings: [] }>();
+ const router = useRouter();
+diff --git a/apps/web/src/pages/workspace/index.vue b/apps/web/src/pages/workspace/index.vue
+index cf39dae..d6c06b8 100644
+--- a/apps/web/src/pages/workspace/index.vue
++++ b/apps/web/src/pages/workspace/index.vue
+@@ -2,7 +2,7 @@
+   <main class="workspacePage" :class="{ sideToolbar: activePanel === 'canvas' && canvasLayout.side }"
+     :data-canvas-layout="activePanel === 'canvas' ? generalSettings.canvasLayoutMode : undefined"
+     :data-agent-position="activePanel === 'canvas' ? canvasLayout.agent : undefined"
+-    :inert="workspaceStore.projectLoadingVisible" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
++    :inert="workspaceStore.projectLoadingVisible || hostedRouteLeaving" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
+     <canvasPanel
+       :key="workspaceStore.project?.directory"
+       v-model:selectedTool="selectedTool"
+@@ -89,6 +89,8 @@ import { useWorkspaceStore } from "@/stores/workspace";
+ import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
+ import anonymousData from "@/lib/anonymousData";
+ import { useProviderBalances } from "@/lib/providerBilling";
++import { registerHostedStudioEditor, requestHostedStudioCheckpoint } from "@/lib/hostedStudioSaving";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import canvasPanel from "./panels/canvas/canvasHost.vue";
+ import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
+ import workspaceMenu from "./components/workspaceMenu.vue";
+@@ -200,16 +202,89 @@ registerWorkspaceControl({
+   },
+ });
+ 
++const hasUnsavedChanges = () => Boolean(canvasPanelRef.value?.hasUnsavedChanges || documentPanelRef.value?.hasUnsavedChanges);
++const hostedRouteLeaving = ref(false);
++async function flushHostedSave() {
++  const directory = workspaceStore.project?.directory;
++  const canvas = canvasPanelRef.value;
++  const document = documentPanelRef.value;
++  if (canvas?.saveBusy || document?.saveBusy) throw new Error("工作区文件操作尚未完成");
++  await document?.flushSave();
++  await canvas?.flushSave();
++  await nextTick();
++  if (directory !== workspaceStore.project?.directory || canvas !== canvasPanelRef.value || document !== documentPanelRef.value) {
++    throw new Error("工作区已切换，请重新保存");
++  }
++  if (hasUnsavedChanges()) throw new Error("项目仍有未确认的改动");
++}
++
++registerHostedStudioEditor({
++  dirty: hasUnsavedChanges,
++  async save() {
++    if (hostedRouteLeaving.value) throw new Error("项目正在退出");
++    await flushHostedSave();
++  },
++});
++
+ async function flushSave() {
+   await documentPanelRef.value?.flushSave();
+   await canvasPanelRef.value?.flushSave();
+ }
+ 
+ onBeforeRouteLeave(async () => {
+-  if (canvasPanelRef.value?.saveBusy) {
++  if (!llmrouteHosted.value && canvasPanelRef.value?.saveBusy) {
+     ElMessage.warning("画布操作尚未完成，请稍后退出");
+     return false;
+   }
++  if (llmrouteHosted.value) {
++    if (hostedRouteLeaving.value) return false;
++    hostedRouteLeaving.value = true;
++    let checkpointId = crypto.randomUUID();
++    let localSaved = false;
++    try {
++      for (;;) {
++        try {
++          localSaved = false;
++          await flushHostedSave();
++          localSaved = true;
++          const accepted = await requestHostedStudioCheckpoint(checkpointId);
++          await nextTick();
++          if (hasUnsavedChanges()) {
++            localSaved = false;
++            checkpointId = crypto.randomUUID();
++            throw new Error("退出期间项目又有未确认的改动");
++          }
++          if (accepted) return true;
++          throw new Error("暂无法提交云端保存");
++        } catch (error) {
++          const message = localSaved ? "已保存到工作台本地，云端同步请求未确认。"
++            : error instanceof Error ? error.message : translate("项目保存失败");
++          const option = await ElMessageBox.confirm(
++            `${message} 可重试保存、仍然退出，或关闭提示留在项目。`,
++            "保存未确认",
++            {
++              type: "warning",
++              confirmButtonText: "重试保存",
++              cancelButtonText: "仍然退出",
++              distinguishCancelAndClose: true,
++              closeOnClickModal: false,
++            }
++          ).then(() => "retry", action => action);
++          if (option === "retry") continue;
++          if (option === "cancel") {
++            if (!localSaved) {
++              documentPanelRef.value?.cancelSave();
++              canvasPanelRef.value?.cancelSave();
++            }
++            return true;
++          }
++          return false;
++        }
++      }
++    } finally {
++      hostedRouteLeaving.value = false;
++    }
++  }
+   try {
+     await flushSave();
+     return true;
+diff --git a/apps/web/src/pages/workspace/panels/canvas/canvasHost.vue b/apps/web/src/pages/workspace/panels/canvas/canvasHost.vue
+index 83559ea..882af41 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/canvasHost.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/canvasHost.vue
+@@ -55,7 +55,7 @@ const lifetime = new AbortController();
+ const workspaceStore = useWorkspaceStore();
+ const pendingUpload = providePluginUpload();
+ const canvases = shallowRef<{ id: string; name: string }[]>([]);
+-let fileActionBusy = false;
++const fileActionBusy = ref(false);
+ provide("canvasList", canvases);
+ provide("canvasFolders", shallowRef([]));
+ provide("canvasLoadedDirectories", shallowRef<string[]>([]));
+@@ -133,12 +133,12 @@ async function ensureCanvas(fileName: string, signal?: AbortSignal, activate = f
+ }
+ 
+ async function activateCanvas(fileName: string, signal?: AbortSignal) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   await ensureCanvas(fileName, signal, true);
+ }
+ 
+ async function focusDocumentNode(directory: string, canvasPath: string, nodeId: string) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   checkDirectory(directory);
+   const panel = await ensureCanvas(canvasPath, undefined, true);
+   checkDirectory(directory);
+@@ -155,7 +155,7 @@ async function focusDocumentNode(directory: string, canvasPath: string, nodeId:
+ }
+ 
+ async function mountDocumentNode(directory: string, canvasPath: string, nodeId: string, target: HTMLElement) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   if (!directory || workspaceStore.project?.directory !== directory) throw new Error("工作目录已切换，请重新打开节点");
+   const panel = await ensureCanvas(canvasPath);
+   if (workspaceStore.project?.directory !== directory) throw new Error("工作目录已切换，请重新打开节点");
+@@ -163,7 +163,7 @@ async function mountDocumentNode(directory: string, canvasPath: string, nodeId:
+ }
+ 
+ async function observeDocumentNode(directory: string, canvasPath: string, nodeId: string, onState: (state: NodeDocumentState) => void) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   checkDirectory(directory);
+   const panel = await ensureCanvas(canvasPath);
+   checkDirectory(directory);
+@@ -214,7 +214,7 @@ async function readDocumentNodes(directory: string, options: DocumentNodeOptions
+ }
+ 
+ async function resolveCanvasContext(fileName: string, signal?: AbortSignal): Promise<CanvasContext | undefined> {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   return (await ensureCanvas(fileName, signal)).getCanvasContext();
+ }
+ 
+@@ -267,7 +267,7 @@ function checkNodeResources(path: string) {
+ 
+ async function performFileAction(directory: string, action: "copy" | "rename" | "move" | "mkdir" | "delete", path: string, target?: string, nodeId?: string) {
+   checkDirectory(directory);
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   path = relativePath(path);
+   if (!["copy", "rename", "move", "mkdir", "delete"].includes(action)) throw new Error("不支持的文件操作");
+   if (nodeId && action !== "delete") throw new Error("此操作不支持画布节点");
+@@ -277,7 +277,7 @@ async function performFileAction(directory: string, action: "copy" | "rename" |
+     if (target === path) return;
+   }
+   if (target) target = relativePath(target);
+-  fileActionBusy = true;
++  fileActionBusy.value = true;
+   try {
+     if (nodeId) {
+       const panel = await ensureCanvas(path);
+@@ -349,11 +349,11 @@ async function performFileAction(directory: string, action: "copy" | "rename" |
+         await nextTick();
+       }
+     });
+-  } finally { fileActionBusy = false; }
++  } finally { fileActionBusy.value = false; }
+ }
+ 
+ async function readDocumentNode(...args: Parameters<CanvasInstance["readDocumentNode"]>) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   checkDirectory(args[0]);
+   const instance = await ensureCanvas(args[1]);
+   checkDirectory(args[0]);
+@@ -362,7 +362,7 @@ async function readDocumentNode(...args: Parameters<CanvasInstance["readDocument
+ }
+ 
+ async function saveDocumentNode(...args: Parameters<CanvasInstance["saveDocumentNode"]>) {
+-  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
++  if (fileActionBusy.value) throw new Error("工作区文件正在操作，请稍后重试");
+   checkDirectory(args[0]);
+   const instance = await ensureCanvas(args[1]);
+   checkDirectory(args[0]);
+@@ -422,7 +422,8 @@ defineExpose({ canvasId, canvasIds, canvasReady, canvasListReady, assetsVisible,
+   addNodeAtPointer: () => activeInstance.value?.addNodeAtPointer(),
+   openNodeSearch: () => activeInstance.value?.openNodeSearch(),
+   mentionSource,
+-  get saveBusy() { return fileActionBusy || [...instances.values()].some(panel => panel.saveBusy); },
++  get hasUnsavedChanges() { return fileActionBusy.value || [...instances.values()].some(panel => panel.hasUnsavedChanges); },
++  get saveBusy() { return fileActionBusy.value || [...instances.values()].some(panel => panel.saveBusy); },
+ });
+ </script>
+ 
+diff --git a/apps/web/src/pages/workspace/panels/canvas/index.vue b/apps/web/src/pages/workspace/panels/canvas/index.vue
+index e7333b3..85105b6 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/index.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/index.vue
+@@ -547,6 +547,7 @@ defineExpose({ canvasId, canvasReady, assetsVisible, getCanvasContext, addNodeAt
+   getMentionRevision: () => `${props.runtimeKey}:${getNodeRevision()}`,
+   getRetainedNodes: canvasHistory.getRetainedNodes,
+   get canvasListReady() { return canvasMenuRef.value?.initialized ?? false; },
++  get hasUnsavedChanges() { return canvasDirty.value || !!canvasSaveError.value || [...nodeDocument.states.values()].some(state => state.dirty); },
+   get saveBusy() { return savePaused; }, get loadError() { return canvasMenuRef.value?.loadError ?? ""; },
+ });
+ 
+diff --git a/apps/web/src/pages/workspace/panels/document/index.vue b/apps/web/src/pages/workspace/panels/document/index.vue
+index 012217c..c09c5b9 100644
+--- a/apps/web/src/pages/workspace/panels/document/index.vue
++++ b/apps/web/src/pages/workspace/panels/document/index.vue
+@@ -45,7 +45,7 @@ const workspace = useWorkspaceStore();
+ const directory = workspace.project?.directory;
+ const editorApi = shallowRef<DockviewApi>();
+ const activeSelection = shallowRef<TreeSelection>();
+-const sessions = new Map<string, DocumentSession>();
++const sessions = shallowReactive(new Map<string, DocumentSession>());
+ const views = new Map<string, EditorView>();
+ const sessionWatchers = new Map<DocumentSession, () => void>();
+ const uniqueSessions = () => [...new Set(sessions.values())];
+@@ -58,7 +58,7 @@ const openWithRef = ref<InstanceType<typeof openWithDialog>>();
+ const quickOpenRef = ref<InstanceType<typeof quickOpen>>();
+ const searchRef = ref<InstanceType<typeof workspaceSearch>>();
+ const panelElement = ref<HTMLElement>();
+-let changingFiles = false;
++const changingFiles = ref(false);
+ let openRevision = 0;
+ let opening = Promise.resolve();
+ let fileRevision = 0;
+@@ -110,7 +110,7 @@ function addView(id: string, session: DocumentSession, preview = false, position
+ 
+ function saveLayout() {
+   clearTimeout(layoutTimer);
+-  if (restoring || changingFiles || !editorApi.value) return;
++  if (restoring || changingFiles.value || !editorApi.value) return;
+   const layout = editorApi.value.toJSON();
+   // 仅保存布局与文件身份，不序列化运行中的组件、闭包或未保存正文。
+   const panels = Object.fromEntries(Object.entries(layout.panels).map(([id, panel]) => [id, { ...panel, params: undefined }]));
+@@ -245,7 +245,7 @@ function openSelection(selection: TreeSelection, signal = lifetime.signal, force
+ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, forceChoice: boolean, extensionId: string | undefined, preview: boolean, restoredId: string | undefined, request: number) {
+   const revision = fileRevision;
+   signal.throwIfAborted();
+-  if (changingFiles) throw new Error("文件操作尚未完成，请稍后再打开");
++  if (changingFiles.value) throw new Error("文件操作尚未完成，请稍后再打开");
+   if (!directory || workspace.project?.directory !== directory) throw new Error("工作目录已切换");
+   const api = await waitForControlValue(() => editorApi.value, signal);
+   const resource: ExtResource = "filePath" in selection
+@@ -255,7 +255,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
+     throw new Error("画布文件请展开后打开节点，不能作为普通文本编辑");
+   }
+   signal.throwIfAborted();
+-  if (changingFiles || revision !== fileRevision || workspace.project?.directory !== directory) throw new Error("文件或工作目录已变更，请重新打开");
++  if (changingFiles.value || revision !== fileRevision || workspace.project?.directory !== directory) throw new Error("文件或工作目录已变更，请重新打开");
+   const resourceId = JSON.stringify([resource.kind, directory, pathIdentity(resource.path), resource.kind === "canvasNode" ? resource.nodeId : ""]);
+   const matching = [...sessions].filter(([, session]) => {
+     const current = session.context.resource;
+@@ -285,7 +285,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
+   const olderSession = [...sessions.values()].find(session => session.extension.id === extension!.id && session.extensionChanged && session.component);
+   // 同一扩展的旧标签仍打开时共用旧组件，避免新版样式提前替换旧编辑器的样式。
+   if (olderSession) extension = { ...olderSession.extension, load: async () => ({ default: olderSession.component! }) };
+-  if (changingFiles || revision !== fileRevision) throw new Error("文件已变更，请重新打开");
++  if (changingFiles.value || revision !== fileRevision) throw new Error("文件已变更，请重新打开");
+   // 等待选择期间可能已从其他入口打开同一文件。
+   const concurrent = [...sessions].find(([, session]) => session.context.resource.kind === resource.kind
+     && pathIdentity(session.context.resource.path) === pathIdentity(resource.path)
+@@ -299,7 +299,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
+     for (const [viewId, current] of [...sessions]) if (current === concurrent[1]) await closeEditor(viewId);
+   }
+   signal.throwIfAborted();
+-  if (changingFiles || revision !== fileRevision || workspace.project?.directory !== directory) throw new Error("文件或工作目录已变更，请重新打开");
++  if (changingFiles.value || revision !== fileRevision || workspace.project?.directory !== directory) throw new Error("文件或工作目录已变更，请重新打开");
+   if (preview && !restoring && !restoredId) {
+     for (const panel of [...(api.activeGroup?.panels ?? [])]) {
+       if (!views.get(panel.id)?.preview) continue;
+@@ -317,7 +317,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
+     () => {
+       editorApi.value?.getPanel(id)?.api.close();
+       // 节点删除先落盘，再重读 JSON 文件树，避免立即刷新读到删除前的节点。
+-      if (!changingFiles && !lifetime.signal.aborted) void props.flushNodes().then(refreshFileTree).catch(reportError);
++      if (!changingFiles.value && !lifetime.signal.aborted) void props.flushNodes().then(refreshFileTree).catch(reportError);
+     }, async path => {
+       await openSelection({ filePath: path, label: path.split("/").at(-1)! });
+       refreshFileTree();
+@@ -471,9 +471,9 @@ async function openSearchResult(location: { path: string; line: number; column:
+ }
+ 
+ async function replaceSearchFile(path: string, expectedText: string, nextText: string) {
+-  if (!directory || workspace.project?.directory !== directory || changingFiles) throw new Error("工作区或文件正在变更，请重新搜索");
++  if (!directory || workspace.project?.directory !== directory || changingFiles.value) throw new Error("工作区或文件正在变更，请重新搜索");
+   path = relativePath(path);
+-  changingFiles = true;
++  changingFiles.value = true;
+   fileRevision++;
+   try {
+     const files = useWorkspaceFiles(directory);
+@@ -499,7 +499,7 @@ async function replaceSearchFile(path: string, expectedText: string, nextText: s
+       if (snapshot.text !== expectedText) throw new Error("磁盘内容已变化，请重新搜索");
+       await files.writeTextSnapshot(path, nextText, snapshot);
+     }
+-  } finally { changingFiles = false; }
++  } finally { changingFiles.value = false; }
+ }
+ 
+ async function refreshExtensions() {
+@@ -528,12 +528,12 @@ async function executeFileAction(action: FileAction, item: FileTreeItem, target?
+   if (action === "reveal") return files.reveal(item.path);
+   if (action === "create") return files.write(item.path, "", true);
+   if (action === "mkdir") return files.mkdir(item.path);
+-  if (changingFiles) throw new Error("文件操作尚未完成，请稍后再试");
++  if (changingFiles.value) throw new Error("文件操作尚未完成，请稍后再试");
+   if (!item.path || (item.type === "node" && (action !== "delete" || !item.nodeId))) throw new Error("不能修改这个文件树条目");
+   const sourcePath = relativePath(item.path);
+   if (target !== undefined) target = relativePath(target);
+   if (item.type === "canvas" && ["rename", "move"].includes(action) && !target?.toLowerCase().endsWith(".json")) throw new Error("画布文件须保留 .json 后缀");
+-  changingFiles = true;
++  changingFiles.value = true;
+   fileRevision++;
+   const pending = [...sessions.entries()].map(([id, session]) => ({ id, session, release: session.lock() }));
+   const previousLayout = editorApi.value?.toJSON();
+@@ -561,7 +561,7 @@ async function executeFileAction(action: FileAction, item: FileTreeItem, target?
+       }
+     }
+   } finally {
+-    changingFiles = false;
++    changingFiles.value = false;
+     pending.forEach(({ release }) => release());
+   }
+   for (const entry of renamed.sort((left, right) => Number(left.wasActive) - Number(right.wasActive))) {
+@@ -662,7 +662,8 @@ onBeforeUnmount(() => {
+   sessionWatchers.forEach(stop => stop());
+   disposables.forEach(disposable => disposable.dispose());
+ });
+-defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDocument, performFileAction });
++const hasUnsavedChanges = () => changingFiles.value || uniqueSessions().some(session => session.context.dirty);
++defineExpose({ ready, get hasUnsavedChanges() { return hasUnsavedChanges(); }, get saveBusy() { return changingFiles.value; }, flushSave, cancelSave, getDocument, openDocument, writeDocument, performFileAction });
+ </script>
+ 
+ <style lang="scss">
+diff --git a/packages/nodeScaffold/src/nodeDocument.ts b/packages/nodeScaffold/src/nodeDocument.ts
+index f2a6e5c..f1d387e 100644
+--- a/packages/nodeScaffold/src/nodeDocument.ts
++++ b/packages/nodeScaffold/src/nodeDocument.ts
+@@ -20,6 +20,8 @@ export function useNodePersistence() {
+ export type NodeProjectContext = {
+   /** 退出项目；打开失败时带上原因，由宿主提示。 */
+   close(error?: unknown): void;
++  /** 托管宿主可在本地保存后确认项目退出，返回 false 则重新打开场景。 */
++  confirmClose?(localSaved: boolean): Promise<boolean>;
+   /** 让用户在全局素材库里选位置、给导出文件夹命名（默认 defaultName），返回素材库内路径；取消返回 undefined。无素材库权限时为 undefined。 */
+   chooseAssetFolder?(defaultName: string): Promise<string | undefined>;
+   /** 存进全局素材库的新文件夹（folder 可带上级目录，重名自动编号，不覆盖），files 的 path 相对该文件夹；返回实际文件夹路径。无素材库权限时为 undefined。 */
+diff --git a/packages/nodes/trumanMap/src/index.vue b/packages/nodes/trumanMap/src/index.vue
+index 71a23e6..4ed85d1 100644
+--- a/packages/nodes/trumanMap/src/index.vue
++++ b/packages/nodes/trumanMap/src/index.vue
+@@ -18,7 +18,7 @@ import { translate } from "@toonflow/i18n/vue";
+ import { useVueFlow } from "@vue-flow/core";
+ import { IconCube3dSphere } from "@tabler/icons-vue";
+ import { nodeSkeleton, useNode, uploadNodeFile, type NodeHandle, type WorkspaceFiles, type NodeAiModel, z } from "@toonflow/nodes-scaffold/runtime";
+-import { useNodePersistence, useNodeProject, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
++import { useNodeDocumentState, useNodePersistence, useNodeProject, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
+ import sceneStudio from "./sceneStudio.vue";
+ import { imageTypes } from "./promptImages";
+ import { builtinAssets, downloadAsset, validateModel } from "./assetLibrary";
+@@ -48,6 +48,7 @@ const { id, node, nodeProps, files, nodeEvent, nodeTools, ai } = useNode({ label
+ const getPersistence = useNodePersistence();
+ // 白模预演把本节点当独立项目全屏打开：没有画布，导出存进全局素材库，关闭即退出项目。
+ const project = useNodeProject();
++const documentState = useNodeDocumentState();
+ // ACT: 导出包交付到画布（导出面板“导出到画布”、总Agent的editorExport）：本节点右侧找一块空地，左边一列放整场的（场景微缩图、分镜总览、
+ // 分镜脚本文本、预演小样视频），右边每镜一行：分镜图、四视图（图片节点 outputs.image）、白模视频（视频节点 outputs.video），可直接连到图生图、图生视频、视频参考节点。
+ const flow = useVueFlow();
+@@ -144,7 +145,7 @@ const document = computed({
+   get: () => currentDocument.value,
+   set: (value: SceneDocument) => {
+     currentDocument.value = value;
+-    sceneLoaded = true;
++    sceneLoaded.value = true;
+     scheduleSceneWrite();
+     statusMessage.value = "";
+   },
+@@ -156,12 +157,14 @@ function reportError(error: unknown) { if (!disposed) errorMessage.value = error
+ // 都整份序列化画布，场景（尤其内联 AI 模型顶点）放在节点数据里会让一张画布到几十 MB、每次保存卡一秒多。
+ // 场景载入一次后以内存为准；编辑提交后防抖写盘，宿主保存、删除、复制节点前等写盘完成；复制时整份场景作为快照交给新节点。
+ const sceneLoading = ref(false);
+-let sceneLoaded = false;
++const sceneLoaded = ref(false);
+ let sceneLoad: Promise<SceneDocument> | undefined;
+ /** 已写进本节点场景文件的那一份（同一对象即无需再写）。 */
+-let storedScene: SceneDocument | undefined;
++const storedScene = shallowRef<SceneDocument>();
+ let sceneWriteTimer: ReturnType<typeof setTimeout> | undefined;
+ let sceneWrites: Promise<void> = Promise.resolve();
++watch(() => sceneLoading.value || (sceneLoaded.value && currentDocument.value !== storedScene.value) ||
++  saving.value || !!editor.value?.hasPendingSaveChanges(), dirty => { documentState.dirty = dirty; }, { immediate: true, flush: "sync" });
+ // 多次写盘共用开始时的工作区，切换项目后不会写进另一个目录。
+ let sceneFiles: WorkspaceFiles | undefined;
+ function getSceneFiles() { return sceneFiles ??= files.getWorkspaceFiles(); }
+@@ -217,12 +220,12 @@ async function writeSceneText(text: string) {
+ function flushSceneWrite() {
+   clearTimeout(sceneWriteTimer);
+   sceneWriteTimer = undefined;
+-  if (!sceneLoaded || currentDocument.value === storedScene) return sceneWrites;
++  if (!sceneLoaded.value || currentDocument.value === storedScene.value) return sceneWrites;
+   return queueSceneWrite(async () => {
+     const scene = currentDocument.value;
+-    if (scene === storedScene) return;
++    if (scene === storedScene.value) return;
+     await writeSceneText(JSON.stringify(scene));
+-    storedScene = scene;
++    storedScene.value = scene;
+   });
+ }
+ function scheduleSceneWrite() {
+@@ -233,7 +236,7 @@ function scheduleSceneWrite() {
+ }
+ 
+ function loadScene(): Promise<SceneDocument> {
+-  if (sceneLoaded) return Promise.resolve(currentDocument.value);
++  if (sceneLoaded.value) return Promise.resolve(currentDocument.value);
+   sceneLoad ??= (async () => {
+     sceneLoading.value = true;
+     try {
+@@ -251,10 +254,10 @@ function loadScene(): Promise<SceneDocument> {
+         }
+         scene = parseSceneDocument(JSON.parse(text));
+       }
+-      if (!disposed && !sceneLoaded) {
++      if (!disposed && !sceneLoaded.value) {
+         currentDocument.value = scene;
+-        storedScene = snapshot || path === undefined ? undefined : scene;
+-        sceneLoaded = true;
++        storedScene.value = snapshot || path === undefined ? undefined : scene;
++        sceneLoaded.value = true;
+       }
+       return currentDocument.value;
+     } finally {
+@@ -342,10 +345,10 @@ async function generateText(input: { modelKey: string; systemPrompt: string; pro
+ type WorldContext = { files: WorkspaceFiles; persistence: NodePersistenceContext; directory: string };
+ /** 已接受的场景（内存里那份，已校验；文档按快照替换，读取方不要原地改）。先 await loadScene()。 */
+ function currentScene() {
+-  if (!sceneLoaded) throw new Error("场景还没载入完，请稍后重试");
++  if (!sceneLoaded.value) throw new Error("场景还没载入完，请稍后重试");
+   return currentDocument.value;
+ }
+-function canSnapshotRuntime() { return !agentRunning && (!publicDraft || !sceneLoaded || publicDraft.signature !== sceneSignature(currentScene())); }
++function canSnapshotRuntime() { return !agentRunning && (!publicDraft || !sceneLoaded.value || publicDraft.signature !== sceneSignature(currentScene())); }
+ function sceneSignature(scene: SceneDocument) { const { view, ...content } = scene; return JSON.stringify(content); }
+ async function getWorldContext(signal: AbortSignal): Promise<WorldContext> {
+   signal.throwIfAborted();
+@@ -925,7 +928,9 @@ async function closeProject() {
+   closing.value = true;
+   editing.value = false;
+   if (sceneSave) await sceneSave;
+-  if (await saveScene()) { project!.close(); return; }
++  const saved = await saveScene();
++  const confirmed = project!.confirmClose ? await project!.confirmClose(saved) : saved;
++  if (confirmed) { project!.close(); return; }
+   const message = errorMessage.value;
+   for (let tries = 0; closing.value && tries < 100; tries++) await wait(100);
+   if (disposed) return;
+@@ -943,7 +948,12 @@ watch(saving, value => { if (!value && saveAfterClose && !disposed) void saveSce
+ 
+ // 宿主保存画布、删除节点前都会等这里：把还在防抖里的场景写进文件，写失败就让宿主的保存也报错。
+ nodeEvent.on("save", async () => {
+-  if (!saving.value) editor.value?.flushView();
++  if (project?.confirmClose) {
++    if (saving.value) throw new Error("场景正在保存，请稍后重试");
++    if (editing.value && !await editor.value?.prepareHostedSave()) throw new Error("请先完成或取消正在进行的场景操作，再保存");
++    if (!sceneLoaded.value) throw new Error("场景还没载入完，请稍后重试");
++    parseSceneDocument(document.value);
++  } else if (!saving.value) editor.value?.flushView();
+   await flushSceneWrite();
+ });
+ // 复制节点：整份场景作为快照随节点走（跨画布、跨项目粘贴也能用），新节点载入时写进它自己的目录。
+diff --git a/packages/nodes/trumanMap/src/sceneStudio.vue b/packages/nodes/trumanMap/src/sceneStudio.vue
+index c9dc862..9d495c6 100644
+--- a/packages/nodes/trumanMap/src/sceneStudio.vue
++++ b/packages/nodes/trumanMap/src/sceneStudio.vue
+@@ -4943,13 +4943,25 @@ function flushView() {
+   const time = snapshotRuntime ? viewport.getWorldTime() : props.modelValue.time;
+   commit({ ...props.modelValue, objects, time, atmosphere: atmosphereValue, view: viewport.getView(), ...(life && snapshotRuntime ? { life: { ...life, time: Math.min(86400, viewport.getLifeTime()) } } : {}) }, atmosphereChanged);
+ }
+-async function requestSave() {
++async function prepareSave() {
+   finishCameraGesture();
+-  if (performanceDraft.value) { notice.value = translate("请先完成或取消正在绘制的路线，再保存场景。"); return; }
+-  if (terrainColorDraft.value && !applyTerrainColor(terrainColorDraft.value)) return;
+-  if (viewport?.finishTerrainStroke() === false) return;
++  if (performanceDraft.value) { notice.value = translate("请先完成或取消正在绘制的路线，再保存场景。"); return false; }
++  if (terrainColorDraft.value && !applyTerrainColor(terrainColorDraft.value)) return false;
++  if (viewport?.finishTerrainStroke() === false) return false;
+   await nextTick();
+-  flushView(); await nextTick(); emit("save");
++  flushView(); await nextTick();
++  return true;
++}
++async function requestSave() {
++  if (await prepareSave()) emit("save");
++}
++async function prepareHostedSave() {
++  if (locked.value || aiController.value || !viewport) return false;
++  return prepareSave();
++}
++function hasPendingSaveChanges() {
++  return !!(busy.value || aiController.value || cameraGesture.value || performanceDraft.value || terrainColorDraft.value ||
++    atmosphereDraft.value || objectDraft.value || timeDraft.value || weatherDraft.value || timelineSeeking.value);
+ }
+ function requestClose() {
+   cancelCameraGesture();
+@@ -5839,7 +5851,7 @@ function hostStatus() {
+ }
+ 
+ // 导演工具（Agent stageAct/stageShots）用视口里已载入的真实模型（含导入的GLB）量占地、找座面、查视线。
+-defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostReady, hostStatus, runHostEvent, hostClose: requestClose });
++defineExpose({ flushView, prepareHostedSave, hasPendingSaveChanges, stageProbe: () => viewport?.createStageProbe(), hostReady, hostStatus, runHostEvent, hostClose: requestClose });
+ </script>
+ 
+ <style scoped lang="scss">
