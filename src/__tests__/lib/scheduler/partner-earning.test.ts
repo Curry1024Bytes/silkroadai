@@ -37,7 +37,7 @@ vi.mock('@/lib/db', () => {
 vi.mock('@/lib/newapi/client', () => ({ queryLogs: (...a: unknown[]) => mockQueryLogs(...a) }));
 vi.mock('@/lib/partner/pricing-sync', () => ({
     loadPlatformBillingGroups: async () => new Map([['sd-official', 'SD官转']]),
-    reconcilePartnerPricing: () => mockReconcilePricing(),
+    reconcilePartnerPricing: (...args: unknown[]) => mockReconcilePricing(...args),
 }));
 vi.mock('@/lib/partner/model-pricing', () => ({ refreshPartnerPurchaseMarkups: () => mockRefreshPurchaseMarkups() }));
 vi.mock('@/lib/admin/image-price-publication', () => ({
@@ -215,7 +215,7 @@ describe('settleLog', () => {
 
 describe('runPartnerTick', () => {
     beforeEach(() => {
-        mockRefreshPurchaseMarkups.mockReset().mockResolvedValue(undefined);
+        mockRefreshPurchaseMarkups.mockReset().mockResolvedValue(new Set());
         mockReconcilePricing.mockReset().mockResolvedValue([]);
         mockRecoverImagePublication.mockReset().mockResolvedValue(undefined);
     });
@@ -224,7 +224,7 @@ describe('runPartnerTick', () => {
         await runPartnerTick();
         expect(mockRecoverImagePublication).toHaveBeenCalledExactlyOnceWith();
         expect(mockRefreshPurchaseMarkups).toHaveBeenCalledExactlyOnceWith();
-        expect(mockReconcilePricing).toHaveBeenCalledExactlyOnceWith();
+        expect(mockReconcilePricing).toHaveBeenCalledExactlyOnceWith(new Set());
         expect(mockRefreshPurchaseMarkups.mock.invocationCallOrder[0]).toBeLessThan(
             mockReconcilePricing.mock.invocationCallOrder[0],
         );
@@ -242,13 +242,19 @@ describe('runPartnerTick', () => {
         }
     });
 
-    it('still reconciles staged prices when the next procurement refresh fails', async () => {
+    it('reconciles unaffected tiers only when an individual markup refresh is deferred', async () => {
+        mockRefreshPurchaseMarkups.mockResolvedValueOnce(new Set(['A']));
+        await runPartnerTick();
+        expect(mockReconcilePricing).toHaveBeenCalledExactlyOnceWith(new Set(['A']));
+    });
+
+    it('keeps staged prices paused when the next procurement refresh fails', async () => {
         const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         try {
             const refreshError = new Error('procurement prices unavailable');
             mockRefreshPurchaseMarkups.mockRejectedValueOnce(refreshError);
             await runPartnerTick();
-            expect(mockReconcilePricing).toHaveBeenCalledExactlyOnceWith();
+            expect(mockReconcilePricing).not.toHaveBeenCalled();
             expect(logError).toHaveBeenCalledWith('[partner-pricing] 采购加价刷新失败:', refreshError);
         } finally {
             logError.mockRestore();

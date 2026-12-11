@@ -1,0 +1,331 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
+import type { AdminPrincipal } from './auth';
+import type { SimplePricingView } from './pricing-simple';
+
+const mocks = vi.hoisted(() => ({
+    load: vi.fn(),
+    catalog: vi.fn(),
+    groups: vi.fn(),
+    costs: vi.fn(),
+    fixed: vi.fn(),
+    markup: vi.fn(),
+    upsert: vi.fn(),
+    remove: vi.fn(),
+    markupUpsert: vi.fn(),
+    markupRemove: vi.fn(),
+    snapshot: vi.fn(),
+    publish: vi.fn(),
+    options: vi.fn(),
+    wan: vi.fn(),
+    saveWan: vi.fn(),
+    model: vi.fn(),
+    sd: vi.fn(),
+    saveSd: vi.fn(),
+    video: vi.fn(),
+    purchase: vi.fn(),
+    tier: vi.fn(),
+    lock: vi.fn(),
+}));
+vi.mock('@/lib/db', () => {
+    const db = {
+        catalogModel: { findMany: mocks.catalog },
+        channelGroup: { findMany: mocks.groups },
+        platformMediaPricingRule: { findMany: mocks.fixed, upsert: mocks.upsert, deleteMany: mocks.remove },
+        platformMediaPricingGroupRule: {
+            findMany: mocks.markup,
+            upsert: mocks.markupUpsert,
+            deleteMany: mocks.markupRemove,
+        },
+        catalogPrice: { create: mocks.snapshot },
+        $queryRaw: async () => [{ locked: 1 }],
+    };
+    return { prisma: { ...db, $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(db) } };
+});
+vi.mock('./pricing-simple', () => ({
+    loadSimplePricing: mocks.load,
+    saveDirectVideoPrices: mocks.video,
+    saveModel: mocks.model,
+    savePurchaseRate: mocks.purchase,
+    saveTier: mocks.tier,
+}));
+vi.mock('./pricing-cost-store', () => ({
+    listCostRules: mocks.costs,
+    costMapping: (model: { route: { channel_id: number; upstream_model: string } }) => model.route,
+}));
+vi.mock('./pricing-publish-lock', async (importActual) => ({
+    ...(await importActual<typeof import('./pricing-publish-lock')>()),
+    assertPricingCatalogWritable: mocks.lock,
+}));
+vi.mock('@/lib/partner/platform-media-publication', () => ({
+    withPlatformMediaPartnerReprice: mocks.publish,
+}));
+vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
+vi.mock('./sd-special-pricing', () => ({ loadSdSpecialPrices: mocks.sd, saveSdSpecialPrices: mocks.saveSd }));
+vi.mock('./sd-special-retail', async (importActual) => ({
+    ...(await importActual<typeof import('./sd-special-retail')>()),
+    loadWanRetail: mocks.wan,
+    saveWanRetail: mocks.saveWan,
+}));
+
+import { loadClassifiedPricing, saveClassifiedPricing } from './pricing-classified';
+
+const admin: AdminPrincipal = { role: 'superadmin', tenant_id: null, user: null, viaBreakGlass: false };
+const context = { admin, ip: null, userAgent: null };
+const names = ['wan3.0-480p-官方版', 'wan3.0-720p-官方版'];
+const group = {
+    id: 'group',
+    key: 'wan',
+    display_name: 'Wan 3.0',
+    newapi_group: 'Wan 3.0',
+    ratio: 1,
+    purchase_rate: null,
+    active_keys: 0,
+    customer_overrides: 0,
+    model_count: 2,
+    sale_rules_managed: false,
+};
+let fixed: Array<Record<string, unknown>>;
+let markups: Array<Record<string, unknown>>;
+let retail: Map<string, number>;
+let view: SimplePricingView;
+beforeEach(() => {
+    vi.resetAllMocks();
+    fixed = [];
+    markups = [];
+    retail = new Map(names.map((name, index) => [name, index ? 0.432 : 0.24]));
+    view = {
+        units: { base_fx: 1, ratio_unit: 2, quota_per_usd: 500000 },
+        tiers: [group],
+        models: [],
+        upstream_models: names.map((name, index) => ({
+            name,
+            base: null,
+            error: null,
+            state: 'formula',
+            notes: [],
+            locked_completion: null,
+            used_by: [{ model_id: `id-${index}`, slug: name, display_name: name, modality: 'video', tier: group.key }],
+        })),
+    };
+    mocks.load.mockResolvedValue(view);
+    mocks.catalog.mockResolvedValue(
+        names.map((name, index) => ({
+            id: `id-${index}`,
+            display_name: name,
+            modality: 'video',
+            route: { channel_id: 28, upstream_model: name },
+        })),
+    );
+    mocks.groups.mockResolvedValue([]);
+    mocks.costs.mockResolvedValue([]);
+    mocks.options.mockResolvedValue({});
+    mocks.sd.mockResolvedValue([]);
+    mocks.fixed.mockImplementation(async () => fixed);
+    mocks.markup.mockImplementation(async () => markups);
+    mocks.wan.mockImplementation(async (_group, skus: string[]) =>
+        skus.map((sku) => ({
+            sku,
+            ready: true,
+            version: `v-${retail.get(sku)}`,
+            price_cny_per_second: retail.get(sku),
+            channel_id: 28,
+        })),
+    );
+    mocks.saveWan.mockImplementation(
+        async (_group, edits: Array<{ sku: string; expected_version: string; price_cny_per_second: number }>) =>
+            edits.map((edit) => {
+                expect(edit.expected_version).toBe(`v-${retail.get(edit.sku)}`);
+                retail.set(edit.sku, edit.price_cny_per_second);
+                return { ready: true, channel_id: 28, price_cny_per_second: edit.price_cny_per_second };
+            }),
+    );
+    mocks.publish.mockImplementation(async (_keys: string[], work: () => Promise<unknown>) => work());
+    mocks.upsert.mockImplementation(async ({ create }) => {
+        fixed = fixed.filter((rule) => rule.model_id !== create.model_id || rule.condition !== create.condition);
+        fixed.push({
+            ...create,
+            purchase_fixed_cny:
+                create.purchase_fixed_cny === null ? null : new Prisma.Decimal(create.purchase_fixed_cny),
+            retail_fixed_cny: create.retail_fixed_cny === null ? null : new Prisma.Decimal(create.retail_fixed_cny),
+            updated_at: new Date('2026-12-11T00:00:00Z'),
+        });
+    });
+    mocks.remove.mockImplementation(async ({ where }) => {
+        fixed = fixed.filter((rule) => rule.model_id !== where.model_id || rule.condition !== where.condition);
+    });
+    mocks.markupUpsert.mockImplementation(async ({ create }) => {
+        markups = [create];
+    });
+    mocks.markupRemove.mockImplementation(async () => {
+        markups = [];
+    });
+});
+
+describe('classified platform second prices', () => {
+    it('exposes all Wan rows including missing procurement without generating writes', async () => {
+        const [group] = (await loadClassifiedPricing(admin)).groups;
+        expect(group).toMatchObject({ category: 'second', can_edit_markup: true, markup_percent: null });
+        expect(group.rows.map((row) => [row.purchase, row.retail])).toEqual([
+            [null, 0.24],
+            [null, 0.432],
+        ]);
+        expect(mocks.upsert).not.toHaveBeenCalled();
+        expect(mocks.saveWan).not.toHaveBeenCalled();
+    });
+
+    it('saves procurement alone independently from the live retail formula', async () => {
+        const [group] = (await loadClassifiedPricing(admin)).groups;
+        const row = group.rows[0];
+        const result = await saveClassifiedPricing(context, {
+            edits: [{ id: row.id, expected_state: row.expected_state, purchase: 0.2 }],
+        });
+        expect(result.groups[0].rows[0]).toMatchObject({
+            purchase: 0.2,
+            retail: 0.24,
+            purchase_source: 'manual',
+            retail_source: 'live',
+        });
+        expect(mocks.saveWan).not.toHaveBeenCalled();
+    });
+
+    it('saves a persisted markup based on all edited costs and honors manual overrides on later edits', async () => {
+        let [group] = (await loadClassifiedPricing(admin)).groups;
+        let result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 15 }],
+            edits: group.rows.map((row, i) => ({
+                id: row.id,
+                expected_state: row.expected_state,
+                purchase: i ? 0.36 : 0.2,
+            })),
+        });
+        expect(result.errors).toBeUndefined();
+        group = result.groups[0];
+        expect(group.markup_percent).toBe(15);
+        expect(group.rows.map((row) => [row.purchase, row.retail, row.retail_source])).toEqual([
+            [0.2, 0.23, 'markup'],
+            [0.36, 0.414, 'markup'],
+        ]);
+        result = await saveClassifiedPricing(context, {
+            edits: [{ id: group.rows[1].id, expected_state: group.rows[1].expected_state, retail: 0.5 }],
+        });
+        group = result.groups[0];
+        result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 20 }],
+        });
+        group = result.groups[0];
+        expect(group.rows.map((row) => row.retail)).toEqual([0.24, 0.5]);
+        result = await saveClassifiedPricing(context, {
+            edits: [{ id: group.rows[1].id, expected_state: group.rows[1].expected_state, retail: null }],
+        });
+        group = result.groups[0];
+        expect(group.rows[1]).toMatchObject({ retail: 0.432, retail_source: 'markup' });
+        result = await saveClassifiedPricing(context, {
+            edits: [{ id: group.rows[0].id, expected_state: group.rows[0].expected_state, purchase: 0.25 }],
+        });
+        expect(result.groups[0].rows[0]).toMatchObject({ purchase: 0.25, retail: 0.3 });
+    });
+
+    it('rejects group markup when any inheriting row has no verified cost', async () => {
+        const [group] = (await loadClassifiedPricing(admin)).groups;
+        await expect(
+            saveClassifiedPricing(context, {
+                groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 15 }],
+            }),
+        ).rejects.toMatchObject({ code: 'pricing_cost_missing' });
+        expect(mocks.saveWan).not.toHaveBeenCalled();
+        expect(mocks.markupUpsert).not.toHaveBeenCalled();
+    });
+
+    it('rejects stale price states and retains explicit errors on partial publication', async () => {
+        const [group] = (await loadClassifiedPricing(admin)).groups;
+        await expect(
+            saveClassifiedPricing(context, { edits: [{ id: group.rows[0].id, expected_state: 'stale', retail: 0.3 }] }),
+        ).rejects.toMatchObject({ code: 'pricing_stale' });
+        mocks.saveWan.mockRejectedValueOnce(new Error('sync rejected'));
+        const result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 15 }],
+            edits: group.rows.map((row) => ({ id: row.id, expected_state: row.expected_state, purchase: 0.2 })),
+        });
+        expect(result.errors?.map((error) => error.id)).toEqual([group.rows[0].id, group.id]);
+        expect(result.groups[0].markup_percent).toBeNull();
+        expect(result.groups[0].rows[0].purchase).toBeNull();
+        expect(result.groups[0].rows[1].purchase).toBe(0.2);
+    });
+});
+
+describe('multi-spec price inheritance', () => {
+    const name = 'doubao-seedance-flash-261101';
+    beforeEach(async () => {
+        const { BASE_FX } = await import('./pricing-simple-core');
+        const base = {
+            mode: 'video_token' as const,
+            fallback: { resolution: '720p' as const, video_input: 'none' as const },
+            cells: [
+                { resolution: '480p' as const, video_input: 'none' as const, price: 30 / BASE_FX },
+                { resolution: '720p' as const, video_input: 'none' as const, price: 40 / BASE_FX },
+            ],
+        };
+        view.upstream_models = [
+            {
+                name,
+                base,
+                error: null,
+                state: 'video-v1',
+                notes: [],
+                locked_completion: null,
+                used_by: [{ model_id: 'video', slug: name, display_name: name, modality: 'video', tier: group.key }],
+            },
+        ];
+        mocks.catalog.mockResolvedValue([
+            {
+                id: 'video',
+                display_name: name,
+                modality: 'video',
+                route: { channel_id: 28, upstream_model: name },
+            },
+        ]);
+        mocks.video.mockImplementation(async (_ctx, _name, _tier, amounts: Record<string, number>) => {
+            base.cells = base.cells.map((cell) => {
+                const target = amounts[`${cell.resolution}·${cell.video_input}`];
+                return target === undefined ? cell : { ...cell, price: target / BASE_FX };
+            });
+        });
+    });
+
+    it('applies specification override, whole-model override and saved group markup in priority order', async () => {
+        let [group] = (await loadClassifiedPricing(admin)).groups;
+        expect(group.rows.map((row) => [row.condition, row.can_edit_purchase, row.retail])).toEqual([
+            ['', false, null],
+            ['480p·none', true, 30],
+            ['720p·none', true, 40],
+        ]);
+        let result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 10 }],
+            edits: [
+                { id: group.rows[0].id, expected_state: group.rows[0].expected_state, retail: 50 },
+                { id: group.rows[1].id, expected_state: group.rows[1].expected_state, purchase: 10, retail: 60 },
+                { id: group.rows[2].id, expected_state: group.rows[2].expected_state, purchase: 20 },
+            ],
+        });
+        group = result.groups[0];
+        expect(group.rows.map((row) => [row.retail, row.retail_source])).toEqual([
+            [50, 'manual'],
+            [60, 'manual'],
+            [50, 'model'],
+        ]);
+        result = await saveClassifiedPricing(context, {
+            edits: [{ id: group.rows[1].id, expected_state: group.rows[1].expected_state, retail: null }],
+        });
+        group = result.groups[0];
+        expect(group.rows[1]).toMatchObject({ retail: 50, retail_source: 'model' });
+        result = await saveClassifiedPricing(context, {
+            edits: [{ id: group.rows[0].id, expected_state: group.rows[0].expected_state, retail: null }],
+        });
+        expect(result.groups[0].rows.map((row) => [row.retail, row.retail_source])).toEqual([
+            [null, 'live'],
+            [11, 'markup'],
+            [22, 'markup'],
+        ]);
+    });
+});

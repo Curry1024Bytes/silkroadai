@@ -20,7 +20,13 @@ const journalSchema = z
         beforeOptions: z.string(),
         before: z.record(z.string(), z.unknown()),
         after: z.record(z.string(), z.unknown()),
-        gates: z.array(z.object({ tenantId: z.string().uuid(), revision: z.number().int() })),
+        gates: z.array(
+            z.object({
+                tenantId: z.string().uuid(),
+                revision: z.number().int(),
+                platformOwned: z.boolean().optional(),
+            }),
+        ),
     })
     .strict();
 type Journal = z.infer<typeof journalSchema>;
@@ -102,7 +108,9 @@ export async function recoverImagePublication(id: string) {
             for (const gate of record.gates) {
                 const updated = await tx.tenant.updateMany({
                     where: { id: gate.tenantId, price_revision: gate.revision, partner_price_sync_pending: true },
-                    data: { partner_price_sync_pending: false, price_revision: { increment: 1 } },
+                    data: gate.platformOwned
+                        ? { partner_price_sync_pending: true }
+                        : { partner_price_sync_pending: false, price_revision: { increment: 1 } },
                 });
                 if (updated.count !== 1) throw unconfirmed();
             }

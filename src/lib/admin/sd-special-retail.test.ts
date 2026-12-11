@@ -19,7 +19,7 @@ vi.mock('@/lib/newapi/quota-units', async (importOriginal) => ({
     USD_TO_CNY_RATE: 1,
 }));
 
-import { loadSdSpecialRetail, saveSdSpecialRetail } from './sd-special-retail';
+import { loadSdSpecialRetail, loadWanRetail, saveSdSpecialRetail, saveWanRetail } from './sd-special-retail';
 import { NewApiError } from '@/lib/newapi/client';
 
 const group = 'SD特惠';
@@ -215,5 +215,56 @@ describe('SD retail prices from native new-api', () => {
         source.prices.groupRatio = { [group]: 3 };
         await expect(saveSdSpecialRetail(group, [change])).rejects.toMatchObject({ code: 'sd_retail_stale' });
         expect(patchPricing).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Wan 3.0 native per-second publication', () => {
+    const wan = 'wan3.0-480p-官方版';
+    const wanGroup = 'Wan 3.0';
+    const wanPlugin = 'aigas-wan';
+    beforeEach(() => {
+        source.channels = [
+            { id: 28, name: 'Wan', status: 1, groups: [wanGroup], models: [wan], taskPluginKey: wanPlugin },
+        ];
+        source.prices.groupRatio = { [wanGroup]: 1 };
+        pricing = {
+            model_name: wan,
+            version: 'wan-v1',
+            pricing: { [priceOption]: { [wanPlugin]: expression(0.24), other: expression(0.6) } },
+            plugin_variants: [
+                {
+                    plugin_key: wanPlugin,
+                    usage_schema: { seconds: { type: 'number', unit: 'second' } },
+                    compatible: true,
+                },
+            ],
+        };
+        getPricing.mockImplementation(async () => [pricing]);
+    });
+    it('publishes CNY/second through only the verified Wan plugin with exact readback', async () => {
+        const [before] = await loadWanRetail(wanGroup, [wan]);
+        expect(before).toMatchObject({ ready: true, channel_id: 28, price_cny_per_second: 0.24 });
+        patchPricing.mockImplementationOnce(async ([change]) => {
+            expect(change).toMatchObject({
+                model_name: wan,
+                expected_version: 'wan-v1',
+                pricing: {
+                    [priceOption]: { [wanPlugin]: expression(0.23), other: expression(0.6) },
+                },
+            });
+            pricing = { ...pricing, version: 'wan-v2', pricing: change.pricing };
+        });
+        const [after] = await saveWanRetail(wanGroup, [
+            { sku: wan, expected_version: before.version!, price_cny_per_second: 0.23 },
+        ]);
+        expect(after).toMatchObject({ ready: true, price_cny_per_second: 0.23 });
+    });
+    it('rejects a shared plugin formula before publishing a group-specific amount', async () => {
+        const [before] = await loadWanRetail(wanGroup, [wan]);
+        source.channels[0].groups.push('another-group');
+        await expect(
+            saveWanRetail(wanGroup, [{ sku: wan, expected_version: before.version!, price_cny_per_second: 0.23 }]),
+        ).rejects.toMatchObject({ code: 'sd_retail_not_ready' });
+        expect(patchPricing).not.toHaveBeenCalled();
     });
 });

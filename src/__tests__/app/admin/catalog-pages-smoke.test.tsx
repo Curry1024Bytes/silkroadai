@@ -5,8 +5,9 @@ import { renderToString } from 'react-dom/server';
 // hooks; mock them so renderToString produces the initial (loading) markup
 // under node. They sit behind the (console) server auth gate (covered by the
 // P1 console-layout test) — this is a pure render smoke.
+const navigation = vi.hoisted(() => ({ query: '' }));
 vi.mock('next/navigation', () => ({
-    useSearchParams: () => new URLSearchParams(),
+    useSearchParams: () => new URLSearchParams(navigation.query),
     usePathname: () => '/admin/models',
 }));
 
@@ -43,17 +44,30 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
         }
     });
 
-    it('explains the buy/sell rate pricing model without touching the network', () => {
+    it('opens classified pricing by default and keeps billing reference tools accessible without SSR network calls', () => {
         const network = vi.fn().mockRejectedValue(new Error('SSR network is sealed'));
         vi.stubGlobal('fetch', network);
         try {
             const html = renderToString(<PricingPage />);
-            expect(html).toContain('客户价 = 模型基础价(官方 $)× 售价率');
-            expect(html).toContain('进货率');
-            expect(html).toContain('模型基础价');
-            expect(html).toContain('价格总览');
+            expect(html).toContain('统一定价');
+            expect(html).toContain('计费核对与基准');
+            expect(html).toContain('售卖规则');
+            expect(html).toContain('全部计费类型');
+            expect(html).toContain('文本模型');
+            expect(html).toContain('视频按 Token');
+            expect(html).toContain('视频按秒');
+            expect(html).toContain('图片按张');
+            expect(html).toContain('按次计费');
+
+            navigation.query = 'view=diagnostics';
+            const diagnostics = renderToString(<PricingPage />);
+            expect(diagnostics).toContain('核查 new-api 实际计费、目录价格和模型计费基准');
+            expect(diagnostics).toContain('计费基准配置');
+            expect(diagnostics).toContain('价格总览');
+            expect(diagnostics).toContain('计费核对');
             expect(network).not.toHaveBeenCalled();
         } finally {
+            navigation.query = '';
             vi.unstubAllGlobals();
         }
     });

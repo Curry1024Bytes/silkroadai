@@ -469,14 +469,16 @@ export async function runPartnerTick(): Promise<void> {
         console.error('[partner-pricing] 中断图片定价恢复失败:', err);
         return;
     }
+    let failedTiers: Awaited<ReturnType<typeof refreshPartnerPurchaseMarkups>>;
     try {
-        await refreshPartnerPurchaseMarkups();
+        failedTiers = await refreshPartnerPurchaseMarkups();
     } catch (err) {
         console.error('[partner-pricing] 采购加价刷新失败:', err);
+        return;
     }
 
     try {
-        const rewritten = await reconcilePartnerPricing();
+        const rewritten = await reconcilePartnerPricing(failedTiers);
         if (rewritten.length) console.warn('[partner-earning] 已重写代理 new-api 配置', { tenants: rewritten });
     } catch (err) {
         console.error('[partner-earning] 代理配置对账失败:', err);

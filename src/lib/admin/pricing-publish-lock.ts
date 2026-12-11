@@ -1,6 +1,7 @@
 import 'server-only';
 import type { Prisma as PrismaTypes } from '@prisma/client';
 import { tryLockCustomerPricingPublication } from '@/lib/customer-pricing/admission-lock';
+import { platformMediaWriterAvailable } from './platform-media-lock';
 
 export class PricingPublishError extends Error {
     constructor(
@@ -66,6 +67,9 @@ export async function assertPricingCatalogWritable(
     tx: PrismaTypes.TransactionClient,
     options: { retirementJobId?: string; imagePublicationJobId?: string } = {},
 ) {
+    if (!(await platformMediaWriterAvailable(tx))) {
+        throw new PricingPublishError('pricing_publish_busy', '媒体价格正在发布，请稍后重试。');
+    }
     const coordinator = await lockPricingPublisher(tx);
     if (process.env.NEWAPI_LLMROUTE_PRICING_ENABLED === 'true' && !(await tryLockCustomerPricingPublication(tx))) {
         throw new PricingPublishError('pricing_publish_busy', '有客户请求正在确认计费，请稍后重试价格发布。');

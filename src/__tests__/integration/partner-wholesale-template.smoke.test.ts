@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { resolvePartnerModelPrice, savePartnerWholesaleTemplate } from '@/lib/partner/model-pricing';
+import {
+    resolvePartnerModelPrice,
+    savePartnerWholesaleTemplate,
+    savePartnerModelPriceChanges,
+} from '@/lib/partner/model-pricing';
 
 const mocks = vi.hoisted(() => ({ options: vi.fn(), comparison: vi.fn(), resync: vi.fn() }));
 vi.mock('@/lib/newapi/client', () => ({
@@ -268,6 +272,47 @@ describe.skipIf(process.env.PARTNER_WHOLESALE_DB_SMOKE !== 'isolated')(
                 forOwner: true,
             });
             expect(inherited!.officialRateCny! * inherited!.wholesaleRatio).toBeCloseTo(23, 3);
+            const retail = (tenantId: string, hasVideo = false) =>
+                resolvePartnerModelPrice({ tenantId, groupKey, model, resolution: '480p', hasVideo });
+            await savePartnerModelPriceChanges(
+                a[0].id,
+                {
+                    retail: [
+                        { ...identity, condition: '', price_cny_per_million_tokens: 35 },
+                        { ...identity, price_cny_per_million_tokens: 30 },
+                    ],
+                },
+                {},
+                [],
+                [{ group_key: groupKey, markup_percent: 20 }],
+            );
+            const storedRetail = await prisma.partnerModelPrice.findUniqueOrThrow({
+                where: { tenant_id_group_key_model_condition: { tenant_id: a[0].id, ...identity } },
+            });
+            expect(storedRetail.retail_ratio).toBeNull();
+            expect(storedRetail.retail_fixed_cny?.toNumber()).toBe(30);
+            expect(storedRetail.retail_fixed_unit).toBe('million_tokens');
+            const quoteSpecific = await retail(a[0].id);
+            const quoteWhole = await retail(a[0].id, true);
+            expect(quoteSpecific!.retailRatio * quoteSpecific!.officialRateCny!).toBeCloseTo(30, 7);
+            expect(quoteWhole!.retailRatio * quoteWhole!.officialRateCny!).toBeCloseTo(35, 7);
+            expect(await retail(a[1].id)).toBeNull();
+            await expect(
+                savePartnerModelPriceChanges(a[0].id, { retail: [{ ...identity, price_cny_per_million_tokens: 20 }] }),
+            ).rejects.toThrow('售价低于批发价');
+            // These writes use the real migrated CHECK constraint, preserving legacy fields and
+            // allowing explicit overrides to be removed when no remaining tenant price is present.
+            await savePartnerModelPriceChanges(a[0].id, {
+                retail: [
+                    { ...identity, ratio: null },
+                    { ...identity, condition: '', ratio: null },
+                ],
+            });
+            expect(await prisma.partnerModelPrice.count({ where: { tenant_id: a[0].id, group_key: groupKey } })).toBe(
+                0,
+            );
+            const retailInherited = await retail(a[0].id);
+            expect(retailInherited!.retailRatio * retailInherited!.officialRateCny!).toBeCloseTo(27.6, 3);
         });
     },
 );

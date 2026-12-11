@@ -1336,3 +1336,63 @@ export async function verifyRuntime(names: string[]): Promise<{ models: RuntimeC
 }
 
 export { SimplePricingError };
+
+/** Publish actual CNY / million token prices while preserving the official procurement quote. */
+export async function saveDirectVideoPrices(
+    context: SimplePricingContext,
+    name: string,
+    tier: string,
+    prices: Record<string, number>,
+    expectedState: string,
+    expectedRatio: number,
+): Promise<SaveResult> {
+    const tenantId = tenantForInsert(context.admin);
+    return prisma.$transaction(async (tx) => {
+        await assertPricingCatalogWritable(tx);
+        const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
+        const uses = catalog.models.flatMap((model) =>
+            mappings(model, new Set(catalog.groups.map((group) => group.key))).filter(
+                (mapping) => mapping.upstream_model === name,
+            ),
+        );
+        if (uses.length !== 1 || uses[0].tier !== tier)
+            throw new PricingPublishError('pricing_model_shared', '当前模型与其他分组共用计费公式，无法独立改价。');
+        const group = catalog.groups.find((row) => row.key === tier)!;
+        await assertGroupsUnmanaged(tx, [group.newapi_group]);
+        const ratio = groupRatioOf(options, group.newapi_group);
+        if (ratio !== expectedRatio || modelOptionState(options, name) !== expectedState)
+            throw new PricingPublishError('pricing_stale', '计费配置已变化，请刷新后重试。');
+        const base = safeBase(options, name).base;
+        if (base?.mode !== 'video_token' || hasTimeOfDayPrice(options, name) || hasRequestRulePrice(options, name))
+            throw new PricingPublishError('pricing_video_token_invalid', '无法核实该视频的固定规格计费。');
+        const cells = base.cells.map((cell) => {
+            const target = prices[videoTokenKey(cell)];
+            if (target === undefined) return cell;
+            const coefficient = Number((target / (expectedRatio * BASE_FX)).toFixed(8));
+            if (!(coefficient > 0) || Math.abs(coefficient * expectedRatio * BASE_FX - target) > 1e-7)
+                throw new PricingPublishError('pricing_invalid_precision', '售价超出当前计费公式精度。', 400);
+            return { ...cell, price: coefficient };
+        });
+        const writes = planVideoTokenWrites(options, name, cells);
+        const readback = writes.length
+            ? await withCustomerPricingRebase(tx, writes, writeAndVerifyRaw, {
+                  beforeOptions: options,
+                  actorId: context.admin.user?.id ?? null,
+              })
+            : options;
+        const rows = await snapshotCatalog(
+            tx,
+            tenantId,
+            readback,
+            context.admin.user?.id ?? null,
+            (mapping) => mapping.upstream_model === name,
+        );
+        await audit(tx, context, 'pricing_video_amounts', name, {
+            tier,
+            before: base.cells,
+            after: cells,
+            catalog_rows: rows,
+        });
+        return { unchanged: writes.length === 0, written_keys: writes.map((write) => write.key), catalog_rows: rows };
+    }, TX_OPTIONS);
+}

@@ -7,12 +7,17 @@ import type { PartnerModelPricingRow } from '@/lib/partner/model-pricing-types';
 const mocks = vi.hoisted(() => ({
     groups: vi.fn(),
     costs: vi.fn(),
+    fixed: vi.fn(),
     options: vi.fn(),
     sdPrices: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => ({
-    prisma: { channelGroup: { findMany: mocks.groups }, pricingCostRule: { findMany: mocks.costs } },
+    prisma: {
+        channelGroup: { findMany: mocks.groups },
+        pricingCostRule: { findMany: mocks.costs },
+        platformMediaPricingRule: { findMany: mocks.fixed },
+    },
 }));
 vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
 vi.mock('@/lib/admin/sd-special-pricing', () => ({ loadSdSpecialPrices: mocks.sdPrices }));
@@ -70,6 +75,7 @@ beforeEach(() => {
     vi.resetAllMocks();
     mocks.groups.mockResolvedValue([tier]);
     mocks.costs.mockResolvedValue([]);
+    mocks.fixed.mockResolvedValue([]);
     mocks.options.mockResolvedValue({
         GroupRatio: { 'text-native': 0.15 },
         ModelPrice: {},

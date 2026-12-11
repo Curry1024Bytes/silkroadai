@@ -294,13 +294,56 @@ describe('shared wholesale pricing editor', () => {
         });
     });
 
-    it('retains tenant retail multiplier editing', async () => {
-        load([model('Text', undefined, { cells: [cell('', null, { effective_wholesale_ratio: 1 })] })]);
+    it('sets text retail by group and clears legacy model overrides', async () => {
+        load([
+            model('Text', undefined, { cells: [cell('', null, { retail_ratio: 2, effective_wholesale_ratio: 1 })] }),
+        ]);
         const tree = expand('retail');
-        change(tree, '零售价 Text Group 整模型', '3');
+        expect(collectControls(tree, 'input').some((props) => props['aria-label'] === '零售价 Text Group 整模型')).toBe(
+            false,
+        );
+        change(tree, 'Group 零售价', '3');
+        collectControls(tree, 'button')
+            .find(({ children }) => children === '清除旧单模型价格')
+            ?.onClick?.();
         expect(await save(render('retail'))).toEqual({
-            prices: [{ group_key: 'group', model: 'Text', condition: '', ratio: 3 }],
+            prices: [{ group_key: 'group', model: 'Text', condition: '', ratio: null }],
+            group_prices: [{ group_key: 'group', ratio: 3 }],
         });
+    });
+
+    it('saves retail group markup and actual per-unit overrides with the same editor', async () => {
+        load([
+            model('Video', 'second', {
+                basis: 'fixed_video_second',
+                base_prices: [{ key: 'second', label: '', unit: 'second', amount: 1 }],
+                cells: [cell('', null, { effective_wholesale_ratio: 0.2 })],
+            }),
+            model('Image', 'image', { cells: [cell('', null, { effective_wholesale_ratio: 0.4 })] }),
+        ]);
+        const tree = expand('retail');
+        change(tree, 'Group 零售加价 (%)', '20');
+        expect(input(render('retail'), '零售价 Video Group 整模型 (元/秒)').placeholder).toBe('0.24');
+        expect(input(render('retail'), '零售价 Image Group 整模型 (元/张)').placeholder).toBe('0.96');
+        change(render('retail'), '零售价 Video Group 整模型 (元/秒)', '0.25');
+        expect(await save(render('retail'))).toEqual({
+            prices: [{ group_key: 'group', model: 'Video', condition: '', price_cny_per_second: 0.25 }],
+            group_retail_markups: [{ group_key: 'group', markup_percent: 20 }],
+        });
+    });
+
+    it('filters model rows by billing type while preserving a shared group edit', async () => {
+        load([model('Text', undefined), model('Video', 'second')]);
+        const tree = expand();
+        const select = collectControls(tree, 'select').find(({ 'aria-label': label }) => label === '计费类型');
+        expect(select).toBeDefined();
+        select!.onChange?.({ target: { value: 'second' } });
+        expect(collectControls(render(), 'input').some(({ 'aria-label': label }) => label?.includes('Video'))).toBe(
+            true,
+        );
+        expect(collectControls(render(), 'input').some(({ 'aria-label': label }) => label?.includes('Text'))).toBe(
+            false,
+        );
     });
 
     it('requires clearing or replacing an incompatible saved unit price before showing an inherited value', async () => {

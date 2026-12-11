@@ -201,10 +201,23 @@ export async function loadPartnerAdminPriceComparison(
     const costRows = requirePurchasePrices
         ? prices.filter((row) => row.basis !== 'fixed_video_second' || wanSecondSku.test(row.model))
         : prices;
-    const [options, groups, costRules] = await Promise.all([
+    const [options, groups, costRules, fixedRules] = await Promise.all([
         getPricingPublishOptions(),
         readGroups(),
         costRows.length ? readCostRules(costRows) : [],
+        prisma.platformMediaPricingRule.findMany({
+            where: {
+                purchase_fixed_cny: { not: null },
+                tier: { in: [...new Set(prices.map((row) => row.group_key))] },
+                model: {
+                    tenant_id: PLATFORM_TENANT_ID,
+                    enabled: true,
+                    archived: false,
+                    slug: { in: [...new Set(prices.map((row) => row.model))] },
+                },
+            },
+            include: { model: true },
+        }),
     ]);
     const sdGroupKeys = new Set(
         groups.filter((group) => group.newapi_group === SD_SPECIAL_GROUP).map((group) => group.key),
@@ -226,6 +239,38 @@ export async function loadPartnerAdminPriceComparison(
     const costs = new Map(costRules.map((rule) => [modelKey(rule.tier, rule.model.slug), rule]));
     const groupsByKey = new Map(groups.map((group) => [group.key, group]));
     const sd = new Map(sdPrices.map((price) => [price.sku, price]));
+    const fixed = new Map(
+        fixedRules.flatMap((rule) => {
+            try {
+                const mapping = costMapping(rule.model, rule.tier, groups);
+                if (mapping.channel_id !== rule.channel_id || mapping.upstream_model !== rule.upstream_model) return [];
+                return [[JSON.stringify([rule.tier, rule.model.slug, rule.condition]), rule] as const];
+            } catch {
+                return [];
+            }
+        }),
+    );
+    function fixedPurchase(row: PartnerModelPricingRow, condition: string): PartnerAdminPriceAmount[] | undefined {
+        const rule = fixed.get(JSON.stringify([row.group_key, row.model, condition]));
+        if (!rule || rule.purchase_fixed_cny === null) return undefined;
+        const unit =
+            row.basis === 'official_video_token'
+                ? 'million_tokens'
+                : row.basis === 'image_resolution'
+                  ? 'image'
+                  : row.basis === 'fixed_video_second'
+                    ? 'second'
+                    : row.base_prices[0]?.unit;
+        if (!unit || (unit !== rule.unit && !(unit === 'call' && rule.unit === 'image'))) return undefined;
+        const key =
+            row.basis === 'image_resolution' || row.basis === 'official_video_token'
+                ? condition
+                : row.basis === 'fixed_video_second'
+                  ? 'second'
+                  : row.base_prices[0]?.key;
+        if (!key || (row.basis === 'native' && unit !== 'call')) return undefined;
+        return [{ key, unit, amount: Number(rule.purchase_fixed_cny), label: '' }];
+    }
     const model_comparisons: PartnerAdminModelComparison[] = prices.map((row) => {
         const platformRatio = readPlatformRatio(row.billing_group, options);
         const platform = platformAmounts(row, options, platformRatio);
@@ -241,9 +286,10 @@ export async function loadPartnerAdminPriceComparison(
                     return {
                         condition,
                         purchase_markup_eligible: purchaseMarkupEligible,
-                        purchase_prices: sdPriceAmounts(
-                            requirePurchasePrices && !purchaseMarkupEligible ? null : special?.purchase,
-                        ),
+                        purchase_prices:
+                            requirePurchasePrices && !purchaseMarkupEligible
+                                ? []
+                                : (fixedPurchase(row, condition) ?? sdPriceAmounts(special?.purchase)),
                         platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
                     };
                 }
@@ -254,13 +300,16 @@ export async function loadPartnerAdminPriceComparison(
                             : [];
                     return {
                         condition,
-                        purchase_prices: recorded.length === 1 ? sdPriceAmounts(recorded[0].cost) : [],
+                        purchase_prices:
+                            fixedPurchase(row, condition) ??
+                            (recorded.length === 1 ? sdPriceAmounts(recorded[0].cost) : []),
                         platform_prices: platform,
                     };
                 }
                 return {
                     condition,
-                    purchase_prices: purchaseAmounts(row, condition, cost, purchaseRatio),
+                    purchase_prices:
+                        fixedPurchase(row, condition) ?? purchaseAmounts(row, condition, cost, purchaseRatio),
                     platform_prices:
                         row.basis === 'official_video_token' || row.basis === 'image_resolution'
                             ? platform.filter((amount) => amount.key === condition)
@@ -277,6 +326,19 @@ export async function loadPartnerAdminPriceComparison(
         const special = group.newapi_group === SD_SPECIAL_GROUP;
         const members = prices.filter((row) => row.group_key === group.key);
         const imageOnly = members.length > 0 && members.every((row) => row.basis === 'image_resolution');
+        const secondOnly = members.length > 0 && members.every((row) => row.basis === 'fixed_video_second');
+        const secondCells = secondOnly
+            ? model_comparisons.filter((row) => row.group_key === group.key).flatMap((row) => row.cells)
+            : [];
+        const secondRange = (side: 'purchase_prices' | 'platform_prices'): [number, number] | undefined => {
+            if (
+                !secondCells.length ||
+                secondCells.some((cell) => cell[side].length !== 1 || cell[side][0].unit !== 'second')
+            )
+                return undefined;
+            const amounts = secondCells.map((cell) => cell[side][0].amount);
+            return [Math.min(...amounts), Math.max(...amounts)];
+        };
         const imageCells = imageOnly
             ? model_comparisons.filter((row) => row.group_key === group.key).flatMap((row) => row.cells)
             : [];
@@ -288,16 +350,24 @@ export async function loadPartnerAdminPriceComparison(
             group_key: group.key,
             group_name: group.display_name,
             billing_group: group.newapi_group,
-            purchase_ratio: special || perCondition ? null : readPurchaseRatio(group),
-            platform_ratio: special || perCondition ? null : readPlatformRatio(group.newapi_group, options),
+            purchase_ratio: special || perCondition || secondOnly ? null : readPurchaseRatio(group),
+            platform_ratio:
+                special || perCondition || secondOnly ? null : readPlatformRatio(group.newapi_group, options),
             ...(imageOnly && {
                 purchase_image_range: imagePriceRange(imageCells, 'purchase_prices'),
                 platform_image_range: imagePriceRange(imageCells, 'platform_prices'),
             }),
-            ...(special && {
-                purchase_second_range: sdPriceRange(activeSdPrices, 'purchase'),
-                platform_second_range: sdPriceRange(activeSdPrices, 'retail'),
-            }),
+            ...(secondOnly
+                ? {
+                      purchase_second_range: secondRange('purchase_prices'),
+                      platform_second_range: secondRange('platform_prices'),
+                  }
+                : special
+                  ? {
+                        purchase_second_range: sdPriceRange(activeSdPrices, 'purchase'),
+                        platform_second_range: sdPriceRange(activeSdPrices, 'retail'),
+                    }
+                  : {}),
         };
     });
     return { group_comparisons, model_comparisons };

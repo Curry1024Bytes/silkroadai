@@ -92,7 +92,7 @@ function fixtureDb() {
                         item.partner_price_sync_pending === where.partner_price_sync_pending,
                 );
                 if (!row) return { count: 0 };
-                row.price_revision += data.price_revision.increment;
+                row.price_revision += data.price_revision?.increment ?? 0;
                 row.partner_price_sync_pending = data.partner_price_sync_pending;
                 return { count: 1 };
             },
@@ -172,6 +172,16 @@ describe('durable image price publication journal', () => {
             expect(state.tenants[1]).toMatchObject({ partner_price_sync_pending: true, price_revision: 7 });
         },
     );
+
+    it('leaves a platform-owned gate pending after journal recovery for outer pricing reconciliation', async () => {
+        const record = await prepare();
+        (state.coordinator.image_publication as typeof record).gates[0].platformOwned = true;
+        state.remote = structuredClone(record.after);
+        await recoverImagePublication(record.id);
+        expect(state.remote).toEqual(record.before);
+        expect(state.coordinator.active_job_id).toBeNull();
+        expect(state.tenants[0]).toMatchObject({ partner_price_sync_pending: true, price_revision: 5 });
+    });
 
     it('holds the gate for an independently changed model config and never overwrites that config', async () => {
         const record = await prepare();

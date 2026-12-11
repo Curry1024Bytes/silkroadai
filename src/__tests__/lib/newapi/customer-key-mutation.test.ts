@@ -12,6 +12,7 @@ let retiredTier: string | null;
 let tierAvailable: boolean;
 let transactionLive: boolean;
 const tx = {
+    $queryRaw: vi.fn(async () => [{ locked: true }]),
     pricingPublishCoordinator: {
         upsert: vi.fn(async () => {
             if (!transactionLive) throw new Error('transaction ended');

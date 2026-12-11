@@ -590,6 +590,86 @@ describe('partner group purchase markup', () => {
         });
     });
 
+    it('saves independent fixed retail amounts, applies condition precedence, and clears to markup', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        mocks.live.mockResolvedValue({
+            GroupRatio: { SD官转: 1 },
+            'llmroute_pricing.rules': { version: 1, users: {}, groups: {} },
+        });
+        const modelWide = { group_key: groupKey, model, condition: '' };
+        const specific = { ...modelWide, condition: firstCondition };
+        mocks.groupDefaults.mockResolvedValue([{ ...groupDefault, retail_markup_percent: 20 }]);
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { ...modelWide, wholesale_ratio: null, wholesale_fixed_cny: 10, wholesale_fixed_unit: 'million_tokens' },
+        ]);
+        mocks.prices.mockResolvedValue([]);
+        await savePartnerModelPriceChanges(tenantId, {
+            retail: [
+                { ...modelWide, price_cny_per_million_tokens: 35 },
+                { ...specific, price_cny_per_million_tokens: 30 },
+            ],
+        });
+        expect(mocks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({
+                    ...specific,
+                    retail_ratio: null,
+                    retail_fixed_cny: 30,
+                    retail_fixed_unit: 'million_tokens',
+                    wholesale_ratio: null,
+                }),
+            }),
+        );
+        expect(mocks.wholesaleTemplateUpsert).not.toHaveBeenCalled();
+        const fixedWhole = {
+            ...modelWide,
+            retail_ratio: null,
+            retail_fixed_cny: 35,
+            retail_fixed_unit: 'million_tokens',
+        };
+        const fixedSpecific = {
+            ...specific,
+            retail_ratio: null,
+            retail_fixed_cny: 30,
+            retail_fixed_unit: 'million_tokens',
+        };
+        mocks.prices.mockResolvedValue([fixedWhole, fixedSpecific]);
+        const quote = (hasVideo: boolean) => resolvePartnerModelPrice({ ...baseArgs, resolution: '480p', hasVideo });
+        expect(await quote(false)).toMatchObject({ officialRateCny: 46, retailRatio: 30 / 46 });
+        expect(await quote(true)).toMatchObject({ officialRateCny: 28, retailRatio: 35 / 28 });
+        const [listed] = await listPartnerModelPrices(tenantId, 'retail');
+        expect(listed.cells[0]).toMatchObject({
+            condition: '',
+            retail_fixed_cny: 35,
+            retail_fixed_unit: 'million_tokens',
+        });
+        const getOfficialPrice = officialRates.arkOfficialPrice;
+        const reference = vi
+            .spyOn(officialRates, 'arkOfficialPrice')
+            .mockImplementation((slug, resolution, hasVideo) =>
+                slug === model && resolution === '480p' && !hasVideo
+                    ? 50
+                    : getOfficialPrice(slug, resolution, hasVideo),
+            );
+        try {
+            expect(await quote(false)).toMatchObject({ officialRateCny: 50, retailRatio: 30 / 50 });
+        } finally {
+            reference.mockRestore();
+        }
+        await expect(
+            savePartnerModelPriceChanges(tenantId, { retail: [{ ...specific, price_cny_per_million_tokens: 9 }] }),
+        ).rejects.toThrow('售价低于批发价');
+        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...specific, ratio: null }] });
+        expect(mocks.modelDelete).toHaveBeenCalledWith({ where: { tenant_id: tenantId, ...specific } });
+        mocks.prices.mockResolvedValue([fixedWhole]);
+        expect(await quote(false)).toMatchObject({ retailRatio: 35 / 46 });
+        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelWide, ratio: null }] });
+        expect(mocks.modelDelete).toHaveBeenCalledWith({ where: { tenant_id: tenantId, ...modelWide } });
+        mocks.prices.mockResolvedValue([]);
+        const inherited = await quote(false);
+        expect(inherited!.retailRatio * inherited!.officialRateCny!).toBeCloseTo(12, 3);
+    });
+
     it('uses the whole-model amount across different official baselines unless a condition has an override', async () => {
         const identity = { group_key: groupKey, model };
         mocks.prices.mockResolvedValue([]);
@@ -795,6 +875,38 @@ describe('partner group purchase markup', () => {
             },
             data: { purchase_markup_ratios: [{ ...snapshot[0], ratio: 0.626087 }, snapshot[1]] },
         });
+    });
+
+    it('refreshes a platform-owned pending gate only at its verified revision', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.tenants.mockResolvedValue([{ id: tenantId, price_revision: 4, partner_price_sync_pending: true }]);
+        mocks.comparison.mockResolvedValue(purchaseComparison(24, 17.5));
+        const options = { groupKeys: [groupKey], gatedRevisions: new Map([[tenantId, 4]]) };
+        await refreshPartnerPurchaseMarkups(options);
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledExactlyOnceWith({
+            where: { id: tenantId, price_revision: 4, partner_price_sync_pending: true },
+            data: { partner_price_sync_pending: true },
+        });
+        expect(mocks.wholesaleGroupUpdate).toHaveBeenCalledOnce();
+        mocks.tenantUpdateMany.mockClear();
+        mocks.wholesaleGroupUpdate.mockClear();
+        await expect(
+            refreshPartnerPurchaseMarkups({ ...options, gatedRevisions: new Map([[tenantId, 3]]) }),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(mocks.tenantUpdateMany).not.toHaveBeenCalled();
+        expect(mocks.wholesaleGroupUpdate).not.toHaveBeenCalled();
+    });
+
+    it('refreshes an interrupted pending publication in the ordinary scheduler', async () => {
+        mocks.groupDefaults.mockResolvedValue([automaticRule]);
+        mocks.tenants.mockResolvedValue([{ id: tenantId, price_revision: 4, partner_price_sync_pending: true }]);
+        mocks.comparison.mockResolvedValue(purchaseComparison(24, 17.5));
+        await refreshPartnerPurchaseMarkups();
+        expect(mocks.tenantUpdateMany).toHaveBeenCalledExactlyOnceWith({
+            where: { id: tenantId, price_revision: 4, partner_price_sync_pending: true },
+            data: { price_revision: { increment: 1 }, partner_price_sync_pending: true },
+        });
+        expect(mocks.wholesaleGroupUpdate).toHaveBeenCalledOnce();
     });
 
     it('preserves the published snapshot when its source is unchanged or temporarily unavailable', async () => {
@@ -1143,7 +1255,9 @@ describe('partner SD特惠 fixed-second prices', () => {
         ]);
         await savePartnerModelPrices(tenantId, 'retail', [{ ...modelIdentity, price_cny_per_second: 1.5 }]);
         expect(mocks.upsert).toHaveBeenLastCalledWith(
-            expect.objectContaining({ update: { retail_ratio: 1.5, owner_ratio: null } }),
+            expect.objectContaining({
+                update: { retail_ratio: null, retail_fixed_cny: 1.5, retail_fixed_unit: 'second', owner_ratio: null },
+            }),
         );
         mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2, retail_ratio: 1.5 }]);
         expect(await loadPartnerNativePriceCells(tenantId)).toEqual([]);
@@ -1340,6 +1454,20 @@ describe('partner text group defaults', () => {
         expect(mocks.wholesaleTemplateDelete).toHaveBeenCalledWith({ where: { tier: 'A', ...modelOverride } });
     });
 
+    it('rejects individual token retail prices and permits legacy retail override removal', async () => {
+        mocks.prices.mockResolvedValue([{ ...modelOverride, retail_ratio: 0.55 }]);
+        await expect(
+            savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelOverride, ratio: 0.65 }] }),
+        ).rejects.toThrow('请按分组设置');
+        await expect(
+            savePartnerModelPriceChanges(tenantId, {
+                retail: [{ ...modelOverride, price_cny_per_million_tokens: 30 }],
+            }),
+        ).rejects.toThrow('计价单位无法核验');
+        await savePartnerModelPriceChanges(tenantId, { retail: [{ ...modelOverride, ratio: null }] });
+        expect(mocks.modelDelete).toHaveBeenCalledWith({ where: { tenant_id: tenantId, ...modelOverride } });
+    });
+
     it('stores native per-call and flat per-image wholesale prices and resolves them against changing bases', async () => {
         vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
         mocks.live.mockResolvedValue({
@@ -1415,6 +1543,76 @@ describe('partner text group defaults', () => {
         await expect(savePartnerWholesaleTemplate('A', [{ ...identity, price_cny_per_image: 0.25 }])).rejects.toThrow(
             '计价单位无法核验',
         );
+    });
+
+    it('stores per-call and flat per-image retail amounts and derives unchanged prices from new bases', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const callModel = 'call-model';
+        const identity = { group_key: textGroup, model: callModel, condition: '' };
+        const imageIdentity = { ...identity, model: imageModel };
+        mocks.models.mockImplementation(async (args) =>
+            [makeModel(callModel, 'video'), makeModel(imageModel, 'image')].filter(
+                ({ slug }) => !args.where.slug || args.where.slug === slug,
+            ),
+        );
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1 },
+            ModelPrice: { [callModel]: 1, [imageModel]: 0.8 },
+        });
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { ...identity, wholesale_ratio: null, wholesale_fixed_cny: 0.25, wholesale_fixed_unit: 'call' },
+            { ...imageIdentity, wholesale_ratio: null, wholesale_fixed_cny: 0.2, wholesale_fixed_unit: 'image' },
+        ]);
+        await savePartnerModelPriceChanges(tenantId, {
+            retail: [
+                { ...identity, price_cny_per_call: 0.4 },
+                { ...imageIdentity, price_cny_per_image: 0.3 },
+            ],
+        });
+        expect(mocks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({
+                    ...identity,
+                    retail_fixed_cny: 0.4,
+                    retail_fixed_unit: 'call',
+                    retail_ratio: null,
+                }),
+            }),
+        );
+        expect(mocks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({
+                    ...imageIdentity,
+                    retail_fixed_cny: 0.3,
+                    retail_fixed_unit: 'image',
+                    retail_ratio: null,
+                }),
+            }),
+        );
+        mocks.prices.mockResolvedValue([
+            { ...identity, retail_ratio: null, retail_fixed_cny: 0.4, retail_fixed_unit: 'call' },
+            { ...imageIdentity, retail_ratio: null, retail_fixed_cny: 0.3, retail_fixed_unit: 'image' },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1 },
+            ModelPrice: { [callModel]: 2, [imageModel]: 0.4 },
+        });
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: textGroup, model: callModel })).toMatchObject({
+            retailRatio: 0.2,
+            wholesaleRatio: 0.125,
+        });
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: textGroup, model: imageModel })).toMatchObject({
+            retailRatio: 0.3 / 0.4,
+            wholesaleRatio: 0.5,
+        });
+        await expect(
+            savePartnerModelPriceChanges(tenantId, { retail: [{ ...imageIdentity, price_cny_per_call: 0.3 }] }),
+        ).rejects.toThrow('计价单位无法核验');
+        mocks.prices.mockResolvedValue([
+            { ...imageIdentity, retail_ratio: null, retail_fixed_cny: 0.3, retail_fixed_unit: 'call' },
+        ]);
+        // A stale price unit cannot silently inherit the former group retail ratio.
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: textGroup, model: imageModel })).toBeNull();
     });
 
     it('bills group-priced chat models in the public tier group without any provisioned private route', async () => {

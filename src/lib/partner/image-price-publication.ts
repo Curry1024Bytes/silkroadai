@@ -12,6 +12,7 @@ import type { PartnerModelPricingRow } from './model-pricing-types';
 import { markupSnapshotSchema, type PartnerWholesaleTier } from './model-pricing';
 import { assertPartnerPriceChangeSafe } from './pricing-request-guard';
 import { resyncPartnerPricing } from './pricing-sync';
+import { platformMediaGateRevision } from './platform-media-publication';
 
 async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string) {
     const [models, groups] = await Promise.all([
@@ -35,7 +36,14 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
         tx.partnerModelGroupDefault.findMany({ where: { group_key: { in: groupKeys } } }),
         tx.partnerModelPrice.findMany({
             where: { model: modelName, group_key: { in: groupKeys } },
-            select: { tenant_id: true, group_key: true, condition: true, retail_ratio: true },
+            select: {
+                tenant_id: true,
+                group_key: true,
+                condition: true,
+                retail_ratio: true,
+                retail_fixed_cny: true,
+                retail_fixed_unit: true,
+            },
         }),
         tx.partnerWholesaleTierGroupDefault.findMany({ where: { group_key: { in: groupKeys } } }),
         tx.partnerWholesaleTierModelPrice.findMany({
@@ -66,13 +74,23 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
 export interface PartnerImagePriceGate {
     tenantId: string;
     revision: number;
+    platformOwned?: boolean;
 }
 
 async function gatePartnerImagePrices(tx: Prisma.TransactionClient, tenants: string[]) {
     for (const tenantId of tenants) {
+        const revision = platformMediaGateRevision(tenantId);
         const guarded = await tx.tenant.updateMany({
-            where: { id: tenantId, partner_price_sync_pending: false },
-            data: { partner_price_sync_pending: true, price_revision: { increment: 1 } },
+            where: {
+                id: tenantId,
+                ...(revision == null
+                    ? { partner_price_sync_pending: false }
+                    : {
+                          partner_price_sync_pending: true,
+                          price_revision: revision,
+                      }),
+            },
+            data: { partner_price_sync_pending: true, ...(revision == null && { price_revision: { increment: 1 } }) },
         });
         if (guarded.count !== 1)
             throw new PricingPublishError(
@@ -96,7 +114,11 @@ export async function preparePartnerImagePricePublication(
     });
     if (rows.length !== tenants.length)
         throw new PricingPublishError('partner_pricing_pending', '无法核对代理定价保护状态。');
-    return rows.map((row) => ({ tenantId: row.id, revision: row.price_revision }));
+    return rows.map((row) => ({
+        tenantId: row.id,
+        revision: row.price_revision,
+        ...(platformMediaGateRevision(row.id) !== undefined && { platformOwned: true }),
+    }));
 }
 
 /** Stage affected partner tariffs while the publication mutex and tenant rows remain locked. */
@@ -113,11 +135,17 @@ export async function stagePartnerImagePricePublication(
         if (tenants.length !== prepared.length || tenants.some((id) => !prepared.some((gate) => gate.tenantId === id)))
             throw new PricingPublishError('partner_pricing_pending', '受影响代理已变化，请重新准备价格发布。');
         for (const gate of prepared) {
+            const wrapperRevision = platformMediaGateRevision(gate.tenantId);
+            if (wrapperRevision !== undefined && wrapperRevision !== gate.revision)
+                throw new PricingPublishError('partner_pricing_pending', '代理定价保护版本已变化。');
             const locked = await tx.tenant.updateMany({
                 where: { id: gate.tenantId, price_revision: gate.revision, partner_price_sync_pending: true },
                 // Discard markup refreshes that observed a half-published base
                 // while this job's durable admission gate was active.
-                data: { partner_price_sync_pending: true, price_revision: { increment: 1 } },
+                data: {
+                    partner_price_sync_pending: true,
+                    ...(wrapperRevision === undefined && { price_revision: { increment: 1 } }),
+                },
             });
             if (locked.count !== 1)
                 throw new PricingPublishError('partner_pricing_pending', '代理定价保护状态已变化。');
@@ -238,7 +266,17 @@ export async function stagePartnerImagePricePublication(
                             : templateDefault?.wholesale_ratio == null
                               ? undefined
                               : Number(templateDefault.wholesale_ratio));
-                    const explicitRetail = own?.retail_ratio == null ? fallback?.retail_ratio : own.retail_ratio;
+                    const retailRow = own?.retail_fixed_cny != null || own?.retail_ratio != null ? own : fallback;
+                    if (retailRow?.retail_fixed_cny != null && retailRow.retail_fixed_unit !== 'image') {
+                        throw new PricingPublishError(
+                            'partner_retail_unit_mismatch',
+                            `图片价格发布需要先核对代理 ${tenantId} 的 ${group.key}/${modelName} ${condition} 固定零售价单位。`,
+                        );
+                    }
+                    const explicitRetail =
+                        retailRow?.retail_fixed_cny != null
+                            ? Number(retailRow.retail_fixed_cny) / priceBase
+                            : retailRow?.retail_ratio;
                     const retail =
                         explicitRetail == null
                             ? retailDefault?.retail_markup_percent == null || wholesale == null
@@ -270,6 +308,10 @@ export async function stagePartnerImagePricePublication(
 export async function finishPartnerImagePricePublication(tenantIds: string[]): Promise<string[]> {
     const pending: string[] = [];
     for (const tenantId of tenantIds) {
+        if (platformMediaGateRevision(tenantId) !== undefined) {
+            pending.push(tenantId);
+            continue;
+        }
         try {
             await resyncPartnerPricing(tenantId);
         } catch (error) {

@@ -17,6 +17,7 @@ import { plainNumber } from '@/lib/pricing-rules/decimal';
 import { isActiveSdSpecialSku, SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 import { readNewApiSyncSource } from './newapi-sync-source';
 
+const WAN_SKU = /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/;
 const PLUGIN_PRICE_OPTION = 'billing_setting.plugin_billing_expr';
 const PRICE_DECIMALS = 8;
 const COEFFICIENT_DECIMALS = 12;
@@ -55,11 +56,11 @@ interface RetailState {
     config: NewApiModelPricingConfig;
 }
 
-function checkSelection(group: string, skus: readonly string[]) {
+function checkSelection(group: string, skus: readonly string[], plugin: string) {
     if (
-        group !== SD_SPECIAL_GROUP ||
+        (plugin === AIGAS_TASK_PLUGIN_KEY ? group !== SD_SPECIAL_GROUP : plugin !== 'aigas-wan') ||
         new Set(skus).size !== skus.length ||
-        skus.some((sku) => !sdSpecialPublicModelForSku(sku))
+        skus.some((sku) => (plugin === AIGAS_TASK_PLUGIN_KEY ? !sdSpecialPublicModelForSku(sku) : !WAN_SKU.test(sku)))
     )
         throw new SdSpecialRetailError('sd_retail_invalid_selection', '请选择有效的 SD 特惠型号。', 400);
 }
@@ -85,8 +86,8 @@ function coefficientFor(price: number, ratio: number): number {
     return coefficient;
 }
 
-function verifiedSecondsVariant(config: NewApiModelPricingConfig) {
-    const variants = config.plugin_variants?.filter(({ plugin_key }) => plugin_key === AIGAS_TASK_PLUGIN_KEY);
+function verifiedSecondsVariant(config: NewApiModelPricingConfig, plugin: string) {
+    const variants = config.plugin_variants?.filter(({ plugin_key }) => plugin_key === plugin);
     if (variants?.length !== 1) return null;
     const variant = variants[0];
     const seconds = variant.usage_schema.seconds;
@@ -94,8 +95,12 @@ function verifiedSecondsVariant(config: NewApiModelPricingConfig) {
     return !variant.stale && seconds.type === 'number' && seconds.unit === 'second' ? variant : null;
 }
 
-async function readState(group: string, skus: readonly string[]): Promise<RetailState[]> {
-    checkSelection(group, skus);
+async function readState(
+    group: string,
+    skus: readonly string[],
+    plugin = AIGAS_TASK_PLUGIN_KEY,
+): Promise<RetailState[]> {
+    checkSelection(group, skus, plugin);
     if (!skus.length) return [];
     const [source, configs] = await Promise.all([readNewApiSyncSource(), getModelPricingConfigs(skus)]);
     const ratio = syncDictionary(source.prices.groupRatio, 'GroupRatio')[group];
@@ -107,7 +112,7 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
             status === 1 &&
             groups.length === 1 &&
             groups[0] === group &&
-            taskPluginKey === AIGAS_TASK_PLUGIN_KEY &&
+            taskPluginKey === plugin &&
             models.some(isActiveSdSpecialSku),
     );
     return skus.map((sku) => {
@@ -128,6 +133,7 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
         const groupRoutes = enabledRoutes.filter(({ groups }) => groups.includes(group));
         if (groupRoutes.length > 1) return unready('此规格在 SD 特惠存在多个启用渠道。');
         const staged =
+            plugin === AIGAS_TASK_PLUGIN_KEY &&
             enabledRoutes.length === 0 &&
             SD_SKUS_AVAILABLE_FOR_PREPRICING.has(sku) &&
             !isActiveSdSpecialSku(sku) &&
@@ -135,22 +141,22 @@ async function readState(group: string, skus: readonly string[]): Promise<Retail
         const channel = groupRoutes[0] ?? (staged ? stagingSources[0] : undefined);
         if (!channel) return unready('此规格尚未接入 SD 特惠启用渠道。');
         if (!staged) row.channel_id = channel.id;
-        if (channel.taskPluginKey !== AIGAS_TASK_PLUGIN_KEY) return unready('无法确认此规格由 AIGAS 任务插件计费。');
+        if (channel.taskPluginKey !== plugin) return unready('无法确认此规格由 AIGAS 任务插件计费。');
         if (
             channel.groups.some((name) => name !== group) ||
-            enabledRoutes.some(({ id, taskPluginKey }) => id !== channel.id && taskPluginKey === AIGAS_TASK_PLUGIN_KEY)
+            enabledRoutes.some(({ id, taskPluginKey }) => id !== channel.id && taskPluginKey === plugin)
         )
             return unready('此规格与其他计费渠道或分组共用基础秒价。');
         if (groupRatio === null || !canConvert) return unready('无法确认 SD 特惠分组倍率或人民币换算。');
-        const variant = verifiedSecondsVariant(config);
+        const variant = verifiedSecondsVariant(config, plugin);
         if (!variant) return unready('运行中的 AIGAS 任务插件尚未声明此规格的秒数计费。');
         try {
             if (catalogScheduledDiscount(source.prices.scheduledDiscount, sku))
                 return unready('此规格已启用 new-api 计时折扣。');
             const expressions = syncDictionary(config.pricing[PLUGIN_PRICE_OPTION], PLUGIN_PRICE_OPTION);
-            if (Object.hasOwn(expressions, AIGAS_TASK_PLUGIN_KEY)) {
+            if (Object.hasOwn(expressions, plugin)) {
                 if (!variant.compatible) return unready('new-api 无法按已保存的公式对该规格计费。');
-                row.coefficient = aigasSecondPrice(expressions[AIGAS_TASK_PLUGIN_KEY]);
+                row.coefficient = aigasSecondPrice(expressions[plugin]);
                 row.price_cny_per_second = priceFor(row.coefficient, groupRatio);
                 if (!Number.isFinite(row.price_cny_per_second) || row.price_cny_per_second <= 0)
                     return unready('此规格的秒价超出人民币换算范围。');
@@ -178,12 +184,25 @@ export async function loadSdSpecialRetail(group: string, skus: readonly string[]
     return (await readState(group, skus)).map(({ row }) => row);
 }
 
-export async function saveSdSpecialRetail(
+export async function loadWanRetail(group: string, skus: readonly string[]): Promise<SdSpecialRetailRow[]> {
+    return (await readState(group, skus, 'aigas-wan')).map(({ row }) => row);
+}
+
+export function saveWanRetail(group: string, changes: readonly SdSpecialRetailChange[]) {
+    return saveSecondRetail(group, changes, 'aigas-wan');
+}
+
+export function saveSdSpecialRetail(group: string, changes: readonly SdSpecialRetailChange[]) {
+    return saveSecondRetail(group, changes, AIGAS_TASK_PLUGIN_KEY);
+}
+
+async function saveSecondRetail(
     group: string,
     changes: readonly SdSpecialRetailChange[],
+    plugin: string,
 ): Promise<SdSpecialRetailRow[]> {
     const skus = changes.map(({ sku }) => sku);
-    const before = await readState(group, skus);
+    const before = await readState(group, skus, plugin);
     const updates = before.flatMap(({ row, config }, index) => {
         const change = changes[index];
         if (!row.ready || row.group_ratio === null)
@@ -201,7 +220,7 @@ export async function saveSdSpecialRetail(
                     ...config.pricing,
                     [PLUGIN_PRICE_OPTION]: {
                         ...expressions,
-                        [AIGAS_TASK_PLUGIN_KEY]: `tier("base", u("seconds") * ${plainNumber(coefficient)})`,
+                        [plugin]: `tier("base", u("seconds") * ${plainNumber(coefficient)})`,
                     },
                 },
             },
@@ -220,7 +239,7 @@ export async function saveSdSpecialRetail(
 
     const unconfirmed = () =>
         new SdSpecialRetailError('sd_retail_unconfirmed', '无法确认 new-api 的售价写入结果。请刷新核对。', 502);
-    const after = await readState(group, skus).catch(() => {
+    const after = await readState(group, skus, plugin).catch(() => {
         throw unconfirmed();
     });
     const draftBySku = new Map(updates.map((update) => [update.model_name, fingerprint(update.pricing)]));

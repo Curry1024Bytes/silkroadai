@@ -5,35 +5,29 @@ import { Suspense, useState, type KeyboardEvent } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
 import SimplePricing from '@/components/admin/SimplePricing';
 import SaleRules from '@/components/admin/SaleRules';
-import SdSpecialPricing from '@/components/admin/SdSpecialPricing';
+import ClassifiedPricing from '@/components/admin/ClassifiedPricing';
+import type { PricingCategory } from '@/lib/pricing-categories';
 import { resolveLocale, type Locale } from '@/lib/locale';
 
-/**
- * 定价按计费方式管理：
- *  - 现有定价:模型基础价 + 档次倍率,同步写 new-api 并回读核对。日常改价走这里。
- *  - 售卖规则:按客户/模型的折扣,编译成分组倍率。未纳管任何计费分组时只是只读视图。
- *  - SD 特惠：按秒维护每个规格的采购价和零售价。
- * 原「按成本加价」与「发布任务」走 V1–V7 签名发布链路,2026-11-08 已连同该链路拆除
- * (见 docs/2026-11-08-拆除签名发布链路.md):它的持久化核验只接受 mysql://,而生产
- * new-api 是 PostgreSQL,调度器也从未启动,三张发布表一直是空的。
- */
-const sections = ['simple', 'sd-special', 'rules'] as const;
+const sections = ['classified', 'diagnostics', 'rules'] as const;
 type PricingSection = (typeof sections)[number];
 
 function PricingWorkspace({
     isDark,
     locale,
     initialSection,
+    initialCategory,
 }: {
     isDark: boolean;
     locale: Locale;
     initialSection: PricingSection;
+    initialCategory?: PricingCategory;
 }) {
     const en = locale === 'en';
     const [section, setSection] = useState<PricingSection>(initialSection);
     const labels = {
-        simple: en ? 'Current pricing' : '现有定价',
-        'sd-special': en ? 'SD Special pricing' : 'SD 特惠定价',
+        classified: en ? 'Model pricing' : '统一定价',
+        diagnostics: en ? 'Billing and reference prices' : '计费核对与基准',
         rules: en ? 'Sale rules' : '售卖规则',
     };
 
@@ -76,25 +70,20 @@ function PricingWorkspace({
                 ))}
             </div>
             <div
-                id="pricing-section-panel-simple"
+                id="pricing-section-panel-classified"
                 role="tabpanel"
-                aria-labelledby="pricing-section-simple"
-                hidden={section !== 'simple'}
+                aria-labelledby="pricing-section-classified"
+                hidden={section !== 'classified'}
             >
-                <p className={`mb-4 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    {en
-                        ? 'Customer price = model price × tier ratio. Edit a single model in Model base prices or a whole tier in Tiers & margin.'
-                        : '客户实付 = 模型价格 × 档次倍率。改单个模型请用「模型基础价」，改整档请用「档次与利润」。'}
-                </p>
-                <SimplePricing isDark={isDark} en={en} />
+                <ClassifiedPricing isDark={isDark} en={en} initialCategory={initialCategory} />
             </div>
             <div
-                id="pricing-section-panel-sd-special"
+                id="pricing-section-panel-diagnostics"
                 role="tabpanel"
-                aria-labelledby="pricing-section-sd-special"
-                hidden={section !== 'sd-special'}
+                aria-labelledby="pricing-section-diagnostics"
+                hidden={section !== 'diagnostics'}
             >
-                {section === 'sd-special' && <SdSpecialPricing isDark={isDark} en={en} />}
+                {section === 'diagnostics' && <SimplePricing isDark={isDark} en={en} mode="diagnostics" />}
             </div>
             <div
                 id="pricing-section-panel-rules"
@@ -114,8 +103,9 @@ function PricingContent() {
     const isEmbedded = (searchParams.get('ui_mode') || 'standalone') === 'embedded';
     const locale = resolveLocale(searchParams.get('lang'));
     const en = locale === 'en';
-    // Links to the removed tabs (view=cost / view=jobs) land on the live one.
-    const initialSection = sections.find((section) => section === searchParams.get('view')) ?? 'simple';
+    const requestedView = searchParams.get('view');
+    const initialSection = sections.find((section) => section === requestedView) ?? 'classified';
+    const initialCategory = requestedView === 'sd-special' ? 'second' : undefined;
 
     return (
         <PayPageLayout
@@ -123,10 +113,15 @@ function PricingContent() {
             isEmbedded={isEmbedded}
             maxWidth="full"
             title={en ? 'Pricing' : '模型定价'}
-            subtitle={en ? 'Manage customer prices and sale rules' : '管理客户售价与售卖规则'}
+            subtitle={en ? 'Manage purchase and retail prices by billing type' : '按计费方式管理采购价、主站售价与毛利'}
             locale={locale}
         >
-            <PricingWorkspace isDark={isDark} locale={locale} initialSection={initialSection} />
+            <PricingWorkspace
+                isDark={isDark}
+                locale={locale}
+                initialSection={initialSection}
+                initialCategory={initialCategory}
+            />
         </PayPageLayout>
     );
 }

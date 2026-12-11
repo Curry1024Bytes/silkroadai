@@ -44,6 +44,7 @@ type Tab = 'tiers' | 'models' | 'overview' | 'check';
 interface Props {
     isDark: boolean;
     en: boolean;
+    mode?: 'full' | 'diagnostics';
 }
 
 class ApiError extends Error {}
@@ -115,8 +116,8 @@ const STATUS_LABEL: Record<CellStatus, [string, string]> = {
     invalid: ['配置无法解析', 'Unreadable config'],
 };
 
-export default function SimplePricing({ isDark, en }: Props) {
-    const [tab, setTab] = useState<Tab>('tiers');
+export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
+    const [tab, setTab] = useState<Tab>(mode === 'diagnostics' ? 'overview' : 'tiers');
     const [view, setView] = useState<SimplePricingView | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -172,7 +173,11 @@ export default function SimplePricing({ isDark, en }: Props) {
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     const tabs: Array<[Tab, string, string]> = [
         ['tiers', '档次与利润', 'Tiers & margin'],
-        ['models', '模型基础价', 'Model base prices'],
+        [
+            'models',
+            mode === 'diagnostics' ? '计费基准配置' : '模型基础价',
+            mode === 'diagnostics' ? 'Billing base configuration' : 'Model base prices',
+        ],
         ['overview', '价格总览', 'Price overview'],
         ['check', '计费核对', 'Bill check'],
     ];
@@ -186,9 +191,13 @@ export default function SimplePricing({ isDark, en }: Props) {
     return (
         <div className="space-y-4">
             <p className={`text-xs ${muted}`}>
-                {en
-                    ? 'Customer price = model base price (official $) × sell rate; our cost = base price × buy rate. Saving a price writes new-api immediately and verifies it.'
-                    : '客户价 = 模型基础价(官方 $)× 售价率；我们的成本 = 基础价 × 进货率。改价保存即写入 new-api 并回读核对，立刻生效。'}
+                {mode === 'diagnostics'
+                    ? en
+                        ? 'Verify live new-api billing, catalog snapshots and underlying model bases. Edit day-to-day purchase and retail prices in Model pricing.'
+                        : '核查 new-api 实际计费、目录价格和模型计费基准。日常采购价与主站售价在统一定价中维护。'
+                    : en
+                      ? 'Customer price = model base price (official $) × sell rate; our cost = base price × buy rate. Saving a price writes new-api immediately and verifies it.'
+                      : '客户价 = 模型基础价(官方 $)× 售价率；我们的成本 = 基础价 × 进货率。改价保存即写入 new-api 并回读核对，立刻生效。'}
             </p>
             {error && (
                 <div
@@ -210,26 +219,28 @@ export default function SimplePricing({ isDark, en }: Props) {
                 </div>
             )}
             <div role="tablist" className="flex flex-wrap gap-2">
-                {tabs.map(([key, zh, english]) => (
-                    <button
-                        key={key}
-                        type="button"
-                        role="tab"
-                        aria-selected={tab === key}
-                        onClick={() => setTab(key)}
-                        className={[
-                            'rounded-lg border px-3 py-1.5 text-sm font-medium',
-                            tab === key
-                                ? 'border-indigo-500 bg-indigo-600 text-white'
-                                : isDark
-                                  ? 'border-slate-600 text-slate-200 hover:bg-slate-800'
-                                  : 'border-slate-300 text-slate-700 hover:bg-slate-100',
-                        ].join(' ')}
-                    >
-                        {en ? english : zh}
-                        {key === 'overview' && mismatches > 0 ? ` · ${mismatches}` : ''}
-                    </button>
-                ))}
+                {tabs
+                    .filter(([key]) => mode === 'full' || key !== 'tiers')
+                    .map(([key, zh, english]) => (
+                        <button
+                            key={key}
+                            type="button"
+                            role="tab"
+                            aria-selected={tab === key}
+                            onClick={() => setTab(key)}
+                            className={[
+                                'rounded-lg border px-3 py-1.5 text-sm font-medium',
+                                tab === key
+                                    ? 'border-indigo-500 bg-indigo-600 text-white'
+                                    : isDark
+                                      ? 'border-slate-600 text-slate-200 hover:bg-slate-800'
+                                      : 'border-slate-300 text-slate-700 hover:bg-slate-100',
+                            ].join(' ')}
+                        >
+                            {en ? english : zh}
+                            {key === 'overview' && mismatches > 0 ? ` · ${mismatches}` : ''}
+                        </button>
+                    ))}
                 <button
                     type="button"
                     onClick={() => void load()}

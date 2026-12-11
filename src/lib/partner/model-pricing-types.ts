@@ -8,6 +8,8 @@ export interface PartnerPriceCell {
     wholesale_fixed_cny?: number;
     wholesale_fixed_unit?: PartnerWholesaleAmountUnit;
     retail_ratio: number | null;
+    retail_fixed_cny?: number;
+    retail_fixed_unit?: PartnerWholesaleAmountUnit;
     owner_ratio: number | null;
     effective_wholesale_ratio: number | null;
     wholesale_source?: 'purchase_markup';

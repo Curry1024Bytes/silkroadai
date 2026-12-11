@@ -585,7 +585,7 @@ function tenantIdFromPartnerGroup(group: string): string | null {
  * 平台新增可用分组后，代理客户会看到它。先不持锁比对，只有不一致的代理才持锁重写。
  * 返回重写过的代理租户；单个代理失败只记日志，不影响其他代理。
  */
-export async function reconcilePartnerPricing(): Promise<string[]> {
+export async function reconcilePartnerPricing(excludedTiers: ReadonlySet<'A' | 'B'> = new Set()): Promise<string[]> {
     const live = await readLiveOptions();
     const fromOptions = [
         ...Object.keys(live.ratios),
@@ -614,7 +614,10 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
     ];
     if (!candidates.length) return [];
     const tenants = await prisma.tenant.findMany({
-        where: { id: { in: candidates.filter((id) => id !== PLATFORM_TENANT_ID) } },
+        where: {
+            id: { in: candidates.filter((id) => id !== PLATFORM_TENANT_ID) },
+            ...(excludedTiers.size > 0 && { partner_wholesale_tier: { notIn: [...excludedTiers] } }),
+        },
         select: { id: true },
     });
     const rewritten: string[] = [];

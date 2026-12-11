@@ -248,6 +248,32 @@ describe('partner group purchase markup API', () => {
         expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
     });
 
+    it('accepts each scalar retail unit and rejects mixed or non-positive amounts at the API boundary', async () => {
+        mockResolveAdmin.mockResolvedValue({ role: 'staff', tenant_id: TENANT });
+        const identity = { group_key: 'media', model: 'media-model', condition: '' };
+        for (const field of [
+            'price_cny_per_second',
+            'price_cny_per_image',
+            'price_cny_per_call',
+            'price_cny_per_million_tokens',
+        ]) {
+            const edit = { ...identity, [field]: 0.23 };
+            const response = await PARTNER_MODEL_PUT(modelPriceRequest('PUT', 'partner', { prices: [edit] }));
+            expect(response.status).toBe(200);
+            expect(mockSaveModelPriceChanges.mock.lastCall?.[1]).toEqual({ retail: [edit] });
+        }
+        mockSaveModelPriceChanges.mockClear();
+        for (const edit of [
+            { ...identity, price_cny_per_call: 0 },
+            { ...identity, price_cny_per_million_tokens: -1 },
+            { ...identity, price_cny_per_image: 0.23, ratio: 0.4 },
+            { ...identity, price_cny_per_second: 0.000000001 },
+        ]) {
+            expect((await PARTNER_MODEL_PUT(modelPriceRequest('PUT', 'partner', { prices: [edit] }))).status).toBe(400);
+        }
+        expect(mockSaveModelPriceChanges).not.toHaveBeenCalled();
+    });
+
     it('validates the percent range and the aggregate edit limit', async () => {
         mockResolveAdmin.mockResolvedValue({ role: 'superadmin', tenant_id: null });
         for (const value of [-1, 0.00001, 1000.0001, '20']) {
