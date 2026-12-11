@@ -33,4 +33,6 @@
 - [x] 5.1 Store fixed CNY amounts and units independently of formula coefficients. Preserve legacy ratio rows and decimal request snapshots.
 - [x] 5.2 Validate group-only text prices, scalar amount units, specification precedence, clearing and retail margin protection in the tier template API.
 - [x] 5.3 Implement billing-unit-aware inputs, group markup preview and inheritance in the administrator editor.
-- [ ] 5.4 Verify full CI, isolated PostgreSQL migration and settlement, publish and verify production without changing configured prices.
+- [x] 5.4 Verify full CI, isolated PostgreSQL migration and settlement, publish and verify production without changing configured prices.
+
+Verification: 7,549 non-smoke tests passed, one skipped; CI, production build, schema and format checks passed. A fresh production backup was restored in isolated PostgreSQL, all 52 existing business records were preserved, and all 10 isolated ledger tests passed. Production 3ef34e8f deployed at 12:06 CST; 131 migrations applied, no pending partner sync, no configured prices changed. See the operations runbook for release evidence.
