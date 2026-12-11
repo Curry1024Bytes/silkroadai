@@ -33,8 +33,17 @@ function configuration(host: string) {
     const token = process.env.TOONFLOW_CLOUDFLARE_API_TOKEN?.trim();
     const zoneId = process.env.TOONFLOW_CLOUDFLARE_ZONE_ID?.trim();
     const ipv4 = process.env.TOONFLOW_WORKSPACE_DNS_IPV4?.trim();
+    const previousIpv4 = process.env.TOONFLOW_WORKSPACE_DNS_PREVIOUS_IPV4?.trim();
 
-    if (!config?.selfService || !token || !zoneId || !ipv4 || !ZONE_ID.test(zoneId) || !isIPv4(ipv4)) {
+    if (
+        !config?.selfService ||
+        !token ||
+        !zoneId ||
+        !ipv4 ||
+        !ZONE_ID.test(zoneId) ||
+        !isIPv4(ipv4) ||
+        (previousIpv4 && !isIPv4(previousIpv4))
+    ) {
         throw new WorkspaceDnsError('workspace_dns_unconfigured');
     }
 
@@ -45,7 +54,7 @@ function configuration(host: string) {
         throw new WorkspaceDnsError('workspace_dns_conflict');
     }
 
-    return { token, zoneId, ipv4 };
+    return { token, zoneId, ipv4, previousIpv4 };
 }
 
 async function cloudflare(
@@ -105,7 +114,7 @@ function exactARecord(value: unknown, host: string): CloudflareRecord {
 }
 
 async function ensureWorkspaceDnsRecord(host: string, signal?: AbortSignal) {
-    const { token, zoneId, ipv4 } = configuration(host);
+    const { token, zoneId, ipv4, previousIpv4 } = configuration(host);
     const existing = await findRecord(token, zoneId, host, signal);
 
     if (!existing) {
@@ -125,7 +134,20 @@ async function ensureWorkspaceDnsRecord(host: string, signal?: AbortSignal) {
         return;
     }
 
-    if (existing.content !== ipv4 || !existing.proxied) throw new WorkspaceDnsError('workspace_dns_conflict');
+    if (existing.content === ipv4 && existing.proxied) return;
+    // The caller has checked the authenticated workspace registration. Only
+    // correct a record for a known gateway, including the approved migration origin.
+    if (existing.content !== ipv4 && existing.content !== previousIpv4) {
+        throw new WorkspaceDnsError('workspace_dns_conflict');
+    }
+    const result = await cloudflare(token, zoneId, '/' + existing.id, signal, {
+        method: 'PATCH',
+        body: JSON.stringify({ content: ipv4, proxied: true }),
+    });
+    const updated = exactARecord(result, host);
+    if (updated.id !== existing.id || updated.content !== ipv4 || !updated.proxied) {
+        throw new WorkspaceDnsError('workspace_dns_conflict');
+    }
 }
 
 function waitForFlight(operation: Promise<void>, signal?: AbortSignal) {
@@ -142,7 +164,7 @@ function waitForFlight(operation: Promise<void>, signal?: AbortSignal) {
     });
 }
 
-/** Ensure only the authenticated workspace's exact DNS name reaches its gateway. */
+/** The authenticated caller must have verified the exact workspace in the persisted routing registry. */
 export async function ensureWorkspaceDns(host: string, signal?: AbortSignal): Promise<void> {
     const pending = inFlight.get(host);
     if (pending) return waitForFlight(pending, signal);

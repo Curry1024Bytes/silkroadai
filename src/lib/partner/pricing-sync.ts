@@ -6,8 +6,8 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import {
     getSaleRuleOptions,
     listChannelsForCatalogSync,
+    NewApiError,
     patchLLmRoutePricingScopes,
-    putOption,
     type LLmRoutePricingScopePatch,
 } from '@/lib/newapi/client';
 import {
@@ -245,25 +245,62 @@ function policyPatchesMatch(rules: LLmRoutePricingRules, changes: LLmRoutePricin
     });
 }
 
+function isPolicyScopeConflict(error: unknown): boolean {
+    return (
+        error instanceof NewApiError &&
+        error.status === 409 &&
+        error.endpoint === 'PATCH /api/option/llmroute_pricing/scopes' &&
+        error.payload !== null &&
+        typeof error.payload === 'object' &&
+        'code' in error.payload &&
+        error.payload.code === 'LLMROUTE_PRICING_SCOPE_CONFLICT'
+    );
+}
+
 async function restorePolicyPatches(changes: LLmRoutePricingScopePatch[], operation: string): Promise<void> {
     if (!changes.length) return;
     try {
+        await assertOptionSyncWritable();
         await patchLLmRoutePricingScopes(reversePolicyPatches(changes), 30_000);
     } catch (err) {
-        console.error('[partner-pricing] CRITICAL 恢复 new-api 代理模型价格失败，需人工核对', {
+        const details = {
             operation,
             option: LLMROUTE_PRICING_RULES_KEY,
             error: err instanceof Error ? err.message : String(err),
-        });
+        };
+        if (isPolicyScopeConflict(err)) {
+            console.warn('[partner-pricing] 恢复代理模型价格遇到并发变更，保留当前规则，待重新对账', details);
+        } else {
+            console.error('[partner-pricing] CRITICAL 恢复 new-api 代理模型价格失败，需人工核对', details);
+        }
     }
 }
 
-/** 恢复已尝试写过的配置项（失败的写也可能已提交，所以一并恢复）。 */
-async function restoreOptions(live: LiveOptions, keys: string[], operation: string): Promise<void> {
-    for (const key of [...keys].reverse()) {
+/** Restore only options that still match this publication. Keep a concurrent change for the next reconciliation. */
+async function restoreOptions(live: LiveOptions, writes: PlannedWrite[], operation: string): Promise<void> {
+    for (const write of [...writes].reverse()) {
+        const { key } = write;
+        const matchesOriginal = (raw: unknown) =>
+            key === SPECIAL_USABLE_KEY
+                ? sameParsed(() => parseSpecialUsable(raw), live.special)
+                : sameParsed(() => parseNestedRatioMap(raw, key), live.ratios);
         try {
-            await assertOptionSyncWritable();
-            await putOption(key, live.raw[key], 30_000);
+            const current = (await getSaleRuleOptions())[key];
+            if (matchesOriginal(current)) continue;
+            if (!write.matches(current)) {
+                console.warn('[partner-pricing] 恢复 new-api 配置遇到并发变更，保留当前配置，待重新对账', {
+                    operation,
+                    option: key,
+                });
+                continue;
+            }
+            await putJsonOptionWithReadback({
+                key,
+                value: live.raw[key],
+                operation: `${operation}:restore:${key}`,
+                matches: matchesOriginal,
+            });
+            if (!matchesOriginal((await getSaleRuleOptions())[key])) throw new Error('恢复配置后回读不一致');
         } catch (err) {
             console.error('[partner-pricing] CRITICAL 恢复 new-api 配置失败，需人工核对', {
                 operation,
@@ -282,7 +319,7 @@ async function writePartnerOptions(
 ): Promise<() => Promise<void>> {
     const writes = plannedWrites(live, plan);
     const policyChanges = plan.policy ? policyPatches(live.policy, plan.policy) : [];
-    const attempted: string[] = [];
+    const attempted: PlannedWrite[] = [];
     let policyAttempted = false;
     const restore = async () => {
         if (policyAttempted) await restorePolicyPatches(policyChanges, operation);
@@ -292,7 +329,7 @@ async function writePartnerOptions(
     try {
         for (const write of writes) {
             // 先记下再发请求：超时的写可能已经在 new-api 生效。
-            attempted.push(write.key);
+            attempted.push(write);
             await putJsonOptionWithReadback({
                 key: write.key,
                 value: write.value,
@@ -302,15 +339,21 @@ async function writePartnerOptions(
         }
         const after = await getSaleRuleOptions();
         if (writes.some((write) => !write.matches(after[write.key]))) {
-            throw new PartnerPricingError('new-api 未按预期保存代理价格，已恢复原值，请核对后重试。', 502);
+            throw new PartnerPricingError('new-api 未按预期保存代理价格，同步待重试，请核对当前配置。', 502);
         }
         if (policyChanges.length) {
-            // Mark before sending because an HTTP timeout can occur after the database commit.
+            await assertOptionSyncWritable();
+            // A lost response can follow a committed PATCH, but a scope conflict rejects the entire transaction.
             policyAttempted = true;
-            await patchLLmRoutePricingScopes(policyChanges, 30_000);
+            try {
+                await patchLLmRoutePricingScopes(policyChanges, 30_000);
+            } catch (err) {
+                if (isPolicyScopeConflict(err)) policyAttempted = false;
+                throw err;
+            }
             const checked = parseLLmRoutePricingRules(await getSaleRuleOptions());
             if (!policyPatchesMatch(checked, policyChanges))
-                throw new PartnerPricingError('new-api 未按预期保存代理模型价格，已恢复原值，请核对后重试。', 502);
+                throw new PartnerPricingError('new-api 未按预期保存代理模型价格，同步待重试，请核对当前配置。', 502);
         }
     } catch (err) {
         await restore();
@@ -579,10 +622,12 @@ export async function reconcilePartnerPricing(): Promise<string[]> {
         try {
             if (await resyncPartnerPricing(id)) rewritten.push(id);
         } catch (err) {
-            console.error('[partner-pricing] 代理配置对账失败', {
-                tenantId: id,
-                error: err instanceof Error ? err.message : String(err),
-            });
+            const details = { tenantId: id, error: err instanceof Error ? err.message : String(err) };
+            if (isPolicyScopeConflict(err)) {
+                console.warn('[partner-pricing] 代理配置并发变更，保留同步待处理状态，下轮重新对账', details);
+            } else {
+                console.error('[partner-pricing] 代理配置对账失败', details);
+            }
         }
     }
     return rewritten;

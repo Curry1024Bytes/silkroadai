@@ -19,6 +19,18 @@ import { markupWholesaleRatio, purchaseMarkupRatio, sellsBelowPurchaseCost } fro
 
 type Side = 'wholesale' | 'retail';
 type EditableRatio = 'wholesale_ratio' | 'retail_ratio' | 'owner_ratio';
+type PriceUnit = PartnerModelPricingRow['base_prices'][number]['unit'];
+type ModelPriceChange = {
+    ratio: number | null;
+    validFixedAmount?: boolean;
+    payload: { group_key: string; model: string; condition: string } & (
+        | { ratio: number | null }
+        | { price_cny_per_second: number | null }
+        | { price_cny_per_image: number | null }
+        | { price_cny_per_million_tokens: number }
+        | { price_cny_per_call: number }
+    );
+};
 interface PricingResponse {
     prices: PartnerModelPricingRow[];
     group_defaults?: PartnerModelGroupDefault[];
@@ -41,7 +53,7 @@ function draftRatio(draft: string | undefined, saved: number | null): number | n
 
 const formatCny = new Intl.NumberFormat('en', { maximumFractionDigits: 6 });
 
-function priceUnit(unit: PartnerModelPricingRow['base_prices'][number]['unit'], en: boolean): string {
+function priceUnit(unit: PriceUnit, en: boolean): string {
     if (unit === 'call') return en ? 'request' : '次';
     if (unit === 'second') return en ? 'second' : '秒';
     if (unit === 'image') return en ? 'image' : '张';
@@ -63,6 +75,96 @@ function fixedCellBase(row: PartnerModelPricingRow, cell: PartnerPriceCell): num
         : (row.base_prices.find((price) => price.unit === 'second')?.amount ?? null);
 }
 
+function wholesaleAmountUnit(row: PartnerModelPricingRow, field: EditableRatio): PriceUnit | undefined {
+    return field === 'wholesale_ratio' ? row.wholesale_amount_unit : undefined;
+}
+
+function wholesaleAmountBase(row: PartnerModelPricingRow, cell: PartnerPriceCell): number | null {
+    if (!row.wholesale_amount_unit) return null;
+    if (cell.base_cny !== null) return cell.base_cny;
+    if (usesConditionPrices(row) || row.base_prices.length !== 1) return null;
+    return row.base_prices[0].amount;
+}
+
+function wholesaleAmountInput(row: PartnerModelPricingRow, cell: PartnerPriceCell): string {
+    if (cell.wholesale_fixed_cny != null && cell.wholesale_fixed_unit === row.wholesale_amount_unit)
+        return String(cell.wholesale_fixed_cny);
+    const base = wholesaleAmountBase(row, cell);
+    return base === null ? '' : inputValue(cell.wholesale_ratio, base);
+}
+
+function wholesaleAmountBases(row: PartnerModelPricingRow, cell: PartnerPriceCell): number[] {
+    const base = wholesaleAmountBase(row, cell);
+    return base === null ? row.cells.flatMap(({ base_cny }) => (base_cny == null ? [] : [base_cny])) : [base];
+}
+
+function fixedPricePayload(unit: PriceUnit, amount: number) {
+    switch (unit) {
+        case 'million_tokens':
+            return { price_cny_per_million_tokens: amount };
+        case 'second':
+            return { price_cny_per_second: amount };
+        case 'call':
+            return { price_cny_per_call: amount };
+        case 'image':
+            return { price_cny_per_image: amount };
+    }
+}
+
+function manualCellRatio(
+    row: PartnerModelPricingRow,
+    cell: PartnerPriceCell,
+    draft: string | undefined,
+    field: EditableRatio,
+): number | null {
+    if (draft === undefined) return cell[field];
+    const current = draftRatio(draft, null);
+    if (current === null) return null;
+    if (wholesaleAmountUnit(row, field)) {
+        const base = wholesaleAmountBase(row, cell);
+        return base === null ? null : current / base;
+    }
+    return current / (fixedCellBase(row, cell) ?? 1);
+}
+
+function inheritedModelRatio(
+    row: PartnerModelPricingRow,
+    modelCell: PartnerPriceCell,
+    cell: PartnerPriceCell,
+    modelDraft: string | undefined,
+    field: EditableRatio,
+): number | null {
+    const unit = wholesaleAmountUnit(row, field);
+    if (unit && cell.base_cny !== null) {
+        const storedAmount = modelCell.wholesale_fixed_unit === unit ? (modelCell.wholesale_fixed_cny ?? null) : null;
+        const amount = draftRatio(modelDraft, storedAmount);
+        return amount === null ? (modelDraft === undefined ? modelCell[field] : null) : amount / cell.base_cny;
+    }
+    return draftRatio(modelDraft, modelCell[field]);
+}
+
+function hasChangedUnit(row: PartnerModelPricingRow, cell: PartnerPriceCell, draft: string | undefined) {
+    return (
+        draft === undefined &&
+        cell.wholesale_fixed_cny != null &&
+        cell.wholesale_fixed_unit !== row.wholesale_amount_unit
+    );
+}
+
+function blocksWholesaleInheritance(
+    row: PartnerModelPricingRow,
+    cell: PartnerPriceCell,
+    draft: string | undefined,
+    modelCell: PartnerPriceCell,
+    modelDraft: string | undefined,
+    manualRatio: number | null,
+) {
+    return (
+        hasChangedUnit(row, cell, draft) ||
+        (!!cell.condition && manualRatio === null && hasChangedUnit(row, modelCell, modelDraft))
+    );
+}
+
 function GroupRatio({ value }: { value: number | null | undefined }) {
     return value == null ? '—' : <span className="font-mono">{formatCny.format(value)}×</span>;
 }
@@ -80,7 +182,12 @@ function ModelPriceSummary({
     prices,
     en,
 }: {
-    prices: Array<{ ratio: number | null; secondBase: number | null; basis: PartnerModelPricingRow['basis'] }>;
+    prices: Array<{
+        ratio: number | null;
+        secondBase: number | null;
+        basis: PartnerModelPricingRow['basis'];
+        unit?: PriceUnit;
+    }>;
     en: boolean;
 }) {
     const amounts = prices.flatMap(({ ratio, secondBase }) =>
@@ -88,14 +195,17 @@ function ModelPriceSummary({
     );
     if (!amounts.length) return '—';
     const basis = prices[0].basis;
+    const unit = prices[0].unit;
+    const min = Math.min(...amounts);
+    const max = Math.max(...amounts);
+    if (prices.length === amounts.length && unit && prices.every((price) => price.unit === unit))
+        return <GroupSecondRange range={[min, max]} unit={priceUnit(unit, en)} />;
     if (
         prices.length !== amounts.length ||
         basis === 'official_video_token' ||
-        prices.some((price) => price.basis !== basis)
+        prices.some((price) => price.basis !== basis || price.unit !== unit)
     )
         return en ? 'By model' : '按模型';
-    const min = Math.min(...amounts);
-    const max = Math.max(...amounts);
     if (basis === 'fixed_video_second' || basis === 'image_resolution')
         return (
             <GroupSecondRange
@@ -256,20 +366,55 @@ export function PartnerModelPrices({
     const groupOverview = [...groups].filter(([key]) => (!group || key === group) && (!query || rowsByGroup.has(key)));
     const collectChanges = (edited: Record<string, string>, rateField: EditableRatio) =>
         rows.flatMap((row) =>
-            row.cells.flatMap((cell) => {
+            row.cells.flatMap<ModelPriceChange>((cell) => {
                 const id = cellId(row.group_key, row.model, cell.condition);
                 if (edited[id] === undefined) return [];
-                const secondBase = fixedCellBase(row, cell);
                 const saved = cell[rateField];
                 const current = draftRatio(edited[id], null);
-                const ratio = current === null || secondBase === null ? current : current / secondBase;
-                if (ratio === saved || edited[id] === inputValue(saved, secondBase)) return [];
                 const identity = { group_key: row.group_key, model: row.model, condition: cell.condition };
+                const amountUnit = wholesaleAmountUnit(row, rateField);
+                if (amountUnit) {
+                    const savedAmount = cell.wholesale_fixed_unit === amountUnit ? cell.wholesale_fixed_cny : null;
+                    if (current === null ? saved === null && cell.wholesale_fixed_cny == null : current === savedAmount)
+                        return [];
+                    const bases = wholesaleAmountBases(row, cell);
+                    const validFixedAmount =
+                        current === null ||
+                        (current > 0 &&
+                            current < 1e12 &&
+                            Number(current.toFixed(8)) === current &&
+                            bases.length > 0 &&
+                            bases.every(
+                                (base) =>
+                                    Number.isFinite(base) &&
+                                    base > 0 &&
+                                    current <= base * 100 &&
+                                    Math.round((current / base) * 1e6) > 0,
+                            ));
+                    return [
+                        {
+                            ratio: current === null ? null : current / Math.min(...bases),
+                            validFixedAmount,
+                            payload:
+                                current === null
+                                    ? { ...identity, ratio: null }
+                                    : { ...identity, ...fixedPricePayload(amountUnit, current) },
+                        },
+                    ];
+                }
+                if (rateField === 'wholesale_ratio') {
+                    return current === null && (saved !== null || cell.wholesale_fixed_cny != null)
+                        ? [{ ratio: null, payload: { ...identity, ratio: null } }]
+                        : [];
+                }
+                const priceBase = fixedCellBase(row, cell);
+                const ratio = current === null || priceBase === null ? current : current / priceBase;
+                if (ratio === saved || edited[id] === inputValue(saved, priceBase)) return [];
                 return [
                     {
                         ratio,
                         payload:
-                            secondBase === null
+                            priceBase === null
                                 ? { ...identity, ratio }
                                 : row.basis === 'image_resolution'
                                   ? { ...identity, price_cny_per_image: current }
@@ -344,50 +489,52 @@ export function PartnerModelPrices({
             ratio: number | null;
             secondBase: number | null;
             basis: PartnerModelPricingRow['basis'];
+            unit?: PriceUnit;
         }>
     >();
     for (const row of rows) {
         const usesMarkup = groupMarkup(row.group_key) != null;
-        const previewsRemoval = !adminEdit && pendingMarkups.has(row.group_key) && !usesMarkup;
+        const previewsRemoval = pendingMarkups.has(row.group_key) && !usesMarkup;
         if (!usesMarkup && !previewsRemoval) continue;
         const previousGroupRatio =
             previewsRemoval && row.supports_group_default
-                ? draftRatio(groupDrafts[row.group_key], defaultsByGroup.get(row.group_key)?.retail_ratio ?? null)
+                ? draftRatio(groupDrafts[row.group_key], defaultsByGroup.get(row.group_key)?.[field] ?? null)
                 : null;
-        const secondBase = row.base_prices.find((price) => price.unit === 'second')?.amount ?? null;
         const modelCell = row.cells[0];
         const modelDraft = drafts[cellId(row.group_key, row.model, '')];
-        const modelDraftPrice = draftRatio(modelDraft, null);
-        const modelRatio =
-            modelDraft === undefined
-                ? modelCell[field]
-                : modelDraftPrice === null
-                  ? null
-                  : modelDraftPrice / (secondBase ?? 1);
         const prices = pricesByGroup.get(row.group_key) ?? [];
         for (const cell of row.cells) {
             if (!cell.condition && usesConditionPrices(row)) continue;
-            const cellBase = fixedCellBase(row, cell);
+            const amountUnit = wholesaleAmountUnit(row, field);
+            const cellBase = amountUnit ? wholesaleAmountBase(row, cell) : fixedCellBase(row, cell);
             const cellDraft = drafts[cellId(row.group_key, row.model, cell.condition)];
-            const cellPrice = draftRatio(cellDraft, cell[field]);
-            const cellRatio = cellDraft !== undefined && cellPrice !== null ? cellPrice / (cellBase ?? 1) : cellPrice;
+            const cellRatio = manualCellRatio(row, cell, cellDraft, field);
+            const blocked =
+                adminEdit && blocksWholesaleInheritance(row, cell, cellDraft, modelCell, modelDraft, cellRatio);
             prices.push({
-                ratio: cell.condition
-                    ? (cellRatio ?? modelRatio ?? automaticPrice(row, cell) ?? previousGroupRatio)
-                    : (modelRatio ?? automaticPrice(row, cell) ?? previousGroupRatio),
+                ratio: blocked
+                    ? null
+                    : (cellRatio ??
+                      (cell.condition ? inheritedModelRatio(row, modelCell, cell, modelDraft, field) : null) ??
+                      automaticPrice(row, cell) ??
+                      previousGroupRatio),
                 secondBase: cellBase,
                 basis: row.basis,
+                unit: amountUnit,
             });
         }
         pricesByGroup.set(row.group_key, prices);
     }
     const changeCount =
         changes.length + ownerChanges.length + groupChanges.length + groupOwnerChanges.length + markupChanges.length;
-    const invalid = [...changes, ...ownerChanges, ...groupChanges, ...groupOwnerChanges].some(({ ratio }) => {
-        if (ratio === null) return false;
-        const rounded = Math.round(ratio * 1e6) / 1e6;
-        return !Number.isFinite(rounded) || rounded <= 0 || rounded > 100;
-    });
+    const invalidFixedPrice = changes.some((change) => change.validFixedAmount === false);
+    const invalid =
+        invalidFixedPrice ||
+        [...changes, ...ownerChanges, ...groupChanges, ...groupOwnerChanges].some(({ ratio }) => {
+            if (ratio === null) return false;
+            const rounded = Math.round(ratio * 1e6) / 1e6;
+            return !Number.isFinite(rounded) || rounded <= 0 || rounded > 100;
+        });
 
     const belowCostOwnerChanges = ownerChanges.filter(({ ratio, payload }) => {
         const row = rows.find((entry) => entry.group_key === payload.group_key && entry.model === payload.model);
@@ -538,7 +685,9 @@ export function PartnerModelPrices({
                         const groupOwnerRatio = groupRate
                             ? draftRatio(groupOwnerDrafts[row.group_key], groupRate.owner_ratio)
                             : null;
-                        const modelRatio = draftRatio(drafts[modelId], modelCell[field]);
+                        const modelDraft = drafts[modelId];
+                        const amountUnit = wholesaleAmountUnit(row, field);
+                        const groupOnly = adminEdit && !amountUnit;
                         const modelOwnerRatio = draftRatio(ownerDrafts[modelId], modelCell.owner_ratio);
                         const markupEnabled = groupMarkup(row.group_key) != null;
                         return (
@@ -548,6 +697,7 @@ export function PartnerModelPrices({
                             >
                                 {row.cells.map((cell, index) => {
                                     const secondBase = fixedCellBase(row, cell);
+                                    const priceBase = amountUnit ? wholesaleAmountBase(row, cell) : secondBase;
                                     const secondUnit =
                                         row.basis === 'image_resolution'
                                             ? en
@@ -556,24 +706,54 @@ export function PartnerModelPrices({
                                             : en
                                               ? 'CNY/s'
                                               : '元/秒';
+                                    const inputUnit = amountUnit
+                                        ? `${en ? 'CNY' : '元'}/${priceUnit(amountUnit, en)}`
+                                        : secondBase !== null
+                                          ? secondUnit
+                                          : null;
                                     const id = cellId(row.group_key, row.model, cell.condition);
                                     const ratio = cell[field];
                                     const draft = drafts[id];
-                                    const autoRatio = automaticPrice(row, cell);
-                                    const inherited =
-                                        (cell.condition ? modelRatio : null) ?? (markupEnabled ? null : groupRatio);
-                                    const inheritedSource =
-                                        cell.condition && modelRatio !== null
-                                            ? 'model'
-                                            : !markupEnabled && groupRatio !== null
-                                              ? 'group'
-                                              : null;
-                                    const manualPrice = draftRatio(draft, ratio);
-                                    const manualRatio =
-                                        draft !== undefined && manualPrice !== null
-                                            ? manualPrice / (secondBase ?? 1)
-                                            : manualPrice;
-                                    const priceRatio = manualRatio ?? inherited ?? autoRatio;
+                                    const manualRatio = manualCellRatio(row, cell, draft, field);
+                                    const blocked =
+                                        adminEdit &&
+                                        blocksWholesaleInheritance(
+                                            row,
+                                            cell,
+                                            draft,
+                                            modelCell,
+                                            modelDraft,
+                                            manualRatio,
+                                        );
+                                    const unitChanged = adminEdit && hasChangedUnit(row, cell, draft);
+                                    const autoRatio = blocked ? null : automaticPrice(row, cell);
+                                    const modelRatio = inheritedModelRatio(row, modelCell, cell, modelDraft, field);
+                                    const ownAmount =
+                                        cell.wholesale_fixed_unit === amountUnit
+                                            ? (cell.wholesale_fixed_cny ?? null)
+                                            : null;
+                                    const legacyModelRatio =
+                                        adminEdit && draft === undefined && ownAmount === null ? ratio : null;
+                                    const inheritedGroupRatio =
+                                        markupEnabled || (amountUnit && priceBase === null) ? null : groupRatio;
+                                    const inherited = blocked
+                                        ? null
+                                        : ((cell.condition ? modelRatio : null) ?? inheritedGroupRatio);
+                                    const inheritedSource = blocked
+                                        ? null
+                                        : cell.condition && modelRatio !== null
+                                          ? 'model'
+                                          : inheritedGroupRatio !== null
+                                            ? 'group'
+                                            : null;
+                                    const hasManualPrice =
+                                        draft === undefined
+                                            ? ratio !== null || (adminEdit && cell.wholesale_fixed_cny != null)
+                                            : draft.trim() !== '';
+                                    const priceRatio = blocked ? null : (manualRatio ?? inherited ?? autoRatio);
+                                    const visibleWholesaleRatio = allowWholesalePriceEdit
+                                        ? priceRatio
+                                        : cell.effective_wholesale_ratio;
                                     const ownerDraft = ownerDrafts[id];
                                     const ownerInherited =
                                         (cell.condition ? modelOwnerRatio : null) ?? groupOwnerRatio ?? priceRatio;
@@ -706,19 +886,30 @@ export function PartnerModelPrices({
                                                 )}
                                             </td>
                                             <td className="p-2">
-                                                {allowWholesalePriceEdit ? (
+                                                {allowWholesalePriceEdit && !groupOnly ? (
                                                     <>
                                                         <input
                                                             type="number"
                                                             step="any"
                                                             min="0"
-                                                            max={secondBase === null ? 100 : secondBase * 100}
-                                                            aria-label={`${primaryLabel} ${accessibleLabel}${secondBase === null ? '' : ` (${secondUnit})`}`}
+                                                            max={
+                                                                priceBase !== null
+                                                                    ? priceBase * 100
+                                                                    : amountUnit
+                                                                      ? undefined
+                                                                      : 100
+                                                            }
+                                                            aria-label={`${primaryLabel} ${accessibleLabel}${inputUnit ? ` (${inputUnit})` : ''}`}
                                                             className={`${inputClass} min-h-11 w-24 text-right font-mono disabled:opacity-50`}
                                                             disabled={!allowed || saving}
-                                                            value={draft ?? inputValue(ratio, secondBase)}
+                                                            value={
+                                                                draft ??
+                                                                (amountUnit
+                                                                    ? wholesaleAmountInput(row, cell)
+                                                                    : inputValue(ratio, priceBase))
+                                                            }
                                                             placeholder={
-                                                                inputValue(inherited ?? autoRatio, secondBase) || '—'
+                                                                inputValue(inherited ?? autoRatio, priceBase) || '—'
                                                             }
                                                             onChange={(event) => {
                                                                 setDrafts((current) => ({
@@ -728,20 +919,45 @@ export function PartnerModelPrices({
                                                                 setSaved(false);
                                                             }}
                                                         />
-                                                        {draftRatio(draft, ratio) === null &&
-                                                            inheritedSource !== null && (
-                                                                <span className="mt-1 block whitespace-nowrap text-xs">
-                                                                    {inheritedSource === 'model'
-                                                                        ? en
-                                                                            ? 'Model price'
-                                                                            : '继承整模型'
-                                                                        : en
-                                                                          ? 'Group default'
-                                                                          : '继承分组'}
-                                                                </span>
-                                                            )}
+                                                        {(legacyModelRatio !== null || unitChanged) && (
+                                                            <button
+                                                                type="button"
+                                                                className="mt-1 block whitespace-nowrap text-xs underline"
+                                                                disabled={saving}
+                                                                onClick={() => {
+                                                                    setDrafts((current) => ({ ...current, [id]: '' }));
+                                                                    setSaved(false);
+                                                                }}
+                                                            >
+                                                                {unitChanged
+                                                                    ? en
+                                                                        ? 'Clear previous unit price'
+                                                                        : '清除旧计价单位单价'
+                                                                    : en
+                                                                      ? `Clear legacy ${legacyModelRatio}×`
+                                                                      : `清除旧倍率 ${legacyModelRatio}×`}
+                                                            </button>
+                                                        )}
+                                                        {blocked && (
+                                                            <span className="mt-1 block text-xs text-amber-600 dark:text-amber-400">
+                                                                {en
+                                                                    ? 'Unit changed · price needs updating'
+                                                                    : '计价单位已变更，需重新设置'}
+                                                            </span>
+                                                        )}
+                                                        {!hasManualPrice && inheritedSource !== null && (
+                                                            <span className="mt-1 block whitespace-nowrap text-xs">
+                                                                {inheritedSource === 'model'
+                                                                    ? en
+                                                                        ? 'Model price'
+                                                                        : '继承整模型'
+                                                                    : en
+                                                                      ? 'Group default'
+                                                                      : '继承分组'}
+                                                            </span>
+                                                        )}
                                                         {autoRatio !== null &&
-                                                            manualPrice === null &&
+                                                            !hasManualPrice &&
                                                             inherited === null && (
                                                                 <span className="mt-1 block whitespace-nowrap text-xs">
                                                                     {pendingPriceGroups.has(row.group_key)
@@ -749,33 +965,70 @@ export function PartnerModelPrices({
                                                                         : markupSourceLabel}
                                                                 </span>
                                                             )}
-                                                        {secondBase === null ? (
+                                                        {inputUnit ? (
+                                                            <span className="mt-1 block whitespace-nowrap text-xs opacity-80">
+                                                                {inputUnit}
+                                                            </span>
+                                                        ) : (
                                                             <PriceAmounts
                                                                 row={row}
                                                                 conditionBase={cell.base_cny}
                                                                 ratio={priceRatio}
                                                                 en={en}
                                                             />
-                                                        ) : (
-                                                            <span className="mt-1 block text-xs opacity-80">
-                                                                {secondUnit}
-                                                            </span>
                                                         )}
                                                     </>
                                                 ) : (
                                                     <div className="font-mono">
-                                                        {secondBase === null
-                                                            ? (cell.effective_wholesale_ratio ?? '—')
-                                                            : cell.effective_wholesale_ratio == null
-                                                              ? '—'
-                                                              : `${inputValue(cell.effective_wholesale_ratio, secondBase)} ${secondUnit}`}
-                                                        {secondBase === null && (
+                                                        {amountUnit && ownAmount !== null
+                                                            ? `${ownAmount} ${inputUnit}`
+                                                            : priceBase === null
+                                                              ? (visibleWholesaleRatio ?? '—')
+                                                              : visibleWholesaleRatio == null
+                                                                ? '—'
+                                                                : `${inputValue(visibleWholesaleRatio, priceBase)} ${inputUnit}`}
+                                                        {priceBase === null && (
                                                             <PriceAmounts
                                                                 row={row}
                                                                 conditionBase={cell.base_cny}
-                                                                ratio={cell.effective_wholesale_ratio}
+                                                                ratio={visibleWholesaleRatio}
                                                                 en={en}
                                                             />
+                                                        )}
+                                                        {groupOnly && allowWholesalePriceEdit && (
+                                                            <>
+                                                                <span className="mt-1 block text-xs">
+                                                                    {unitChanged
+                                                                        ? en
+                                                                            ? 'Unit changed · price needs updating'
+                                                                            : '计价单位已变更，需重新设置'
+                                                                        : hasManualPrice
+                                                                          ? en
+                                                                              ? 'Legacy model pricing'
+                                                                              : '旧单模型定价'
+                                                                          : en
+                                                                            ? 'Group pricing'
+                                                                            : '按分组定价'}
+                                                                </span>
+                                                                {hasManualPrice && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="mt-1 block whitespace-nowrap text-xs underline"
+                                                                        disabled={saving}
+                                                                        onClick={() => {
+                                                                            setDrafts((current) => ({
+                                                                                ...current,
+                                                                                [id]: '',
+                                                                            }));
+                                                                            setSaved(false);
+                                                                        }}
+                                                                    >
+                                                                        {en
+                                                                            ? 'Clear legacy override'
+                                                                            : '清除旧单模型价格'}
+                                                                    </button>
+                                                                )}
+                                                            </>
                                                         )}
                                                     </div>
                                                 )}
@@ -910,9 +1163,13 @@ export function PartnerModelPrices({
             )}
             {invalid && (
                 <p role="alert" className="text-sm text-red-600">
-                    {en
-                        ? 'Enter a positive price up to 100 times the base price, or a multiplier in the same range.'
-                        : '请输入大于 0 且不超过基准价 100 倍的单价，或大于 0 且不超过 100 的倍率。'}
+                    {invalidFixedPrice
+                        ? en
+                            ? 'Enter a positive unit price up to 100 times each applicable base price, with up to eight decimal places.'
+                            : '请输入大于 0 且不超过各适用基准价 100 倍的实际单价，最多八位小数。'
+                        : en
+                          ? 'Enter a positive price up to 100 times the base price, or a multiplier in the same range.'
+                          : '请输入大于 0 且不超过基准价 100 倍的单价，或大于 0 且不超过 100 的倍率。'}
                 </p>
             )}
             {belowCostOwnerChanges.length > 0 && (
@@ -946,9 +1203,13 @@ export function PartnerModelPrices({
                     <h3 className="text-sm font-semibold">{en ? 'Group pricing' : '分组定价'}</h3>
                     {groupDefaults.length > 0 && (
                         <p id={groupHelpId} className="text-xs">
-                            {en
-                                ? 'Set a default multiplier for supported models in each group. Model and condition prices take precedence.'
-                                : '支持默认倍率的模型可按分组填写。单模型及计费条件设价优先，留空时继承分组设置。'}
+                            {adminEdit
+                                ? en
+                                    ? 'Set text model prices by group. For models with editable unit prices, condition prices take precedence over whole-model prices, which take precedence over group settings.'
+                                    : '文本模型按分组设置。支持手填实际单价的模型，单规格价格优先于整模型价格，均优先于分组设置。'
+                                : en
+                                  ? 'Set a default multiplier for supported models in each group. Model and condition prices take precedence.'
+                                  : '支持默认倍率的模型可按分组填写。单模型及计费条件设价优先，留空时继承分组设置。'}
                         </p>
                     )}
                     {pricing.pending_tenant_count != null && pricing.pending_tenant_count > 0 && (
@@ -962,8 +1223,8 @@ export function PartnerModelPrices({
                     <p id={markupHelpId} className="text-xs">
                         {adminEdit
                             ? en
-                                ? 'Wholesale prices follow changes in purchase costs. Manually set model prices take precedence. Leave blank to turn off automatic pricing.'
-                                : '批发价随采购价变动自动重算，手动设置的单模型批发价优先。留空关闭自动定价。'
+                                ? 'Purchase markup applies to all priced models and conditions in the group unless overridden by a manual unit price. Clearing a model or condition price restores inheritance.'
+                                : '采购加价应用于分组内有采购价且未手填价格的模型和规格，随采购价自动重算。清空模型或规格价格恢复继承，清空分组加价恢复分组倍率。'
                             : en
                               ? 'Retail prices follow changes in your wholesale prices. Manually set model prices take precedence. Clear the markup to restore the previous group default.'
                               : '零售价随批发价变动自动重算，手动设置的单模型零售价优先。清空零售加价可恢复原分组默认价。'}

@@ -27,3 +27,10 @@
 - CI: 489 test files, 7,490 passed, 1 skipped. ESLint: 0 errors, 100 warnings.
 - Isolated PostgreSQL 16 activation and operating-ledger smoke tests: 7 and 9 passed, respectively, with the production quota conversion and the existing activation indexes.
 - Manual isolated PostgreSQL 16 migration checks passed, including 127 preceding migrations with isolated seed fixtures, conflicting effective prices and below-cost retail rejection before DDL, empty and consistent snapshots, default A inheritance, preserved legacy values and settlement history, and empty B templates.
+
+## 5. Fixed-unit wholesale prices (2026-12-11)
+
+- [x] 5.1 Store fixed CNY amounts and units independently of formula coefficients. Preserve legacy ratio rows and decimal request snapshots.
+- [x] 5.2 Validate group-only text prices, scalar amount units, specification precedence, clearing and retail margin protection in the tier template API.
+- [x] 5.3 Implement billing-unit-aware inputs, group markup preview and inheritance in the administrator editor.
+- [ ] 5.4 Verify full CI, isolated PostgreSQL migration and settlement, publish and verify production without changing configured prices.

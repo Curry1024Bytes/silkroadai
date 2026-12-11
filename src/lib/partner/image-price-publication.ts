@@ -196,10 +196,7 @@ export async function stagePartnerImagePricePublication(
             manual.map((row) => [`${row.tenant_id}\u0000${row.group_key}\u0000${row.condition}`, row]),
         );
         const templateModelRates = new Map(
-            templateModels.map((row) => [
-                `${row.tier}\u0000${row.group_key}\u0000${row.condition}`,
-                Number(row.wholesale_ratio),
-            ]),
+            templateModels.map((row) => [`${row.tier}\u0000${row.group_key}\u0000${row.condition}`, row]),
         );
         const templateGroupRates = new Map(templateDefaults.map((row) => [`${row.tier}\u0000${row.group_key}`, row]));
         const tierByTenant = new Map(tierPartners.map((row) => [row.id, row.partner_wholesale_tier]));
@@ -212,15 +209,30 @@ export async function stagePartnerImagePricePublication(
                 for (const condition of baseConditions) {
                     const own = tenantModels.get(`${tenantId}\u0000${group.key}\u0000${condition}`);
                     const fallback = tenantModels.get(`${tenantId}\u0000${group.key}\u0000`);
-                    const exactWholesale = templateModelRates.get(`${tier}\u0000${group.key}\u0000${condition}`);
-                    const fallbackWholesale = templateModelRates.get(`${tier}\u0000${group.key}\u0000`);
+                    const exactRow = templateModelRates.get(`${tier}\u0000${group.key}\u0000${condition}`);
+                    const fallbackRow = templateModelRates.get(`${tier}\u0000${group.key}\u0000`);
+                    const priceBase = roundPrice(
+                        base.cells.find((cell) => cell.resolution.toLowerCase() === condition)!.price * BASE_FX,
+                    );
+                    const wholesaleRow = exactRow ?? fallbackRow;
+                    if (wholesaleRow?.wholesale_fixed_cny != null && wholesaleRow.wholesale_fixed_unit !== 'image') {
+                        throw new PricingPublishError(
+                            'partner_wholesale_unit_mismatch',
+                            `图片价格发布需要先核对 ${group.key}/${modelName} ${condition} 的代理固定拿货价单位。`,
+                        );
+                    }
+                    const manualWholesale =
+                        wholesaleRow?.wholesale_fixed_cny != null && wholesaleRow.wholesale_fixed_unit === 'image'
+                            ? Number(wholesaleRow.wholesale_fixed_cny) / priceBase
+                            : wholesaleRow?.wholesale_ratio == null
+                              ? undefined
+                              : Number(wholesaleRow.wholesale_ratio);
                     const snapshot = nextSnapshots.get(`${tier}\u0000${group.key}`);
                     const calculated = snapshot?.find(
                         (entry) => entry.model === modelName && entry.condition === condition,
                     )?.ratio;
                     const wholesale =
-                        exactWholesale ??
-                        fallbackWholesale ??
+                        manualWholesale ??
                         (templateDefault?.purchase_markup_percent != null
                             ? calculated
                             : templateDefault?.wholesale_ratio == null

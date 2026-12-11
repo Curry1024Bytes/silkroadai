@@ -216,6 +216,62 @@ describe.skipIf(process.env.PARTNER_FUNDING_DB_SMOKE !== 'isolated')(
             expect(balance.partner_reserved_cny.toNumber()).toBe(0);
         });
 
+        it('settles a synchronized image request with a verified billed resolution and releases the reservation', async () => {
+            const { tenant, first } = await fixture(100);
+            const quote: PartnerModelPriceQuote = {
+                ...first.quote,
+                basis: 'image_resolution',
+                policy: true,
+                condition: '1k',
+                wholesaleRatio: 1 / 3,
+                retailRatio: 0.5,
+                nativeWholesaleGroupRatio: 0.33333333,
+                nativeRetailGroupRatio: 0.5,
+                nativeBaseRateCny: 0.3,
+                conditionRates: {
+                    '1k': {
+                        wholesaleRatio: 1 / 3,
+                        retailRatio: 0.5,
+                        nativeRetailGroupRatio: 0.5,
+                        officialRateCny: 0.3,
+                    },
+                    '2k': {
+                        wholesaleRatio: 0.5,
+                        retailRatio: 0.75,
+                        nativeRetailGroupRatio: 0.75,
+                        officialRateCny: 0.4,
+                    },
+                },
+            };
+            const actor = { ...first, quote };
+            const id = await reservePartnerRequest({ ...actor, estimateCny: 0.2 });
+            const log = consumption(actor, 0.15);
+            log.other = JSON.stringify({ llmroute_price_condition: '1k', user_group_ratio: 0.5, group_ratio: 0.5 });
+            await recordPartnerUpstreamResponse(
+                id,
+                new Response(null, { headers: { 'x-oneapi-request-id': log.request_id } }),
+                false,
+            );
+            const wrongCondition = {
+                ...log,
+                other: JSON.stringify({ llmroute_price_condition: '2k', user_group_ratio: 0.5 }),
+            };
+            await expect(
+                applyPartnerRequestLogs({ id, logs: [wrongCondition], taskId: null, done: true }),
+            ).rejects.toThrow('price or condition');
+            const finish = () => applyPartnerRequestLogs({ id, logs: [log], taskId: null, done: true });
+            await Promise.all([finish(), finish()]);
+            const settled = await prisma.partnerRequest.findUniqueOrThrow({ where: { id }, include: { events: true } });
+            expect(settled.status).toBe('settled');
+            expect(settled.wholesale_cny.toNumber()).toBe(0.1);
+            expect(settled.retail_cny.toNumber()).toBe(0.15);
+            expect(settled.events).toHaveLength(1);
+            expect(settled.next_check_at).toBeNull();
+            const balance = await prisma.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+            expect(balance.prepaid_balance_cny.toNumber()).toBe(99.9);
+            expect(balance.partner_reserved_cny.toNumber()).toBe(0);
+        });
+
         it('reconciles a delivered condition from frozen wholesale and retail rates, including zero-delta final logs', async () => {
             const { tenant, first } = await fixture(100);
             const quote: PartnerModelPriceQuote = {

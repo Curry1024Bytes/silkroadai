@@ -37,7 +37,8 @@ vi.mock('@/lib/db', () => {
         },
     };
 });
-vi.mock('@/lib/newapi/client', () => ({
+vi.mock('@/lib/newapi/client', async (importOriginal) => ({
+    NewApiError: (await importOriginal<typeof import('@/lib/newapi/client')>()).NewApiError,
     getSaleRuleOptions: mocks.live,
     listChannelsForCatalogSync: mocks.channels,
     patchLLmRoutePricingScopes: mocks.patchPolicy,
@@ -53,6 +54,7 @@ vi.mock('@/lib/partner/model-pricing', () => ({ loadPartnerNativePriceCells: moc
 
 import { reconcilePartnerPricing, resyncPartnerPricing } from '@/lib/partner/pricing-sync';
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
+import { NewApiError, type LLmRoutePricingScopePatch } from '@/lib/newapi/client';
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
 const CUSTOMER = partnerUserGroup(TENANT);
@@ -494,6 +496,145 @@ describe('resyncPartnerPricing', () => {
         const hidden = { '-:Claude': '', '-:SD官转': '', [`-:${sharedGroup}`]: '' };
         expect(JSON.parse(live[SPECIAL])[CUSTOMER]).toEqual(hidden);
         expect(JSON.parse(live[SPECIAL])[OWNER]).toEqual(hidden);
+    });
+
+    it('preserves concurrent pricing rules on a rejected scope patch and reconciles using fresh before values', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const optionKey = 'llmroute_pricing.rules';
+        live[optionKey] = JSON.stringify({ version: 1, groups: {}, users: {} });
+        mocks.tenants.mockResolvedValue([{ id: TENANT }]);
+        const conflict = new NewApiError(
+            409,
+            'PATCH /api/option/llmroute_pricing/scopes',
+            { code: 'LLMROUTE_PRICING_SCOPE_CONFLICT' },
+            'pricing scope changed',
+        );
+        const competingTier = { models: { flash: { conditions: { [ROUTE.condition]: 0.08 } } } };
+        mocks.patchPolicy.mockImplementationOnce(async () => {
+            live[optionKey] = JSON.stringify({
+                version: 1,
+                groups: { [CUSTOMER]: { managed: true, tiers: { SD官转: competingTier } } },
+                users: { 99: { tiers: { Claude: { ratio: 0.5 } } } },
+            });
+            throw conflict;
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(reconcilePartnerPricing()).resolves.toEqual([]);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('下轮重新对账'), expect.anything());
+            expect(mocks.patchPolicy).toHaveBeenCalledTimes(1);
+            expect(mocks.clearPending).not.toHaveBeenCalled();
+            expect(JSON.parse(live[optionKey]).groups[CUSTOMER].tiers.SD官转).toEqual(competingTier);
+
+            await expect(reconcilePartnerPricing()).resolves.toEqual([TENANT]);
+            expect(mocks.patchPolicy).toHaveBeenCalledTimes(2);
+            expect(mocks.patchPolicy.mock.calls[1][0]).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        section: 'groups',
+                        key: CUSTOMER,
+                        tier: 'SD官转',
+                        before: competingTier,
+                    }),
+                ]),
+            );
+            const saved = JSON.parse(live[optionKey]);
+            expect(saved.groups[CUSTOMER].tiers.SD官转.models.flash.conditions[ROUTE.condition]).toBe(0.09);
+            expect(saved.users[99].tiers.Claude.ratio).toBe(0.5);
+            expect(mocks.clearPending).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('compensates a scope patch when the server committed but its response was lost', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const optionKey = 'llmroute_pricing.rules';
+        const original = { version: 1, groups: {}, users: { 99: { tiers: { Claude: { ratio: 0.5 } } } } };
+        live[optionKey] = JSON.stringify(original);
+        const patch = mocks.patchPolicy.getMockImplementation()!;
+        mocks.patchPolicy.mockImplementationOnce(async (changes: LLmRoutePricingScopePatch[]) => {
+            await patch(changes, 30_000);
+            throw new NewApiError(504, 'PATCH /api/option/llmroute_pricing/scopes', null, 'request timed out');
+        });
+        await expect(resyncPartnerPricing(TENANT)).rejects.toMatchObject({ status: 504 });
+        expect(mocks.patchPolicy).toHaveBeenCalledTimes(2);
+        const changes = mocks.patchPolicy.mock.calls[0][0] as LLmRoutePricingScopePatch[];
+        expect(mocks.patchPolicy.mock.calls[1][0]).toEqual(
+            changes.map((change) => ({ ...change, before: change.after, after: change.before })),
+        );
+        expect(JSON.parse(live[optionKey])).toEqual(original);
+        expect(mocks.clearPending).not.toHaveBeenCalled();
+        await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+        expect(mocks.clearPending).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the concurrent scope change when compensation conflicts after a lost response', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        const optionKey = 'llmroute_pricing.rules';
+        live[optionKey] = JSON.stringify({ version: 1, groups: {}, users: {} });
+        const patch = mocks.patchPolicy.getMockImplementation()!;
+        const conflict = new NewApiError(
+            409,
+            'PATCH /api/option/llmroute_pricing/scopes',
+            { code: 'LLMROUTE_PRICING_SCOPE_CONFLICT' },
+            'pricing scope changed',
+        );
+        mocks.patchPolicy.mockImplementationOnce(async (changes: LLmRoutePricingScopePatch[]) => {
+            await patch(changes, 30_000);
+            const rules = JSON.parse(live[optionKey]);
+            rules.groups[CUSTOMER].tiers.SD官转.models.flash.conditions[ROUTE.condition] = 0.11;
+            live[optionKey] = JSON.stringify(rules);
+            throw new NewApiError(504, 'PATCH /api/option/llmroute_pricing/scopes', null, 'request timed out');
+        });
+        mocks.patchPolicy.mockRejectedValueOnce(conflict);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(resyncPartnerPricing(TENANT)).rejects.toMatchObject({ status: 504 });
+            expect(mocks.patchPolicy).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('保留当前规则'), expect.anything());
+            expect(
+                JSON.parse(live[optionKey]).groups[CUSTOMER].tiers.SD官转.models.flash.conditions[ROUTE.condition],
+            ).toBe(0.11);
+            expect(mocks.clearPending).not.toHaveBeenCalled();
+            await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+            expect(
+                JSON.parse(live[optionKey]).groups[CUSTOMER].tiers.SD官转.models.flash.conditions[ROUTE.condition],
+            ).toBe(0.09);
+            expect(mocks.clearPending).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('preserves a concurrently edited legacy option when compensating a rejected policy write', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        live['llmroute_pricing.rules'] = JSON.stringify({ version: 1, groups: {}, users: {} });
+        mocks.patchPolicy.mockImplementationOnce(async () => {
+            const special = JSON.parse(live[SPECIAL]);
+            special.vip['-:SD官转'] = '';
+            live[SPECIAL] = JSON.stringify(special);
+            throw new NewApiError(
+                409,
+                'PATCH /api/option/llmroute_pricing/scopes',
+                { code: 'LLMROUTE_PRICING_SCOPE_CONFLICT' },
+                'pricing scope changed',
+            );
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(resyncPartnerPricing(TENANT)).rejects.toMatchObject({ status: 409 });
+            expect(JSON.parse(live[SPECIAL]).vip['-:SD官转']).toBe('');
+            expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining('保留当前配置'),
+                expect.objectContaining({ option: SPECIAL }),
+            );
+            expect(mocks.clearPending).not.toHaveBeenCalled();
+            await expect(resyncPartnerPricing(TENANT)).resolves.toBe(true);
+            expect(JSON.parse(live[SPECIAL]).vip['-:SD官转']).toBe('');
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('leaves the partner pending if readback fails and retries the same revision', async () => {

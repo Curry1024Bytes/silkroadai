@@ -145,6 +145,13 @@ const conditionRateSchema = z.object({
     nativeRetailGroupRatio: z.number().finite().positive(),
 });
 const conditionSnapshotSchema = z.record(z.string(), conditionRateSchema);
+const IMAGE_PRICE_CONDITION = /^[124]k$/;
+
+// Synchronous image logs attest to their billed resolution directly. Only
+// video task snapshots require a separate terminal settlement event.
+function requiresTaskConditionSettlement(row: PartnerRequest): boolean {
+    return row.condition_rate_snapshot != null && !IMAGE_PRICE_CONDITION.test(row.condition);
+}
 
 export function partnerTaskSettlement(log: NewApiUsageLog) {
     return partnerLogOther(log).llmroute_task_settlement;
@@ -152,7 +159,7 @@ export function partnerTaskSettlement(log: NewApiUsageLog) {
 
 export function partnerLogPriceMatches(row: PartnerRequest, log: NewApiUsageLog) {
     const other = partnerLogOther(log);
-    if (/^[124]k$/.test(row.condition)) {
+    if (IMAGE_PRICE_CONDITION.test(row.condition)) {
         return (
             other.llmroute_price_condition === row.condition &&
             Number(other.user_group_ratio ?? other.group_ratio) === Number(row.native_retail_ratio)
@@ -173,7 +180,7 @@ export function partnerLogPriceMatches(row: PartnerRequest, log: NewApiUsageLog)
 }
 
 function settlementRates(row: PartnerRequest, log: NewApiUsageLog) {
-    if (row.condition_rate_snapshot == null) return undefined;
+    if (!requiresTaskConditionSettlement(row)) return undefined;
     const other = partnerLogOther(log);
     const state = other.llmroute_task_settlement;
     if (state === 'review_required') throw new Error('Native task settlement requires verification');
@@ -241,7 +248,7 @@ export async function applyPartnerRequestLogs(args: {
             net += delta;
             if (net < 0n) throw new Error('Partner refund exceeds original charge');
             const condition = settlementRates(row, log);
-            if (row.condition_rate_snapshot != null && !initial && net > 0n && !condition)
+            if (requiresTaskConditionSettlement(row) && !initial && net > 0n && !condition)
                 throw new Error('Native task adjustment is missing its frozen condition');
             const next = partnerAmounts(row, net, condition);
             await tx.partnerRequestEvent.create({
@@ -260,7 +267,7 @@ export async function applyPartnerRequestLogs(args: {
             retail = next.retail;
         }
         const snapshotVerified =
-            row.condition_rate_snapshot == null ||
+            !requiresTaskConditionSettlement(row) ||
             net === 0n ||
             args.logs.some((log) => partnerTaskSettlement(log) === 'settled' && partnerLogMatches(row, log));
         const done = args.done && snapshotVerified && (args.expectedQuota === undefined || net === args.expectedQuota);

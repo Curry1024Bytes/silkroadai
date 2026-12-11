@@ -16,7 +16,6 @@ Partner quotes resolve in `model-pricing.ts`, while new-api group access is sync
 **Non-Goals:**
 
 - Choose or change any wholesale price on the production system as part of implementation.
-- Publish or deploy the change as part of implementation.
 - Change the partner's authority to set customer retail prices.
 
 ## Decisions
@@ -28,6 +27,7 @@ Partner quotes resolve in `model-pricing.ts`, while new-api group access is sync
 - Perform remote new-api reconciliation after the transaction, per partner. Clear pending only through the existing revision compare-and-set. Partial failures remain pending for scheduler retry.
 - On tier reassignment, update the tenant tier under its own revision guard and synchronize that partner using the same flow.
 - Keep the existing admin price editor, but make its wholesale context explicit as a shared tier template and provide a separate per-partner tier selector. Preserve per-partner owner price controls where currently supported.
+- Preserve old multiplier rows until explicitly cleared. Text and multiple-component token models accept new wholesale rules at group level. Scalar prices store both currency amount and billing unit; the resolver derives the coefficient from the verified current base. Specification overrides precede whole-model overrides, which precede group rules. Missing or incompatible amount units suspend the affected model price. An automatic procurement refresh keeps partner customer prices unchanged and disables sale where the customer price falls below current wholesale.
 - Move purchase markup refresh and image price publication staging to tier templates, while admission-gating every partner affected by the new shared wholesale values.
 
 ## Risks / Trade-offs
@@ -46,3 +46,7 @@ Partner quotes resolve in `model-pricing.ts`, while new-api group access is sync
 5. Verify both templates, partner assignments, synchronization state, and customer price invariants before any later production rollout.
 
 Rollback requires restoring the previous application code and retaining the new tables and tier column. Since old code ignores the additive template tables and the migration leaves tenant price rows intact, the prior per-tenant pricing path can continue to operate during rollback.
+
+### Fixed amount extension (2026-12-11)
+
+The new migration preserves existing ratio records, adds a mutually exclusive fixed amount and billing unit to tier templates, and widens operating request coefficient snapshots to twelve fractional digits. Previous application versions only understand the multiplier column. Rollback after operators enter fixed amounts requires retaining a compatible application or an explicitly verified conversion against the current model formula.

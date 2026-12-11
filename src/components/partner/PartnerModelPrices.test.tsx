@@ -1,0 +1,326 @@
+import { isValidElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+    PartnerModelPricingRow,
+    PartnerPriceCell,
+    PartnerWholesaleAmountUnit,
+} from '@/lib/partner/model-pricing-types';
+import { PartnerModelPrices } from './PartnerModelPrices';
+
+const fixture = vi.hoisted(() => ({
+    response: null as unknown,
+    states: [] as unknown[],
+    cursor: 0,
+}));
+
+vi.mock('react', async (load) => ({
+    ...(await load<typeof import('react')>()),
+    // Model the component's client state transitions without requiring a browser or network.
+    useEffect: () => {},
+    useId: () => 'pricing-test',
+    useState: (initial: unknown) => {
+        const index = fixture.cursor++;
+        if (!(index in fixture.states)) fixture.states[index] = index === 0 ? fixture.response : initial;
+        return [
+            fixture.states[index],
+            (update: unknown) => {
+                fixture.states[index] = typeof update === 'function' ? update(fixture.states[index]) : update;
+            },
+        ];
+    },
+}));
+
+function cell(
+    condition = '',
+    base_cny: number | null = null,
+    values: Partial<PartnerPriceCell> = {},
+): PartnerPriceCell {
+    return {
+        condition,
+        label: condition || '整模型',
+        base_cny,
+        wholesale_ratio: null,
+        retail_ratio: null,
+        owner_ratio: null,
+        effective_wholesale_ratio: null,
+        effective_retail_ratio: null,
+        effective_owner_ratio: null,
+        ...values,
+    };
+}
+
+function model(
+    name: string,
+    unit: PartnerWholesaleAmountUnit | undefined,
+    values: Partial<PartnerModelPricingRow> = {},
+): PartnerModelPricingRow {
+    return {
+        group_key: 'group',
+        group_name: 'Group',
+        billing_group: 'Group',
+        model: name,
+        display_name: name,
+        basis: 'native',
+        reference_source: null,
+        supports_group_default: true,
+        wholesale_amount_unit: unit,
+        base_prices: [{ key: 'base', label: '', amount: 2, unit: unit ?? 'million_tokens' }],
+        cells: [cell()],
+        ...values,
+    };
+}
+
+function load(prices: PartnerModelPricingRow[], extra: Record<string, unknown> = {}) {
+    fixture.response = {
+        prices,
+        group_defaults: [
+            {
+                group_key: 'group',
+                group_name: 'Group',
+                billing_group: 'Group',
+                wholesale_ratio: 2,
+                retail_ratio: null,
+                owner_ratio: null,
+            },
+        ],
+        ...extra,
+    };
+}
+
+type ControlProps = {
+    children?: ReactNode;
+    'aria-label'?: string;
+    value?: string;
+    placeholder?: string;
+    disabled?: boolean;
+    onChange?: (event: { target: { value: string } }) => void;
+    onClick?: () => unknown;
+};
+
+function collectControls(node: ReactNode, type: string): ControlProps[] {
+    if (Array.isArray(node)) return node.flatMap((child) => collectControls(child, type));
+    if (!isValidElement<ControlProps>(node)) return [];
+    return [...(node.type === type ? [node.props] : []), ...collectControls(node.props.children, type)];
+}
+
+function render(side: 'wholesale' | 'retail' = 'wholesale') {
+    fixture.cursor = 0;
+    return PartnerModelPrices({ endpoint: '/pricing-test', side, allowOwnerPriceEdit: false });
+}
+
+function expand(side: 'wholesale' | 'retail' = 'wholesale') {
+    const buttons = collectControls(render(side), 'button');
+    buttons.find((props) => props['aria-label']?.startsWith('Group 单模型定价'))?.onClick?.();
+    return render(side);
+}
+
+function input(tree: ReactNode, label: string) {
+    const control = collectControls(tree, 'input').find((props) => props['aria-label'] === label);
+    expect(control, label).toBeDefined();
+    return control!;
+}
+
+function change(tree: ReactNode, label: string, value: string) {
+    input(tree, label).onChange?.({ target: { value } });
+}
+
+function saveButton(tree: ReactNode) {
+    const control = collectControls(tree, 'button')[0];
+    expect(control).toBeDefined();
+    return control;
+}
+
+const fetchMock = vi.fn();
+
+async function save(tree: ReactNode) {
+    expect(saveButton(tree).disabled).toBe(false);
+    await saveButton(tree).onClick?.();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    return JSON.parse(fetchMock.mock.calls[0][1].body);
+}
+
+beforeEach(() => {
+    fixture.states = [];
+    fetchMock.mockReset().mockImplementation(() => Promise.resolve({ ok: true, json: async () => fixture.response }));
+    vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('shared wholesale pricing editor', () => {
+    it('uses group-level text pricing and allows clearing a legacy model override', async () => {
+        load([
+            model('Text', undefined, { cells: [cell('', null, { wholesale_ratio: 1, effective_wholesale_ratio: 1 })] }),
+        ]);
+        const tree = expand();
+        expect(collectControls(tree, 'input').some((props) => props['aria-label'] === '批发价 Text Group 整模型')).toBe(
+            false,
+        );
+        change(tree, 'Group 代理批发价', '3');
+        const clear = collectControls(tree, 'button').find((props) => props.children === '清除旧单模型价格');
+        expect(clear).toBeDefined();
+        clear?.onClick?.();
+        expect(await save(render())).toEqual({
+            prices: [{ group_key: 'group', model: 'Text', condition: '', ratio: null }],
+            group_prices: [{ group_key: 'group', ratio: 3 }],
+        });
+    });
+
+    it('displays saved whole-model token price and previews inheritance when a specification is cleared', async () => {
+        load([
+            model('Video', 'million_tokens', {
+                basis: 'official_video_token',
+                base_prices: [],
+                cells: [
+                    cell('', null, { wholesale_fixed_unit: 'million_tokens', wholesale_fixed_cny: 30 }),
+                    cell('480p', 10, {
+                        wholesale_ratio: 2,
+                        wholesale_fixed_unit: 'million_tokens',
+                        wholesale_fixed_cny: 20,
+                    }),
+                    cell('720p', 20),
+                ],
+            }),
+        ]);
+        const tree = expand();
+        const whole = '批发价 Video Group 整模型 (元/百万 token)';
+        const first = '批发价 Video Group 480p (元/百万 token)';
+        const second = '批发价 Video Group 720p (元/百万 token)';
+        expect(input(tree, whole).value).toBe('30');
+        expect(input(tree, first).value).toBe('20');
+        expect(input(tree, second).placeholder).toBe('30');
+        change(tree, whole, '40');
+        change(tree, first, '');
+        const edited = render();
+        expect(input(edited, first).placeholder).toBe('40');
+        expect(input(edited, second).placeholder).toBe('40');
+        expect(await save(edited)).toEqual({
+            prices: [
+                { group_key: 'group', model: 'Video', condition: '', price_cny_per_million_tokens: 40 },
+                { group_key: 'group', model: 'Video', condition: '480p', ratio: null },
+            ],
+        });
+    });
+
+    it('sends second, request, and image prices in their correct units', async () => {
+        load([
+            model('Second', 'second', { basis: 'fixed_video_second' }),
+            model('Request', 'call'),
+            model('Picture', 'image', {
+                basis: 'image_resolution',
+                base_prices: [],
+                cells: [cell(), cell('1K', 0.12)],
+            }),
+            model('Fixed picture', 'image', { base_prices: [{ key: 'call', label: '', amount: 2, unit: 'call' }] }),
+        ]);
+        const tree = expand();
+        change(tree, '批发价 Second Group 整模型 (元/秒)', '1.25');
+        change(tree, '批发价 Request Group 整模型 (元/次)', '0.5');
+        change(tree, '批发价 Picture Group 整模型 (元/张)', '0.3');
+        change(tree, '批发价 Picture Group 1K (元/张)', '0.2');
+        change(tree, '批发价 Fixed picture Group 整模型 (元/张)', '1');
+        expect(await save(render())).toEqual({
+            prices: [
+                { group_key: 'group', model: 'Second', condition: '', price_cny_per_second: 1.25 },
+                { group_key: 'group', model: 'Request', condition: '', price_cny_per_call: 0.5 },
+                { group_key: 'group', model: 'Picture', condition: '', price_cny_per_image: 0.3 },
+                { group_key: 'group', model: 'Picture', condition: '1K', price_cny_per_image: 0.2 },
+                { group_key: 'group', model: 'Fixed picture', condition: '', price_cny_per_image: 1 },
+            ],
+        });
+    });
+
+    it('previews group markup on each model purchase price while preserving a manual unit price', async () => {
+        load(
+            [
+                model('Inherited', 'call'),
+                model('Override', 'call', {
+                    cells: [
+                        cell('', null, {
+                            wholesale_ratio: 1.5,
+                            wholesale_fixed_unit: 'call',
+                            wholesale_fixed_cny: 3,
+                        }),
+                    ],
+                }),
+            ],
+            {
+                model_comparisons: ['Inherited', 'Override'].map((name) => ({
+                    group_key: 'group',
+                    model: name,
+                    cells: [
+                        {
+                            condition: '',
+                            purchase_prices: [{ key: 'base', label: '', amount: 1, unit: 'call' }],
+                            platform_prices: [],
+                        },
+                    ],
+                })),
+            },
+        );
+        const tree = expand();
+        change(tree, 'Group 采购加价 (%)', '10');
+        const edited = render();
+        expect(input(edited, '批发价 Inherited Group 整模型 (元/次)').placeholder).toBe('1.1');
+        expect(input(edited, '批发价 Override Group 整模型 (元/次)').value).toBe('3');
+        change(edited, '批发价 Override Group 整模型 (元/次)', '');
+        const cleared = render();
+        expect(input(cleared, '批发价 Override Group 整模型 (元/次)').placeholder).toBe('1.1');
+        expect(await save(cleared)).toEqual({
+            prices: [{ group_key: 'group', model: 'Override', condition: '', ratio: null }],
+            group_purchase_markups: [{ group_key: 'group', markup_percent: 10 }],
+        });
+    });
+
+    it('leaves equivalent saved amounts untouched, rejects invalid amounts, and converts legacy ratios on edit', async () => {
+        load([
+            model('Request', 'call', {
+                cells: [cell('', null, { wholesale_fixed_cny: 1, wholesale_fixed_unit: 'call' })],
+            }),
+            model('Legacy', 'call', { cells: [cell('', null, { wholesale_ratio: 2 })] }),
+        ]);
+        const tree = expand();
+        const label = '批发价 Request Group 整模型 (元/次)';
+        change(tree, label, '1.00');
+        expect(saveButton(render()).disabled).toBe(true);
+        change(tree, label, '201');
+        expect(saveButton(render()).disabled).toBe(true);
+        change(tree, label, '0.123456789');
+        expect(saveButton(render()).disabled).toBe(true);
+        change(tree, label, '1');
+        change(tree, '批发价 Legacy Group 整模型 (元/次)', '4.00');
+        expect(await save(render())).toEqual({
+            prices: [{ group_key: 'group', model: 'Legacy', condition: '', price_cny_per_call: 4 }],
+        });
+    });
+
+    it('retains tenant retail multiplier editing', async () => {
+        load([model('Text', undefined, { cells: [cell('', null, { effective_wholesale_ratio: 1 })] })]);
+        const tree = expand('retail');
+        change(tree, '零售价 Text Group 整模型', '3');
+        expect(await save(render('retail'))).toEqual({
+            prices: [{ group_key: 'group', model: 'Text', condition: '', ratio: 3 }],
+        });
+    });
+
+    it('requires clearing or replacing an incompatible saved unit price before showing an inherited value', async () => {
+        load([
+            model('Video', 'million_tokens', {
+                basis: 'official_video_token',
+                base_prices: [],
+                cells: [cell('', null, { wholesale_fixed_cny: 2, wholesale_fixed_unit: 'second' }), cell('480p', 10)],
+            }),
+        ]);
+        const tree = expand();
+        const conditionLabel = '批发价 Video Group 480p (元/百万 token)';
+        expect(input(tree, conditionLabel).placeholder).toBe('—');
+        const clear = collectControls(tree, 'button').find((props) => props.children === '清除旧计价单位单价');
+        expect(clear).toBeDefined();
+        clear?.onClick?.();
+        const edited = render();
+        expect(input(edited, conditionLabel).placeholder).toBe('20');
+        expect(await save(edited)).toEqual({
+            prices: [{ group_key: 'group', model: 'Video', condition: '', ratio: null }],
+        });
+    });
+});

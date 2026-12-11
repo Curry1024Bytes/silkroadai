@@ -101,7 +101,15 @@ describe('shared wholesale template admin route', () => {
 
     it('saves only shared wholesale template fields', async () => {
         const body = {
-            prices: [{ group_key: 'text', model: 'model-x', condition: '', ratio: 0.4 }],
+            prices: [
+                { group_key: 'text', model: 'model-x', condition: '', ratio: 0.4 },
+                {
+                    group_key: 'sd-official',
+                    model: 'seedance',
+                    condition: '480p·none',
+                    price_cny_per_million_tokens: 30,
+                },
+            ],
             group_prices: [{ group_key: 'text', ratio: 0.4 }],
             group_purchase_markups: [{ group_key: 'text', markup_percent: 10 }],
         };

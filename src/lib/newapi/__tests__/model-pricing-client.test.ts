@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getModelPricingConfigs, patchModelPricingConfigs } from '../client';
+import {
+    getModelPricingConfigs,
+    patchLLmRoutePricingScopes,
+    patchModelPricingConfigs,
+    putSaleRuleOption,
+    type SaleRuleWritableOption,
+} from '../client';
 
 const fetchMock = vi.fn();
 const firstModel = 'sd-2.5-官方版-480p';
@@ -83,5 +89,32 @@ describe('native model pricing configuration', () => {
             patchModelPricingConfigs([{ model_name: firstModel, expected_version: 'v1', pricing }]),
         ).rejects.toMatchObject({ status: 409 });
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('LLmRoute pricing policy transport', () => {
+    it('rejects whole-document pricing rule writes and preserves a scope-patch conflict for reconciliation', async () => {
+        await expect(putSaleRuleOption('llmroute_pricing.rules' as SaleRuleWritableOption, '{}')).rejects.toThrow(
+            'Unsupported sale-rule option',
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        const changes = [
+            { section: 'groups' as const, key: 'partner', field: 'managed' as const, before: null, after: true },
+        ];
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({ success: false, code: 'LLMROUTE_PRICING_SCOPE_CONFLICT', message: 'scope changed' }),
+                { status: 409 },
+            ),
+        );
+        await expect(patchLLmRoutePricingScopes(changes)).rejects.toMatchObject({
+            status: 409,
+            endpoint: 'PATCH /api/option/llmroute_pricing/scopes',
+            payload: expect.objectContaining({ code: 'LLMROUTE_PRICING_SCOPE_CONFLICT' }),
+        });
+        const [request, init] = fetchMock.mock.calls[0];
+        expect(new URL(request).pathname).toBe('/api/option/llmroute_pricing/scopes');
+        expect(init.method).toBe('PATCH');
+        expect(JSON.parse(init.body)).toEqual({ changes });
     });
 });

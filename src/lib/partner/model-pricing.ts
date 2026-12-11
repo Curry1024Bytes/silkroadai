@@ -33,6 +33,7 @@ import type {
     PartnerModelGroupDefault,
     PartnerModelPricingRow,
     PartnerPriceCell,
+    PartnerWholesaleAmountUnit,
 } from './model-pricing-types';
 import {
     loadProvisionedPartnerRoutes,
@@ -69,6 +70,21 @@ export const partnerRateEditSchema = z.union([
     }),
 ]);
 
+const fixedWholesaleAmountSchema = z
+    .number()
+    .finite()
+    .positive()
+    .lt(1e12)
+    .refine((price) => Number(price.toFixed(8)) === price);
+
+export const partnerWholesaleRateEditSchema = z.union([
+    z.strictObject({ ...partnerRateEditIdentity, ratio: ratioSchema.nullable() }),
+    z.strictObject({ ...partnerRateEditIdentity, price_cny_per_million_tokens: fixedWholesaleAmountSchema }),
+    z.strictObject({ ...partnerRateEditIdentity, price_cny_per_second: fixedWholesaleAmountSchema.nullable() }),
+    z.strictObject({ ...partnerRateEditIdentity, price_cny_per_image: fixedWholesaleAmountSchema.nullable() }),
+    z.strictObject({ ...partnerRateEditIdentity, price_cny_per_call: fixedWholesaleAmountSchema }),
+]);
+
 export const partnerModelPricesSchema = z.strictObject({ prices: z.array(partnerRateEditSchema).min(1).max(100) });
 export const partnerModelGroupDefaultEditSchema = z.strictObject({
     group_key: partnerRateEditIdentity.group_key,
@@ -93,6 +109,7 @@ export const markupSnapshotSchema = z.array(
 );
 
 type ModelRateEdit = z.infer<typeof partnerRateEditSchema>;
+type WholesaleRateEdit = z.infer<typeof partnerWholesaleRateEditSchema>;
 type GroupDefaultEdit = z.infer<typeof partnerModelGroupDefaultEditSchema>;
 type DB = typeof prisma | Prisma.TransactionClient;
 type PriceSide = 'wholesale' | 'retail' | 'owner';
@@ -101,8 +118,10 @@ type GroupDefaultChanges = Partial<Record<PriceSide, GroupDefaultEdit[]>>;
 type GroupMarkupEdit = z.infer<typeof partnerGroupMarkupEditSchema>;
 type MarkupSnapshot = z.infer<typeof markupSnapshotSchema>;
 type Rates = Record<`${PriceSide}_ratio`, number | null>;
+type WholesaleFixedPrice = { amount: number; unit: PartnerWholesaleAmountUnit };
 type StoredRates = {
     models: Map<string, Rates>;
+    wholesaleFixedPrices: Map<string, WholesaleFixedPrice>;
     groups: Map<string, Rates>;
     markups: Map<string, { percent: number; ratios: Map<string, number> }>;
     retailMarkups: Map<string, number>;
@@ -112,6 +131,7 @@ export type PartnerWholesaleTier = 'A' | 'B';
 const EMPTY_RATES: Rates = { wholesale_ratio: null, retail_ratio: null, owner_ratio: null };
 const EMPTY_STORED_RATES: StoredRates = {
     models: new Map(),
+    wholesaleFixedPrices: new Map(),
     groups: new Map(),
     markups: new Map(),
     retailMarkups: new Map(),
@@ -175,6 +195,7 @@ interface EligibleModel {
     conditionCells: Array<{ condition: string; label: string; official: number; native: number }>;
     referenceSource: string | null;
     supportsGroupDefault: boolean;
+    wholesaleAmountUnit?: PartnerWholesaleAmountUnit;
 }
 
 async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled?: boolean): Promise<EligibleModel[]> {
@@ -252,6 +273,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                         conditionCells: [],
                         referenceSource: null,
                         supportsGroupDefault: false,
+                        wholesaleAmountUnit: 'second',
                     });
                     continue;
                 }
@@ -320,6 +342,7 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                         conditionCells,
                         referenceSource: null,
                         supportsGroupDefault: true,
+                        wholesaleAmountUnit: 'image',
                     });
                     continue;
                 }
@@ -387,6 +410,10 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                     referenceSource,
                     supportsGroupDefault:
                         policy || (model.modality === 'chat' && (base.mode === 'token' || base.mode === 'tiered')),
+                    ...(base.mode === 'video_token' && { wholesaleAmountUnit: 'million_tokens' as const }),
+                    ...(base.mode === 'per_call' && {
+                        wholesaleAmountUnit: model.modality === 'image' ? ('image' as const) : ('call' as const),
+                    }),
                 });
             } catch {
                 // The model cannot be offered until its active pricing formula is understood.
@@ -403,6 +430,32 @@ function numericRates(row: Record<keyof Rates, Prisma.Decimal | null>): Rates {
         retail_ratio: row.retail_ratio == null ? null : Number(row.retail_ratio),
         owner_ratio: row.owner_ratio == null ? null : Number(row.owner_ratio),
     };
+}
+
+function fixedWholesalePrices(
+    rows: Array<{
+        group_key: string;
+        model: string;
+        condition: string;
+        wholesale_fixed_cny: Prisma.Decimal | null;
+        wholesale_fixed_unit: string | null;
+    }>,
+): Map<string, WholesaleFixedPrice> {
+    return new Map(
+        rows.flatMap((row) =>
+            row.wholesale_fixed_cny == null || row.wholesale_fixed_unit == null
+                ? []
+                : [
+                      [
+                          rateKey(row.group_key, row.model, row.condition),
+                          {
+                              amount: Number(row.wholesale_fixed_cny),
+                              unit: row.wholesale_fixed_unit as PartnerWholesaleAmountUnit,
+                          },
+                      ],
+                  ],
+        ),
+    );
 }
 
 async function partnerWholesaleTier(db: DB, tenantId: string): Promise<PartnerWholesaleTier> {
@@ -434,7 +487,10 @@ async function loadRates(
         rows.map((row) => [rateKey(row.group_key, row.model, row.condition), numericRates(row)]),
     );
     const wholesaleModels = new Map(
-        templateModels.map((row) => [rateKey(row.group_key, row.model, row.condition), Number(row.wholesale_ratio)]),
+        templateModels.map((row) => [
+            rateKey(row.group_key, row.model, row.condition),
+            row.wholesale_ratio == null ? null : Number(row.wholesale_ratio),
+        ]),
     );
     const models = new Map<string, Rates>();
     for (const key of new Set([...tenantModels.keys(), ...wholesaleModels.keys()])) {
@@ -476,7 +532,13 @@ async function loadRates(
             ),
         });
     }
-    return { models, groups: mergedGroups, markups, retailMarkups };
+    return {
+        models,
+        wholesaleFixedPrices: fixedWholesalePrices(templateModels),
+        groups: mergedGroups,
+        markups,
+        retailMarkups,
+    };
 }
 
 async function loadWholesaleTemplateRates(
@@ -493,7 +555,7 @@ async function loadWholesaleTemplateRates(
     const modelRates = new Map<string, Rates>(
         models.map((row) => [
             rateKey(row.group_key, row.model, row.condition),
-            { ...EMPTY_RATES, wholesale_ratio: Number(row.wholesale_ratio) },
+            { ...EMPTY_RATES, wholesale_ratio: row.wholesale_ratio == null ? null : Number(row.wholesale_ratio) },
         ]),
     );
     const groupRates = new Map<string, Rates>(
@@ -516,7 +578,13 @@ async function loadWholesaleTemplateRates(
             ),
         });
     }
-    return { models: modelRates, groups: groupRates, markups, retailMarkups: new Map() };
+    return {
+        models: modelRates,
+        wholesaleFixedPrices: fixedWholesalePrices(models),
+        groups: groupRates,
+        markups,
+        retailMarkups: new Map(),
+    };
 }
 
 function mergeWholesaleTemplateRates(template: StoredRates, partner: StoredRates): StoredRates {
@@ -540,21 +608,55 @@ function mergeWholesaleTemplateRates(template: StoredRates, partner: StoredRates
             owner_ratio: partnerRates.owner_ratio,
         });
     }
-    return { models, groups, markups: template.markups, retailMarkups: partner.retailMarkups };
+    return {
+        models,
+        wholesaleFixedPrices: template.wholesaleFixedPrices,
+        groups,
+        markups: template.markups,
+        retailMarkups: partner.retailMarkups,
+    };
+}
+
+function fixedWholesaleBase(model: EligibleModel, condition: string): number | undefined {
+    if (model.conditionCells.length) return model.conditionCells.find((cell) => cell.condition === condition)?.official;
+    if (condition) return undefined;
+    if (model.base.mode === 'video_second') return model.base.rateCny;
+    if (model.base.mode === 'per_call') return model.basePrices[0]?.amount;
+    return undefined;
+}
+
+function fixedWholesaleRatio(model: EligibleModel, condition: string, price: WholesaleFixedPrice | undefined) {
+    const base = fixedWholesaleBase(model, condition);
+    return price && price.unit === model.wholesaleAmountUnit && positive(base) ? price.amount / base : null;
 }
 
 function cellRates(model: EligibleModel, condition: string, rates: StoredRates) {
-    const own = rates.models.get(rateKey(model.groupKey, model.model, condition));
-    const fallback = rates.models.get(rateKey(model.groupKey, model.model, ''));
+    const key = rateKey(model.groupKey, model.model, condition);
+    const modelKey = rateKey(model.groupKey, model.model, '');
+    const own = rates.models.get(key);
+    const fallback = rates.models.get(modelKey);
     const defaults = model.supportsGroupDefault ? rates.groups.get(model.groupKey) : undefined;
-    const manualWholesale = own?.wholesale_ratio ?? fallback?.wholesale_ratio;
+    const fixedPrice = rates.wholesaleFixedPrices.get(key);
+    const inheritedFixedPrice = rates.wholesaleFixedPrices.get(modelKey);
+    const ownWholesale = fixedPrice
+        ? fixedWholesaleRatio(model, condition, fixedPrice)
+        : (own?.wholesale_ratio ?? null);
+    const inheritedWholesale = inheritedFixedPrice
+        ? fixedWholesaleRatio(model, condition, inheritedFixedPrice)
+        : fallback?.wholesale_ratio;
+    const manualWholesale = ownWholesale ?? inheritedWholesale;
     const markup = rates.markups.get(model.groupKey);
-    const calculated = markup?.ratios.get(rateKey(model.groupKey, model.model, condition));
-    const wholesale = manualWholesale ?? (markup ? calculated : defaults?.wholesale_ratio) ?? null;
+    const calculated = markup?.ratios.get(key);
+    const selectedFixed = fixedPrice ?? (ownWholesale == null ? inheritedFixedPrice : undefined);
+    const incompatibleFixed = selectedFixed && selectedFixed.unit !== model.wholesaleAmountUnit;
+    const wholesale = incompatibleFixed
+        ? null
+        : (manualWholesale ?? (markup ? calculated : defaults?.wholesale_ratio) ?? null);
     const retailMarkup = rates.retailMarkups.get(model.groupKey);
     const retailMarkupRatio = retailMarkup == null ? null : markupWholesaleRatio(wholesale, retailMarkup);
     return {
-        wholesale_ratio: own?.wholesale_ratio ?? null,
+        wholesale_ratio: ownWholesale,
+        ...(fixedPrice && { wholesale_fixed_cny: fixedPrice.amount, wholesale_fixed_unit: fixedPrice.unit }),
         retail_ratio: own?.retail_ratio ?? null,
         owner_ratio: own?.owner_ratio ?? null,
         effective_wholesale_ratio: wholesale,
@@ -607,6 +709,7 @@ function pricingRow(model: EligibleModel, cells: PartnerPriceCell[]): PartnerMod
         basis: modelBasis(model),
         reference_source: model.referenceSource,
         supports_group_default: model.supportsGroupDefault,
+        ...(model.wholesaleAmountUnit && { wholesale_amount_unit: model.wholesaleAmountUnit }),
         ...(model.base.mode === 'video_second' && {
             ...(model.base.spec && { sd_special_spec: model.base.spec }),
             fixed_second_platform_base_cny: model.base.rateCny * model.base.publicCoefficient,
@@ -1101,9 +1204,20 @@ async function lockWholesaleTier(tx: Prisma.TransactionClient, tier: PartnerWhol
 }
 
 /** Save one shared template, protecting every partner that currently uses it. */
+function wholesaleFixedEdit(edit: WholesaleRateEdit): WholesaleFixedPrice | null {
+    if ('price_cny_per_million_tokens' in edit)
+        return { amount: edit.price_cny_per_million_tokens, unit: 'million_tokens' };
+    if ('price_cny_per_second' in edit && edit.price_cny_per_second != null)
+        return { amount: edit.price_cny_per_second, unit: 'second' };
+    if ('price_cny_per_image' in edit && edit.price_cny_per_image != null)
+        return { amount: edit.price_cny_per_image, unit: 'image' };
+    if ('price_cny_per_call' in edit) return { amount: edit.price_cny_per_call, unit: 'call' };
+    return null;
+}
+
 export async function savePartnerWholesaleTemplate(
     tier: PartnerWholesaleTier,
-    prices: ModelRateEdit[] = [],
+    prices: WholesaleRateEdit[] = [],
     groupChanges: GroupDefaultEdit[] = [],
     markupEdits: GroupMarkupEdit[] = [],
 ) {
@@ -1156,11 +1270,12 @@ export async function savePartnerWholesaleTemplate(
                 const template = await loadWholesaleTemplateRates(tx, tier);
                 const previousTemplate: StoredRates = {
                     models: new Map(template.models),
+                    wholesaleFixedPrices: new Map(template.wholesaleFixedPrices),
                     groups: new Map(template.groups),
                     markups: new Map(template.markups),
                     retailMarkups: new Map(),
                 };
-                const editedModels = new Map<string, ModelRateEdit>();
+                const editedModels = new Map<string, WholesaleRateEdit>();
                 const editedGroups = new Set<string>();
                 const affected = new Set<EligibleModel>();
                 for (const { group_key, ratio } of groupChanges) {
@@ -1179,25 +1294,26 @@ export async function savePartnerWholesaleTemplate(
                     if (editedModels.has(key)) throw new PartnerPricingError('同一模型的计费条件只能出现一次。');
                     editedModels.set(key, edit);
                     const model = eligible.get(groupModelKey(edit.group_key, edit.model));
-                    let ratio = 'ratio' in edit ? edit.ratio : null;
-                    const amount = 'price_cny_per_second' in edit ? edit.price_cny_per_second : null;
-                    if (amount != null) {
-                        if (model?.base.mode !== 'video_second')
-                            throw new PartnerPricingError('该模型的按秒计价基准无法核验。');
-                        const parsed = ratioSchema.safeParse(amount / model.base.rateCny);
-                        if (!parsed.success) throw new PartnerPricingError('按秒价格超出该型号的可设范围。');
-                        ratio = parsed.data;
-                    }
-                    const imageAmount = 'price_cny_per_image' in edit ? edit.price_cny_per_image : null;
-                    if (imageAmount != null) {
-                        const base =
-                            model?.base.mode === 'image_resolution'
-                                ? model.conditionCells.find((cell) => cell.condition === edit.condition)?.native
-                                : undefined;
-                        if (!positive(base)) throw new PartnerPricingError('该图片规格的计价基准无法核验。');
-                        const parsed = ratioSchema.safeParse(Number((imageAmount / base).toFixed(6)));
-                        if (!parsed.success) throw new PartnerPricingError('按张价格超出该规格的可设范围。');
-                        ratio = parsed.data;
+                    const ratio = 'ratio' in edit ? edit.ratio : null;
+                    const fixed = wholesaleFixedEdit(edit);
+                    if (fixed) {
+                        const conditions =
+                            model?.conditionCells.length && !edit.condition
+                                ? model.conditionCells.map((cell) => cell.condition)
+                                : [edit.condition];
+                        if (
+                            !fixedWholesaleAmountSchema.safeParse(fixed.amount).success ||
+                            !model ||
+                            model.wholesaleAmountUnit !== fixed.unit ||
+                            conditions.some((condition) => {
+                                const amount = fixedWholesaleRatio(model, condition, fixed);
+                                return amount == null || amount > 100 || !ratioSchema.safeParse(amount).success;
+                            })
+                        )
+                            throw new PartnerPricingError('该模型或规格的计价单位无法核验，或单价超出可设范围。');
+                        template.wholesaleFixedPrices.set(key, fixed);
+                    } else {
+                        template.wholesaleFixedPrices.delete(key);
                     }
                     if (
                         (!model ||
@@ -1206,6 +1322,8 @@ export async function savePartnerWholesaleTemplate(
                         ratio != null
                     )
                         throw new PartnerPricingError('该模型或计费条件未开放，或计价基准无法核验。');
+                    if (model && !model.wholesaleAmountUnit && ratio != null)
+                        throw new PartnerPricingError('该模型的拿货价请按分组设置。');
                     if (model) affected.add(model);
                     const previous = template.models.get(key) ?? EMPTY_RATES;
                     template.models.set(key, { ...previous, wholesale_ratio: ratio });
@@ -1249,6 +1367,7 @@ export async function savePartnerWholesaleTemplate(
                         const nextRates = mergeWholesaleTemplateRates(template, partnerRates);
                         for (const model of affected) {
                             for (const cell of listCells(model, nextRates)) {
+                                if (model.conditionCells.length && !cell.condition) continue;
                                 const previous = cellRates(model, cell.condition, previousRates);
                                 if (
                                     cell.effective_wholesale_ratio != null &&
@@ -1296,7 +1415,8 @@ export async function savePartnerWholesaleTemplate(
                 for (const [key, edit] of editedModels) {
                     const identity = { tier, group_key: edit.group_key, model: edit.model, condition: edit.condition };
                     const wholesale = template.models.get(key)?.wholesale_ratio ?? null;
-                    if (wholesale == null) {
+                    const fixed = template.wholesaleFixedPrices.get(key);
+                    if (wholesale == null && !fixed) {
                         await tx.partnerWholesaleTierModelPrice.deleteMany({ where: identity });
                     } else {
                         await tx.partnerWholesaleTierModelPrice.upsert({
@@ -1308,8 +1428,20 @@ export async function savePartnerWholesaleTemplate(
                                     condition: edit.condition,
                                 },
                             },
-                            create: { ...identity, wholesale_ratio: wholesale },
-                            update: { wholesale_ratio: wholesale },
+                            create: {
+                                ...identity,
+                                wholesale_ratio: wholesale,
+                                ...(fixed && { wholesale_fixed_cny: fixed.amount, wholesale_fixed_unit: fixed.unit }),
+                            },
+                            update: {
+                                wholesale_ratio: wholesale,
+                                ...(fixed || previousTemplate.wholesaleFixedPrices.has(key)
+                                    ? {
+                                          wholesale_fixed_cny: fixed?.amount ?? null,
+                                          wholesale_fixed_unit: fixed?.unit ?? null,
+                                      }
+                                    : {}),
+                            },
                         });
                     }
                 }
@@ -1487,6 +1619,7 @@ export async function savePartnerModelPriceChanges(
                 const affected = new Set<EligibleModel>();
                 const previousRates: StoredRates = {
                     models: new Map(stored.models),
+                    wholesaleFixedPrices: stored.wholesaleFixedPrices,
                     groups: new Map(stored.groups),
                     markups: new Map(stored.markups),
                     retailMarkups: new Map(stored.retailMarkups),
@@ -1688,13 +1821,17 @@ export async function savePartnerModelPriceChanges(
                         condition: edit.condition,
                     };
                     const newRates = stored.models.get(key)!;
-                    if (Object.values(newRates).every((rate) => rate == null)) {
+                    const usesFixedWholesale = stored.wholesaleFixedPrices.has(key);
+                    if (!usesFixedWholesale && Object.values(newRates).every((rate) => rate == null)) {
                         await tx.partnerModelPrice.deleteMany({ where: identity });
                     } else {
+                        const update = usesFixedWholesale
+                            ? { retail_ratio: newRates.retail_ratio, owner_ratio: newRates.owner_ratio }
+                            : newRates;
                         await tx.partnerModelPrice.upsert({
                             where: { tenant_id_group_key_model_condition: identity },
                             create: { ...identity, ...newRates },
-                            update: newRates,
+                            update,
                         });
                     }
                 }

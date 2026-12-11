@@ -85,3 +85,32 @@ The system SHALL migrate existing wholesale configuration into tier A only when 
 
 - **WHEN** active partner wholesale values cannot be reduced to one unambiguous tier A template
 - **THEN** migration reports the conflicting partners and values and does not silently select a template
+
+### Requirement: Wholesale editors use the model billing unit
+
+The system SHALL allow text and multi-component token tariffs to be managed by group and allow scalar media tariffs to be entered as a fixed yuan amount in the actual billing unit.
+
+#### Scenario: Group procurement markup
+
+- **WHEN** the operator configures a markup percentage for an eligible group
+- **THEN** each verified underlying purchase tariff inherits that percentage and explicit model or specification prices take precedence
+
+#### Scenario: Text model pricing
+
+- **WHEN** the operator edits a text group's wholesale rule
+- **THEN** all text models without legacy overrides use the group rule, and new individual text wholesale overrides are rejected
+
+#### Scenario: Explicit scalar price
+
+- **WHEN** the operator sets a video token, video second, per-request or per-image model amount in its supported unit
+- **THEN** the fixed amount is stored independently of the native formula coefficient and the most specific configured amount determines the effective wholesale tariff
+
+#### Scenario: Clearing an override
+
+- **WHEN** a model or specification override is cleared
+- **THEN** the applicable broader model or group rule determines its price
+
+#### Scenario: Formula changes or stale unit
+
+- **WHEN** the verified native formula changes without changing the selected billing unit
+- **THEN** the saved fixed amount is preserved, and if the selected unit becomes incompatible the affected wholesale quote cannot be admitted until corrected

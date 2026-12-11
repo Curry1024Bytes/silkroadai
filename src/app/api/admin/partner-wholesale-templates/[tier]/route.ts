@@ -8,7 +8,7 @@ import {
     listPartnerWholesaleTemplate,
     partnerModelGroupDefaultEditSchema,
     partnerGroupMarkupEditSchema,
-    partnerRateEditSchema,
+    partnerWholesaleRateEditSchema,
     savePartnerWholesaleTemplate,
 } from '@/lib/partner/model-pricing';
 
@@ -16,7 +16,7 @@ type Context = { params: Promise<{ tier: string }> };
 type TierResolution = { tier: 'A' | 'B' } | { response: NextResponse };
 
 const tierSchema = z.enum(['A', 'B']);
-const edits = z.array(partnerRateEditSchema).min(1).max(100);
+const edits = z.array(partnerWholesaleRateEditSchema).min(1).max(100);
 const groupEdits = z.array(partnerModelGroupDefaultEditSchema).min(1).max(100);
 const templateUpdates = z
     .strictObject({

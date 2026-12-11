@@ -1546,7 +1546,7 @@ export async function getSaleRuleOptions(): Promise<Record<string, unknown>> {
 }
 
 export const SALE_RULE_WRITE_OPTIONS = [
-    'llmroute_pricing.rules',
+    // The customized server owns llmroute_pricing.rules. Update it via patchLLmRoutePricingScopes().
     'GroupRatio',
     'group_ratio_setting.group_ratio',
     'GroupGroupRatio',

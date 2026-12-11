@@ -202,6 +202,25 @@ describe('image publication and partner price synchronization', () => {
         expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
     });
 
+    it('checks a fixed yuan-per-image override against the new native base before publishing', async () => {
+        mocks.templateModels.mockResolvedValue([
+            {
+                tier: 'A',
+                group_key: tier,
+                condition: '1k',
+                wholesale_ratio: null,
+                wholesale_fixed_cny: 0.038,
+                wholesale_fixed_unit: 'image',
+            },
+        ]);
+        mocks.manual.mockResolvedValue([{ tenant_id: tenant, group_key: tier, condition: '1k', retail_ratio: 0.8 }]);
+        await expect(stagePartnerImagePricePublication(tx, modelName, base)).rejects.toMatchObject({
+            code: 'partner_retail_below_wholesale',
+            status: 409,
+        });
+        expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
+    });
+
     it('reports failed native reconciliation and still processes remaining tenants', async () => {
         mocks.resync.mockRejectedValueOnce(new Error('temporary failure')).mockResolvedValueOnce(true);
         expect(await finishPartnerImagePricePublication([tenant, manualTenant])).toEqual([tenant]);

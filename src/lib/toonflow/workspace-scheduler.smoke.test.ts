@@ -19,7 +19,7 @@ vi.mock('./access', async (importOriginal) => ({
         portalOrigin: 'https://example.test',
     }),
 }));
-const tenant = '00000000-0000-0000-0000-000000000001';
+const tenant = randomUUID();
 const gib = 1024n * 1024n * 1024n;
 const revision = 'f'.repeat(40);
 const auth = (node: { id: string; bearer: string }) => [node.id, node.bearer] as const;
@@ -28,6 +28,7 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
     let service: typeof import('./workspace-scheduler');
     let first: { id: string; bearer: string };
     let second: { id: string; bearer: string };
+    let objectNode: { id: string; bearer: string };
     let userA: string;
     let userB: string;
     const fakeReport = {
@@ -39,7 +40,17 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
     };
     beforeAll(async () => {
         service = await import('./workspace-scheduler');
-        await db!.tenant.create({ data: { id: tenant, slug: 'platform-test', brand_name: 'Platform Test' } });
+        await db!.tenant.create({
+            data: {
+                id: tenant,
+                slug: `platform-test-${tenant.slice(0, 8)}`,
+                brand_name: 'Platform Test',
+                primary_domain: 'example.test',
+                domains: ['example.test'],
+                toonflow_enabled: true,
+                toonflow_customer_enabled: true,
+            },
+        });
         userA = (await db!.user.create({ data: { email: randomUUID() + '@example.test', tenant_id: tenant } })).id;
         userB = (await db!.user.create({ data: { email: randomUUID() + '@example.test', tenant_id: tenant } })).id;
         await db!.toonflowResourcePolicy.create({
@@ -227,6 +238,7 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
             maxRunning: 3,
             storageMode: 'object',
         });
+        objectNode = remoteNode;
         const report = { ...fakeReport, storageMode: 'object' as const, diskBytes: 2n * gib };
         await expect(service.pollWorkerNode(...auth(remoteNode), fakeReport)).rejects.toThrow('storage_mode_mismatch');
         await service.pollWorkerNode(...auth(remoteNode), report);
@@ -368,5 +380,94 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
         await service.ensureWorkspace(tenant, users[0].id);
         const retry = (await service.pollWorkerNode(...auth(remoteNode), report)).operation!;
         expect(retry.payload).toMatchObject({ objectSnapshot: updatedSnapshot });
+        await complete(retry, {
+            outcome: 'succeeded',
+            cachePresent: true,
+            objectSnapshot: updatedSnapshot,
+            objectStoredBytes: 300n,
+            storageUsedBytes: 300n,
+        });
+        await db!.toonflowWorkspace.update({
+            where: { id: firstWorkspace.id },
+            data: { last_activity_at: new Date(Date.now() - 60_000) },
+        });
+        const stopRetry = (
+            await service.pollWorkerNode(...auth(remoteNode), {
+                ...report,
+                workspaces: [
+                    {
+                        instanceKey: firstWorkspace.instance_key,
+                        generation: retry.generation,
+                        state: 'ready',
+                        storageUsedBytes: 300n,
+                        cachePresent: true,
+                        activeOperations: 0,
+                        activeTasks: 0,
+                    },
+                ],
+            })
+        ).operation!;
+        expect(stopRetry.kind).toBe('stop');
+        await complete(stopRetry, {
+            outcome: 'succeeded',
+            cachePresent: false,
+            objectSnapshot: updatedSnapshot,
+            objectStoredBytes: 300n,
+        });
+        expect(await service.getWorkspace(tenant, users[0].id)).toMatchObject({
+            state: 'stopped',
+            cache_present: false,
+        });
+    }, 30_000);
+
+    it('queues the fourth concurrent workspace when the three-instance limit is reached', async () => {
+        const policy = (await db!.toonflowResourcePolicy.findUnique({ where: { id: 'global' } }))!;
+        await service.setWorkerNodeState(first.id, 'disabled');
+        await service.setWorkerNodeState(second.id, 'disabled');
+        await service.setWorkerNodeState(objectNode.id, 'disabled');
+        await service.setStudioResourcePolicy({
+            enabled: true,
+            storage_quota_bytes: gib,
+            cpu_millis: 1500,
+            memory_bytes: 2n * gib,
+            max_running: 3,
+            disk_reserve_bytes: 4n * gib,
+            idle_timeout_seconds: 900,
+            heartbeat_timeout_seconds: 60,
+            storage_mode: 'local',
+            object_storage_budget_bytes: policy.object_storage_budget_bytes,
+        });
+        const capacityNode = await service.registerWorkerNode({
+            name: 'capacity-node',
+            privateOrigin: 'https://10.1.0.4',
+            imageRevision: revision,
+            cpuMillis: 6000,
+            memoryBytes: 7n * gib,
+            diskBytes: 16n * gib,
+            maxRunning: 3,
+            storageMode: 'local',
+        });
+        await service.pollWorkerNode(...auth(capacityNode), {
+            ...fakeReport,
+            cpuMillis: 6000,
+            memoryBytes: 7n * gib,
+            diskBytes: 16n * gib,
+        });
+
+        const users = await Promise.all(
+            Array.from({ length: 4 }, () =>
+                db!.user.create({
+                    data: { email: randomUUID() + '@example.test', tenant_id: tenant },
+                }),
+            ),
+        );
+        const workspaces = await Promise.all(users.map((user) => service.ensureWorkspace(tenant, user.id)));
+        const starting = workspaces.filter((workspace) => workspace.state === 'starting');
+        const waiting = workspaces.filter((workspace) => workspace.state === 'waiting');
+
+        expect(starting).toHaveLength(3);
+        expect(starting.every((workspace) => workspace.node_id === capacityNode.id)).toBe(true);
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0].node_id).toBeNull();
     }, 30_000);
 });

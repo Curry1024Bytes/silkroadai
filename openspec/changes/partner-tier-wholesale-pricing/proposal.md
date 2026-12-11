@@ -9,6 +9,7 @@ Platform operators currently maintain wholesale pricing separately for each part
 - Add A and B wholesale pricing templates with A as the default for existing and newly activated partners.
 - Allow superadmins to edit a tier's shared wholesale prices and assign a partner to a tier.
 - Resolve wholesale prices from the assigned tier throughout quotes, customer pricing synchronization, and settlement.
+- Set text and multi-component token tariffs by group. Support group procurement markup for scalar media and direct yuan-per-unit model or specification prices.
 - Keep partner-owned retail pricing and markup settings per partner, and preserve already-reserved request settlement snapshots.
 - Migrate existing wholesale configuration to a template only when its active values are unambiguous. Preserve tenant-specific historical rows and retail values.
 

@@ -100,6 +100,7 @@ import {
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 import { PartnerPricingSyncPendingError } from '@/lib/partner/errors';
+import * as officialRates from '@/lib/seedance/official-rates';
 
 const tenantId = '11111111-2222-3333-4444-555555555555';
 const groupKey = 'sd-official';
@@ -524,6 +525,126 @@ describe('partner group purchase markup', () => {
     const setMarkup = [{ group_key: groupKey, markup_percent: 20 }];
     const automaticRule = { ...activeMarkup, tenant_id: tenantId, tenant: { price_revision: 4 } };
 
+    it('stores a fixed wholesale amount for one condition alongside the group markup', async () => {
+        const identity = { group_key: groupKey, model, condition: firstCondition };
+        mocks.prices.mockResolvedValue([]);
+        mocks.comparison.mockResolvedValue(purchaseComparison(23, 17.5));
+        await savePartnerWholesaleTemplate('A', [{ ...identity, price_cny_per_million_tokens: 30 }], [], setMarkup);
+
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith({
+            where: { tier_group_key_model_condition: { tier: 'A', ...identity } },
+            create: {
+                tier: 'A',
+                ...identity,
+                wholesale_ratio: null,
+                wholesale_fixed_cny: 30,
+                wholesale_fixed_unit: 'million_tokens',
+            },
+            update: { wholesale_ratio: null, wholesale_fixed_cny: 30, wholesale_fixed_unit: 'million_tokens' },
+        });
+        expect(mocks.wholesaleGroupUpsert).toHaveBeenCalledOnce();
+        mocks.groupDefaults.mockResolvedValue([activeMarkup]);
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { ...identity, wholesale_ratio: null, wholesale_fixed_cny: 30, wholesale_fixed_unit: 'million_tokens' },
+        ]);
+
+        const withoutVideo = await resolvePartnerModelPrice({
+            ...baseArgs,
+            resolution: '480p',
+            hasVideo: false,
+            forOwner: true,
+        });
+        expect(withoutVideo).toMatchObject({ officialRateCny: 46, wholesaleRatio: 30 / 46 });
+        expect(withoutVideo!.nativeBaseRateCny! * withoutVideo!.nativeWholesaleGroupRatio).toBeCloseTo(30, 6);
+        const withVideo = await resolvePartnerModelPrice({
+            ...baseArgs,
+            resolution: '480p',
+            hasVideo: true,
+            forOwner: true,
+        });
+        expect(withVideo).toMatchObject({ wholesaleRatio: 0.75 });
+
+        const getOfficialPrice = officialRates.arkOfficialPrice;
+        const reference = vi
+            .spyOn(officialRates, 'arkOfficialPrice')
+            .mockImplementation((slug, resolution, hasVideo) =>
+                slug === model && resolution === '480p' && !hasVideo
+                    ? 50
+                    : getOfficialPrice(slug, resolution, hasVideo),
+            );
+        try {
+            const revised = await resolvePartnerModelPrice({
+                ...baseArgs,
+                resolution: '480p',
+                hasVideo: false,
+                forOwner: true,
+            });
+            expect(revised).toMatchObject({ officialRateCny: 50, wholesaleRatio: 30 / 50 });
+        } finally {
+            reference.mockRestore();
+        }
+
+        await savePartnerWholesaleTemplate('A', [{ ...identity, ratio: null }]);
+        expect(mocks.wholesaleTemplateDelete).toHaveBeenCalledExactlyOnceWith({
+            where: { tier: 'A', ...identity },
+        });
+    });
+
+    it('uses the whole-model amount across different official baselines unless a condition has an override', async () => {
+        const identity = { group_key: groupKey, model };
+        mocks.prices.mockResolvedValue([]);
+        await savePartnerWholesaleTemplate('A', [{ ...identity, condition: '', price_cny_per_million_tokens: 30 }]);
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                create: {
+                    tier: 'A',
+                    ...identity,
+                    condition: '',
+                    wholesale_ratio: null,
+                    wholesale_fixed_cny: 30,
+                    wholesale_fixed_unit: 'million_tokens',
+                },
+            }),
+        );
+        mocks.wholesaleTemplates.mockResolvedValue([
+            {
+                ...identity,
+                condition: '',
+                wholesale_ratio: null,
+                wholesale_fixed_cny: 30,
+                wholesale_fixed_unit: 'million_tokens',
+            },
+            {
+                ...identity,
+                condition: secondCondition,
+                wholesale_ratio: null,
+                wholesale_fixed_cny: 20,
+                wholesale_fixed_unit: 'million_tokens',
+            },
+        ]);
+        const [listed] = await listPartnerModelPrices(tenantId, 'wholesale');
+        expect(listed.cells).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    condition: '',
+                    wholesale_fixed_cny: 30,
+                    wholesale_fixed_unit: 'million_tokens',
+                }),
+                expect.objectContaining({
+                    condition: firstCondition,
+                    base_cny: 46,
+                    effective_wholesale_ratio: 30 / 46,
+                }),
+                expect.objectContaining({
+                    condition: secondCondition,
+                    base_cny: 28,
+                    effective_wholesale_ratio: 20 / 28,
+                }),
+                expect.objectContaining({ condition: '720p·video', base_cny: 28, effective_wholesale_ratio: 30 / 28 }),
+            ]),
+        );
+    });
+
     function purchaseComparison(withoutVideo: number, withVideo: number) {
         return {
             group_comparisons: [],
@@ -912,7 +1033,9 @@ describe('partner SD特惠 fixed-second prices', () => {
         const edit = partnerRateEditSchema.parse({ ...modelIdentity, price_cny_per_second: 1.3 });
         await savePartnerModelPrices(tenantId, 'wholesale', [edit]);
         expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ update: { wholesale_ratio: 1.3 } }),
+            expect.objectContaining({
+                update: { wholesale_ratio: null, wholesale_fixed_cny: 1.3, wholesale_fixed_unit: 'second' },
+            }),
         );
         expect(mocks.resync).toHaveBeenCalledWith(tenantId);
         expect(await resolvePartnerModelPrice({ tenantId, groupKey: tier, model: sku })).toMatchObject({
@@ -1007,15 +1130,20 @@ describe('partner SD特惠 fixed-second prices', () => {
         expect(await listPartnerModelPrices(tenantId, 'retail')).toEqual([]);
         await savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.2 }]);
         expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
-            expect.objectContaining({ update: { wholesale_ratio: 1.2 } }),
+            expect.objectContaining({
+                update: { wholesale_ratio: null, wholesale_fixed_cny: 1.2, wholesale_fixed_unit: 'second' },
+            }),
         );
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { ...modelIdentity, wholesale_ratio: null, wholesale_fixed_cny: 1.2, wholesale_fixed_unit: 'second' },
+        ]);
         mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2 }]);
         expect(await listPartnerModelPrices(tenantId, 'retail')).toMatchObject([
             { model: sku, cells: [{ effective_wholesale_ratio: 1.2, route_ready: false }] },
         ]);
         await savePartnerModelPrices(tenantId, 'retail', [{ ...modelIdentity, price_cny_per_second: 1.5 }]);
         expect(mocks.upsert).toHaveBeenLastCalledWith(
-            expect.objectContaining({ update: { wholesale_ratio: 1.2, retail_ratio: 1.5, owner_ratio: null } }),
+            expect.objectContaining({ update: { retail_ratio: 1.5, owner_ratio: null } }),
         );
         mocks.prices.mockResolvedValue([{ ...modelIdentity, wholesale_ratio: 1.2, retail_ratio: 1.5 }]);
         expect(await loadPartnerNativePriceCells(tenantId)).toEqual([]);
@@ -1044,7 +1172,7 @@ describe('partner SD特惠 fixed-second prices', () => {
         expect(await listPartnerModelPrices(tenantId, 'wholesale')).toEqual([]);
         await expect(
             savePartnerModelPrices(tenantId, 'wholesale', [{ ...modelIdentity, price_cny_per_second: 1.3 }]),
-        ).rejects.toThrow('该模型的按秒计价基准无法核验。');
+        ).rejects.toThrow('该模型或规格的计价单位无法核验');
         expect(mocks.upsert).not.toHaveBeenCalled();
     });
 
@@ -1198,6 +1326,95 @@ describe('partner text group defaults', () => {
             },
             { model: addedTextModel, supports_group_default: true, cells: [{ effective_wholesale_ratio: 0.5 }] },
         ]);
+    });
+
+    it('requires group pricing for new token model overrides while allowing legacy overrides to be cleared', async () => {
+        mocks.wholesaleTemplates.mockResolvedValue([{ ...modelOverride, wholesale_ratio: 0.52 }]);
+        await expect(savePartnerWholesaleTemplate('A', [{ ...modelOverride, ratio: 0.53 }])).rejects.toThrow(
+            '请按分组设置',
+        );
+        await expect(
+            savePartnerWholesaleTemplate('A', [{ ...modelOverride, price_cny_per_million_tokens: 30 }]),
+        ).rejects.toThrow('计价单位无法核验');
+        await savePartnerWholesaleTemplate('A', [{ ...modelOverride, ratio: null }]);
+        expect(mocks.wholesaleTemplateDelete).toHaveBeenCalledWith({ where: { tier: 'A', ...modelOverride } });
+    });
+
+    it('stores native per-call and flat per-image wholesale prices and resolves them against changing bases', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        mocks.live.mockResolvedValue({
+            GroupRatio: { [source]: 1 },
+            'llmroute_pricing.rules': { version: 1, users: {}, groups: {} },
+        });
+        const callModel = 'call-model';
+        const identity = { group_key: textGroup, model: callModel, condition: '' };
+        const imageIdentity = { ...identity, model: imageModel };
+        mocks.models.mockImplementation(async (args) =>
+            [makeModel(callModel, 'video'), makeModel(imageModel, 'image')].filter(
+                ({ slug }) => !args.where.slug || args.where.slug === slug,
+            ),
+        );
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1 },
+            ModelPrice: { [callModel]: 0.5, [imageModel]: 0.4 },
+        });
+        await savePartnerWholesaleTemplate('A', [
+            { ...identity, price_cny_per_call: 0.25 },
+            { ...imageIdentity, price_cny_per_image: 0.2 },
+        ]);
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: {
+                    tier: 'A',
+                    ...identity,
+                    wholesale_ratio: null,
+                    wholesale_fixed_cny: 0.25,
+                    wholesale_fixed_unit: 'call',
+                },
+            }),
+        );
+        expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: {
+                    tier: 'A',
+                    ...imageIdentity,
+                    wholesale_ratio: null,
+                    wholesale_fixed_cny: 0.2,
+                    wholesale_fixed_unit: 'image',
+                },
+            }),
+        );
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { ...identity, wholesale_ratio: null, wholesale_fixed_cny: 0.25, wholesale_fixed_unit: 'call' },
+            { ...imageIdentity, wholesale_ratio: null, wholesale_fixed_cny: 0.2, wholesale_fixed_unit: 'image' },
+        ]);
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toMatchObject([
+            {
+                model: callModel,
+                wholesale_amount_unit: 'call',
+                cells: [{ wholesale_fixed_cny: 0.25, effective_wholesale_ratio: 0.5 }],
+            },
+            {
+                model: imageModel,
+                wholesale_amount_unit: 'image',
+                cells: [{ wholesale_fixed_cny: 0.2, effective_wholesale_ratio: 0.5 }],
+            },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1 },
+            ModelPrice: { [callModel]: 1, [imageModel]: 0.8 },
+        });
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: textGroup, model: callModel })).toMatchObject({
+            wholesaleRatio: 0.25,
+            basePrices: [{ unit: 'call', amount: 1 }],
+        });
+        expect(await resolvePartnerModelPrice({ tenantId, groupKey: textGroup, model: imageModel })).toMatchObject({
+            wholesaleRatio: 0.25,
+            basePrices: [{ unit: 'call', amount: 0.8 }],
+        });
+        await expect(savePartnerWholesaleTemplate('A', [{ ...identity, price_cny_per_image: 0.25 }])).rejects.toThrow(
+            '计价单位无法核验',
+        );
     });
 
     it('bills group-priced chat models in the public tier group without any provisioned private route', async () => {
@@ -1398,7 +1615,12 @@ describe('partner text group defaults', () => {
         ]);
         expect(mocks.wholesaleTemplateUpsert).toHaveBeenCalledWith(
             expect.objectContaining({
-                create: expect.objectContaining({ condition: '1k', wholesale_ratio: 0.5 }),
+                create: expect.objectContaining({
+                    condition: '1k',
+                    wholesale_ratio: null,
+                    wholesale_fixed_cny: 0.02,
+                    wholesale_fixed_unit: 'image',
+                }),
             }),
         );
     });

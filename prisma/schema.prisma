@@ -2299,7 +2299,9 @@ model PartnerWholesaleTierModelPrice {
   group_key       String               @db.VarChar(80)
   model           String               @db.VarChar(180)
   condition       String               @default("") @db.VarChar(32)
-  wholesale_ratio Decimal              @db.Decimal(12, 6)
+  wholesale_ratio      Decimal?             @db.Decimal(12, 6)
+  wholesale_fixed_cny  Decimal?             @db.Decimal(20, 8)
+  wholesale_fixed_unit String?              @db.VarChar(16)
   updated_at      DateTime             @updatedAt
 
   @@id([tier, group_key, model, condition])
@@ -2375,8 +2377,8 @@ model PartnerRequest {
   model              String    @db.VarChar(180)
   condition          String    @db.VarChar(32)
   owner_call         Boolean
-  wholesale_ratio    Decimal   @db.Decimal(12, 6)
-  retail_ratio       Decimal   @db.Decimal(12, 6)
+  wholesale_ratio    Decimal   @db.Decimal(18, 12)
+  retail_ratio       Decimal   @db.Decimal(18, 12)
   native_retail_ratio Decimal  @db.Decimal(16, 8)
   condition_rate_snapshot Json? // immutable requested and possible delivered condition prices
   quota_per_cny      Decimal   @db.Decimal(24, 8)
