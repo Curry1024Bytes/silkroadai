@@ -59,6 +59,7 @@ server {
     add_header Content-Security-Policy "frame-ancestors https://${TOONFLOW_SHELL_HOST}" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Origin-Agent-Cluster "?1" always;
+    add_header X-Llmroute-Workspace-Gateway "dynamic-v1" always;
 
     include /etc/nginx/toonflow/portal-internal-deny.conf;
 
@@ -144,6 +145,7 @@ server {
         proxy_hide_header Cache-Control;
         proxy_hide_header Access-Control-Allow-Origin;
         proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_hide_header X-Llmroute-Workspace-Gateway;
         proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Buffering;
         proxy_redirect off;
         proxy_cache off;

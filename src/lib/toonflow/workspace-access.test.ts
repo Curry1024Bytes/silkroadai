@@ -108,6 +108,13 @@ describe('dynamic studio gateway binding', () => {
         workspaceFind.mockResolvedValueOnce({ ...row, node: { ...row.node, private_origin: origin + '/path' } });
         expect(await getRoutableWorkspace(host)).toBeNull();
     });
+    it('does not expose the retired pilot identity through the dynamic gateway', async () => {
+        const pilotKey = 'u' + 'c'.repeat(32);
+        const pilotHost = `studio-${pilotKey}.portal.test`;
+        workspaceFind.mockResolvedValueOnce({ ...workspace(), host: pilotHost, instance_key: pilotKey });
+
+        expect(await getRoutableWorkspace(pilotHost)).toBeNull();
+    });
     it('forwards the trusted node identity headers only for the authenticated tenant', async () => {
         vi.mocked(authenticateStudioSession).mockResolvedValueOnce(null);
         expect((await authorize(authorizeRequest('session'))).status).toBe(401);

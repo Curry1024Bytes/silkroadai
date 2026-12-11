@@ -29,7 +29,7 @@ export async function getRoutableWorkspace(host: string) {
     )
         return null;
     if (
-        !/^(?:[uw][a-f0-9]{32}|t[a-f0-9]{40})$/.test(workspace.instance_key) ||
+        !/^(?:w[a-f0-9]{32}|t[a-f0-9]{40})$/.test(workspace.instance_key) ||
         workspace.host !== `studio-${workspace.instance_key}.${config.baseDomain.slice('studio.'.length)}`
     )
         return null;

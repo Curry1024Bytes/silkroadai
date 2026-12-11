@@ -17,6 +17,8 @@ import {
     requestWorkspaceCheckpoint,
 } from '@/lib/toonflow/workspace-scheduler';
 import { getRoutableWorkspace } from '@/lib/toonflow/workspace-access';
+import { ensureWorkspaceDns, WorkspaceDnsError } from '@/lib/toonflow/workspace-dns';
+import { verifyWorkspaceGateway, WorkspaceGatewayError } from '@/lib/toonflow/workspace-gateway';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -44,8 +46,14 @@ export async function GET(request: NextRequest, context: Context) {
             headers,
         });
     const workspace = await getWorkspace(account.tenant.id, account.user.id);
-    const frameOrigin =
-        workspace && /^studio-[a-z0-9]{20,64}\.[a-z0-9.-]+$/.test(workspace.host) ? 'https://' + workspace.host : '';
+    const configuredSuffix = getToonflowConfig()!.baseDomain.slice('studio.'.length);
+    const workspaceHost = workspace?.host;
+    const workspaceLabel = workspaceHost?.endsWith('.' + configuredSuffix)
+        ? workspaceHost.slice(0, -configuredSuffix.length - 1)
+        : '';
+    const frameOrigin = /^studio-(?:w[0-9a-f]{32}|t[0-9a-f]{40})$/.test(workspaceLabel)
+        ? 'https://' + workspaceHost
+        : '';
     const nonce = randomBytes(18).toString('base64');
     const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>创作台</title><style nonce="${nonce}">
 html,body{margin:0;height:100%;font:16px system-ui,sans-serif;background:#111;color:#eee}
@@ -88,14 +96,17 @@ let loading = false;
 let channel = '';
 let ready = false;
 let initRetry = 0;
+let frameTimeout = 0;
 let dirty = null;
 let operation = null;
 let leaving = false;
+let loadFailed = false;
+let hasLoadedWorkbench = false;
 let syncSequence = 0;
 let innerCheckpoint = null;
 
 function needsUnloadPrompt() {
-  return started && !leaving && (dirty !== false || operation !== null);
+  return hasLoadedWorkbench && !leaving && (dirty !== false || operation !== null);
 }
 function beforeUnload(event) {
   event.preventDefault();
@@ -114,6 +125,7 @@ function resetExitPrompt() {
 function goToPortal() {
   leaving = true;
   clearTimeout(initRetry);
+  clearTimeout(frameTimeout);
   updateUnloadPrompt();
   location.assign(exit.href);
 }
@@ -195,6 +207,22 @@ function sendInit() {
   frame.contentWindow.postMessage({ type: 'llmroute:studio:init', channel }, origin);
   initRetry = setTimeout(sendInit, 500);
 }
+function failFrameLoad(message) {
+  if (ready || leaving) return;
+  clearTimeout(initRetry);
+  clearTimeout(frameTimeout);
+  started = false;
+  channel = '';
+  loadFailed = true;
+  activate = false;
+  frame.style.display = 'none';
+  waiting.style.display = 'grid';
+  save.hidden = true;
+  state.textContent = message;
+  retry.textContent = '重试';
+  retry.hidden = false;
+  updateUnloadPrompt();
+}
 function startOperation(kind) {
   if (operation || innerCheckpoint || leaving) return;
   resetExitPrompt();
@@ -212,6 +240,13 @@ frame.addEventListener('load', () => {
   ready = false;
   dirty = null;
   if (operation?.sent) finishOperation(false);
+  frame.style.display = 'none';
+  waiting.style.display = 'grid';
+  save.hidden = true;
+  retry.hidden = true;
+  state.textContent = '正在连接创作台…';
+  clearTimeout(frameTimeout);
+  frameTimeout = setTimeout(() => failFrameLoad('创作台页面没有响应，请检查网络后重试。'), 20000);
   channel = crypto.randomUUID();
   updateUnloadPrompt();
   sendInit();
@@ -222,8 +257,15 @@ window.addEventListener('message', async (event) => {
   if (!value || value.channel !== channel) return;
   if (value.type === 'llmroute:studio:ready' && typeof value.dirty === 'boolean') {
     ready = true;
+    loadFailed = false;
+    hasLoadedWorkbench = true;
     clearTimeout(initRetry);
+    clearTimeout(frameTimeout);
     dirty = value.dirty;
+    waiting.style.display = 'none';
+    frame.style.display = 'block';
+    retry.hidden = true;
+    save.hidden = false;
     updateUnloadPrompt();
     sendOperation();
   } else if (ready && value.type === 'llmroute:studio:dirty' && typeof value.dirty === 'boolean') {
@@ -250,6 +292,7 @@ save.addEventListener('click', () => startOperation('save'));
 exit.addEventListener('click', (event) => {
   if (!started) return;
   event.preventDefault();
+  if (!ready && !hasLoadedWorkbench) { goToPortal(); return; }
   startOperation('exit');
 });
 resume.addEventListener('click', () => { resetExitPrompt(); exit.focus(); });
@@ -258,10 +301,13 @@ leave.addEventListener('click', () => { frame.remove(); goToPortal(); });
 function resetFrame() {
   if (operation) finishOperation(false);
   clearTimeout(initRetry);
+  clearTimeout(frameTimeout);
   started = false;
   channel = '';
   ready = false;
   dirty = null;
+  loadFailed = false;
+  hasLoadedWorkbench = false;
   resetExitPrompt();
   updateUnloadPrompt();
 }
@@ -270,38 +316,60 @@ async function refresh() {
   loading = true;
   const sequence = syncSequence;
   try {
-    const res = await fetch('/_llmroute/status', {method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Toonflow-Frame-Needed': activate && !started ? '1':'0'}});
+    const res = await fetch('/_llmroute/status', {method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Toonflow-Frame-Needed': activate && !started ? '1':'0'},signal:AbortSignal.timeout(17000)});
     if (res.status === 401 || res.status === 403) { if (!needsUnloadPrompt()) location.reload(); return; }
     if (!res.ok) throw new Error('unavailable');
     const value = await res.json();
     if (cloudEnabled && !operation && !innerCheckpoint && sequence === syncSequence && value.checkpoint)
       showCloud(value.checkpoint);
+    if (value.state === 'dns_failed' || value.state === 'gateway_failed' || value.state === 'migration_required') {
+      loadFailed = value.state === 'dns_failed' || value.state === 'gateway_failed';
+      activate = false;
+      frame.style.display = 'none';
+      waiting.style.display = 'grid';
+      save.hidden = true;
+      retry.hidden = !loadFailed;
+      retry.textContent = '重试';
+      state.textContent = value.state === 'migration_required'
+        ? '此工作台仍绑定旧试点，需迁移到新工作台后才能打开。'
+        : value.state === 'gateway_failed'
+          ? '工作台网关尚未通过连接检查，请重试；如持续失败请联系平台支持。'
+          : '工作台域名暂不可用，请重试；如持续失败请联系平台支持。';
+      return;
+    }
     if (value.origin && value.origin !== origin) { if (!needsUnloadPrompt()) location.reload(); return; }
     if (value.state === 'ready' && value.origin === origin && value.ticket && !started) {
       const form = document.createElement('form');
       form.method = 'POST'; form.action = origin + '/_llmroute/bootstrap'; form.target = 'studio';
       const field = document.createElement('input'); field.type = 'hidden'; field.name = 'ticket'; field.value = value.ticket;
       form.append(field); document.body.append(form); form.submit(); form.remove();
-      started = true; activate = false;
+      started = true; activate = false; loadFailed = false;
+      frameTimeout = setTimeout(() => failFrameLoad('工作台连接超时，请检查网络后重试。'), 45000);
+      waiting.style.display = 'grid'; frame.style.display = 'none'; save.hidden = true; retry.hidden = true;
+      state.textContent = '工作台已启动，正在加载编辑器…';
       updateUnloadPrompt();
     }
-    if (value.state === 'ready' && started) {
+    if (value.state === 'ready' && started && ready) {
       waiting.style.display = 'none'; frame.style.display = 'block'; retry.hidden = true; save.hidden = false;
     } else {
       if (started && value.state === 'stopped' && !needsUnloadPrompt()) {
         resetFrame(); activate = false;
       }
-      frame.style.display = 'none'; waiting.style.display = 'grid'; save.hidden = true;
-      state.textContent = value.state === 'stopped' ? (started ? '工作台已停止，最近的更改可能尚未保存。' : '工作台已停止，可重新打开。') : value.state === 'stopping' ? '正在安全保存工作台…' : value.state === 'waiting' ? '等待可用资源…' : value.state === 'offline' ? '工作台节点暂不可用…' : value.state === 'failed' ? '工作台准备失败，可重试。' : value.state === 'ready' ? '工作台已就绪，可重新打开。' : '正在启动工作台…';
-      retry.hidden = value.state === 'stopping' || (value.state === 'stopped' && started) || (activate && value.state !== 'failed' && value.state !== 'offline');
-      retry.textContent = !activate && ['stopped','ready'].includes(value.state) ? '重新打开' : '重试';
+      if (!ready) { frame.style.display = 'none'; waiting.style.display = 'grid'; save.hidden = true; }
+      if (!loadFailed) {
+        state.textContent = started && !ready ? '工作台已启动，正在加载编辑器…' : value.state === 'stopped' ? (started ? '工作台已停止，最近的更改可能尚未保存。' : '工作台已停止，可重新打开。') : value.state === 'stopping' ? '正在安全保存工作台…' : value.state === 'waiting' ? '等待可用资源…' : value.state === 'offline' ? '工作台节点暂不可用…' : value.state === 'failed' ? '工作台准备失败，可重试。' : value.state === 'ready' ? '工作台已就绪，可重新打开。' : '正在启动工作台…';
+        retry.hidden = value.state === 'stopping' || (value.state === 'stopped' && started) || (activate && value.state !== 'failed' && value.state !== 'offline');
+        retry.textContent = !activate && ['stopped','ready'].includes(value.state) ? '重新打开' : '重试';
+      }
     }
-  } catch { state.textContent = '创作台暂不可用，请重试。'; retry.hidden = false; }
+  } catch {
+    if (!started && !loadFailed) { state.textContent = '创作台暂不可用，请重试。'; retry.hidden = false; }
+  }
   finally { loading = false; }
 }
 retry.addEventListener('click', () => {
-  if (needsUnloadPrompt()) { refresh(); return; }
-  resetFrame(); activate = true; refresh();
+  if (needsUnloadPrompt() && !confirm('工作台连接中断，最近的修改可能尚未保存。仍要重新加载吗？')) return;
+  resetFrame(); loadFailed = false; activate = true; refresh();
 });
 refresh(); setInterval(refresh, 10000);
 </script></html>`;
@@ -385,9 +453,11 @@ export async function POST(request: NextRequest, context: Context) {
         const frameNeeded = request.headers.get('x-toonflow-frame-needed') === '1';
         // Status polls must not refresh the workspace's activity or reallocate
         // a stopped workspace. A frame launch is an explicit activation.
-        const workspace = frameNeeded
-            ? await ensureWorkspace(account.tenant.id, account.user.id)
-            : await getWorkspace(account.tenant.id, account.user.id);
+        const existingWorkspace = await getWorkspace(account.tenant.id, account.user.id);
+        if (existingWorkspace?.instance_key.startsWith('u')) {
+            return NextResponse.json({ state: 'migration_required' }, { headers });
+        }
+        const workspace = frameNeeded ? await ensureWorkspace(account.tenant.id, account.user.id) : existingWorkspace;
         if (!workspace) return NextResponse.json({ state: 'stopped', ...checkpointPayload }, { headers });
         const workspaceOrigin = 'https://' + workspace.host;
         if (workspace.state !== 'ready')
@@ -399,6 +469,28 @@ export async function POST(request: NextRequest, context: Context) {
             return NextResponse.json({ state: 'offline', origin: workspaceOrigin, ...checkpointPayload }, { headers });
         if (!frameNeeded)
             return NextResponse.json({ state: 'ready', origin: workspaceOrigin, ...checkpointPayload }, { headers });
+        const launchDeadline = AbortSignal.timeout(14_000);
+        try {
+            await ensureWorkspaceDns(workspace.host, launchDeadline);
+        } catch (error) {
+            if (error instanceof WorkspaceDnsError) {
+                return NextResponse.json(
+                    { state: error.code === 'workspace_dns_legacy_host' ? 'migration_required' : 'dns_failed' },
+                    { headers },
+                );
+            }
+            throw error;
+        }
+        try {
+            await verifyWorkspaceGateway(workspace.host, launchDeadline);
+        } catch (error) {
+            if (error instanceof WorkspaceGatewayError) {
+                return NextResponse.json({ state: 'gateway_failed' }, { headers });
+            }
+            throw error;
+        }
+        if (!(await getRoutableWorkspace(workspace.host)))
+            return NextResponse.json({ state: 'offline', origin: workspaceOrigin, ...checkpointPayload }, { headers });
         const ticket = await issueWorkspaceTicket(session);
         if (!ticket) return deny(401);
         return NextResponse.json(

@@ -18,6 +18,8 @@ import {
     requestWorkspaceCheckpoint,
 } from '@/lib/toonflow/workspace-scheduler';
 import { getRoutableWorkspace } from '@/lib/toonflow/workspace-access';
+import { ensureWorkspaceDns, WorkspaceDnsError } from '@/lib/toonflow/workspace-dns';
+import { verifyWorkspaceGateway, WorkspaceGatewayError } from '@/lib/toonflow/workspace-gateway';
 vi.mock('@/lib/toonflow/grants', () => ({
     authenticateShellSession: vi.fn(),
     exchangeSelfServiceTicket: vi.fn(),
@@ -34,6 +36,16 @@ vi.mock('@/lib/toonflow/workspace-scheduler', () => ({
     requestWorkspaceCheckpoint: vi.fn(),
 }));
 vi.mock('@/lib/toonflow/workspace-access', () => ({ getRoutableWorkspace: vi.fn() }));
+vi.mock('@/lib/toonflow/workspace-dns', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/toonflow/workspace-dns')>('@/lib/toonflow/workspace-dns');
+    return { ...actual, ensureWorkspaceDns: vi.fn() };
+});
+vi.mock('@/lib/toonflow/workspace-gateway', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/toonflow/workspace-gateway')>(
+        '@/lib/toonflow/workspace-gateway',
+    );
+    return { ...actual, verifyWorkspaceGateway: vi.fn() };
+});
 const shell = 'studio.portal.test';
 const host = `studio-w${'a'.repeat(32)}.portal.test`;
 const secret = 'a'.repeat(64);
@@ -50,7 +62,9 @@ const shellAccount = {
     user: { id: userId },
     grant: { shell_expires_at: expiresAt },
 } as unknown as NonNullable<Awaited<ReturnType<typeof authenticateShellSession>>>;
-const workspace = { host, state: 'ready' } as unknown as Awaited<ReturnType<typeof ensureWorkspace>>;
+const workspace = { host, instance_key: 'w' + 'a'.repeat(32), state: 'ready' } as unknown as Awaited<
+    ReturnType<typeof ensureWorkspace>
+>;
 function request(action: string, method = 'POST', overrides: Record<string, string> = {}, body?: string) {
     return new NextRequest(`https://${shell}/_llmroute/${action}`, {
         method,
@@ -139,6 +153,7 @@ async function shellBrowser(replies: string[], checkpointReplies: Array<{ state:
             body: { append: vi.fn() },
         },
         location,
+        confirm: vi.fn(() => true),
         AbortSignal,
         crypto: { randomUUID: () => '1d4b96a5-2af2-43cd-9c42-' + String(++id).padStart(12, '0') },
         window: {
@@ -189,6 +204,8 @@ beforeEach(() => {
     vi.mocked(authenticateShellSession).mockResolvedValue(shellAccount);
     vi.mocked(getWorkspace).mockResolvedValue(workspace);
     vi.mocked(ensureWorkspace).mockResolvedValue(workspace);
+    vi.mocked(ensureWorkspaceDns).mockResolvedValue(undefined);
+    vi.mocked(verifyWorkspaceGateway).mockResolvedValue(undefined);
     vi.mocked(getRoutableWorkspace).mockResolvedValue(
         workspace as unknown as NonNullable<Awaited<ReturnType<typeof getRoutableWorkspace>>>,
     );
@@ -280,6 +297,55 @@ describe('studio shell route', () => {
         ).toEqual({ state: 'ready', origin: 'https://' + host, ticket });
         expect(ensureWorkspace).toHaveBeenCalledWith(tenantId, userId);
         expect(issueWorkspaceTicket).toHaveBeenCalledWith(session);
+        expect(ensureWorkspaceDns).toHaveBeenCalledWith(host, expect.any(AbortSignal));
+        expect(verifyWorkspaceGateway).toHaveBeenCalledWith(host, expect.any(AbortSignal));
+    });
+    it('does not issue a frame ticket when exact workspace DNS provisioning fails', async () => {
+        vi.mocked(ensureWorkspaceDns).mockRejectedValueOnce(new WorkspaceDnsError('workspace_dns_unavailable'));
+
+        const response = await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
+
+        expect(await response.json()).toEqual({ state: 'dns_failed' });
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+        expect(verifyWorkspaceGateway).not.toHaveBeenCalled();
+    });
+    it('does not issue a frame ticket until the public DNS and gateway probe passes', async () => {
+        vi.mocked(verifyWorkspaceGateway).mockRejectedValueOnce(new WorkspaceGatewayError());
+
+        const response = await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
+
+        expect(await response.json()).toEqual({ state: 'gateway_failed' });
+        expect(ensureWorkspaceDns).toHaveBeenCalledWith(host, expect.any(AbortSignal));
+        expect(verifyWorkspaceGateway).toHaveBeenCalledWith(host, expect.any(AbortSignal));
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+    });
+    it('does not restart or republish a retired legacy pilot workspace', async () => {
+        const pilotHost = 'studio-u' + 'd'.repeat(32) + '.llmroute.club';
+        vi.mocked(getWorkspace).mockResolvedValueOnce({
+            host: pilotHost,
+            instance_key: 'u' + 'd'.repeat(32),
+        } as unknown as Awaited<ReturnType<typeof getWorkspace>>);
+
+        const response = await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
+
+        expect(await response.json()).toEqual({ state: 'migration_required' });
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(ensureWorkspaceDns).not.toHaveBeenCalled();
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+    });
+    it('reports a retired pilot on passive status polls without attempting to start it', async () => {
+        const pilotHost = 'studio-u' + 'd'.repeat(32) + '.llmroute.club';
+        vi.mocked(getWorkspace).mockResolvedValueOnce({
+            host: pilotHost,
+            instance_key: 'u' + 'd'.repeat(32),
+        } as unknown as Awaited<ReturnType<typeof getWorkspace>>);
+
+        const response = await POST(request('status'), ctx('status'));
+
+        expect(await response.json()).toEqual({ state: 'migration_required' });
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(ensureWorkspaceDns).not.toHaveBeenCalled();
+        expect(issueWorkspaceTicket).not.toHaveBeenCalled();
     });
     it('reports a stopped or not yet allocated workspace without waking it on passive polls', async () => {
         vi.mocked(getWorkspace)
@@ -317,7 +383,7 @@ describe('studio shell route', () => {
     it('retries iframe initialization and only applies dirty state from the active frame', async () => {
         const browser = await shellBrowser(['ready']);
         const { messages, listeners, elements } = browser;
-        expect(listeners.has('beforeunload')).toBe(true);
+        expect(listeners.has('beforeunload')).toBe(false);
         elements.studio.dispatch('load');
         const [init, origin] = messages.mock.calls[0];
         expect(init.type).toBe('llmroute:studio:init');
@@ -328,11 +394,69 @@ describe('studio shell route', () => {
         browser.message(ready, { origin: 'https://other.test' });
         browser.message(ready, { source: {} });
         browser.message({ ...ready, channel: 'prior-channel' });
-        expect(listeners.has('beforeunload')).toBe(true);
+        expect(listeners.has('beforeunload')).toBe(false);
         browser.message(ready);
         expect(listeners.has('beforeunload')).toBe(false);
         browser.message({ type: 'llmroute:studio:dirty', channel: init.channel, dirty: true });
         expect(listeners.has('beforeunload')).toBe(true);
+    });
+    it('shows the frame and save action only after its ready handshake', async () => {
+        const browser = await shellBrowser(['ready']);
+        const { elements } = browser;
+        expect(elements.studio.style.display).toBe('none');
+        expect(elements.waiting.style.display).toBe('grid');
+        expect(elements.save.hidden).toBe(true);
+
+        elements.studio.dispatch('load');
+        const { channel } = browser.messages.mock.calls[0][0];
+        browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        expect(elements.studio.style.display).toBe('block');
+        expect(elements.waiting.style.display).toBe('none');
+        expect(elements.save.hidden).toBe(false);
+    });
+
+    it('offers a retry when the iframe does not send its ready handshake', async () => {
+        const browser = await shellBrowser(['ready', 'ready']);
+        const { elements } = browser;
+        elements.studio.dispatch('load');
+
+        browser.timeout(20000);
+        expect(elements.studio.style.display).toBe('none');
+        expect(elements.save.hidden).toBe(true);
+        expect(elements.retry.hidden).toBe(false);
+        expect(elements.state.textContent).toMatch(/没有响应/);
+        elements.retry.dispatch('click');
+        await browser.tick();
+        expect(elements.save.hidden).toBe(true);
+        expect(browser.form.submit).toHaveBeenCalledTimes(2);
+    });
+    it('shows an actionable DNS error and retries DNS before requesting a frame ticket', async () => {
+        const browser = await shellBrowser(['dns_failed', 'ready']);
+        const { elements, form, poll } = browser;
+        expect(elements.studio.style.display).toBe('none');
+        expect(elements.retry.hidden).toBe(false);
+        expect(elements.state.textContent).toMatch(/域名暂不可用/);
+        expect(form.submit).not.toHaveBeenCalled();
+
+        elements.retry.dispatch('click');
+        await browser.tick();
+        expect(poll.mock.calls.map(([, options]) => options.headers['X-Toonflow-Frame-Needed'])).toEqual(['1', '1']);
+        expect(form.submit).toHaveBeenCalledTimes(1);
+        expect(elements.save.hidden).toBe(true);
+    });
+    it('shows a gateway verification error and retries before requesting a frame ticket', async () => {
+        const browser = await shellBrowser(['gateway_failed', 'ready']);
+        const { elements, form, poll } = browser;
+        expect(elements.studio.style.display).toBe('none');
+        expect(elements.retry.hidden).toBe(false);
+        expect(elements.state.textContent).toMatch(/网关尚未通过连接检查/);
+        expect(form.submit).not.toHaveBeenCalled();
+
+        elements.retry.dispatch('click');
+        await browser.tick();
+        expect(poll.mock.calls.map(([, options]) => options.headers['X-Toonflow-Frame-Needed'])).toEqual(['1', '1']);
+        expect(form.submit).toHaveBeenCalledTimes(1);
+        expect(elements.save.hidden).toBe(true);
     });
     it('waits for the matching local save and exit replies before returning to the portal', async () => {
         const browser = await shellBrowser(['ready']);
@@ -488,9 +612,8 @@ describe('studio shell route', () => {
         const { messages, elements, location } = browser;
         elements.studio.dispatch('load');
         const { channel } = messages.mock.calls[0][0];
-        elements.exit.dispatch('click');
-        expect(messages.mock.lastCall![0].type).toBe('llmroute:studio:init');
         browser.message({ type: 'llmroute:studio:ready', channel, dirty: true });
+        elements.exit.dispatch('click');
         const first = messages.mock.lastCall![0];
         browser.message({ ...first, type: 'llmroute:studio:exit-result', ok: false });
         expect(location.assign).not.toHaveBeenCalled();
