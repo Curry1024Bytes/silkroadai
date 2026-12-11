@@ -1200,7 +1200,7 @@ export function savePartnerModelPrices(tenantId: string, side: PriceSide, edits:
 }
 
 async function lockWholesaleTier(tx: Prisma.TransactionClient, tier: PartnerWholesaleTier) {
-    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`partner-wholesale-tier:${tier}`}))`);
+    await tx.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${`partner-wholesale-tier:${tier}`}))`);
 }
 
 /** Save one shared template, protecting every partner that currently uses it. */
