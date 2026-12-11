@@ -48,7 +48,11 @@ async function respond(request: NextRequest, write: boolean) {
         ]);
         const groupsWithWholesale = new Set(
             prices
-                .filter((model) => model.supports_group_default && model.cells[0]?.effective_wholesale_ratio != null)
+                .filter(
+                    (model) =>
+                        model.supports_group_default &&
+                        model.cells.some((cell) => cell.effective_wholesale_ratio != null),
+                )
                 .map((model) => model.group_key),
         );
         const group_defaults = defaults.filter(

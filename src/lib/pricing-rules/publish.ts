@@ -92,6 +92,7 @@ export async function evaluateSaleRulePlan(
         nextRows,
         served: draft.served,
         options: inputs.options,
+        channels: inputs.channels,
     });
     for (const item of belowCost)
         diagnostics.push({

@@ -150,6 +150,24 @@ function sourceLabel(
     return en ? 'Live price' : '当前售价';
 }
 
+function canRepairRetail(row: ClassifiedPriceRow, group: ClassifiedGroup) {
+    if (!row.can_edit_retail || row.retail_source !== 'manual') return false;
+    if (row.is_whole_model)
+        return group.rows.some(
+            (condition) =>
+                condition.model === row.model && condition.retail_drift && condition.retail_source === 'model',
+        );
+    return row.retail_drift === true && row.intended_retail !== undefined;
+}
+
+function canRepairMarkup(group: ClassifiedGroup) {
+    return (
+        group.can_edit_markup &&
+        group.markup_percent !== null &&
+        group.rows.some((row) => row.retail_drift && row.retail_source === 'markup')
+    );
+}
+
 function matchesSearch(group: ClassifiedGroup, row: ClassifiedPriceRow, query: string) {
     return (
         !query ||
@@ -262,7 +280,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                             ? `Enter a positive price for ${row.display_name}.`
                             : `请填写 ${row.display_name} 的有效正数单价。`,
                     );
-                if (source !== 'manual' || value !== row[field]) update[field] = value;
+                if (source !== 'manual' || value !== row[field] || (field === 'retail' && canRepairRetail(row, group)))
+                    update[field] = value;
             }
             return update.purchase === undefined && update.retail === undefined ? [] : [update];
         });
@@ -289,7 +308,10 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
             if (value === null) throw new Error(en ? 'Enter a positive sell rate.' : '请填写有效售价率。');
             update.retail_rate = value;
         }
-        if (draft.markup_percent !== undefined && draft.markup_percent !== pricingNumberInput(group.markup_percent)) {
+        if (
+            draft.markup_percent !== undefined &&
+            (draft.markup_percent !== pricingNumberInput(group.markup_percent) || canRepairMarkup(group))
+        ) {
             const value = markupPercent(group, draft);
             if (draft.markup_percent.trim() && value === null)
                 throw new Error(en ? 'Enter a markup from 0 to 1000%.' : '请输入 0 至 1000 的加价百分比。');
@@ -307,7 +329,10 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
         if (
             draft &&
             (['purchase_rate', 'retail_rate', 'markup_percent'] as const).some(
-                (field) => draft[field] !== undefined && draft[field] !== pricingNumberInput(group[field]),
+                (field) =>
+                    draft[field] !== undefined &&
+                    (draft[field] !== pricingNumberInput(group[field]) ||
+                        (field === 'markup_percent' && canRepairMarkup(group))),
             )
         )
             return true;
@@ -319,7 +344,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                     if (values[field] === undefined) return false;
                     const source = field === 'purchase' ? row.purchase_source : row.retail_source;
                     return source === 'manual'
-                        ? values[field] !== pricingNumberInput(row[field])
+                        ? values[field] !== pricingNumberInput(row[field]) ||
+                              (field === 'retail' && canRepairRetail(row, group))
                         : values[field].trim() !== '';
                 })
             );
@@ -403,7 +429,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                         step="any"
                         min="0"
                         className={inputClass}
-                        disabled={busy}
+                        disabled={busy || group.can_edit_purchase_rate === false}
                         value={draft?.purchase_rate ?? pricingNumberInput(group.purchase_rate)}
                         placeholder={en ? 'Not set' : '未填'}
                         onChange={(event) => editGroupRate(group, 'purchase_rate', event.target.value)}
@@ -560,7 +586,9 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                     <span className="block">{group.display_name}</span>
                                     <span className={`block text-xs font-normal ${muted}`}>
                                         {pricingCategoryLabel(group.category, en)} ·{' '}
-                                        {group.models?.length ?? new Set(group.rows.map((row) => row.model)).size}{' '}
+                                        {grouped
+                                            ? (group.models?.length ?? 0)
+                                            : new Set(group.rows.map((row) => row.model)).size}{' '}
                                         {en ? 'models' : '个模型'}
                                     </span>
                                 </span>
@@ -598,9 +626,35 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                 editGroupRate(group, 'markup_percent', event.target.value)
                                             }
                                         />
+                                        {canRepairMarkup(group) && (
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                className={`text-left text-xs underline ${muted}`}
+                                                onClick={() =>
+                                                    editGroupRate(
+                                                        group,
+                                                        'markup_percent',
+                                                        pricingNumberInput(group.markup_percent),
+                                                    )
+                                                }
+                                            >
+                                                {en ? 'Restore saved markup' : '恢复已保存分组加价'}
+                                            </button>
+                                        )}
                                         {group.markup_percent !== null && (
                                             <span className={`text-xs ${muted}`}>
                                                 {en ? 'Clear to keep live prices' : '清空保留当前售价'}
+                                                {!group.can_edit_markup && groupDraft?.markup_percent !== '' && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={busy}
+                                                        className="ml-2 underline"
+                                                        onClick={() => editGroupRate(group, 'markup_percent', '')}
+                                                    >
+                                                        {en ? 'Clear' : '清空'}
+                                                    </button>
+                                                )}
                                             </span>
                                         )}
                                     </label>
@@ -773,6 +827,29 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                                             preview,
                                                                             en,
                                                                         )}
+                                                                        {field === 'retail' &&
+                                                                            canRepairRetail(row, group) && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    className="ml-2 underline"
+                                                                                    disabled={busy}
+                                                                                    onClick={() =>
+                                                                                        editRow(
+                                                                                            row,
+                                                                                            'retail',
+                                                                                            pricingNumberInput(
+                                                                                                row.is_whole_model
+                                                                                                    ? row.retail
+                                                                                                    : row.intended_retail,
+                                                                                            ),
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    {en
+                                                                                        ? 'Restore saved price'
+                                                                                        : '恢复已保存单价'}
+                                                                                </button>
+                                                                            )}
                                                                         {manuallySet && draft?.[field] !== '' && (
                                                                             <button
                                                                                 type="button"

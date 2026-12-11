@@ -5,6 +5,8 @@ const mock = vi.hoisted(() => {
     const db = {
         channelGroup: { findMany: vi.fn() },
         catalogModel: { findMany: vi.fn(), create: vi.fn() },
+        platformMediaPricingRule: { findFirst: vi.fn(async () => null) },
+        platformMediaPricingGroupRule: { findFirst: vi.fn(async () => null) },
         catalogPrice: { create: vi.fn() },
         adminAuditLog: { create: vi.fn() },
     };

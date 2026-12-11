@@ -14,6 +14,10 @@ const mockWalletUpsert = vi.fn();
 const mockRefreshPurchaseMarkups = vi.fn();
 const mockReconcilePricing = vi.fn();
 const mockRecoverImagePublication = vi.fn();
+const mockPlatformPublication = vi.fn();
+vi.mock('@/lib/admin/platform-media-lock', () => ({
+    withPlatformMediaPublication: (...args: unknown[]) => mockPlatformPublication(...args),
+}));
 
 vi.mock('@/lib/db', () => {
     const prisma = {
@@ -215,6 +219,7 @@ describe('settleLog', () => {
 
 describe('runPartnerTick', () => {
     beforeEach(() => {
+        mockPlatformPublication.mockReset().mockImplementation(async (work: () => Promise<void>) => work());
         mockRefreshPurchaseMarkups.mockReset().mockResolvedValue(new Set());
         mockReconcilePricing.mockReset().mockResolvedValue([]);
         mockRecoverImagePublication.mockReset().mockResolvedValue(undefined);
@@ -228,6 +233,19 @@ describe('runPartnerTick', () => {
         expect(mockRefreshPurchaseMarkups.mock.invocationCallOrder[0]).toBeLessThan(
             mockReconcilePricing.mock.invocationCallOrder[0],
         );
+    });
+
+    it('defers all source reads and native reconciliation when a platform price publisher owns the lock', async () => {
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            mockPlatformPublication.mockRejectedValueOnce(new Error('busy'));
+            await runPartnerTick();
+            expect(mockRecoverImagePublication).not.toHaveBeenCalled();
+            expect(mockRefreshPurchaseMarkups).not.toHaveBeenCalled();
+            expect(mockReconcilePricing).not.toHaveBeenCalled();
+        } finally {
+            warning.mockRestore();
+        }
     });
 
     it('leaves pricing synchronization paused while an interrupted image price cannot be recovered', async () => {

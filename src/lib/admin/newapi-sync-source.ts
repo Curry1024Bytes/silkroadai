@@ -1,5 +1,6 @@
 import 'server-only';
 import { getCatalogSyncOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
+import { readTaskPluginKey } from '@/lib/newapi/catalog-sync-advanced';
 import { replacementChannel } from './channel-replacement';
 import { syncPricesFromOptions, type RawSyncPrices } from '@/lib/newapi/catalog-sync-prices';
 
@@ -15,17 +16,6 @@ export interface NewApiSyncSource {
     channels: SyncChannel[];
     groups: Record<string, string>;
     prices: RawSyncPrices;
-}
-
-function readTaskPluginKey(type: unknown, setting: unknown): string | undefined {
-    if (type !== 61) return undefined; // new-api Task Plugin channel
-    try {
-        const parsed: unknown = typeof setting === 'string' ? JSON.parse(setting) : setting;
-        if (!parsed || typeof parsed !== 'object' || !('task_plugin_key' in parsed)) return undefined;
-        return typeof parsed.task_plugin_key === 'string' ? parsed.task_plugin_key : undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 export async function readNewApiSyncSource(): Promise<NewApiSyncSource> {

@@ -223,6 +223,32 @@ describe('partner model self-use prices', () => {
         const response = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
         expect(await response.json()).toMatchObject({ group_defaults: [group] });
     });
+
+    it('retains group defaults when only a video specification has wholesale pricing', async () => {
+        const group = {
+            group_key: 'sd',
+            billing_group: 'SD',
+            group_name: 'SD',
+            wholesale_ratio: null,
+            retail_ratio: null,
+            owner_ratio: null,
+        };
+        mockListGroupDefaults.mockResolvedValue([group]);
+        mockListModelPrices.mockResolvedValue([
+            {
+                group_key: 'sd',
+                supports_group_default: true,
+                cells: [
+                    { condition: '', effective_wholesale_ratio: null },
+                    { condition: '480p', effective_wholesale_ratio: 0.4 },
+                ],
+            },
+        ]);
+        mockResolveAdmin.mockResolvedValue({ role: 'staff', tenant_id: TENANT });
+        const response = await PARTNER_MODEL_GET(modelPriceRequest('GET', 'partner'));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ group_defaults: [group] });
+    });
 });
 
 describe('partner group purchase markup API', () => {

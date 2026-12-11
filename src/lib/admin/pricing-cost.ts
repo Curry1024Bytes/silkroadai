@@ -355,6 +355,30 @@ export function calculateCostPricing(input: PricingCostConfig): PricingCostCalcu
     };
 }
 
+/** Recorded purchasing cost for one explicitly recognized media billing condition. */
+export function mediaProcurement(
+    config: PricingCostConfig,
+    unit: 'call' | 'image' | 'million_tokens' | 'second',
+    condition: string,
+): number | null {
+    const lines = calculateCostPricing(config).lines;
+    const variants = config.variants.filter((variant) => {
+        if (unit === 'million_tokens') {
+            const [resolution, input] = condition.split('·');
+            return (
+                config.basis === 'video' &&
+                config.video_unit === 'million_tokens' &&
+                variant.resolution.toLowerCase() === resolution &&
+                variant.reference_video === (input === 'video' ? 'with' : 'without')
+            );
+        }
+        if (unit === 'image' && condition) return variant.resolution.toLowerCase() === condition;
+        return config.variants.length === 1;
+    });
+    const line = variants.length === 1 ? lines.find((entry) => entry.key === variants[0].key) : undefined;
+    return line && (line.unit === unit || (unit === 'call' && line.unit === 'image')) ? line.cost : null;
+}
+
 /**
  * Trial only: token units are counts, images are whole counts, and video units are
  * seconds. For a nonzero request, charge the minimum plus whole incremental steps.

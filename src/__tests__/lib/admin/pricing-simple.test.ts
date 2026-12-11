@@ -26,6 +26,9 @@ const state = vi.hoisted(() => ({
     updates: [] as unknown[],
     logs: [] as unknown[],
     managed: [] as Array<{ newapi_group: string }>,
+    classifiedModel: false,
+    classifiedGroup: false,
+    classifiedPublication: false,
     costRules: [] as Array<Record<string, unknown>>,
     costWrites: [] as unknown[],
     costRevisions: [] as unknown[],
@@ -40,6 +43,12 @@ const state = vi.hoisted(() => ({
     partnerFinishCalls: [] as unknown[],
     failCatalogSnapshot: false,
     coordinator: { active_job_id: null as string | null, image_publication: null as unknown },
+}));
+
+vi.mock('@/lib/admin/platform-media-lock', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/admin/platform-media-lock')>()),
+    platformMediaPublicationContext: () =>
+        state.classifiedPublication ? { lost: false, gates: new Map() } : undefined,
 }));
 
 vi.mock('@/lib/admin/newapi-sync-source', () => ({
@@ -137,6 +146,12 @@ vi.mock('@/lib/db', () => {
                 state.updates.push(args);
                 return model;
             }),
+        },
+        platformMediaPricingRule: { findFirst: vi.fn(async () => (state.classifiedModel ? { model_id: 'm1' } : null)) },
+        platformMediaPricingGroupRule: {
+            findFirst: vi.fn(async ({ where }: { where: { unit?: { in: string[] } } }) =>
+                state.classifiedGroup && (!where.unit || where.unit.in.includes('image')) ? { tier: 'pool' } : null,
+            ),
         },
         pricingCostRule: {
             findMany: vi.fn(async () => state.costRules),
@@ -267,6 +282,9 @@ beforeEach(() => {
     state.failPut = null;
     state.dropPut = null;
     state.managed = [];
+    state.classifiedModel = false;
+    state.classifiedGroup = false;
+    state.classifiedPublication = false;
     state.created = [];
     state.audits = [];
     state.updates = [];
@@ -572,6 +590,34 @@ describe('saves', () => {
         expect(result.written_keys).toEqual(['CompletionRatio']);
         expect(result.catalog_rows).toBe(2);
         expect(state.created.map((row) => (row as { tier: string }).tier)).toEqual(['pool', 'official']);
+    });
+
+    it('protects managed actual prices but allows unified publication to use the same writer', async () => {
+        const view = await loadSimplePricing(admin);
+        const base = { mode: 'token' as const, input: 5, output: 30, cache_read: null, cache_write: null };
+        state.classifiedModel = true;
+        await expect(saveModel(context, 'gpt-5.5', base, view.upstream_models[0].state)).rejects.toMatchObject({
+            code: 'pricing_classified_managed',
+        });
+        expect(state.puts).toEqual([]);
+        state.classifiedPublication = true;
+        const result = await saveModel(context, 'gpt-5.5', base, view.upstream_models[0].state);
+        expect(result.written_keys).toEqual(['CompletionRatio']);
+    });
+
+    it('protects the shared ratio but leaves unrelated text base prices editable', async () => {
+        const view = await loadSimplePricing(admin);
+        state.classifiedGroup = true;
+        await expect(saveTier(context, 'g-pool', 2.4, 1.2)).rejects.toMatchObject({
+            code: 'pricing_classified_managed',
+        });
+        const result = await saveModel(
+            context,
+            'gpt-5.5',
+            { mode: 'token', input: 5, output: 30, cache_read: null, cache_write: null },
+            view.upstream_models[0].state,
+        );
+        expect(result.written_keys).toEqual(['CompletionRatio']);
     });
 
     it('refuses a stale model state', async () => {

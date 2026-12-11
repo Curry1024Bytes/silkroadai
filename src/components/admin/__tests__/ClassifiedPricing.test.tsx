@@ -309,4 +309,99 @@ describe('classified platform pricing', () => {
         expect(input(chooseCategory('video_token'), 'Movie 480p 主站售价 (元/百万 Token)')).toBeDefined();
         expect(input(chooseCategory('call'), 'Request 整模型 主站售价 (元/次)')).toBeDefined();
     });
+    it('counts actual media models even when the server supplies an empty text-model list', () => {
+        fixture.view.groups = [group('Wan 3.0', [row('Wan480'), row('Wan720')], { models: [] })];
+        const element = render();
+        function strings(node: ReactNode): string {
+            if (Array.isArray(node)) return node.map(strings).join('');
+            if (isValidElement<Props>(node)) return strings(node.props.children);
+            return typeof node === 'string' || typeof node === 'number' ? String(node) : '';
+        }
+        expect(strings(element)).toContain('2 个模型');
+    });
+
+    it('allows procurement-only updates to text groups with managed sales and disables unavailable group controls', async () => {
+        fixture.view.groups = [
+            group('Text', [], {
+                category: 'text',
+                purchase_rate: 0.3,
+                retail_rate: 0.5,
+                sale_rules_managed: true,
+                can_edit_purchase_rate: true,
+            }),
+            group('Mixed', [], {
+                category: 'text',
+                purchase_rate: 0.3,
+                retail_rate: 0.5,
+                sale_rules_managed: true,
+                can_edit_purchase_rate: false,
+            }),
+        ];
+        const tree = chooseCategory('text');
+        expect(input(tree, 'Text 进货率').disabled).toBe(false);
+        expect(input(tree, 'Text 售价率').disabled).toBe(true);
+        expect(input(tree, 'Mixed 进货率').disabled).toBe(true);
+        change(tree, 'Text 进货率', '0.35');
+        expect(await save('Text')).toMatchObject({ groups: [{ id: 'Text', purchase_rate: 0.35 }] });
+    });
+
+    it('allows restoring the same saved markup when a live price has drifted', async () => {
+        fixture.view.groups = [
+            group(
+                'Wan',
+                [row('Wan480', { retail: 0.24, retail_source: 'markup', retail_drift: true, intended_retail: 0.23 })],
+                { markup_percent: 15 },
+            ),
+        ];
+        const tree = render();
+        const restore = controls(tree, 'button').find((props) => props.children === '恢复已保存分组加价');
+        expect(restore).toBeDefined();
+        restore?.onClick?.();
+        expect(input(render(), retailLabel('Wan480')).placeholder).toBe('0.23');
+        expect(await save('Wan')).toMatchObject({ groups: [{ id: 'Wan', markup_percent: 15 }] });
+    });
+
+    it('restores a saved fixed amount after drift instead of turning the live price into the override', async () => {
+        fixture.view.groups = [
+            group('Wan', [
+                row('Wan480', { retail: 0.24, retail_source: 'manual', retail_drift: true, intended_retail: 0.26 }),
+            ]),
+        ];
+        controls(render(), 'button')
+            .find((props) => props.children === '恢复已保存单价')
+            ?.onClick?.();
+        expect(input(render(), retailLabel('Wan480')).value).toBe('0.26');
+        expect(await save('Wan')).toEqual({ edits: [{ id: 'Wan480', expected_state: 'row-version', retail: 0.26 }] });
+    });
+
+    it('allows resubmitting a saved whole model price when inherited specs have drifted', async () => {
+        fixture.view.groups = [
+            group('Wan', [
+                row('WanWhole', {
+                    id: 'whole',
+                    model: 'Wan',
+                    label: '整模型',
+                    is_whole_model: true,
+                    retail: 0.26,
+                    retail_source: 'manual',
+                    can_edit_purchase: false,
+                    purchase: null,
+                    recorded_purchase: null,
+                }),
+                row('Wan480', {
+                    model: 'Wan',
+                    condition: '480p',
+                    label: '480p',
+                    retail: 0.24,
+                    retail_source: 'model',
+                    retail_drift: true,
+                    intended_retail: 0.26,
+                }),
+            ]),
+        ];
+        controls(render(), 'button')
+            .find((props) => props.children === '恢复已保存单价')
+            ?.onClick?.();
+        expect(await save('Wan')).toEqual({ edits: [{ id: 'whole', expected_state: 'row-version', retail: 0.26 }] });
+    });
 });

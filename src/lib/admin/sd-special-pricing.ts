@@ -7,6 +7,7 @@ import type { AdminPrincipal } from './auth';
 import { costMapping } from './pricing-cost-store';
 import { assertPricingCatalogWritable, PricingPublishError } from './pricing-publish-lock';
 import { readSdSpecialCosts, saveSdSpecialCost } from './sd-special-cost';
+import { assertLegacyMediaPricingWritable } from './classified-pricing-guard';
 import { loadSdSpecialRetail, saveSdSpecialRetail, type SdSpecialRetailRow } from './sd-special-retail';
 import { PLATFORM_TENANT_ID } from './tenant-scope';
 
@@ -144,6 +145,7 @@ export async function saveSdSpecialPrices(
                     },
                     select: { id: true },
                 }));
+            await assertLegacyMediaPricingWritable(tx, { tiers: [tier.key], modelIds: [record.id], units: ['second'] });
             const beforeCost = (await readSdSpecialCosts(admin, tx)).get(spec.sku);
             const cost =
                 edit.purchase === undefined

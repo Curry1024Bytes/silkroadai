@@ -103,9 +103,12 @@ function collectControls(node: ReactNode, type: string): ControlProps[] {
     return [...(node.type === type ? [node.props] : []), ...collectControls(node.props.children, type)];
 }
 
-function render(side: 'wholesale' | 'retail' = 'wholesale') {
+function render(
+    side: 'wholesale' | 'retail' = 'wholesale',
+    options: { allowOwnerPriceEdit?: boolean; allowWholesalePriceEdit?: boolean } = {},
+) {
     fixture.cursor = 0;
-    return PartnerModelPrices({ endpoint: '/pricing-test', side, allowOwnerPriceEdit: false });
+    return PartnerModelPrices({ endpoint: '/pricing-test', side, allowOwnerPriceEdit: false, ...options });
 }
 
 function expand(side: 'wholesale' | 'retail' = 'wholesale') {
@@ -365,5 +368,58 @@ describe('shared wholesale pricing editor', () => {
         expect(await save(edited)).toEqual({
             prices: [{ group_key: 'group', model: 'Video', condition: '', ratio: null }],
         });
+    });
+    it('displays wholesale unit costs independently of the partner retail markup', () => {
+        load(
+            [
+                model('Video', 'second', {
+                    basis: 'fixed_video_second',
+                    base_prices: [{ key: 'second', label: '', amount: 1, unit: 'second' }],
+                    cells: [
+                        cell('', null, {
+                            effective_wholesale_ratio: 0.2,
+                            effective_retail_ratio: 0.24,
+                            retail_markup_ratio: 0.24,
+                        }),
+                    ],
+                }),
+            ],
+            { group_retail_markups: [{ group_key: 'group', markup_percent: 20 }] },
+        );
+        const tree = render('retail');
+        const groupRow = collectControls(tree, 'tr')[1];
+        const wholesaleCell = collectControls(groupRow.children, 'td')[0].children;
+        expect(isValidElement<{ prices: Array<{ ratio: number }> }>(wholesaleCell)).toBe(true);
+        if (isValidElement<{ prices: Array<{ ratio: number }> }>(wholesaleCell))
+            expect(wholesaleCell.props.prices[0].ratio).toBe(0.2);
+    });
+
+    it('allows changing the group rate when wholesale is configured only on conditions', async () => {
+        load([
+            model('Video', 'million_tokens', {
+                basis: 'official_video_token',
+                base_prices: [],
+                cells: [cell(), cell('480p', 10, { effective_wholesale_ratio: 0.5 })],
+            }),
+        ]);
+        const tree = expand('retail');
+        expect(input(tree, 'Group 零售价').disabled).toBe(false);
+        change(tree, 'Group 零售价', '0.7');
+        expect(await save(render('retail'))).toEqual({ group_prices: [{ group_key: 'group', ratio: 0.7 }] });
+    });
+
+    it('previews self-use using the effective wholesale when editing only owner prices', () => {
+        load([
+            model('Video', 'second', {
+                basis: 'fixed_video_second',
+                base_prices: [{ key: 'second', label: '', amount: 1, unit: 'second' }],
+                cells: [cell('', null, { effective_wholesale_ratio: 0.2, effective_owner_ratio: 0.2 })],
+            }),
+        ]);
+        const options = { allowWholesalePriceEdit: false, allowOwnerPriceEdit: true };
+        collectControls(render('wholesale', options), 'button')
+            .find((props) => props['aria-label']?.startsWith('Group 单模型定价'))
+            ?.onClick?.();
+        expect(input(render('wholesale', options), '自用价 Video Group 整模型 (元/秒)').placeholder).toBe('0.2');
     });
 });

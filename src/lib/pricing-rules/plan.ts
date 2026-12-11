@@ -4,7 +4,8 @@
  */
 import { createHash } from 'node:crypto';
 import { compileSaleRules, type CompileOutput, type Diagnostic } from './compile';
-import { costFloor } from './cost-floor';
+import { costFloor, mediaCostFloor } from './cost-floor';
+import { readTaskPluginKey } from '@/lib/newapi/catalog-sync-advanced';
 import {
     internalGroupFor,
     mergeGroupRatio,
@@ -17,6 +18,7 @@ import {
 } from './options';
 import {
     buildCompileInput,
+    isRecord,
     presentable,
     servedModelsByGroup,
     tenantOf,
@@ -140,9 +142,10 @@ export function belowCostItems(args: {
     nextRows: NestedRatioMap;
     served: Record<string, string[]>;
     options: Record<string, unknown>;
+    channels: Array<Record<string, unknown>>;
 }): BelowCost[] {
     const items: BelowCost[] = [];
-    const costs = new Map(args.state.costRules.map((rule) => [`${rule.model_id}|${rule.tier}`, rule.config]));
+    const costs = new Map(args.state.costRules.map((rule) => [`${rule.model_id}|${rule.tier}`, rule]));
     const catalog = args.state.catalog.map((model) => ({ model, names: upstreamByTier(model.upstream_map) }));
     for (const meta of args.state.groups) {
         const users = args.owned[meta.newapi_group];
@@ -156,9 +159,38 @@ export function belowCostItems(args: {
             if (tenantOf(model.tenant_id) !== tenantOf(meta.tenant_id)) continue;
             const name = names[meta.tier_key];
             if (!name || !served.has(name)) continue;
-            const config = costs.get(`${model.id}|${meta.tier_key}`);
-            if (config === undefined) continue;
-            const { floor } = costFloor(config, name, args.options);
+            const route = isRecord(model.upstream_map) ? model.upstream_map[meta.tier_key] : null;
+            const fixed = (args.state.mediaCosts ?? []).filter(
+                (rule) =>
+                    rule.model_id === model.id &&
+                    rule.tier === meta.tier_key &&
+                    rule.purchase_fixed_cny != null &&
+                    isRecord(route) &&
+                    route.channel_id === rule.channel_id &&
+                    route.upstream_model === rule.upstream_model,
+            );
+            const legacy = costs.get(`${model.id}|${meta.tier_key}`);
+            const config =
+                legacy && isRecord(route) && legacy.channel_id === route.channel_id && legacy.upstream_model === name
+                    ? legacy.config
+                    : undefined;
+            const channel = isRecord(route) ? args.channels.find(({ id }) => id === route.channel_id) : undefined;
+            const plugin = channel ? readTaskPluginKey(channel.type, channel.setting) : undefined;
+            const mediaFloor = mediaCostFloor(
+                fixed.map((rule) => ({
+                    unit: rule.unit,
+                    condition: rule.condition,
+                    purchase: Number(rule.purchase_fixed_cny),
+                })),
+                config,
+                name,
+                model.modality,
+                args.options,
+                plugin,
+            );
+            const floor =
+                mediaFloor ??
+                (isRecord(config) && config.basis === 'token' ? costFloor(config, name, args.options).floor : null);
             if (floor === null) continue;
             for (const { userId, ratio } of ratios)
                 if (ratio !== undefined && ratio + FLOOR_EPSILON < floor)
@@ -283,6 +315,23 @@ export function draftPlan(inputs: PlanInputs, now: Date): Draft {
         if (Object.hasOwn(live.groupRatio, group)) {
             groups.add(group);
             targets[group] = compile.groupRatios[group];
+            const managed = inputs.state.groups.some(
+                (meta) =>
+                    meta.newapi_group === group &&
+                    (inputs.state.mediaGroupRules?.some((rule) => rule.tier === meta.tier_key) ||
+                        inputs.state.mediaCosts?.some(
+                            (rule) => rule.tier === meta.tier_key && rule.retail_fixed_cny !== null,
+                        )),
+            );
+            if (managed && targets[group] !== live.groupRatio[group]) {
+                blocked = true;
+                diagnostics.push({
+                    level: 'block',
+                    code: 'pricing_classified_managed',
+                    message: '分组已保存统一定价的媒体实际售价，不能通过售卖规则改写分组总倍率。',
+                    newapiGroup: group,
+                });
+            }
         } else
             diagnostics.push({
                 level: 'block',

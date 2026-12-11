@@ -1523,6 +1523,10 @@ export const SALE_RULE_READ_OPTIONS = [
     'CacheRatio',
     'ModelPrice',
     'billing_setting.billing_mode',
+    'billing_setting.billing_expr',
+    'billing_setting.plugin_billing_expr',
+    'billing_setting.task_billing_pricing',
+    'ImageResolutionPrice',
 ] as const;
 
 export async function getSaleRuleOptions(): Promise<Record<string, unknown>> {

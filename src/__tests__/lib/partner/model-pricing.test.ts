@@ -65,6 +65,9 @@ vi.mock('@/lib/db', () => {
     };
     return { prisma: { ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) } };
 });
+vi.mock('@/lib/admin/platform-media-lock', () => ({
+    withPlatformMediaPublication: async (work: () => Promise<unknown>) => work(),
+}));
 vi.mock('@/lib/admin/pricing-publish-lock', () => ({
     assertPricingCatalogWritable: async () => undefined,
     PricingPublishError: class extends Error {},

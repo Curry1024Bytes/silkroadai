@@ -94,6 +94,8 @@ describe('purchase-cost drafts on pending routes', () => {
         const tx = {
             channelGroup: { findMany: async () => [group] },
             catalogModel: { findFirst: findModel, update: updateModel },
+            platformMediaPricingRule: { findFirst: vi.fn(async () => null) },
+            platformMediaPricingGroupRule: { findFirst: vi.fn(async () => null) },
             pricingCostRule: { findUnique: async () => null, create },
             pricingCostRuleRevision: { create: revision },
         } as unknown as Prisma.TransactionClient;
@@ -116,6 +118,8 @@ describe('purchase-cost drafts on pending routes', () => {
         const tx = {
             channelGroup: { findMany: async () => [{ ...group, newapi_channel_ids: [30] }] },
             catalogModel: { findFirst: async () => model },
+            platformMediaPricingRule: { findFirst: vi.fn(async () => null) },
+            platformMediaPricingGroupRule: { findFirst: vi.fn(async () => null) },
             pricingCostRule: { create },
         } as unknown as Prisma.TransactionClient;
         await expect(saveCostRulesInTransaction(tx, [input], admin)).rejects.toMatchObject({

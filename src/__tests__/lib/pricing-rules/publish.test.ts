@@ -84,6 +84,8 @@ vi.mock('@/lib/db', () => {
         pricingBillingGroup: { findMany: vi.fn(async () => fake.db.groups) },
         pricingSaleRule: { findMany: vi.fn(async () => fake.db.rules.filter((rule) => rule.enabled)) },
         catalogModel: { findMany: vi.fn(async () => fake.db.catalog) },
+        platformMediaPricingRule: { findMany: vi.fn(async () => []) },
+        platformMediaPricingGroupRule: { findMany: vi.fn(async () => []) },
         pricingCostRule: { findMany: vi.fn(async () => fake.db.costRules) },
         userTierMultiplier: {
             findMany: vi.fn(async () => fake.db.multipliers),

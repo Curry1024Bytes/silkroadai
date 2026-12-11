@@ -5,10 +5,15 @@ import { platformMediaPublicationContext, withPlatformMediaPublication } from '@
 import { assertPricingCatalogWritable } from '@/lib/admin/pricing-publish-lock';
 import { reservePartnerRequest } from '@/lib/partner/operating-ledger';
 import { platformMediaGateRevision, withPlatformMediaPartnerReprice } from '@/lib/partner/platform-media-publication';
+import { runPartnerTick } from '@/lib/scheduler/partner-earning';
 
-const mocks = vi.hoisted(() => ({ refresh: vi.fn(), resync: vi.fn() }));
+const mocks = vi.hoisted(() => ({ refresh: vi.fn(), resync: vi.fn(), recover: vi.fn(), reconcile: vi.fn() }));
 vi.mock('@/lib/partner/model-pricing', () => ({ refreshPartnerPurchaseMarkups: mocks.refresh }));
-vi.mock('@/lib/partner/pricing-sync', () => ({ resyncPartnerPricing: mocks.resync }));
+vi.mock('@/lib/partner/pricing-sync', () => ({
+    resyncPartnerPricing: mocks.resync,
+    reconcilePartnerPricing: mocks.reconcile,
+}));
+vi.mock('@/lib/admin/image-price-publication', () => ({ recoverInterruptedImagePublication: mocks.recover }));
 
 const fixtureIds: string[] = [];
 const fixtureGroups: string[] = [];
@@ -61,6 +66,8 @@ describe.skipIf(process.env.PLATFORM_MEDIA_DB_SMOKE !== 'isolated')('real Postgr
     beforeEach(() => {
         mocks.refresh.mockReset();
         mocks.resync.mockReset();
+        mocks.recover.mockReset().mockResolvedValue(undefined);
+        mocks.reconcile.mockReset().mockResolvedValue([]);
     });
 
     afterEach(async () => {
@@ -106,6 +113,64 @@ describe.skipIf(process.env.PLATFORM_MEDIA_DB_SMOKE !== 'isolated')('real Postgr
         } finally {
             release();
             await publication;
+        }
+        await prisma.$transaction((tx) => assertPricingCatalogWritable(tx));
+    });
+
+    it('holds one session lock from the first scheduler source read through native reconciliation', async () => {
+        let acquired!: () => void;
+        let release!: () => void;
+        const acquiredPromise = new Promise<void>((resolve) => (acquired = resolve));
+        const releasedPromise = new Promise<void>((resolve) => (release = resolve));
+        const busy = () => new Error('busy');
+        const publication = withPlatformMediaPublication(async () => {
+            acquired();
+            await releasedPromise;
+        }, busy);
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            await Promise.race([publication, acquiredPromise]);
+            await runPartnerTick();
+            expect(mocks.recover).not.toHaveBeenCalled();
+            expect(mocks.refresh).not.toHaveBeenCalled();
+            expect(mocks.reconcile).not.toHaveBeenCalled();
+        } finally {
+            release();
+            await publication;
+            warning.mockRestore();
+        }
+        let reconciling!: () => void;
+        let finish!: () => void;
+        const reconcilingPromise = new Promise<void>((resolve) => (reconciling = resolve));
+        const finishedPromise = new Promise<void>((resolve) => (finish = resolve));
+        mocks.recover.mockImplementation(async () => {
+            expect(platformMediaPublicationContext()).toBeDefined();
+            await prisma.$transaction((tx) => assertPricingCatalogWritable(tx));
+        });
+        mocks.refresh.mockImplementation(async () => {
+            expect(platformMediaPublicationContext()).toBeDefined();
+            return new Set();
+        });
+        mocks.reconcile.mockImplementation(async () => {
+            expect(platformMediaPublicationContext()).toBeDefined();
+            reconciling();
+            await finishedPromise;
+            return [];
+        });
+        const tick = runPartnerTick();
+        try {
+            await Promise.race([tick, reconcilingPromise]);
+            expect(mocks.refresh).toHaveBeenCalledOnce();
+            expect(mocks.reconcile).toHaveBeenCalledOnce();
+            const competing = vi.fn();
+            await expect(withPlatformMediaPublication(competing, busy)).rejects.toThrow('busy');
+            expect(competing).not.toHaveBeenCalled();
+            await expect(prisma.$transaction((tx) => assertPricingCatalogWritable(tx))).rejects.toMatchObject({
+                code: 'pricing_publish_busy',
+            });
+        } finally {
+            finish();
+            await tick;
         }
         await prisma.$transaction((tx) => assertPricingCatalogWritable(tx));
     });

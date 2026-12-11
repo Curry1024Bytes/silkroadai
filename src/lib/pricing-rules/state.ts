@@ -32,8 +32,26 @@ export interface PortalState {
         effective_to: Date | null;
         enabled: boolean;
     }>;
-    catalog: Array<{ id: string; tenant_id: string | null; upstream_map: Prisma.JsonValue }>;
-    costRules: Array<{ model_id: string; tier: string; config: Prisma.JsonValue }>;
+    catalog: Array<{ id: string; tenant_id: string | null; modality: string; upstream_map: Prisma.JsonValue }>;
+    costRules: Array<{
+        model_id: string;
+        tier: string;
+        channel_id: number;
+        upstream_model: string;
+        config: Prisma.JsonValue;
+    }>;
+    mediaCosts?: Array<{
+        model_id: string;
+        tier: string;
+        condition: string;
+        channel_id: number;
+        upstream_model: string;
+        unit: string;
+        purchase_fixed_cny: Prisma.Decimal | null;
+        retail_fixed_cny: Prisma.Decimal | null;
+    }>;
+    mediaGroupRules?: Array<{ tier: string }>;
+
     multipliers: Array<{
         id: string;
         user_id: string;
@@ -49,7 +67,7 @@ export interface PortalState {
 }
 
 export async function loadPortalState(db: Db): Promise<PortalState> {
-    const [groups, rules, catalog, costRules, multipliers] = await Promise.all([
+    const [groups, rules, catalog, costRules, multipliers, mediaCosts, mediaGroupRules] = await Promise.all([
         db.pricingBillingGroup.findMany({
             select: { tenant_id: true, tier_key: true, newapi_group: true, unified_sale_ratio: true },
         }),
@@ -70,9 +88,11 @@ export async function loadPortalState(db: Db): Promise<PortalState> {
         }),
         db.catalogModel.findMany({
             where: { enabled: true },
-            select: { id: true, tenant_id: true, upstream_map: true },
+            select: { id: true, tenant_id: true, modality: true, upstream_map: true },
         }),
-        db.pricingCostRule.findMany({ select: { model_id: true, tier: true, config: true } }),
+        db.pricingCostRule.findMany({
+            select: { model_id: true, tier: true, channel_id: true, upstream_model: true, config: true },
+        }),
         db.userTierMultiplier.findMany({
             select: {
                 id: true,
@@ -87,8 +107,21 @@ export async function loadPortalState(db: Db): Promise<PortalState> {
                 updated_at: true,
             },
         }),
+        db.platformMediaPricingRule.findMany({
+            select: {
+                model_id: true,
+                tier: true,
+                condition: true,
+                channel_id: true,
+                upstream_model: true,
+                unit: true,
+                purchase_fixed_cny: true,
+                retail_fixed_cny: true,
+            },
+        }),
+        db.platformMediaPricingGroupRule.findMany({ select: { tier: true } }),
     ]);
-    return { groups, rules, catalog, costRules, multipliers };
+    return { groups, rules, catalog, costRules, multipliers, mediaCosts, mediaGroupRules };
 }
 export const tenantOf = (tenantId: string | null) => tenantId ?? PLATFORM_TENANT_ID;
 const scoped = (tenantId: string | null, tierKey: string) => `${tenantOf(tenantId)}|${tierKey}`;

@@ -376,7 +376,9 @@ export function PartnerModelPrices({
     }
     const groupsWithWholesale = new Set(
         rows
-            .filter((row) => row.supports_group_default && row.cells[0].effective_wholesale_ratio !== null)
+            .filter(
+                (row) => row.supports_group_default && row.cells.some((cell) => cell.effective_wholesale_ratio != null),
+            )
             .map((row) => row.group_key),
     );
     const query = search.trim().toLowerCase();
@@ -508,6 +510,30 @@ export function PartnerModelPrices({
         return comparison && comparison.purchase_markup_eligible !== false
             ? purchaseMarkupRatio(row, cell.condition, comparison.purchase_prices, percent)
             : null;
+    }
+
+    const wholesalePricesByGroup = new Map<
+        string,
+        Array<{
+            ratio: number | null;
+            secondBase: number | null;
+            basis: PartnerModelPricingRow['basis'];
+            unit?: PriceUnit;
+        }>
+    >();
+    for (const row of rows) {
+        const amounts = wholesalePricesByGroup.get(row.group_key) ?? [];
+        const unit = priceAmountUnit(row, 'wholesale_ratio');
+        for (const cell of row.cells) {
+            if (!cell.condition && usesConditionPrices(row)) continue;
+            amounts.push({
+                ratio: cell.effective_wholesale_ratio,
+                secondBase: unit ? priceAmountBase(row, cell) : fixedCellBase(row, cell),
+                basis: row.basis,
+                unit,
+            });
+        }
+        wholesalePricesByGroup.set(row.group_key, amounts);
     }
 
     const pricesByGroup = new Map<
@@ -780,7 +806,9 @@ export function PartnerModelPrices({
                                     const ownerInherited =
                                         (cell.condition ? modelOwnerRatio : null) ??
                                         groupOwnerRatio ??
-                                        (adminEdit ? priceRatio : cell.effective_wholesale_ratio);
+                                        (adminEdit && allowWholesalePriceEdit
+                                            ? priceRatio
+                                            : cell.effective_wholesale_ratio);
                                     const ownerDraftPrice = draftRatio(ownerDraft, cell.owner_ratio);
                                     const ownerRatio =
                                         ownerDraft !== undefined && ownerDraftPrice !== null
@@ -1071,18 +1099,7 @@ export function PartnerModelPrices({
                                                             value={
                                                                 ownerDraft ?? inputValue(cell.owner_ratio, secondBase)
                                                             }
-                                                            placeholder={
-                                                                secondBase === null
-                                                                    ? (ownerInherited?.toString() ?? '—')
-                                                                    : row.basis === 'image_resolution'
-                                                                      ? inputValue(ownerInherited, secondBase) || '—'
-                                                                      : (draft ??
-                                                                            inputValue(
-                                                                                ratio ?? autoRatio,
-                                                                                secondBase,
-                                                                            )) ||
-                                                                        '—'
-                                                            }
+                                                            placeholder={inputValue(ownerInherited, secondBase) || '—'}
                                                             onChange={(event) => {
                                                                 setOwnerDrafts((current) => ({
                                                                     ...current,
@@ -1337,9 +1354,9 @@ export function PartnerModelPrices({
                                     const usesMarkup = groupMarkup(key) != null;
                                     const previewsRemoval = !adminEdit && pendingMarkups.has(key) && !usesMarkup;
                                     const modelPrices = pricesByGroup.get(key) ?? [];
-                                    const wholesale = rates?.wholesale_ratio ?? null;
                                     const groupRatio = draftRatio(groupDrafts[key], rates?.[field] ?? null);
                                     const selfUse = rates?.owner_ratio ?? null;
+                                    const wholesale = rates?.wholesale_ratio ?? null;
                                     const allowRetail = groupsWithWholesale.has(key) || rates?.retail_ratio != null;
                                     const groupInput = (
                                         <input
@@ -1534,10 +1551,11 @@ export function PartnerModelPrices({
                                                         ) : (
                                                             '—'
                                                         )
-                                                    ) : usesMarkup ? (
-                                                        pricingSummary
                                                     ) : (
-                                                        <GroupRatio value={wholesale} />
+                                                        <ModelPriceSummary
+                                                            prices={wholesalePricesByGroup.get(key) ?? []}
+                                                            en={en}
+                                                        />
                                                     )}
                                                 </td>
                                                 {!adminEdit && (

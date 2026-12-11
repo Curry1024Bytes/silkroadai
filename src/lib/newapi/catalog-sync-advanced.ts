@@ -76,6 +76,17 @@ function componentExpression(expression: string): CatalogBillingDetails {
     })!;
 }
 
+export function readTaskPluginKey(type: unknown, setting: unknown): string | undefined {
+    if (type !== 61) return undefined; // new-api Task Plugin channel
+    try {
+        const parsed: unknown = typeof setting === 'string' ? JSON.parse(setting) : setting;
+        if (!parsed || typeof parsed !== 'object' || !('task_plugin_key' in parsed)) return undefined;
+        return typeof parsed.task_plugin_key === 'string' ? parsed.task_plugin_key : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export const AIGAS_TASK_PLUGIN_KEY = 'aigas-seedance';
 const AIGAS_SECOND_PRICE_PLUGINS = new Set([AIGAS_TASK_PLUGIN_KEY, 'aigas-wan']);
 

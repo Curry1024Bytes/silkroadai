@@ -11,7 +11,7 @@ import { catalogScheduledDiscount } from '@/lib/newapi/catalog-sync-advanced';
 import { assertPricingCatalogWritable, PricingPublishError, pricingPublishErrorResponse } from './pricing-publish-lock';
 import { PLATFORM_TENANT_ID } from './tenant-scope';
 import { costMapping, listCostRules } from './pricing-cost-store';
-import { calculateCostPricing } from './pricing-cost';
+import { mediaProcurement } from './pricing-cost';
 import type { StoredPricingCostRule } from './pricing-cost-types';
 import { BASE_FX, SimplePricingError, type BasePrice } from './pricing-simple-core';
 import {
@@ -60,25 +60,7 @@ const same = (left: number | null, right: number | null): boolean =>
     left === right || (left !== null && right !== null && Math.abs(left - right) < 1e-8);
 
 function procurement(rule: StoredPricingCostRule | undefined, unit: ClassifiedUnit, condition: string): number | null {
-    if (rule?.mapping_current) {
-        const { config } = rule;
-        const lines = calculateCostPricing(config).lines;
-        const variants = config.variants.filter((variant) => {
-            if (unit === 'million_tokens') {
-                const [resolution, input] = condition.split('·');
-                return (
-                    config.video_unit === 'million_tokens' &&
-                    variant.resolution === resolution &&
-                    variant.reference_video === (input === 'video' ? 'with' : 'without')
-                );
-            }
-            if (unit === 'image' && condition) return variant.resolution.toLowerCase() === condition;
-            return config.variants.length === 1;
-        });
-        const line = variants.length === 1 ? lines.find((entry) => entry.key === variants[0].key) : undefined;
-        if (line && (line.unit === unit || (unit === 'call' && line.unit === 'image'))) return line.cost;
-    }
-    return null;
+    return rule?.mapping_current ? mediaProcurement(rule.config, unit, condition) : null;
 }
 
 function sourceCells(base: BasePrice | null, ratio: number | null, modality: string) {
@@ -167,6 +149,7 @@ async function loadState(admin: AdminPrincipal) {
                     markup_percent: markup ? Number(markup.markup_percent) : null,
                     expected_state: '',
                     can_edit_markup: false,
+                    can_edit_purchase_rate: unit === undefined,
                     rows: [],
                     models: [],
                 },
@@ -306,13 +289,16 @@ async function loadState(admin: AdminPrincipal) {
                     !wholeRule?.retail_fixed_cny &&
                     (intendedRetail === null || !same(intendedRetail, priceRow.retail))
                 ) {
-                    priceRow.retail_source = 'live';
+                    priceRow.retail_drift = true;
+                    if (intendedRetail !== null) priceRow.intended_retail = intendedRetail;
                     priceRow.reason = '当前计费售价尚未与已保存的分组加价一致。请核对采购价并重新保存分组定价。';
                 } else if (
                     !isWholeModel &&
                     (fixed?.retail_fixed_cny != null || wholeRule?.retail_fixed_cny != null) &&
                     !same(intendedRetail, priceRow.retail)
                 ) {
+                    priceRow.retail_drift = true;
+                    if (intendedRetail !== null) priceRow.intended_retail = intendedRetail;
                     priceRow.reason = '当前计费售价尚未与记录的固定金额一致，请重新确认并保存。';
                 }
                 priceRow.expected_state = fingerprint([
@@ -353,7 +339,10 @@ async function loadState(admin: AdminPrincipal) {
         // Keep the text category as the sole editor when both categories are present.
         const duplicateGroupControls =
             group.public.category === 'component_token' && groups.has(groupId(group.tier.key, 'text'));
-        if (!group.unit && (!homogeneous || duplicateGroupControls)) group.public.sale_rules_managed = true;
+        if (!group.unit && (!homogeneous || duplicateGroupControls)) {
+            group.public.sale_rules_managed = true;
+            group.public.can_edit_purchase_rate = false;
+        }
         group.public.can_edit_markup = Boolean(
             group.unit && group.rows.length && group.rows.every((row) => row.public.can_edit_retail),
         );
@@ -531,7 +520,17 @@ async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[
     if (base?.mode === 'image_resolution') {
         const targets = new Map(changed.map((edit) => [edit.row.public.condition, edit.target!]));
         await saveModel(
-            context,
+            {
+                ...context,
+                imagePurchaseOverrides: {
+                    tier: row.tier.key,
+                    amounts: new Map(
+                        edits
+                            .filter((edit) => !edit.row.public.is_whole_model)
+                            .map((edit) => [edit.row.public.condition, edit.storedPurchase]),
+                    ),
+                },
+            },
             row.source.name,
             {
                 ...base,
@@ -594,8 +593,8 @@ export async function saveClassifiedPricing(
                     throw new PricingPublishError('pricing_group_unavailable', '此分组无法统一修改售价。');
                 if (
                     edit &&
-                    (edit.purchase_rate !== undefined || edit.retail_rate !== undefined) &&
-                    (group.unit || group.public.sale_rules_managed)
+                    ((edit.purchase_rate !== undefined && !group.public.can_edit_purchase_rate) ||
+                        (edit.retail_rate !== undefined && (group.unit || group.public.sale_rules_managed)))
                 )
                     throw new PricingPublishError(
                         'pricing_group_invalid',

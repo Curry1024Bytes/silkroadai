@@ -15,6 +15,8 @@ export interface ClassifiedPriceRow {
     purchase_source: 'manual' | 'recorded' | null;
     retail_source: 'manual' | 'model' | 'markup' | 'live';
     is_whole_model?: boolean;
+    intended_retail?: number;
+    retail_drift?: boolean;
     expected_state: string;
     can_edit_purchase: boolean;
     can_edit_retail: boolean;
@@ -32,6 +34,7 @@ export interface ClassifiedGroup {
     markup_percent: number | null;
     expected_state: string;
     can_edit_markup: boolean;
+    can_edit_purchase_rate?: boolean;
     rows: ClassifiedPriceRow[];
     models?: Array<{ model: string; display_name: string }>;
 }

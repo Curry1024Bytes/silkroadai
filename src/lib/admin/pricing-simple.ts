@@ -31,6 +31,7 @@ import { tierOrder } from './pricing-tiers';
 import type { AdminPrincipal } from './auth';
 import { parseLoggedBill, type LoggedBill } from './pricing-bill-check';
 import { saveCostRulesInTransaction } from './pricing-cost-store';
+import { assertLegacyMediaPricingWritable } from './classified-pricing-guard';
 import { pricingCostConfigSchema } from './pricing-cost';
 import {
     VideoQuoteError,
@@ -83,6 +84,7 @@ export interface SimplePricingContext {
     admin: AdminPrincipal;
     ip: string | null;
     userAgent: string | null;
+    imagePurchaseOverrides?: { tier: string; amounts: ReadonlyMap<string, number | null> };
 }
 
 export type CellStatus = 'ok' | 'mismatch' | 'missing' | 'unpriced' | 'no_ratio' | 'invalid';
@@ -646,6 +648,34 @@ function modelUsers(catalog: Awaited<ReturnType<typeof loadCatalog>>, name: stri
     return users;
 }
 
+async function assertLegacyModelWritable(
+    tx: Prisma.TransactionClient,
+    catalog: Awaited<ReturnType<typeof loadCatalog>>,
+    name: string,
+    options: Record<string, unknown>,
+    next: EditableBasePrice,
+) {
+    const users = modelUsers(catalog, name);
+    const tierKeys = new Set(catalog.groups.map((group) => group.key));
+    const tiers = users.flatMap((model) =>
+        mappings(model, tierKeys)
+            .filter((mapping) => mapping.upstream_model === name)
+            .map(({ tier }) => tier),
+    );
+    const before = safeBase(options, name).base;
+    const units = [before, next].flatMap((base) => {
+        if (base?.mode === 'video_token') return ['million_tokens'];
+        if (base?.mode === 'image_resolution') return ['image'];
+        if (base?.mode === 'per_call') return users.map(({ modality }) => (modality === 'image' ? 'image' : 'call'));
+        return [];
+    });
+    await assertLegacyMediaPricingWritable(tx, {
+        tiers: [...new Set(tiers)],
+        modelIds: users.map(({ id }) => id),
+        units: [...new Set(units)],
+    });
+}
+
 export async function previewTier(admin: AdminPrincipal, groupId: string, ratio: number): Promise<SimplePreview> {
     const tenantId = tenantForInsert(admin);
     const [catalog, options, counts] = await Promise.all([
@@ -914,6 +944,9 @@ export async function saveTier(
         await assertPricingCatalogWritable(tx);
         const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
         const group = tierGroup(catalog, groupId);
+        await assertLegacyMediaPricingWritable(tx, {
+            tiers: catalog.groups.filter((entry) => entry.newapi_group === group.newapi_group).map(({ key }) => key),
+        });
         await assertGroupsUnmanaged(tx, [group.newapi_group]);
         const current = groupRatioOf(options, group.newapi_group);
         if (current === null ? expectedRatio !== null : expectedRatio === null || !sameNumber(current, expectedRatio))
@@ -963,6 +996,7 @@ export async function saveModel(
             ? await prisma.$transaction(async (tx) => {
                   await assertPricingCatalogWritable(tx);
                   const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
+                  await assertLegacyModelWritable(tx, catalog, name, options, parsed);
                   const users = modelUsers(catalog, name);
                   const atomic =
                       parsed.mode === 'image_resolution' || safeBase(options, name).base?.mode === 'image_resolution';
@@ -989,6 +1023,7 @@ export async function saveModel(
             } catch (error) {
                 toPricingError(error);
             }
+            await assertLegacyModelWritable(tx, catalog, name, options, parsed);
             const before = safeBase(options, name).base;
             const image = users.some((model) => model.modality === 'image');
             const atomic = parsed.mode === 'image_resolution' || before?.mode === 'image_resolution';
@@ -1023,7 +1058,13 @@ export async function saveModel(
             }, 0);
             if (atomic) {
                 writer = atomicImageWriter(config!, options);
-                affectedPartners = await stagePartnerImagePricePublication(tx, name, parsed, journal!.gates);
+                affectedPartners = await stagePartnerImagePricePublication(
+                    tx,
+                    name,
+                    parsed,
+                    journal!.gates,
+                    context.imagePurchaseOverrides,
+                );
             }
             try {
                 const readback = writes.length
@@ -1163,6 +1204,11 @@ export async function saveVideoQuote(
             toPricingError(error);
         }
         await assertGroupsUnmanaged(tx, [plan.group.newapi_group]);
+        await assertLegacyMediaPricingWritable(tx, {
+            tiers: [plan.tier],
+            modelIds: [plan.model.id],
+            units: ['million_tokens'],
+        });
         const existing = await tx.pricingCostRule.findUnique({
             where: { model_id_tier: { model_id: plan.model.id, tier: plan.tier } },
             select: { id: true, model_id: true, tier: true, revision: true, config: true, updated_at: true },
@@ -1246,7 +1292,9 @@ export async function savePurchaseRate(
     const tenantId = tenantForInsert(context.admin);
     const next = rate === null ? null : round(rate, 6);
     return prisma.$transaction(async (tx) => {
+        await assertPricingCatalogWritable(tx);
         const group = tierGroup(await loadCatalog(tenantId, tx), groupId);
+        await assertLegacyMediaPricingWritable(tx, { tiers: [group.key] });
         await tx.channelGroup.update({ where: { id: group.id }, data: { purchase_rate: next } });
         await audit(tx, context, 'pricing_tier_purchase_rate', group.key, {
             before: num(group.purchase_rate),

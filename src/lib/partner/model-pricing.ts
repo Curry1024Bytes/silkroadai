@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { assertPricingCatalogWritable, PricingPublishError } from '@/lib/admin/pricing-publish-lock';
+import { withPlatformMediaPublication } from '@/lib/admin/platform-media-lock';
 import { BASE_FX, customerPrice, groupRatioOf, readBasePrice, type BasePrice } from '@/lib/admin/pricing-simple-core';
 import { pricingCostConfigSchema } from '@/lib/admin/pricing-cost';
 import { videoQuoteFromCostConfig } from '@/lib/admin/pricing-video-quote';
@@ -1891,6 +1892,16 @@ export async function savePartnerModelPriceChanges(
 
 /** Stage changed purchase-based quotes for the regular new-api reconciliation. */
 export async function refreshPartnerPurchaseMarkups(options?: {
+    groupKeys: readonly string[];
+    gatedRevisions: ReadonlyMap<string, number>;
+}): Promise<Set<PartnerWholesaleTier>> {
+    return withPlatformMediaPublication(
+        () => refreshPartnerPurchaseMarkupsLocked(options),
+        () => new PartnerPricingError('媒体定价正在发布，请稍后刷新代理采购加价。', 409),
+    );
+}
+
+async function refreshPartnerPurchaseMarkupsLocked(options?: {
     groupKeys: readonly string[];
     gatedRevisions: ReadonlyMap<string, number>;
 }) {

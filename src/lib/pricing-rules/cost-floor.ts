@@ -5,11 +5,13 @@
  *
  * Token prices per 1M = CHAT_FX × ModelRatio × factor (× CompletionRatio for
  * output, × CacheRatio for cache reads). Per-image prices = ModelPrice ×
- * IMAGE_FX × factor. Tiered expressions, video and multi-variant images are not
- * checked; they are reported as unchecked instead of being guessed.
+ * IMAGE_FX × factor. Media pricing checks only explicitly recognized live
+ * formulas and matching purchase conditions.
  */
-import { calculateCostPricing } from '@/lib/admin/pricing-cost';
+import { calculateCostPricing, mediaProcurement } from '@/lib/admin/pricing-cost';
 import type { PricingCostConfig } from '@/lib/admin/pricing-cost-types';
+import { BASE_FX, readBasePrice } from '@/lib/admin/pricing-simple-core';
+import { aigasSecondPrice, isAigasSecondPricePlugin } from '@/lib/newapi/catalog-sync-advanced';
 import { USD_TO_CNY_RATE, quotaToCny } from '@/lib/newapi/quota-units';
 
 const CHAT_FX = quotaToCny(1_000_000);
@@ -74,4 +76,73 @@ export function costFloor(config: unknown, modelName: string, options: Record<st
     return floors.length
         ? { floor: Math.max(...floors), checked: true, reason: null }
         : { floor: null, checked: false, reason: '没有可核对的成本项' };
+}
+
+type MediaCondition = { unit: 'image' | 'call' | 'million_tokens' | 'second'; condition: string; base: number };
+type MediaCost = { unit: string; condition: string; purchase: number };
+
+function mediaConditions(
+    modelName: string,
+    modality: string,
+    options: Record<string, unknown>,
+    taskPlugin?: string,
+): MediaCondition[] {
+    if (isAigasSecondPricePlugin(taskPlugin)) {
+        const expression = dict(options, 'billing_setting.plugin_billing_expr')[`${taskPlugin}::${modelName}`];
+        if (expression !== undefined) return [{ unit: 'second', condition: '', base: aigasSecondPrice(expression) }];
+    }
+    const current = readBasePrice(options, modelName);
+    if (current?.mode === 'per_call')
+        return [{ unit: modality === 'image' ? 'image' : 'call', condition: '', base: current.price }];
+    if (current?.mode === 'image_resolution')
+        return current.cells.map(({ resolution, price }) => ({
+            unit: 'image',
+            condition: resolution.toLowerCase(),
+            base: price,
+        }));
+    if (current?.mode === 'video_token')
+        return current.cells.map(({ resolution, video_input, price }) => ({
+            unit: 'million_tokens',
+            condition: `${resolution}·${video_input}`,
+            base: price,
+        }));
+    return [];
+}
+
+/** Take the latest applicable purchase entry for each live media condition. */
+export function mediaCostFloor(
+    fixed: MediaCost[],
+    legacy: unknown,
+    modelName: string,
+    modality: string,
+    options: Record<string, unknown>,
+    taskPlugin?: string,
+): number | null {
+    try {
+        const conditions = mediaConditions(modelName, modality, options, taskPlugin);
+        if (!conditions.length) return null;
+        const floors: number[] = [];
+        for (const { unit, condition, base } of conditions) {
+            if (!(base > 0) || !(BASE_FX > 0)) continue;
+            const override = fixed.find(
+                (cost) =>
+                    cost.unit === unit &&
+                    cost.condition === condition &&
+                    Number.isFinite(cost.purchase) &&
+                    cost.purchase >= 0,
+            );
+            let purchase = override?.purchase;
+            if (purchase === undefined && legacy !== undefined) {
+                try {
+                    purchase = mediaProcurement(legacy as PricingCostConfig, unit, condition) ?? undefined;
+                } catch {
+                    // Malformed legacy records cannot supply a verified purchasing cost.
+                }
+            }
+            if (purchase !== undefined && purchase > 0) floors.push(purchase / (base * BASE_FX));
+        }
+        return floors.length ? Math.max(...floors) : null;
+    } catch {
+        return null;
+    }
 }

@@ -189,6 +189,28 @@ describe('classified platform second prices', () => {
         expect(mocks.saveWan).not.toHaveBeenCalled();
     });
 
+    it('preserves rule ownership when the live price drifts and reapplies the same stored value', async () => {
+        let [group] = (await loadClassifiedPricing(admin)).groups;
+        let result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 15 }],
+            edits: group.rows.map((row) => ({ id: row.id, expected_state: row.expected_state, purchase: 0.2 })),
+        });
+        expect(result.errors).toBeUndefined();
+        retail.set(names[0], 0.24);
+        [group] = (await loadClassifiedPricing(admin)).groups;
+        expect(group.rows[0]).toMatchObject({
+            retail: 0.24,
+            retail_source: 'markup',
+            retail_drift: true,
+            intended_retail: 0.23,
+        });
+        result = await saveClassifiedPricing(context, {
+            groups: [{ id: group.id, expected_state: group.expected_state, markup_percent: 15 }],
+        });
+        expect(result.groups[0].rows[0]).toMatchObject({ retail: 0.23, retail_source: 'markup' });
+        expect(result.groups[0].rows[0].retail_drift).toBeUndefined();
+    });
+
     it('saves a persisted markup based on all edited costs and honors manual overrides on later edits', async () => {
         let [group] = (await loadClassifiedPricing(admin)).groups;
         let result = await saveClassifiedPricing(context, {

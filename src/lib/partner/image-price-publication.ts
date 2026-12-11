@@ -32,7 +32,7 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
         }),
     );
     const groupKeys = [...new Set(mappings.map(({ group }) => group.key))];
-    const [defaults, manual, templateDefaults, templateModels, costs] = await Promise.all([
+    const [defaults, manual, templateDefaults, templateModels, costs, fixedCosts] = await Promise.all([
         tx.partnerModelGroupDefault.findMany({ where: { group_key: { in: groupKeys } } }),
         tx.partnerModelPrice.findMany({
             where: { model: modelName, group_key: { in: groupKeys } },
@@ -52,6 +52,14 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
         tx.pricingCostRule.findMany({
             where: { model_id: { in: models.map((model) => model.id) }, tier: { in: groupKeys } },
         }),
+        tx.platformMediaPricingRule.findMany({
+            where: {
+                model_id: { in: models.map((model) => model.id) },
+                tier: { in: groupKeys },
+                unit: 'image',
+                purchase_fixed_cny: { not: null },
+            },
+        }),
     ]);
     const configuredTiers = [
         ...new Set([...templateDefaults.map((row) => row.tier), ...templateModels.map((row) => row.tier)]),
@@ -68,7 +76,7 @@ async function imagePriceContext(tx: Prisma.TransactionClient, modelName: string
     ]
         .filter((id) => id !== PLATFORM_TENANT_ID)
         .sort();
-    return { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, tenants };
+    return { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, fixedCosts, tenants };
 }
 
 export interface PartnerImagePriceGate {
@@ -127,8 +135,9 @@ export async function stagePartnerImagePricePublication(
     modelName: string,
     base: EditableBasePrice,
     prepared?: PartnerImagePriceGate[],
+    purchaseOverrides?: { tier: string; amounts: ReadonlyMap<string, number | null> },
 ): Promise<string[]> {
-    const { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, tenants } =
+    const { mappings, defaults, manual, templateDefaults, templateModels, tierPartners, costs, fixedCosts, tenants } =
         await imagePriceContext(tx, modelName);
     if (!prepared) await gatePartnerImagePrices(tx, tenants);
     else {
@@ -173,44 +182,59 @@ export async function stagePartnerImagePricePublication(
                 rule?.upstream_model === modelName && rule.channel_id === mapping.channel_id
                     ? pricingCostConfigSchema.safeParse(rule.config)
                     : null;
-            if (recorded?.success && recorded.data.basis === 'image') {
-                const lines = calculateCostPricing(recorded.data).lines;
-                const row: PartnerModelPricingRow = {
-                    group_key: group.key,
-                    group_name: group.display_name,
-                    billing_group: group.newapi_group,
-                    model: modelName,
-                    display_name: model.display_name,
-                    basis: 'image_resolution',
-                    reference_source: null,
-                    base_prices: [],
-                    cells: base.cells.map((cell) => ({
-                        condition: cell.resolution.toLowerCase(),
-                        label: cell.resolution,
-                        base_cny: roundPrice(cell.price * BASE_FX),
-                        wholesale_ratio: null,
-                        retail_ratio: null,
-                        owner_ratio: null,
-                        effective_wholesale_ratio: null,
-                        effective_retail_ratio: null,
-                        effective_owner_ratio: null,
-                    })),
-                };
-                for (const cell of row.cells) {
-                    const variants = recorded.data.variants.filter(
-                        (variant) => variant.resolution.toLowerCase() === cell.condition,
-                    );
-                    const cost =
-                        variants.length === 1 ? lines.find((line) => line.key === variants[0].key)?.cost : null;
-                    if (cost == null) continue;
-                    const ratio = purchaseMarkupRatio(
-                        row,
-                        cell.condition,
-                        [{ key: cell.condition, unit: 'image', label: '', amount: cost }],
-                        Number(defaultsRow.purchase_markup_percent),
-                    );
-                    if (ratio != null) ratios.push({ model: modelName, condition: cell.condition, ratio });
-                }
+            const config = recorded?.success && recorded.data.basis === 'image' ? recorded.data : null;
+            const lines = config ? calculateCostPricing(config).lines : [];
+            const row: PartnerModelPricingRow = {
+                group_key: group.key,
+                group_name: group.display_name,
+                billing_group: group.newapi_group,
+                model: modelName,
+                display_name: model.display_name,
+                basis: 'image_resolution',
+                reference_source: null,
+                base_prices: [],
+                cells: base.cells.map((cell) => ({
+                    condition: cell.resolution.toLowerCase(),
+                    label: cell.resolution,
+                    base_cny: roundPrice(cell.price * BASE_FX),
+                    wholesale_ratio: null,
+                    retail_ratio: null,
+                    owner_ratio: null,
+                    effective_wholesale_ratio: null,
+                    effective_retail_ratio: null,
+                    effective_owner_ratio: null,
+                })),
+            };
+            for (const cell of row.cells) {
+                const variants =
+                    config?.variants.filter((variant) => variant.resolution.toLowerCase() === cell.condition) ?? [];
+                const legacy = variants.length === 1 ? lines.find((line) => line.key === variants[0].key)?.cost : null;
+                const fixed = fixedCosts.find(
+                    (rule) =>
+                        rule.model_id === model.id &&
+                        rule.tier === group.key &&
+                        rule.condition === cell.condition &&
+                        rule.channel_id === mapping.channel_id &&
+                        rule.upstream_model === modelName &&
+                        rule.unit === 'image',
+                );
+                // A simultaneous classified procurement edit has precedence over the committed rule.
+                // Clearing that override restores the verified legacy procurement value.
+                const proposed = purchaseOverrides?.tier === group.key && purchaseOverrides.amounts.has(cell.condition);
+                const fixedCost = proposed
+                    ? purchaseOverrides.amounts.get(cell.condition)
+                    : fixed?.purchase_fixed_cny == null
+                      ? null
+                      : Number(fixed.purchase_fixed_cny);
+                const cost = fixedCost ?? legacy;
+                if (cost == null) continue;
+                const ratio = purchaseMarkupRatio(
+                    row,
+                    cell.condition,
+                    [{ key: cell.condition, unit: 'image', label: '', amount: cost }],
+                    Number(defaultsRow.purchase_markup_percent),
+                );
+                if (ratio != null) ratios.push({ model: modelName, condition: cell.condition, ratio });
             }
         }
         ratios.sort((a, b) => a.model.localeCompare(b.model) || a.condition.localeCompare(b.condition));

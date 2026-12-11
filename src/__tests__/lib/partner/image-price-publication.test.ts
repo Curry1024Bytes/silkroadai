@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     templateModels: vi.fn(),
     tierPartners: vi.fn(),
     costs: vi.fn(),
+    fixedCosts: vi.fn(),
     guardTenant: vi.fn(),
     unsettled: vi.fn(),
     updateMarkup: vi.fn(),
@@ -52,6 +53,7 @@ const tx = {
     partnerWholesaleTierModelPrice: { findMany: mocks.templateModels },
     partnerWholesaleTierGroupDefault: { findMany: mocks.templateDefaults, update: mocks.updateTemplateMarkup },
     pricingCostRule: { findMany: mocks.costs },
+    platformMediaPricingRule: { findMany: mocks.fixedCosts },
     tenant: { updateMany: mocks.guardTenant, findMany: mocks.tierPartners },
     partnerRequest: { findFirst: mocks.unsettled },
 } as unknown as Prisma.TransactionClient;
@@ -135,6 +137,7 @@ beforeEach(() => {
             },
         },
     ]);
+    mocks.fixedCosts.mockResolvedValue([]);
     mocks.guardTenant.mockResolvedValue({ count: 1 });
     mocks.unsettled.mockResolvedValue(null);
     mocks.updateTemplateMarkup.mockResolvedValue({});
@@ -160,6 +163,111 @@ describe('image publication and partner price synchronization', () => {
                 ],
             },
         });
+    });
+
+    it('uses the unified procurement override even when the higher legacy cost would reject publication', async () => {
+        mocks.fixedCosts.mockResolvedValue([
+            {
+                model_id: 'catalog-model',
+                tier,
+                channel_id: 29,
+                upstream_model: modelName,
+                condition: '1k',
+                unit: 'image',
+                purchase_fixed_cny: 0.01,
+            },
+        ]);
+        mocks.manual.mockResolvedValue([
+            { tenant_id: tenant, group_key: tier, condition: '1k', retail_fixed_cny: 0.02, retail_fixed_unit: 'image' },
+        ]);
+        await stagePartnerImagePricePublication(tx, modelName, base);
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: {
+                    purchase_markup_ratios: expect.arrayContaining([{ model: modelName, condition: '1k', ratio: 0.3 }]),
+                },
+            }),
+        );
+    });
+
+    it('uses the simultaneous proposed procurement value, including explicit clearance to the legacy price', async () => {
+        mocks.fixedCosts.mockResolvedValue([
+            {
+                model_id: 'catalog-model',
+                tier,
+                channel_id: 29,
+                upstream_model: modelName,
+                condition: '1k',
+                unit: 'image',
+                purchase_fixed_cny: 0.01,
+            },
+        ]);
+        mocks.manual.mockResolvedValue([
+            { tenant_id: tenant, group_key: tier, condition: '1k', retail_fixed_cny: 0.02, retail_fixed_unit: 'image' },
+        ]);
+        await stagePartnerImagePricePublication(tx, modelName, base, undefined, {
+            tier,
+            amounts: new Map([['1k', 0.005]]),
+        });
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: {
+                    purchase_markup_ratios: expect.arrayContaining([
+                        { model: modelName, condition: '1k', ratio: 0.15 },
+                    ]),
+                },
+            }),
+        );
+        mocks.updateTemplateMarkup.mockClear();
+        await expect(
+            stagePartnerImagePricePublication(tx, modelName, base, undefined, {
+                tier,
+                amounts: new Map([['1k', null]]),
+            }),
+        ).rejects.toMatchObject({ code: 'partner_retail_below_wholesale' });
+        expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
+        await expect(
+            stagePartnerImagePricePublication(tx, modelName, base, undefined, {
+                tier,
+                amounts: new Map([['1k', 0.03]]),
+            }),
+        ).rejects.toMatchObject({ code: 'partner_retail_below_wholesale' });
+        expect(mocks.updateTemplateMarkup).not.toHaveBeenCalled();
+    });
+
+    it('uses a verified media procurement cost without any legacy quote and ignores a stale channel rule', async () => {
+        mocks.costs.mockResolvedValue([]);
+        mocks.fixedCosts.mockResolvedValue([
+            {
+                model_id: 'catalog-model',
+                tier,
+                channel_id: 29,
+                upstream_model: modelName,
+                condition: '1k',
+                unit: 'image',
+                purchase_fixed_cny: 0.01,
+            },
+            {
+                model_id: 'catalog-model',
+                tier,
+                channel_id: 31,
+                upstream_model: modelName,
+                condition: '2k',
+                unit: 'image',
+                purchase_fixed_cny: 0.01,
+            },
+        ]);
+        await stagePartnerImagePricePublication(tx, modelName, base);
+        expect(mocks.updateTemplateMarkup).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: {
+                    purchase_markup_ratios: [
+                        { model: modelName, condition: '1k', ratio: 0.3 },
+                        { model: 'unrelated', condition: '', ratio: 0.8 },
+                    ],
+                },
+            }),
+        );
     });
 
     it('does not invent costs for a changed channel and drops obsolete target pricing', async () => {

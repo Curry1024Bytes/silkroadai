@@ -8,6 +8,7 @@ import { tenantScope } from './tenant-scope';
 import { assertPricingCatalogWritable, PricingPublishError } from './pricing-publish-lock';
 import { pricingCostConfigSchema, calculateCostPricing } from './pricing-cost';
 import type { StoredPricingCostRule } from './pricing-cost-types';
+import { assertLegacyMediaPricingWritable } from './classified-pricing-guard';
 
 export const costRuleSaveSchema = z
     .object({
@@ -146,6 +147,13 @@ export async function saveCostRulesInTransaction(
         if (input.config.basis !== expectedBasis)
             throw new PricingPublishError('pricing_cost_basis', '成本计量方式与该模型类型不一致。', 400);
         const mapping = costMapping(model, input.tier, groups, { allowPending: true });
+        const units =
+            input.config.basis === 'image'
+                ? ['image']
+                : input.config.basis === 'video'
+                  ? [input.config.video_unit ?? 'second']
+                  : [];
+        await assertLegacyMediaPricingWritable(tx, { tiers: [input.tier], modelIds: [input.model_id], units });
         const existing = await tx.pricingCostRule.findUnique({
             where: { model_id_tier: { model_id: input.model_id, tier: input.tier } },
         });

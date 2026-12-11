@@ -18,6 +18,7 @@ import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { parseLoggedBill } from '@/lib/admin/pricing-bill-check';
+import { withPlatformMediaPublication } from '@/lib/admin/platform-media-lock';
 import { refreshPartnerPurchaseMarkups } from '@/lib/partner/model-pricing';
 import { loadPlatformBillingGroups, reconcilePartnerPricing } from '@/lib/partner/pricing-sync';
 import { reconcilePartnerRequests } from '@/lib/partner/reconcile';
@@ -462,6 +463,19 @@ export async function runPartnerEarning(): Promise<PartnerEarningResult> {
 
 /** 刷新采购加价后对账代理配置。任一步失败均独立记录。 */
 export async function runPartnerTick(): Promise<void> {
+    try {
+        // Use one cross-process lock for all source reads, snapshot commits and native
+        // reconciliation. The scheduler must never publish a half-updated platform price.
+        await withPlatformMediaPublication(
+            runPartnerTickLocked,
+            () => new Error('媒体定价正在发布，代理价格对账将在下一轮重试。'),
+        );
+    } catch (err) {
+        console.warn('[partner-pricing] 代理价格对账暂缓:', err);
+    }
+}
+
+async function runPartnerTickLocked(): Promise<void> {
     try {
         const { recoverInterruptedImagePublication } = await import('@/lib/admin/image-price-publication');
         await recoverInterruptedImagePublication();
