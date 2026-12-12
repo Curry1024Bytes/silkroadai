@@ -1370,7 +1370,10 @@ export function PartnerModelPrices({
                         </p>
                     </header>
                     <div className="overflow-x-auto">
-                        <table className="w-max text-left text-sm" aria-label={en ? 'Group pricing' : '分组定价'}>
+                        <table
+                            className="w-full min-w-max text-left text-sm"
+                            aria-label={en ? 'Group pricing' : '分组定价'}
+                        >
                             <thead
                                 className={`border-b ${dark ? 'border-slate-700 bg-slate-700 text-slate-200' : 'border-portal-line bg-portal-soft text-portal-muted'}`}
                             >
