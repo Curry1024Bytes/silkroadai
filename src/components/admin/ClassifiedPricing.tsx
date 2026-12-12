@@ -17,6 +17,7 @@ type RowDraft = Partial<Record<'purchase' | 'retail', string>>;
 type GroupDraft = Partial<Record<'purchase_rate' | 'retail_rate' | 'markup_percent', string>>;
 type Drafts = Record<string, RowDraft>;
 type GroupDrafts = Record<string, GroupDraft>;
+type SaveFeedback = { groupId: string; kind: 'success' | 'error'; message: string };
 type View = ClassifiedView;
 type Filter = PricingCategory | 'all';
 const endpoint = '/api/admin/pricing/classified';
@@ -179,8 +180,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     const [view, setView] = useState<View | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState<string | null>(null);
-    const [error, setError] = useState('');
-    const [notice, setNotice] = useState('');
+    const [loadError, setLoadError] = useState('');
+    const [saveFeedback, setSaveFeedback] = useState<SaveFeedback | null>(null);
     const [category, setCategory] = useState<Filter>(initialCategory ?? 'all');
     const [groupFilter, setGroupFilter] = useState('all');
     const [search, setSearch] = useState('');
@@ -202,7 +203,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     const refresh = useCallback(
         async (signal?: AbortSignal) => {
             setLoading(true);
-            setError('');
+            setLoadError('');
+            setSaveFeedback(null);
             try {
                 const response = await fetch(endpoint, { cache: 'no-store', signal });
                 const data = await response.json().catch(() => null);
@@ -211,7 +213,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                 setView(data);
             } catch (caught) {
                 if (!signal?.aborted)
-                    setError(
+                    setLoadError(
                         caught instanceof Error ? caught.message : en ? 'Unable to load pricing.' : '读取定价失败。',
                     );
             } finally {
@@ -250,14 +252,12 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     );
     const editRow = (row: ClassifiedPriceRow, field: keyof RowDraft, value: string) => {
         setDrafts((current) => ({ ...current, [row.id]: { ...current[row.id], [field]: value } }));
-        setNotice('');
-        setError('');
+        setSaveFeedback(null);
     };
 
     const editGroupRate = (group: ClassifiedGroup, field: keyof GroupDraft, value: string) => {
         setGroupDrafts((current) => ({ ...current, [group.id]: { ...current[group.id], [field]: value } }));
-        setNotice('');
-        setError('');
+        setSaveFeedback(null);
     };
 
     function changes(group: ClassifiedGroup): ClassifiedRowEdit[] {
@@ -369,8 +369,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     async function save(group: ClassifiedGroup) {
         if (busy) return;
         setSaving(group.id);
-        setError('');
-        setNotice('');
+        setSaveFeedback(null);
         try {
             const grouped = group.category === 'text' || group.category === 'component_token';
             const groupEdits = groupChanges(group);
@@ -407,9 +406,17 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
             if (!response.ok || !Array.isArray(result?.groups))
                 throw new Error(result?.message || (en ? 'Unable to save prices.' : '保存价格失败。'));
             clearDraft(group);
-            setNotice(en ? `Prices saved for ${group.display_name}.` : `${group.display_name} 定价已保存。`);
+            setSaveFeedback({
+                groupId: group.id,
+                kind: 'success',
+                message: en ? `Prices saved for ${group.display_name}.` : `${group.display_name} 定价已保存。`,
+            });
         } catch (caught) {
-            setError(caught instanceof Error ? caught.message : en ? 'Unable to save prices.' : '保存价格失败。');
+            setSaveFeedback({
+                groupId: group.id,
+                kind: 'error',
+                message: caught instanceof Error ? caught.message : en ? 'Unable to save prices.' : '保存价格失败。',
+            });
         } finally {
             setSaving(null);
         }
@@ -535,14 +542,9 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                         : '有未保存的修改。分组操作应用于整个计费分组，包括搜索结果中隐藏的模型。'}
                 </p>
             )}
-            {error && (
+            {loadError && (
                 <p role="alert" className="whitespace-pre-wrap text-sm text-red-600 dark:text-red-300">
-                    {error}
-                </p>
-            )}
-            {notice && (
-                <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
-                    {notice}
+                    {loadError}
                 </p>
             )}
             {loading && !view && (
@@ -671,26 +673,39 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                     </div>
                                 </div>
                             )}
-                            <div className="flex items-center gap-2">
-                                {hasChanges(group) && (
+                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                                {saveFeedback?.groupId === key && (
+                                    <p
+                                        role={saveFeedback.kind === 'success' ? 'status' : 'alert'}
+                                        className={`min-w-0 max-w-xs whitespace-pre-wrap break-words text-sm ${saveFeedback.kind === 'success' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-300'}`}
+                                    >
+                                        {saveFeedback.message}
+                                    </p>
+                                )}
+                                <div className="flex items-center gap-2">
+                                    {hasChanges(group) && (
+                                        <button
+                                            type="button"
+                                            className={button}
+                                            disabled={busy}
+                                            onClick={() => {
+                                                clearDraft(group);
+                                                if (saveFeedback?.groupId === key) setSaveFeedback(null);
+                                            }}
+                                        >
+                                            {en ? 'Discard' : '取消修改'}
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
-                                        className={button}
-                                        disabled={busy}
-                                        onClick={() => clearDraft(group)}
+                                        className={saveButton}
+                                        disabled={busy || !hasChanges(group)}
+                                        aria-label={`${en ? 'Save' : '保存'} ${group.display_name}`}
+                                        onClick={() => save(group)}
                                     >
-                                        {en ? 'Discard' : '取消修改'}
+                                        {saving === key ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
                                     </button>
-                                )}
-                                <button
-                                    type="button"
-                                    className={saveButton}
-                                    disabled={busy || !hasChanges(group)}
-                                    aria-label={`${en ? 'Save' : '保存'} ${group.display_name}`}
-                                    onClick={() => save(group)}
-                                >
-                                    {saving === key ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
-                                </button>
+                                </div>
                             </div>
                         </div>
                         {open && grouped && !group.rows.length && (

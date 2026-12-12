@@ -69,6 +69,7 @@ type Props = {
     children?: ReactNode;
     'aria-label'?: string;
     'aria-expanded'?: boolean;
+    role?: string;
     value?: string;
     placeholder?: string;
     disabled?: boolean;
@@ -96,6 +97,15 @@ function chooseCategory(category: string) {
     controls(render(), 'select')[0].onChange?.({ target: { value: category } });
     return render();
 }
+function saveFeedback(tree: ReactNode, name: string) {
+    const actions = controls(tree, 'div')
+        .filter(({ children }) => controls(children, 'button').some((props) => props['aria-label'] === `保存 ${name}`))
+        .find(
+            ({ children }) =>
+                Array.isArray(children) && children.some((child) => isValidElement<Props>(child) && child.type === 'p'),
+        );
+    return controls(actions?.children, 'p').map(({ role, children }) => ({ role, children }));
+}
 async function save(name: string) {
     const control = controls(render(), 'button').find((props) => props['aria-label'] === `保存 ${name}`);
     expect(control).toBeDefined();
@@ -109,6 +119,24 @@ const retailLabel = (name: string) => `${name} 整模型 主站售价 (元/秒)`
 const purchaseLabel = (name: string) => `${name} 整模型 采购价 (元/秒)`;
 
 describe('classified platform pricing', () => {
+    it('shows the save result beside the group that was saved', async () => {
+        fixture.view.groups = [group('上方分组', [row('First')]), group('下方分组', [row('Second')])];
+        change(render(), '下方分组 采购加价', '15');
+        await save('下方分组');
+        let tree = render();
+        expect(saveFeedback(tree, '下方分组')).toEqual([{ role: 'status', children: '下方分组 定价已保存。' }]);
+        expect(saveFeedback(tree, '上方分组')).toEqual([]);
+        expect(controls(tree, 'p').filter(({ role }) => role === 'status')).toHaveLength(1);
+
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ message: '保存遇到冲突。' }) });
+        change(tree, '上方分组 采购加价', '20');
+        await save('上方分组');
+        tree = render();
+        expect(saveFeedback(tree, '上方分组')).toEqual([{ role: 'alert', children: '保存遇到冲突。' }]);
+        expect(saveFeedback(tree, '下方分组')).toEqual([]);
+    });
+
     it('offers Wan procurement when absent and submits cost and group markup together', async () => {
         fixture.view.groups = [
             group('Wan 3.0', [row('Wan480', { purchase: null, recorded_purchase: null, purchase_source: null })]),
@@ -261,6 +289,7 @@ describe('classified platform pricing', () => {
             }),
         });
         await save('Wan');
+        expect(saveFeedback(render(), 'Wan')).toEqual([{ role: 'alert', children: 'Second publication failed' }]);
         expect(input(render(), purchaseLabel('First')).value).toBe('0.3');
         expect(input(render(), purchaseLabel('Second')).value).toBe('0.4');
         fetchMock.mockClear();
