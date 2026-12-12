@@ -183,6 +183,20 @@ describe('buildNewApiSyncPlan prices', () => {
         expect(plan.blocked).toBeNull();
     });
 
+    it('labels audio input rates in the price sync preview', () => {
+        const upstream = source();
+        upstream.prices.billingMode = { [MODEL]: 'tiered_expr' };
+        upstream.prices.billingExpr = {
+            [MODEL]: 'tier("base", p * 8 + ai * 4 + c * 40)',
+        };
+
+        const plan = buildNewApiSyncPlan(state(), upstream, NOW);
+
+        expect(plan.prices).toHaveLength(1);
+        expect(plan.prices[0].item.after.join(' ')).toContain('音频输入 ¥');
+        expect(plan.prices[0].item.after.join(' ')).not.toContain('undefined');
+    });
+
     it('follows changed new-api prices as a new version and preserves current cost/history', () => {
         const prior = price();
         const input = state({ prices: [prior, price({ id: 'old', effective_from: '2026-08-01T00:00:00.000Z' })] });
