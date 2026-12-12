@@ -92,6 +92,7 @@ import {
     listPartnerModelPrices,
     listPartnerPurchaseMarkups,
     listPartnerRetailMarkups,
+    listPartnerWholesaleTemplate,
     partnerRateEditSchema,
     refreshPartnerPurchaseMarkups,
     resolvePartnerModelPrice,
@@ -194,6 +195,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('partner video prices', () => {
+    it('does not report tenant billing-route readiness on a shared wholesale template', async () => {
+        mocks.wholesaleTemplates.mockResolvedValue([
+            { group_key: groupKey, model, condition: '480p·video', wholesale_ratio: 0.75 },
+        ]);
+        mocks.comparison.mockResolvedValue({ group_comparisons: [], model_comparisons: [] });
+
+        const template = await listPartnerWholesaleTemplate('A');
+        const templateCell = template.prices[0]?.cells.find((priceCell) => priceCell.condition === '480p·video');
+
+        expect(templateCell?.route_ready).toBeUndefined();
+        expect(templateCell?.wholesale_ratio).toBe(0.75);
+    });
+
     it('reads wholesale from the assigned tier while retaining tenant retail and owner rates', async () => {
         mocks.tenant.mockResolvedValue({ partner_wholesale_tier: 'B' });
         mocks.prices.mockResolvedValue([{ ...rows[1], wholesale_ratio: 0.99, retail_ratio: 0.8, owner_ratio: 0.9 }]);

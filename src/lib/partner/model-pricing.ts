@@ -1207,6 +1207,7 @@ export async function listPartnerWholesaleTemplate(tier: PartnerWholesaleTier) {
         ...row,
         cells: row.cells.map((cell) => ({
             ...cell,
+            route_ready: undefined,
             retail_fixed_cny: undefined,
             retail_fixed_unit: undefined,
             retail_ratio: null,
