@@ -103,7 +103,7 @@
 ## 现役生产环境（2026-12-12）
 
 生产运维以[部署与运维手册](deploy/部署与运维手册.md)为准。现役 VPS 是 `DS7898`（Ubuntu 24.04 LTS），
-在 Mac 上用 `ssh llmroute-new` 登录 `root@103.214.172.38:22`。
+在运维机上通过本地 SSH 别名 `llmroute-new` 登录。真实地址和主机指纹保存在运维机的 SSH 配置中。
 用 `llmroute_connect` 连接 DS7898 并开启本地 new-api（3000）、Portal PostgreSQL（5432）及 new-api PostgreSQL（15432）三条隧道。
 `/opt/silkroadai-portal` 是运行配置目录。按手册在独立 Linux/amd64 环境构建 Portal 镜像，在 DS7898 加载已校验工件后发布。
 

@@ -258,6 +258,7 @@ jobs:
             GH_TOKEN: ${{ github.token }}
             SOURCE_SHA: ${{ github.sha }}
             ARTIFACT_NAME: llmroute-linux-amd64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+            DEPLOY_HOST: ${{ vars.DS7898_RELEASE_HOST }}
         steps:
             - name: Load the restricted SSH identity into an ephemeral agent
               env:
@@ -266,6 +267,7 @@ jobs:
               run: |
                   set -euo pipefail
                   [[ -n "$DEPLOY_KEY" && -n "$DEPLOY_HOST_KEY" ]]
+                  [[ "$DEPLOY_HOST" =~ ^root@[A-Za-z0-9.-]+$ ]]
                   [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
                   install -d -m 700 "$RUNNER_TEMP/release-ssh"
                   eval "$(ssh-agent -s)" > /dev/null
@@ -311,7 +313,7 @@ jobs:
                     -o BatchMode=yes -o StrictHostKeyChecking=yes \
                     -o UserKnownHostsFile="$RUNNER_TEMP/release-ssh/known_hosts" \
                     -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=10 \
-                    -o ServerAliveInterval=30 root@103.214.172.38)
+                    -o ServerAliveInterval=30 "$DEPLOY_HOST")
                   current=$("${ssh_cmd[@]}" "status $SOURCE_SHA")
                   state=$(jq -r '.state' <<< "$current")
                   if [[ "$state" == ready || "$state" == deployed ]]; then

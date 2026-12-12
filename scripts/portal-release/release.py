@@ -2,6 +2,7 @@
 """Operator-side status and explicitly authorized production cutover."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from pathlib import Path
 REPO = 'Curry1024Bytes/silkroadai'
 SHA_RE = re.compile(r'[0-9a-f]{40}')
 KEY = Path.home() / '.ssh/llmroute-release-operator'
-HOST = 'root@103.214.172.38'
+HOST = os.environ.get('DS7898_RELEASE_HOST', 'llmroute-new')
 
 
 def call(args, *, capture=True):

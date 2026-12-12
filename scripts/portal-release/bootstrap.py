@@ -17,7 +17,7 @@ SSH = Path.home() / '.ssh'
 CI_KEY = SSH / 'llmroute-release-ci'
 OPERATOR_KEY = SSH / 'llmroute-release-operator'
 KNOWN = SSH / 'known_hosts'
-HOST = 'llmroute-new'
+HOST_ALIAS = 'llmroute-new'
 ENVIRONMENT = 'portal-candidate'
 SECRET = 'DS7898_RELEASE_KEY'
 
@@ -82,11 +82,17 @@ def main():
     repo = json.loads(run(['gh', 'repo', 'view', REPO, '--json', 'nameWithOwner,isPrivate']).stdout)
     if repo['nameWithOwner'] != REPO or repo['isPrivate']:
         raise RuntimeError('Repository identity or public release-credential boundary changed')
-    lines = [line.split() for line in KNOWN.read_text().splitlines()
-             if line.startswith('103.214.172.38 ssh-ed25519 ')]
+    ssh_config = run(['ssh', '-G', HOST_ALIAS]).stdout.splitlines()
+    hostname = next((line.split(maxsplit=1)[1] for line in ssh_config if line.startswith('hostname ')), '')
+    username = next((line.split(maxsplit=1)[1] for line in ssh_config if line.startswith('user ')), '')
+    if not hostname or username != 'root' or any(char.isspace() for char in hostname):
+        raise RuntimeError('The llmroute-new SSH alias must resolve to the root release host')
+    known_hosts = run(['ssh-keygen', '-F', hostname, '-f', str(KNOWN)]).stdout.splitlines()
+    lines = [line.split() for line in known_hosts if line and not line.startswith('#')]
     if len(lines) != 1 or not lines[0][1].startswith('ssh-ed25519'):
-        raise RuntimeError('A unique pinned DS7898 ED25519 host key is required')
-    hostkey = '103.214.172.38 ' + ' '.join(lines[0][1:])
+        raise RuntimeError('A unique pinned ED25519 host key is required for llmroute-new')
+    hostkey = hostname + ' ' + ' '.join(lines[0][1:])
+    release_host = 'root@' + hostname
     SSH.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SSH, 0o700)
     if OPERATOR_KEY.exists() or OPERATOR_KEY.with_suffix('.pub').exists():
@@ -116,26 +122,27 @@ def main():
                 raise RuntimeError('Legacy CI key has unsafe ownership or type; inspect manually')
             legacy.unlink()
     run(['gh', 'variable', 'set', 'DS7898_RELEASE_HOSTKEY', '--repo', REPO, '--body', hostkey], capture=False)
+    run(['gh', 'variable', 'set', 'DS7898_RELEASE_HOST', '--repo', REPO, '--body', release_host], capture=False)
 
     remote_tmp = 'portal-release-' + uuid.uuid4().hex
     remote_created = False
     try:
-        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST,
+        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST_ALIAS,
              'install -d -m 700 /tmp/' + remote_tmp], capture=False)
         remote_created = True
         files = [ROOT / 'scripts/portal-release' / name
                  for name in ('server.py', 'gateway.py', 'gateway-ci.py', 'install_server.py')]
         run(['scp', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', *map(str, files),
-             HOST + ':/tmp/' + remote_tmp + '/'], capture=False)
+             HOST_ALIAS + ':/tmp/' + remote_tmp + '/'], capture=False)
         install = 'python3 /tmp/' + remote_tmp + '/install_server.py /tmp/' + remote_tmp
-        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST, install],
+        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST_ALIAS, install],
             stdin=json.dumps({'ci_key': ci_public, 'operator_key': operator_public}), capture=False)
-        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST,
+        run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST_ALIAS,
              'rm -rf /tmp/' + remote_tmp], capture=False)
         remote_created = False
     finally:
         if remote_created:
-            sp.run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST,
+            sp.run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST_ALIAS,
                     'rm -rf /tmp/' + remote_tmp], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     print(json.dumps({'host': 'DS7898', 'ci_key': 'environment-scoped to portal-candidate/dev; no local copy retained',
                       'operator_key': 'status/deploy only; local operator machine',
