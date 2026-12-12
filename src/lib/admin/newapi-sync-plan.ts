@@ -3,6 +3,7 @@ import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { inferVendor, isImageModel, toDisplayName } from '@/lib/newapi/import-catalog';
 import { readSyncPrice } from '@/lib/newapi/catalog-sync-prices';
 import { syncModelModality } from '@/lib/newapi/catalog-sync-advanced';
+import type { ChannelGroupBillingUnit, NullableChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import {
     parseCatalogBillingDetails,
     catalogRequestMultiplierLines,
@@ -25,6 +26,7 @@ export interface SyncGroup extends TopologyGroup {
     id: string;
     display_name: string;
     updated_at: string;
+    billing_unit: NullableChannelGroupBillingUnit;
 }
 export interface SyncPrice {
     id: string;
@@ -152,11 +154,19 @@ export function currentSyncPrice(state: SyncState, modelId: string, tier: string
     );
 }
 export const PROTECTED_SKU = /^gpt-image-2-(1k|2k|4k)$/;
-/** A catalog price that can actually be charged for the model's modality. */
-export function validSyncPrice(value: PriceValues | null, modality: string): boolean {
+/** A catalog price that can actually be charged using the configured group unit. */
+export function validSyncPrice(value: PriceValues | null, billingUnit: NullableChannelGroupBillingUnit): boolean {
+    if (!billingUnit) return false;
     if (value?.billing_details) {
         try {
-            return parseCatalogBillingDetails(value.billing_details) !== null;
+            const details = parseCatalogBillingDetails(value.billing_details);
+            const units: Record<ChannelGroupBillingUnit, string> = {
+                token: 'cny_per_million_tokens',
+                image: 'cny_per_image',
+                second: 'cny_per_second',
+                call: 'cny_per_request',
+            };
+            return details?.unit === units[billingUnit];
         } catch {
             return false;
         }
@@ -164,9 +174,9 @@ export function validSyncPrice(value: PriceValues | null, modality: string): boo
     const ok = (amount: number | null) => amount !== null && Number.isFinite(amount) && amount >= 0;
     return (
         !!value &&
-        (modality === 'image'
-            ? ok(value.per_image_cny)
-            : value.per_image_cny === null && ok(value.input_cny_per_1m) && ok(value.output_cny_per_1m))
+        (billingUnit === 'token'
+            ? value.per_image_cny === null && ok(value.input_cny_per_1m) && ok(value.output_cny_per_1m)
+            : ok(value.per_image_cny) && value.input_cny_per_1m === null && value.output_cny_per_1m === null)
     );
 }
 function groupRatioNames(raw: unknown): Set<string> {
@@ -277,7 +287,8 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             `${ambiguous.length} 个渠道同时属于多个分组，无法判断归属，本次不登记：${listed(ambiguous)}`,
         );
 
-    // 2. Tier registries follow new-api; new sellable groups become enabled tiers.
+    // 2. Discover new-api groups as disabled candidates. An admin must assign a billing unit
+    // and explicitly enable a group before it can publish models or prices.
     const channelLines = (ids: number[]) =>
         ids.length ? ids.map((id) => `#${id} ${channelById.get(id)?.name ?? '（new-api 中已不存在）'}`) : ['没有渠道'];
     const groupStatus = (enabled: boolean) => (enabled ? '状态：已启用' : '状态：停用');
@@ -316,8 +327,9 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 display_name: source.groups[name],
                 newapi_group: name,
                 newapi_channel_ids: ids,
-                enabled: true,
+                enabled: false,
                 is_default: false,
+                billing_unit: null,
                 tier_level: level++,
                 updated_at: '',
             };
@@ -327,7 +339,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 name,
                 'create',
                 ['尚无档次'],
-                [...channelLines(ids), groupStatus(true)],
+                [...channelLines(ids), groupStatus(false)],
                 next.display_name,
             );
             plan.groups.push({ item: row, current, next });
@@ -402,7 +414,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         const { channel_id: channelId, upstream_model: upstream } = mapping;
         const current = model.id ? currentSyncPrice(state, model.id, tier, now) : null;
         if (PROTECTED_SKU.test(model.slug))
-            return current && validSyncPrice(current, model.modality)
+            return current && validSyncPrice(current, group.billing_unit)
                 ? { ok: true, current, next: null }
                 : { ok: false, issue: 'protected', reason: '' };
         const routedChannel = channelById.get(channelId);
@@ -422,10 +434,10 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             upstream,
             group.newapi_group,
             pluginOnly ? routedChannel.taskPluginKey : undefined,
+            group.billing_unit,
         );
         if (!live.price) return { ok: false, issue: 'missing', reason: live.reason ?? '价格不完整' };
-        if (!live.price.billing_details && (live.basis === 'request') !== (model.modality === 'image'))
-            return { ok: false, issue: 'unsupported', reason: '' };
+        if (!validSyncPrice(live.price, group.billing_unit)) return { ok: false, issue: 'unsupported', reason: '' };
         const pluginSecondVideo = pluginOnly && live.basis === 'second';
         if (current && equal(valueOf(current), valueOf(live.price)))
             return { ok: true, current, next: null, pluginSecondVideo };

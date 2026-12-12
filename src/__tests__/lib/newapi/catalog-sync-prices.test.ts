@@ -5,6 +5,7 @@ vi.mock('@/lib/newapi/client', () => ({ getOption: forbiddenIo.getOption, putOpt
 vi.mock('@/lib/db', () => ({ prisma: { channelGroup: { findFirst: forbiddenIo.findFirst } } }));
 
 import { readSyncPrice, type RawSyncPrices } from '@/lib/newapi/catalog-sync-prices';
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import { CHAT_FX, IMAGE_FX } from '@/lib/newapi/pricing-sync';
 
 function fixture(overrides: Partial<RawSyncPrices> = {}): RawSyncPrices {
@@ -203,5 +204,71 @@ describe('readSyncPrice from global new-api options', () => {
         };
         expect(readSyncPrice(Object.freeze(raw), 'gpt-5.4', '企业级').reason).toBeNull();
         expect(raw.modelRatio).toEqual({ 'gpt-5.4': 0.5 });
+    });
+});
+
+describe('readSyncPrice using the Portal group billing unit', () => {
+    const readForUnit = (unit: ChannelGroupBillingUnit | null, raw: Partial<RawSyncPrices> = {}) =>
+        readSyncPrice(fixture(raw), 'gpt-5.4', '企业级', undefined, unit);
+
+    it('reports a missing ModelRatio for the model in a configured token group', () => {
+        const result = readForUnit('token', { modelRatio: {}, completionRatio: { 'gpt-5.4': 4 } });
+        expect(result.price).toBeNull();
+        expect(result.reason).toContain('ModelRatio 缺少「gpt-5.4」');
+        expect(result.basis).toBe('token');
+    });
+
+    it('requires ModelRatio and CompletionRatio for a token group even when ModelPrice is present', () => {
+        const result = readForUnit('token', {
+            modelPrice: { 'gpt-5.4': 0.12 },
+            modelRatio: { 'gpt-5.4': 0.5 },
+            completionRatio: { 'gpt-5.4': 4 },
+        });
+        expect(result.price).toBeNull();
+        expect(result.reason).toContain('ModelPrice');
+        expect(result.basis).toBe('token');
+    });
+
+    it('uses ModelPrice for a per-image group without requiring ModelRatio', () => {
+        const result = readForUnit('image', {
+            modelPrice: { 'gpt-5.4': 0.12 },
+            modelRatio: null,
+            completionRatio: null,
+        });
+        expect(result).toMatchObject({
+            reason: null,
+            basis: 'request',
+            price: {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: rounded(0.12 * IMAGE_FX * 1.5),
+                billing_details: { unit: 'cny_per_image' },
+            },
+        });
+    });
+
+    it('uses the explicit second-price configuration and rejects request prices for a second group', () => {
+        const second = readSyncPrice(
+            fixture({ taskBillingPricing: { 'gpt-5.4': { mode: 'per-second', default_price: 0.2 } } }),
+            'gpt-5.4',
+            '企业级',
+            undefined,
+            'second',
+        );
+        expect(second).toMatchObject({
+            reason: null,
+            basis: 'second',
+            price: { billing_details: { unit: 'cny_per_second' } },
+        });
+
+        const requestOnly = readForUnit('second', { modelPrice: { 'gpt-5.4': 0.12 } });
+        expect(requestOnly.price).toBeNull();
+        expect(requestOnly.reason).toContain('秒价配置');
+    });
+
+    it('does not publish a price before the group billing unit is configured', () => {
+        const result = readForUnit(null);
+        expect(result).toMatchObject({ price: null, basis: null });
+        expect(result.reason).toContain('尚未设置统一计费单位');
     });
 });

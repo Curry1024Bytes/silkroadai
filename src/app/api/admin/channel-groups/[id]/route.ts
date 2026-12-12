@@ -8,6 +8,7 @@ import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { tenantScope } from '@/lib/admin/tenant-scope';
 import { mirrorsNewApiGroups, mirroredGroupMessage } from '@/lib/channel-group-source';
+import { CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
 
 export const runtime = 'nodejs';
 
@@ -33,6 +34,7 @@ const updateSchema = z.object({
     enabled: z.boolean().optional(),
     is_default: z.boolean().optional(),
     newapi_channel_ids: z.array(z.number().int().positive()).optional(),
+    billing_unit: z.enum(CHANNEL_GROUP_BILLING_UNITS).nullable().optional(),
 });
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -72,7 +74,8 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             const mirrored = mirrorsNewApiGroups(existing.tenant_id);
             if (
                 mirrored &&
-                (!existing.upstream_present || Object.keys(parsed.data).some((key) => key !== 'is_default'))
+                (!existing.upstream_present ||
+                    Object.keys(parsed.data).some((key) => key !== 'is_default' && key !== 'billing_unit'))
             )
                 return NextResponse.json(
                     { error: 'newapi_managed_group', message: mirroredGroupMessage },
@@ -80,8 +83,20 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
                 );
             const nextIsDefault = parsed.data.is_default ?? existing.is_default;
             const nextEnabled = parsed.data.enabled ?? existing.enabled;
+            const nextBillingUnit = Object.hasOwn(parsed.data, 'billing_unit')
+                ? parsed.data.billing_unit
+                : existing.billing_unit;
             if (nextIsDefault && !nextEnabled) {
                 return NextResponse.json({ error: 'default_tier_must_be_enabled' }, { status: 409 });
+            }
+            if (nextEnabled && !nextBillingUnit) {
+                return NextResponse.json(
+                    {
+                        error: 'active_tier_requires_billing_unit',
+                        message: '请先设置本组统一计费单位，再启用档次。',
+                    },
+                    { status: 409 },
+                );
             }
             if (existing.is_default && existing.enabled && !nextIsDefault) {
                 return NextResponse.json(

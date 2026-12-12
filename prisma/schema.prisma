@@ -1387,6 +1387,8 @@ model ChannelGroup {
   tier_level         Int       @default(0) // 排序 / 档位
   enabled            Boolean   @default(true)
   is_default         Boolean   @default(false) // 每租户启用档次中必须且只能有一个默认档
+  // 目录同步按整组解释价格单位；null 表示待管理员确认，绝不按模型特征猜测。
+  billing_unit       String?   @db.VarChar(16) // token | image | second | call
   // 该档对应 new-api 哪些 channel id —— 是 Portal 模型映射/定价校验的事实源；
   // 真正请求路由仍由 new-api 按 group 执行。
   newapi_channel_ids Int[]     @default([])

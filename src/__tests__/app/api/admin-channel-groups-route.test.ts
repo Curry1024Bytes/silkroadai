@@ -60,7 +60,13 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 
 const SUPERADMIN = { role: 'superadmin', tenant_id: null, user: null, viaBreakGlass: true };
 const PARTNER = { role: 'admin', tenant_id: 'tenant-7', user: { id: 'a1' }, viaBreakGlass: false };
-const VALID = { key: 'official', display_name: '官方稳定', newapi_group: 'official', newapi_channel_ids: [8] };
+const VALID = {
+    key: 'official',
+    display_name: '官方稳定',
+    newapi_group: 'official',
+    newapi_channel_ids: [8],
+    billing_unit: 'token',
+};
 
 function req(method = 'GET', body?: object, url = 'https://x/api/admin/channel-groups') {
     return new NextRequest(url, {
@@ -310,6 +316,7 @@ describe('PUT/DELETE /api/admin/channel-groups/[id]', () => {
             enabled: true,
             newapi_group: 'official',
             newapi_channel_ids: [8],
+            billing_unit: 'token',
         });
         const res = await PUT(
             req('PUT', { is_default: true, display_name: '官方' }, 'https://x/api/admin/channel-groups/cg1'),
@@ -339,6 +346,7 @@ describe('PUT/DELETE /api/admin/channel-groups/[id]', () => {
                 enabled: true,
                 newapi_group: 'default',
                 newapi_channel_ids: [1],
+                billing_unit: 'token',
             });
             const res = await PUT(req('PUT', change, 'https://x/api/admin/channel-groups/cg1'), { params: params() });
             expect(res.status).toBe(409);
@@ -366,6 +374,7 @@ describe('PUT/DELETE /api/admin/channel-groups/[id]', () => {
             is_default: false,
             enabled: true,
             newapi_channel_ids: [],
+            billing_unit: 'token',
         });
         mockFindMany.mockResolvedValue([{ key: 'sale', newapi_group: 'sale', newapi_channel_ids: [6] }]);
         const res = await PUT(req('PUT', { newapi_channel_ids: [6] }, 'https://x/api/admin/channel-groups/cg1'), {
@@ -385,6 +394,7 @@ describe('PUT/DELETE /api/admin/channel-groups/[id]', () => {
             is_default: false,
             enabled: false,
             newapi_channel_ids: [],
+            billing_unit: 'token',
         });
         const res = await PUT(req('PUT', { enabled: true }, 'https://x/api/admin/channel-groups/cg1'), {
             params: params(),
@@ -403,6 +413,7 @@ describe('PUT/DELETE /api/admin/channel-groups/[id]', () => {
             is_default: false,
             enabled: true,
             newapi_channel_ids: [8, 9],
+            billing_unit: 'token',
         });
         mockCatalogFindMany.mockResolvedValue([
             { id: 'm1', slug: 'gpt-pro', upstream_map: { official: { channel_id: 9 } } },

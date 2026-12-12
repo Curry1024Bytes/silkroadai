@@ -7,6 +7,7 @@ import { resolveAdmin } from '@/lib/admin/auth';
 import { tenantScope, tenantForInsert } from '@/lib/admin/tenant-scope';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { mirrorsNewApiGroups, mirroredGroupMessage } from '@/lib/channel-group-source';
+import { CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
 
 export const runtime = 'nodejs';
 
@@ -27,6 +28,7 @@ const createSchema = z.object({
     enabled: z.boolean().optional().default(false),
     is_default: z.boolean().optional().default(false),
     newapi_channel_ids: z.array(z.number().int().positive()).optional().default([]),
+    billing_unit: z.enum(CHANNEL_GROUP_BILLING_UNITS).nullable().optional().default(null),
 });
 
 export async function GET(request: NextRequest) {
@@ -84,6 +86,9 @@ export async function POST(request: NextRequest) {
     }
     if (data.enabled && data.newapi_channel_ids.length === 0) {
         return NextResponse.json({ error: 'active_tier_requires_channels' }, { status: 400 });
+    }
+    if (data.enabled && !data.billing_unit) {
+        return NextResponse.json({ error: 'active_tier_requires_billing_unit' }, { status: 400 });
     }
 
     // Retry generated-key uniqueness conflicts without letting a pending price publication interleave.

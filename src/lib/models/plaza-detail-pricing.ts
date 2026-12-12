@@ -3,6 +3,7 @@ import 'server-only';
 import type { TieredPricingDetails } from '@/lib/admin/pricing-publish-types';
 import { BASE_FX, catalogMatches, groupRatioOf, readBasePrice } from '@/lib/admin/pricing-simple-core';
 import { readSyncPrice, syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
+import type { NullableChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import { syncDictionary } from '@/lib/newapi/catalog-sync-advanced';
 import { sanitizeCatalogDisplayDetails } from './catalog-pricing-details';
 import { flattenBase, officialMultiplierOf } from '@/lib/customer-pricing/math';
@@ -17,12 +18,13 @@ export function verifiedPlazaBreakdown(
     slug: string,
     published: TierPricing,
     reference?: { shape: string; cells: unknown },
+    billingUnit?: NullableChannelGroupBillingUnit,
 ): PlazaPriceBreakdown | null {
     try {
         const groupMultiplier = groupRatioOf(options, publicGroup);
         if (groupMultiplier === null) return null;
         const raw = syncPricesFromOptions(options);
-        const expected = readSyncPrice(raw, upstreamModel, publicGroup).price;
+        const expected = readSyncPrice(raw, upstreamModel, publicGroup, undefined, billingUnit).price;
         if (!expected) return null;
         const comparable = (quote: TierPricing | NonNullable<typeof expected>) => ({
             ...quote,

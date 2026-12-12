@@ -6,6 +6,7 @@ import {
     scaleCatalogBillingDetails,
     type CatalogBillingDetails,
 } from '@/lib/models/catalog-pricing-details';
+import type { ChannelGroupBillingUnit, NullableChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 
 /** Global new-api options, read once by the caller. Never use channel.model_ratio here. */
 export interface RawSyncPrices {
@@ -100,12 +101,11 @@ function validCatalogAmount(amount: number, positiveBeforeRounding: boolean): bo
 
 /**
  * Read standard retail prices for the exact model and new-api group, without I/O or mutations.
- * An explicit ModelPrice takes precedence over token ratios, including zero. Otherwise both
- * ModelRatio and CompletionRatio are required; missing values never imply a free price or 1x.
- * Model names do not determine the billing basis: token-priced image models stay token-priced.
+ * The legacy path infers the billing basis from ModelPrice; the configured-group path below
+ * selects the unit first and then reads only the corresponding new-api price configuration.
  * User-specific GroupGroupRatio adjustments are intentionally outside the standard catalog.
  */
-export function readSyncPrice(
+function readSyncPriceLegacy(
     raw: RawSyncPrices,
     model: string,
     group: string,
@@ -231,5 +231,98 @@ export function readSyncPrice(
         };
     } catch {
         return unavailable('缓存计费价格无效或超出目录精度', basis);
+    }
+}
+
+const basisForUnit = (unit: ChannelGroupBillingUnit): SyncPriceResult['basis'] =>
+    unit === 'token' ? 'token' : unit === 'second' ? 'second' : 'request';
+
+const billingDetailsUnit = (price: SyncRetailPrice | null): string | null => {
+    const details = price?.billing_details;
+    return details && typeof details === 'object' && 'unit' in details ? String(details.unit) : null;
+};
+
+const detailsUnitForGroupUnit = (unit: ChannelGroupBillingUnit) =>
+    unit === 'token'
+        ? 'cny_per_million_tokens'
+        : unit === 'image'
+          ? 'cny_per_image'
+          : unit === 'second'
+            ? 'cny_per_second'
+            : 'cny_per_request';
+
+/**
+ * Read prices using the configured unit for the entire Portal group. The group unit selects
+ * the price dictionary; model names and the presence of a per-model ModelPrice never select it.
+ */
+export function readSyncPrice(
+    raw: RawSyncPrices,
+    model: string,
+    group: string,
+    taskPluginKey?: string,
+    groupBillingUnit?: NullableChannelGroupBillingUnit,
+): SyncPriceResult {
+    if (groupBillingUnit === undefined) return readSyncPriceLegacy(raw, model, group, taskPluginKey);
+    if (!model.trim()) return unavailable('缺少 new-api 模型名');
+    if (!group.trim()) return unavailable('缺少 new-api 分组名');
+    if (groupBillingUnit === null) return unavailable('Portal 档次尚未设置统一计费单位');
+
+    const basis = basisForUnit(groupBillingUnit);
+    const groupRatios = parseDictionary(raw.groupRatio, 'GroupRatio');
+    if (groupRatios.dictionary === null) return unavailable(groupRatios.reason, basis);
+    const groupRatio = readNumber(groupRatios.dictionary, group, 'GroupRatio');
+    if (groupRatio.value === null) return unavailable(groupRatio.reason, basis);
+
+    const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey);
+    if (advanced) {
+        if (!advanced.price) return unavailable(advanced.reason ?? '价格配置不完整', basis);
+        if (billingDetailsUnit(advanced.price) !== detailsUnitForGroupUnit(groupBillingUnit))
+            return unavailable(`模型的高级计费单位与档次「${group}」设置的${groupBillingUnit}单位不一致`, basis);
+        return { ...advanced, basis };
+    }
+
+    if (groupBillingUnit === 'token') {
+        const modelPrices = parseDictionary(raw.modelPrice, 'ModelPrice');
+        if (modelPrices.dictionary && Object.hasOwn(modelPrices.dictionary, model))
+            return unavailable(`模型配置了 ModelPrice，与档次「${group}」的 Token 单位不一致`, basis);
+        // Token groups do not depend on ModelPrice being present or parseable.
+        return readSyncPriceLegacy({ ...raw, modelPrice: '{}' }, model, group, taskPluginKey);
+    }
+
+    // ModelPrice alone represents a fixed request price, not a duration price. A second-based
+    // group must have explicit per-second metadata (task billing or a supported plugin formula).
+    if (groupBillingUnit === 'second')
+        return unavailable('缺少 new-api 秒价配置（task_billing_pricing 或渠道专属秒价表达式）', basis);
+
+    const modelPrices = parseDictionary(raw.modelPrice, 'ModelPrice');
+    if (modelPrices.dictionary === null) return unavailable(modelPrices.reason, basis);
+    const modelPrice = readNumber(modelPrices.dictionary, model, 'ModelPrice');
+    if (modelPrice.value === null) return unavailable(modelPrice.reason, basis);
+    if (!Number.isFinite(IMAGE_FX) || IMAGE_FX <= 0) return unavailable('固定单位价格换算配置无效', basis);
+    const amount = Number((modelPrice.value * IMAGE_FX * groupRatio.value).toFixed(4));
+    if (!validCatalogAmount(amount, modelPrice.value > 0 && groupRatio.value > 0))
+        return unavailable('固定单位价格超出目录可保存的范围或精度', basis);
+    try {
+        const scheduledDiscount = catalogScheduledDiscount(raw.scheduledDiscount, model);
+        const billingDetails = parseCatalogBillingDetails({
+            version: 1,
+            mode: 'media',
+            unit: detailsUnitForGroupUnit(groupBillingUnit),
+            default_price: amount,
+            resolution_prices: {},
+            ...(scheduledDiscount ? { scheduled_discount: scheduledDiscount } : {}),
+        });
+        return {
+            price: {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: amount,
+                billing_details: billingDetails,
+            },
+            reason: null,
+            basis,
+        };
+    } catch (error) {
+        return unavailable(error instanceof Error ? `价格规则无法同步：${error.message}` : '价格规则无法同步', basis);
     }
 }

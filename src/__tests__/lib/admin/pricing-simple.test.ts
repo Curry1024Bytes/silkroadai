@@ -368,7 +368,7 @@ function setupPendingImageModel() {
     state.models = [model];
     state.groups = (state.groups as Array<Record<string, unknown>>)
         .filter((group) => group.key === 'pool')
-        .map((group) => ({ ...group, updated_at: new Date(0) }));
+        .map((group) => ({ ...group, billing_unit: 'image', updated_at: new Date(0) }));
     state.source = {
         channels: [{ id: 13, name: 'Images', status: 1, groups: ['default'], models: [model.slug] }],
         groups: { default: '号池' },

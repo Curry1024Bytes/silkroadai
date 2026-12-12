@@ -58,6 +58,7 @@ function group(tenant = TENANT): GroupRow {
         newapi_channel_ids: [1],
         enabled: true,
         is_default: true,
+        billing_unit: 'token',
         tier_level: 0,
         updated_at: OLD,
     };
@@ -293,8 +294,37 @@ describe('new-api sync signed preview and transactional apply', () => {
         expect(writes).toEqual([]);
     });
 
-    it('creates image/video models with structured prices and never writes a false per-image scalar', async () => {
-        source.channels[0].models = ['banana', 'video-test'];
+    it('prices image and video models only in groups configured for their billing units', async () => {
+        source.channels[0].models = ['gpt-test'];
+        source.groups.images = 'Images';
+        source.groups.videos = 'Videos';
+        source.prices.groupRatio = { sale: 1, images: 1, videos: 1 };
+        store.groups.push(
+            {
+                ...group(),
+                id: 'images-group',
+                key: 'images',
+                display_name: 'Images',
+                newapi_group: 'images',
+                newapi_channel_ids: [2],
+                is_default: false,
+                billing_unit: 'image',
+            },
+            {
+                ...group(),
+                id: 'videos-group',
+                key: 'videos',
+                display_name: 'Videos',
+                newapi_group: 'videos',
+                newapi_channel_ids: [3],
+                is_default: false,
+                billing_unit: 'second',
+            },
+        );
+        source.channels.push(
+            { id: 2, name: 'Images', status: 1, groups: ['images'], models: ['banana'] },
+            { id: 3, name: 'Videos', status: 1, groups: ['videos'], models: ['video-test'] },
+        );
         source.prices.imageResolutionPrice = { banana: { '1K': 0.5, '2K': 0.8, '4K': 1 } };
         source.prices.taskBillingPricing = {
             'video-test': { mode: 'per-second', resolution_prices: { '1080p': 1.5 } },
@@ -391,15 +421,22 @@ describe('new-api sync signed preview and transactional apply', () => {
         });
     });
 
-    it('enables a new group that has channels and a GroupRatio and publishes its priced models', async () => {
+    it('keeps new groups disabled until the billing unit is configured, then publishes its models', async () => {
         addExternalGroup();
         const preview = await previewNewApiSync(TENANT);
         await applyNewApiSync(TENANT, null, preview.preview_token);
         expect(store.groups.find((row) => row.key === 'external')).toMatchObject({
-            enabled: true,
+            enabled: false,
+            billing_unit: null,
             is_default: false,
             newapi_channel_ids: [13],
         });
+        expect(store.models.find((row) => row.slug === 'claude-new')).toBeUndefined();
+        const externalGroup = store.groups.find((row) => row.key === 'external')!;
+        externalGroup.enabled = true;
+        externalGroup.billing_unit = 'token';
+        const secondPreview = await previewNewApiSync(TENANT);
+        await applyNewApiSync(TENANT, null, secondPreview.preview_token);
         expect(store.models.find((row) => row.slug === 'claude-new')).toMatchObject({
             enabled: true,
             upstream_map: { external: { channel_id: 13, upstream_model: 'claude-new' } },
@@ -519,22 +556,27 @@ describe('new-api sync keeps the catalog aligned', () => {
         expect(writes).toEqual([]);
     });
 
-    it.each(['chat', 'image'] as const)(
-        'does not publish an existing %s model whose live billing basis contradicts its catalog modality',
-        async (modality) => {
-            store.models[0].enabled = false;
-            store.models[0].modality = modality;
-            source.channels[0].models = ['gpt-test'];
-            if (modality === 'chat') source.prices.modelPrice = { 'gpt-test': 0.12 };
-            const preview = await previewNewApiSync(TENANT);
-            expect(preview.items).toEqual([]);
-            expect(preview.warnings.join(' ')).toContain('计费方式无法');
-            await expect(applyNewApiSync(TENANT, null, preview.preview_token)).rejects.toMatchObject({
-                code: 'nothing_to_sync',
-            });
-            expect(writes).toEqual([]);
-        },
-    );
+    it('does not publish a fixed-price chat model into a token group', async () => {
+        store.models[0].enabled = false;
+        source.channels[0].models = ['gpt-test'];
+        source.prices.modelPrice = { 'gpt-test': 0.12 };
+        const preview = await previewNewApiSync(TENANT);
+        expect(preview.items).toEqual([]);
+        expect(preview.warnings.join(' ')).toContain('ModelPrice');
+        await expect(applyNewApiSync(TENANT, null, preview.preview_token)).rejects.toMatchObject({
+            code: 'nothing_to_sync',
+        });
+        expect(writes).toEqual([]);
+    });
+
+    it('publishes a token-priced image-modality model in a token group', async () => {
+        store.models[0].enabled = false;
+        store.models[0].modality = 'image';
+        source.channels[0].models = ['gpt-test'];
+        const preview = await previewNewApiSync(TENANT);
+        expect(preview.items.some((row) => row.kind === 'model' && row.change === 'publish')).toBe(true);
+        expect(preview.warnings).toEqual([]);
+    });
 
     it('refuses to apply when the default tier would lose every channel', async () => {
         source.channels = [];

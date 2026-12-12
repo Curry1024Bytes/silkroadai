@@ -10,6 +10,7 @@ import { readNewApiSyncSource, type NewApiSyncSource } from './newapi-sync-sourc
 import { buildNewApiSyncPlan, canonicalSync, type SyncState, type SyncPlan } from './newapi-sync-plan';
 import type { NewApiSyncPreview } from './newapi-sync-types';
 import { mirrorsNewApiGroups } from '@/lib/channel-group-source';
+import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 
 export class NewApiSyncError extends Error {
     constructor(
@@ -51,6 +52,7 @@ export async function readSyncState(db: SyncDb, tenantId: string): Promise<SyncS
                 enabled: true,
                 is_default: true,
                 tier_level: true,
+                billing_unit: true,
                 updated_at: true,
                 upstream_synced_at: true,
             },
@@ -94,6 +96,7 @@ export async function readSyncState(db: SyncDb, tenantId: string): Promise<SyncS
         groups: groups.map((row) => ({
             ...row,
             newapi_channel_ids: [...row.newapi_channel_ids].sort((a, b) => a - b),
+            billing_unit: parseChannelGroupBillingUnit(row.billing_unit),
             updated_at: row.updated_at.toISOString(),
             upstream_synced_at: row.upstream_synced_at?.toISOString() ?? null,
         })),
@@ -259,6 +262,7 @@ export async function applyNewApiSync(tenantId: string, userId: string | null, t
                             display_name: next.display_name,
                             newapi_group: next.newapi_group,
                             newapi_channel_ids: next.newapi_channel_ids,
+                            billing_unit: next.billing_unit,
                             enabled: next.enabled,
                             is_default: false,
                             tier_level: next.tier_level,

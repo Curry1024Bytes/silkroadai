@@ -49,6 +49,7 @@ const group = (key: string, channel: number, extra: Record<string, unknown> = {}
     display_name: `Label ${key}`,
     newapi_group: `billing-${key}`,
     newapi_channel_ids: [channel],
+    billing_unit: 'token',
     is_default: key === 'sale',
     enabled: true,
     tier_level: channel,
@@ -280,7 +281,7 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         catalogFixture(
             [model('sd-2-vip-720', { sale: route(1), premium: route(2) }, [price('sale'), price('premium')])],
             [
-                group('sale', 1, { newapi_group: 'SD特惠', display_name: '按秒计费' }),
+                group('sale', 1, { newapi_group: 'SD特惠', display_name: '按秒计费', billing_unit: 'second' }),
                 group('premium', 2, { newapi_group: 'Claude-Kiro高智商99缓', display_name: '企业专用，先测后用' }),
             ],
         );
@@ -730,7 +731,7 @@ it('groups the SD special SKUs under one model and uses the group’s exact pric
             model('sd-2.0-官方版-720p', { sd: route(21) }, [sdPrice(1.02)]),
             model('seedance2.0-pro-720p', { sale: route(1) }),
         ],
-        [group('sale', 1), group('sd', 21, { newapi_group: 'SD特惠' })],
+        [group('sale', 1), group('sd', 21, { newapi_group: 'SD特惠', billing_unit: 'second' })],
     );
     const catalog = await loadBrowserCatalog(undefined, { useNewApiGroupNames: true });
     expect(catalog.models.map((item) => item.slug)).toEqual(['seedance2.0-pro-720p', 'sd-2-mini']);
@@ -765,7 +766,7 @@ it('only folds priced SD special conditions into the partner model and hides an 
             model('sd-2-mini-480-novideo', { sd: route(21) }, [{ ...price('sd'), billing_details: unit(0.125) }]),
             model('sd-2.5-720P-限时特价', { sd: route(21) }, [{ ...price('sd'), billing_details: unit(0.87) }]),
         ],
-        [group('sale', 1), group('sd', 21, { newapi_group: 'SD特惠' })],
+        [group('sale', 1), group('sd', 21, { newapi_group: 'SD特惠', billing_unit: 'second' })],
     );
     const quote = {
         input_cny_per_1m: null,

@@ -27,6 +27,7 @@ import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { resolveVideoPriceEvidence, type PriceProvenanceVerification } from './price-provenance';
 import { loadCustomerOfficialQuotes } from '@/lib/customer-pricing/presentation';
 import { verifiedPlazaBreakdown } from './plaza-detail-pricing';
+import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import type { PlazaPriceBreakdown } from './plaza-types';
 
 export type { BrowserCatalog, BrowserModelPricing, BrowserTier } from '@/lib/models/catalog-browser-types';
@@ -240,6 +241,7 @@ export async function loadBrowserCatalog(
                 enabled: true,
                 tier_level: true,
                 upstream_synced_at: true,
+                billing_unit: true,
             },
         }),
         userId && !partner ? listUserTierMultipliers(userId) : Promise.resolve([]),
@@ -256,6 +258,9 @@ export async function loadBrowserCatalog(
 
     const referenceByModelTier = new Map(references.map((row) => [`${row.model_id}\u0000${row.tier_key}`, row]));
     const topology = new ChannelGroupTopology(PLATFORM_TENANT_ID, groups);
+    const billingUnitByTier = new Map(
+        groups.map((group) => [group.key, parseChannelGroupBillingUnit(group.billing_unit)]),
+    );
     const scales = partner ? new Map<string, number>() : await customerScales(topology, overrides);
 
     // Cost rules and GroupRatio are only needed for video-token provenance. Keep ordinary
@@ -365,6 +370,7 @@ export async function loadBrowserCatalog(
                             model.slug,
                             publicPricing,
                             reference,
+                            billingUnitByTier.get(tier) ?? null,
                         );
                         if (breakdown) breakdownByTier[tier] = breakdown;
                     }

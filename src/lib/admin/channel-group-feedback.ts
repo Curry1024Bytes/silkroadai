@@ -17,6 +17,7 @@ export function channelGroupFailureText(data: ChannelGroupFailure, locale: Local
             description: en ? 'Description' : '描述',
             tier_level: en ? 'Sort order' : '排序',
             newapi_channel_ids: en ? 'Channel IDs' : '登记渠道 ID',
+            billing_unit: en ? 'Billing unit' : '计费单位',
             enabled: en ? 'Enabled' : '启用',
             is_default: en ? 'Default tier' : '默认档次',
         };
@@ -36,6 +37,9 @@ export function channelGroupFailureText(data: ChannelGroupFailure, locale: Local
         active_tier_requires_channels: en
             ? 'Register at least one channel before enabling this tier.'
             : '请先登记至少一个渠道，再启用档次。',
+        active_tier_requires_billing_unit: en
+            ? 'Choose one billing unit for the whole group before enabling this tier.'
+            : '请先设置本组统一计费单位，再启用档次。',
         default_tier_must_be_enabled: en
             ? 'The default tier must remain enabled.'
             : '默认档次必须保持启用，请先把其他档次设为默认档。',

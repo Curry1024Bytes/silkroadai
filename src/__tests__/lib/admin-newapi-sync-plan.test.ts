@@ -30,6 +30,7 @@ function group(overrides: Partial<SyncGroup> = {}): SyncGroup {
         newapi_channel_ids: [6],
         enabled: true,
         is_default: true,
+        billing_unit: 'token',
         tier_level: 1,
         updated_at: '2026-09-10T08:00:00.000Z',
         ...overrides,
@@ -121,7 +122,7 @@ describe('buildNewApiSyncPlan prices', () => {
     ])(
         'publishes a %s fixed-second model as video only when its group has a unique eligible route',
         (taskPluginKey, slug) => {
-            const catalog = state({ models: [] });
+            const catalog = state({ groups: [group({ billing_unit: 'second' })], models: [] });
             const aigas = channel({ models: [slug], taskPluginKey });
             const upstream = source({ channels: [aigas, channel({ id: 7, models: [slug], groups: ['elsewhere'] })] });
             upstream.prices.pluginBillingExpr = {
@@ -233,7 +234,11 @@ describe('buildNewApiSyncPlan prices', () => {
         const upstream = source({ channels: [channel({ models: [slug] })] });
         upstream.prices.modelPrice = JSON.stringify({ [slug]: 10 });
         const previous = price({ input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: 1.5 });
-        const plan = buildNewApiSyncPlan(state({ models: [image], prices: [previous] }), upstream, NOW);
+        const plan = buildNewApiSyncPlan(
+            state({ groups: [group({ billing_unit: 'image' })], models: [image], prices: [previous] }),
+            upstream,
+            NOW,
+        );
         expect(plan.prices).toEqual([]);
         expect(plan.unchanged.prices).toBe(1);
         expect(previous.per_image_cny).toBe(1.5);
@@ -249,7 +254,11 @@ describe('buildNewApiSyncPlan prices', () => {
         });
         const upstream = source({ channels: [channel({ models: [slug] })] });
         upstream.prices.modelPrice = { [slug]: 10 };
-        const plan = buildNewApiSyncPlan(state({ models: [image] }), upstream, NOW);
+        const plan = buildNewApiSyncPlan(
+            state({ groups: [group({ billing_unit: 'image' })], models: [image] }),
+            upstream,
+            NOW,
+        );
         expect(plan.prices).toEqual([]);
         expect(plan.models).toEqual([]);
         expect(plan.warnings.join(' ')).toContain('固定图片规格');
@@ -264,22 +273,36 @@ describe('buildNewApiSyncPlan prices', () => {
         });
         const upstream = source({ channels: [channel({ models: [slug] })] });
         upstream.prices.modelPrice = { [slug]: 0.12 };
-        const plan = buildNewApiSyncPlan(state({ models: [image] }), upstream, NOW);
+        const plan = buildNewApiSyncPlan(
+            state({ groups: [group({ billing_unit: 'image' })], models: [image] }),
+            upstream,
+            NOW,
+        );
         expect(plan.prices[0].next).toEqual({
             input_cny_per_1m: null,
             output_cny_per_1m: null,
             per_image_cny: rounded(0.12 * IMAGE_FX * 0.2),
+            billing_details: {
+                version: 1,
+                mode: 'media',
+                unit: 'cny_per_image',
+                default_price: rounded(0.12 * IMAGE_FX * 0.2),
+                resolution_prices: {},
+            },
         });
     });
 
-    it('flags token-priced images instead of creating fixed-price images', () => {
+    it('uses the group unit for image models instead of inferring the unit from modality', () => {
         const upstream = source({ channels: [channel({ models: ['gpt-image-2'] })] });
         upstream.prices.modelRatio = { 'gpt-image-2': 2.5 };
         upstream.prices.completionRatio = { 'gpt-image-2': 6 };
         const plan = buildNewApiSyncPlan(state({ models: [] }), upstream, NOW);
-        expect(plan.prices).toEqual([]);
-        expect(plan.models[0].next).toMatchObject({ enabled: false, pricing_draft: true, upstream_map: {} });
-        expect(plan.warnings.join(' ')).toContain('计费方式无法');
+        expect(plan.prices[0].next).toMatchObject({
+            input_cny_per_1m: rounded(2.5 * CHAT_FX * 0.2),
+            output_cny_per_1m: rounded(2.5 * CHAT_FX * 6 * 0.2),
+            per_image_cny: null,
+        });
+        expect(plan.models[0].next).toMatchObject({ enabled: true, pricing_draft: false });
     });
 
     it('flags per-request chat models instead of presenting a misleading per-image price', () => {
@@ -287,14 +310,15 @@ describe('buildNewApiSyncPlan prices', () => {
         upstream.prices.modelPrice = { [MODEL]: 0.12 };
         const plan = buildNewApiSyncPlan(state(), upstream, NOW);
         expect(plan.prices).toEqual([]);
-        expect(plan.warnings.join(' ')).toContain('计费方式无法');
+        expect(plan.warnings.join(' ')).toContain('ModelPrice');
     });
 });
 
 describe('buildNewApiSyncPlan follows new-api channels', () => {
     it('imports an unpriced model as a disabled administrative candidate with no live mapping or price', () => {
-        const upstream = withExternal();
+        const upstream = source({ channels: [channel({ models: [MODEL, 'claude-new'] })] });
         upstream.prices.modelRatio = { [MODEL]: 0.5 };
+        upstream.prices.completionRatio = { [MODEL]: 4 };
         const plan = buildNewApiSyncPlan(state({ prices: [livePrice()] }), upstream, NOW);
         const draft = plan.models.find((change) => change.next.slug === 'claude-new')!;
         expect(draft.item.change).toBe('pending');
@@ -303,7 +327,7 @@ describe('buildNewApiSyncPlan follows new-api channels', () => {
             pricing_draft: true,
             upstream_map: {},
             pending_upstream_map: {
-                [plan.groups[0].next.key]: { channel_id: 13, upstream_model: 'claude-new' },
+                [TIER]: { channel_id: 6, upstream_model: 'claude-new' },
             },
         });
         expect(plan.prices).toEqual([]);
@@ -336,20 +360,33 @@ describe('buildNewApiSyncPlan follows new-api channels', () => {
         expect(plan.prices).toEqual([]);
     });
 
-    it('creates and enables a new usable group that has channels and a GroupRatio, and publishes its models', () => {
+    it('discovers a new group as disabled until its billing unit is configured', () => {
         const plan = buildNewApiSyncPlan(state({ prices: [livePrice()] }), withExternal(), NOW);
         expect(plan.blocked).toBeNull();
         expect(plan.groups).toHaveLength(1);
-        expect(plan.groups[0].next).toMatchObject({ enabled: true, is_default: false, newapi_channel_ids: [13] });
+        expect(plan.groups[0].next).toMatchObject({
+            enabled: false,
+            is_default: false,
+            billing_unit: null,
+            newapi_channel_ids: [13],
+        });
         expect(plan.groups[0].next.key).toMatch(/^[a-z0-9-]+$/);
-        const created = plan.models.find((change) => change.next.slug === 'claude-new');
+        expect(plan.models.find((change) => change.next.slug === 'claude-new')).toBeUndefined();
+        expect(plan.prices).toEqual([]);
+
+        const configuredGroup = { ...plan.groups[0].next, enabled: true, billing_unit: 'token' as const };
+        const afterConfiguration = buildNewApiSyncPlan(
+            state({ groups: [group(), configuredGroup], prices: [livePrice()] }),
+            withExternal(),
+            NOW,
+        );
+        const created = afterConfiguration.models.find((change) => change.next.slug === 'claude-new');
         expect(created?.item.change).toBe('create');
         expect(created?.next).toMatchObject({
             enabled: true,
-            upstream_map: { [plan.groups[0].next.key]: { channel_id: 13, upstream_model: 'claude-new' } },
+            upstream_map: { [configuredGroup.key]: { channel_id: 13, upstream_model: 'claude-new' } },
         });
-        expect(plan.prices.map((change) => change.slug)).toEqual(['claude-new']);
-        expect(plan.summary).toMatchObject({ groups_created: 1, models_published: 1, prices_updated: 1 });
+        expect(afterConfiguration.prices.map((change) => change.slug)).toEqual(['claude-new']);
     });
 
     it('does not create a tier for a group without a GroupRatio', () => {

@@ -13,6 +13,11 @@ import ChannelRetirementDialog, {
 } from '@/components/admin/ChannelRetirementDialog';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import { channelGroupFailureText, type ChannelGroupFailure } from '@/lib/admin/channel-group-feedback';
+import {
+    CHANNEL_GROUP_BILLING_UNITS,
+    channelGroupBillingUnitLabel,
+    type NullableChannelGroupBillingUnit,
+} from '@/lib/channel-group-billing-unit';
 
 // ── Types ──
 
@@ -26,6 +31,7 @@ interface ChannelGroup {
     tier_level: number;
     enabled: boolean;
     is_default: boolean;
+    billing_unit: NullableChannelGroupBillingUnit;
     newapi_channel_ids: number[];
     created_at: string;
     updated_at: string;
@@ -39,6 +45,7 @@ interface GroupFormData {
     tier_level: string;
     enabled: boolean;
     is_default: boolean;
+    billing_unit: NullableChannelGroupBillingUnit;
     newapi_channel_ids: string;
 }
 
@@ -62,6 +69,7 @@ function getTexts(locale: Locale) {
               colDefault: 'Default',
               colEnabled: 'Enabled',
               colChannels: 'Registered channels',
+              colBillingUnit: 'Billing unit',
               colActions: 'Actions',
               edit: 'Edit',
               delete: 'Delete',
@@ -82,6 +90,9 @@ function getTexts(locale: Locale) {
               fieldChannels: 'Registered channel ids',
               fieldChannelsHint:
                   'Comma-separated new-api channel ids (e.g. 3, 5). At least one unique channel is required before enabling the tier.',
+              fieldBillingUnit: 'Group billing unit',
+              fieldBillingUnitHint:
+                  'All models in this group use the same unit. Choose the unit configured for this group before syncing prices.',
               cancel: 'Cancel',
               save: 'Save',
               saving: 'Saving...',
@@ -106,6 +117,7 @@ function getTexts(locale: Locale) {
               colDefault: '默认',
               colEnabled: '启用',
               colChannels: '登记渠道',
+              colBillingUnit: '计费单位',
               colActions: '操作',
               edit: '编辑',
               delete: '删除',
@@ -124,6 +136,9 @@ function getTexts(locale: Locale) {
               fieldIsDefaultHint: '新建 key 默认选这一档(只能有一个档次为默认)。',
               fieldChannels: '登记渠道 id',
               fieldChannelsHint: '逗号分隔的 new-api 渠道 id(如 3, 5)。启用档次前至少登记一个唯一渠道。',
+              fieldBillingUnit: '本组统一计费单位',
+              fieldBillingUnitHint:
+                  '本组所有模型按同一单位计费。请按 new-api 中该分组的实际计费方式选择，再执行目录同步。',
               cancel: '取消',
               save: '保存',
               saving: '保存中...',
@@ -153,6 +168,7 @@ const emptyForm: GroupFormData = {
     tier_level: '0',
     enabled: false,
     is_default: false,
+    billing_unit: null,
     newapi_channel_ids: '',
 };
 
@@ -250,6 +266,7 @@ function ChannelGroupsContent() {
             tier_level: String(group.tier_level),
             enabled: group.enabled,
             is_default: group.is_default,
+            billing_unit: group.billing_unit,
             newapi_channel_ids: (group.newapi_channel_ids ?? []).join(', '),
         });
         setEditModalOpen(true);
@@ -284,15 +301,18 @@ function ChannelGroupsContent() {
         setError('');
 
         const desc = form.description.trim();
-        const body: Record<string, unknown> = {
-            display_name: form.display_name.trim(),
-            newapi_group: form.newapi_group.trim(),
-            description: desc === '' ? null : desc,
-            tier_level: parseInt(form.tier_level, 10) || 0,
-            enabled: form.enabled,
-            is_default: form.is_default,
-            newapi_channel_ids: channelIds,
-        };
+        const body: Record<string, unknown> = mirrored
+            ? { billing_unit: form.billing_unit }
+            : {
+                  display_name: form.display_name.trim(),
+                  newapi_group: form.newapi_group.trim(),
+                  description: desc === '' ? null : desc,
+                  tier_level: parseInt(form.tier_level, 10) || 0,
+                  enabled: form.enabled,
+                  is_default: form.is_default,
+                  newapi_channel_ids: channelIds,
+                  billing_unit: form.billing_unit,
+              };
         // key only on create (not editable on PUT)
         if (!editingGroup && form.key.trim()) {
             body.key = form.key.trim();
@@ -404,6 +424,29 @@ function ChannelGroupsContent() {
     ].join(' ');
 
     const labelCls = ['block text-sm font-medium mb-1', isDark ? 'text-slate-300' : 'text-slate-700'].join(' ');
+    const billingUnitField = (id: string) => (
+        <div>
+            <label className={labelCls} htmlFor={id}>
+                {t.fieldBillingUnit}
+            </label>
+            <select
+                id={id}
+                value={form.billing_unit ?? ''}
+                onChange={(e) =>
+                    setForm({ ...form, billing_unit: (e.target.value || null) as NullableChannelGroupBillingUnit })
+                }
+                className={inputCls}
+            >
+                <option value="">{channelGroupBillingUnitLabel(null, locale === 'en')}</option>
+                {CHANNEL_GROUP_BILLING_UNITS.map((unit) => (
+                    <option key={unit} value={unit}>
+                        {channelGroupBillingUnitLabel(unit, locale === 'en')}
+                    </option>
+                ))}
+            </select>
+            <p className={`mt-1 text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{t.fieldBillingUnitHint}</p>
+        </div>
+    );
 
     // ── Render ──
 
@@ -532,6 +575,7 @@ function ChannelGroupsContent() {
                                 <th className="px-4 py-3 text-left font-medium">
                                     {mirrored ? (locale === 'en' ? 'Channels' : '所属渠道') : t.colChannels}
                                 </th>
+                                <th className="px-4 py-3 text-center font-medium">{t.colBillingUnit}</th>
                                 <th className="px-4 py-3 text-right font-medium">{t.colActions}</th>
                             </tr>
                         </thead>
@@ -620,20 +664,32 @@ function ChannelGroupsContent() {
                                         >
                                             {channels}
                                         </td>
+                                        <td
+                                            className={`px-4 py-3 text-center ${isDark ? 'text-slate-300' : 'text-slate-600'}`}
+                                        >
+                                            {channelGroupBillingUnitLabel(group.billing_unit, locale === 'en')}
+                                        </td>
                                         <td className="px-4 py-3 text-right">
                                             {mirrored ? (
-                                                group.enabled && !group.is_default ? (
+                                                <div className="inline-flex gap-1">
                                                     <button
                                                         type="button"
-                                                        disabled={saving}
-                                                        onClick={() => setDefaultGroup(group)}
+                                                        onClick={() => openEditModal(group)}
                                                         className={btnBase}
                                                     >
-                                                        {locale === 'en' ? 'Set as default' : '设为默认'}
+                                                        {locale === 'en' ? 'Billing unit' : '设置计费单位'}
                                                     </button>
-                                                ) : (
-                                                    <span>{t.none}</span>
-                                                )
+                                                    {group.enabled && !group.is_default && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={saving}
+                                                            onClick={() => setDefaultGroup(group)}
+                                                            className={btnBase}
+                                                        >
+                                                            {locale === 'en' ? 'Set as default' : '设为默认'}
+                                                        </button>
+                                                    )}
+                                                </div>
                                             ) : (
                                                 <div className="inline-flex gap-1">
                                                     {group.enabled && group.newapi_channel_ids.length > 0 && (
@@ -684,8 +740,54 @@ function ChannelGroupsContent() {
                 )}
             </div>
 
+            {/* Mirrored new-api groups allow only this Portal-owned setting. */}
+            {editModalOpen && mirrored && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                    <div
+                        className={[
+                            'relative w-full max-w-lg overflow-y-auto rounded-2xl border p-6 shadow-2xl',
+                            isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white',
+                        ].join(' ')}
+                        style={{ maxHeight: '90vh' }}
+                    >
+                        <h2 className={`mb-5 text-lg font-semibold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                            {locale === 'en' ? 'Set group billing unit' : '设置分组计费单位'}
+                        </h2>
+                        {error && (
+                            <div
+                                role="alert"
+                                className={`mb-4 rounded-lg border p-3 text-sm ${isDark ? 'border-red-700 bg-red-950/40 text-red-200' : 'border-red-200 bg-red-50 text-red-700'}`}
+                            >
+                                {error}
+                            </div>
+                        )}
+                        <div className="space-y-4">{billingUnitField('mirrored-channel-group-billing-unit')}</div>
+                        <div className="mt-6 flex justify-end gap-3">
+                            <button
+                                type="button"
+                                onClick={closeEditModal}
+                                className={[
+                                    'rounded-lg px-4 py-2 text-sm font-medium transition-colors',
+                                    isDark ? 'text-slate-400 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100',
+                                ].join(' ')}
+                            >
+                                {t.cancel}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleSave}
+                                disabled={saving || !form.billing_unit}
+                                className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {saving ? t.saving : t.save}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* ── Edit / Create Modal ── */}
-            {editModalOpen && (
+            {editModalOpen && !mirrored && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
                     <div
                         className={[
@@ -713,6 +815,7 @@ function ChannelGroupsContent() {
                         )}
 
                         <div className="space-y-4">
+                            {billingUnitField('channel-group-billing-unit')}
                             {/* Tier key */}
                             <details open={!!editingGroup}>
                                 <summary
