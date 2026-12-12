@@ -1,26 +1,20 @@
-name: Build verified Portal image (native amd64)
+name: Build Portal release candidate (native amd64)
 
-# The repository default branch remains upstream-only main. A narrowly scoped
-# dev push registers/runs this independent workflow without changing main.
+# The default branch remains upstream-only main. Every dev push starts a
+# candidate build alongside CI for exactly the same commit. Use a dev push
+# or rerun that push's workflow to rebuild a candidate.
 on:
     push:
         branches: [dev]
-        paths:
-            - '.github/workflows/build-native-amd64.yml'
     workflow_dispatch:
-        inputs:
-            source_sha:
-                description: 'Exact already-verified application commit; only the pinned SHA below is accepted'
-                required: true
-                default: '8be083ebde1dacdb2d4dd9b28779509c284074c8'
-                type: string
 
 permissions:
     contents: read
+    actions: read
 
 concurrency:
-    group: llmroute-native-amd64-image
-    cancel-in-progress: false
+    group: llmroute-native-amd64-image-${{ github.ref }}
+    cancel-in-progress: true
 
 jobs:
     image:
@@ -31,27 +25,21 @@ jobs:
             run:
                 shell: bash
         env:
-            VERIFIED_SOURCE_SHA: '8be083ebde1dacdb2d4dd9b28779509c284074c8'
             DOCKER_BUILDKIT: '1'
 
         steps:
-            - name: Select the verified application commit
+            - name: Select the exact dev application commit
               id: source
               env:
-                  REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
-                  EVENT_NAME: ${{ github.event_name }}
+                  SOURCE_SHA: ${{ github.sha }}
               run: |
                   set -euo pipefail
-                  source_sha="$VERIFIED_SOURCE_SHA"
-                  if [[ "$EVENT_NAME" == 'workflow_dispatch' ]]; then
-                    source_sha="$REQUESTED_SOURCE_SHA"
-                  fi
-                  if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]] || [[ "$source_sha" != "$VERIFIED_SOURCE_SHA" ]]; then
-                    echo 'Only the pinned, already-verified 40-character application SHA is permitted.' >&2
+                  if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                    echo 'An exact 40-character application SHA is required.' >&2
                     exit 1
                   fi
-                  printf 'sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
-                  printf 'image=llmroute-portal:%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+                  printf 'sha=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+                  printf 'image=llmroute-portal:%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
             # actions/checkout v7.0.1, pinned to the official release commit.
             # Sparse checkout avoids materializing the tracked .env in the worktree.
@@ -68,7 +56,7 @@ jobs:
                   sparse-checkout: |
                       /.github/workflows/
 
-            - name: Verify native runner and prod ancestry
+            - name: Verify native runner and release ancestry
               env:
                   SOURCE_SHA: ${{ steps.source.outputs.sha }}
               run: |
@@ -80,8 +68,10 @@ jobs:
                     *) echo 'A native amd64 Docker daemon is required; no QEMU fallback.' >&2; exit 1 ;;
                   esac
                   [[ "$(git -C source rev-parse HEAD)" == "$SOURCE_SHA" ]]
+                  git -C source show-ref --verify --quiet refs/remotes/origin/dev
                   git -C source show-ref --verify --quiet refs/remotes/origin/prod
-                  git -C source merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/prod
+                  git -C source merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/dev
+                  git -C source merge-base --is-ancestor refs/remotes/origin/prod "$SOURCE_SHA"
                   printf 'Application source: %s\n' "$SOURCE_SHA"
                   docker version --format 'Docker server: {{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
                   df -h "$RUNNER_TEMP"
@@ -193,7 +183,40 @@ jobs:
                     cd "$artifact_dir"
                     sha256sum llmroute-portal-linux-amd64.tar SOURCE_SHA.txt IMAGE_ID.txt > SHA256SUMS
                   )
-                  printf 'Verified application source: `%s`\n\nImage target: `linux/amd64`. No registry publication or deployment.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+                  printf 'Candidate application source: `%s`\n\nImage target: `linux/amd64`.\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Confirm successful CI for the candidate commit
+              timeout-minutes: 6
+              env:
+                  SOURCE_SHA: ${{ steps.source.outputs.sha }}
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  # CI and the image build run concurrently. Candidate artifacts
+                  # are eligible for preparation only after the same dev SHA passes CI.
+                  for attempt in {1..60}; do
+                    ci_run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                      -f branch=dev -f event=push -f head_sha="$SOURCE_SHA" \
+                      | jq -c --arg sha "$SOURCE_SHA" '[.workflow_runs[]
+                          | select(.head_branch == "dev" and .event == "push" and .head_sha == $sha)]
+                          | sort_by(.run_number) | last // empty')
+                    if [[ -n "$ci_run" ]]; then
+                      ci_status=$(jq -r '.status' <<< "$ci_run")
+                      if [[ "$ci_status" == 'completed' ]]; then
+                        ci_id=$(jq -r '.id' <<< "$ci_run")
+                        ci_result=$(jq -r '.conclusion' <<< "$ci_run")
+                        if [[ "$ci_result" != 'success' ]]; then
+                          echo "CI run $ci_id concluded $ci_result for $SOURCE_SHA." >&2
+                          exit 1
+                        fi
+                        printf 'CI run: `%s` (success)\n' "$ci_id" >> "$GITHUB_STEP_SUMMARY"
+                        exit 0
+                      fi
+                    fi
+                    sleep 5
+                  done
+                  echo "Timed out waiting for the CI run of $SOURCE_SHA." >&2
+                  exit 1
 
             # actions/upload-artifact v7.0.2, pinned to the official release commit.
             - name: Upload the verified Docker archive only

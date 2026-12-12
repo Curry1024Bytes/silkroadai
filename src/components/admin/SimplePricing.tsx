@@ -1,17 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw, ListChecks, LoaderCircle, RotateCw } from 'lucide-react';
 import { BillingGroupSelect } from '@/components/admin/BillingGroupSelect';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import PricingReferencePicker, { type PricingReferenceSelection } from '@/components/admin/PricingReferencePicker';
-import CatalogTieredPriceDetails from '@/components/admin/CatalogTieredPriceDetails';
+import { PricingOverviewTable, overviewStatus } from '@/components/admin/PricingOverviewTable';
 import { pricingNumberFromInput, pricingNumberInput } from '@/components/admin/pricing-number-input';
 import type { BasePrice, EditableBasePrice } from '@/lib/admin/pricing-simple-core';
 import { IMAGE_RESOLUTIONS, type ImageResolution } from '@/lib/admin/pricing-image-expression';
 import { calculateCostPricing } from '@/lib/admin/pricing-cost';
 import type { PricingCostConfig, StoredPricingCostRule } from '@/lib/admin/pricing-cost-types';
 import type {
-    CellStatus,
     LoggedBillLookup,
     RuntimeCheck,
     SaveResult,
@@ -30,7 +30,7 @@ import {
     quotaMatches,
     type BillLine,
 } from '@/lib/admin/pricing-bill-check';
-import type { CatalogAmounts, CatalogDiff, CatalogDiffField } from '@/lib/admin/pricing-simple-core';
+import type { CatalogAmounts } from '@/lib/admin/pricing-simple-core';
 import { catalogDetailLines, videoTokenSummaryCell } from '@/lib/models/catalog-pricing-details';
 import { computeVideoQuote, type VideoQuoteCell, type VideoQuoteInput } from '@/lib/admin/pricing-video-quote';
 import {
@@ -79,42 +79,6 @@ function amountsLabel(amounts: CatalogAmounts | null, en: boolean): string {
     if (amounts.per_image_cny !== null) return `${money(amounts.per_image_cny)}${en ? '/call' : '/次'}`;
     return `${money(amounts.input_cny_per_1m)} / ${money(amounts.output_cny_per_1m)}`;
 }
-
-const DIFF_FIELD_LABEL: Record<CatalogDiffField, [string, string]> = {
-    input: ['输入', 'Input'],
-    output: ['输出', 'Output'],
-    per_call: ['按次', 'Per call'],
-    cache_read: ['缓存读', 'Cache read'],
-    cache_write: ['缓存写', 'Cache write'],
-    cache_write_1h: ['缓存写 1h', 'Cache write 1h'],
-    cache_write_12h: ['缓存写 12h', 'Cache write 12h'],
-    tier_count: ['阶梯档数', 'Tier count'],
-    bound: ['档位上限', 'Tier bound'],
-    billing_rule: ['计费规则', 'Billing rule'],
-};
-
-/** e.g. "第2档 缓存读:目录 — → 实际 ¥0.16" */
-function diffLabel(diff: CatalogDiff, en: boolean): string {
-    if (diff.field === 'billing_rule')
-        return en ? 'Billing rules differ; refresh the catalog.' : '计费规则有变化，请更新目录。';
-    const count = diff.field === 'tier_count';
-    const bound = diff.field === 'bound';
-    const value = (v: number | null) =>
-        v === null ? (bound ? (en ? 'open' : '不封顶') : '—') : count || bound ? v.toLocaleString('en-US') : money(v);
-    const tier = diff.tier === null ? '' : en ? `Tier ${diff.tier + 1} ` : `第${diff.tier + 1}档 `;
-    return en
-        ? `${tier}${DIFF_FIELD_LABEL[diff.field][1]}: catalog ${value(diff.catalog)} → billed ${value(diff.expected)}`
-        : `${tier}${DIFF_FIELD_LABEL[diff.field][0]}:目录 ${value(diff.catalog)} → 实际 ${value(diff.expected)}`;
-}
-
-const STATUS_LABEL: Record<CellStatus, [string, string]> = {
-    ok: ['一致', 'OK'],
-    mismatch: ['目录待同步', 'Catalog stale'],
-    missing: ['目录无记录', 'No catalog row'],
-    unpriced: ['new-api 未定价', 'Unpriced in new-api'],
-    no_ratio: ['档次无倍率', 'Tier has no ratio'],
-    invalid: ['配置无法解析', 'Unreadable config'],
-};
 
 export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
     const [tab, setTab] = useState<Tab>(mode === 'diagnostics' ? 'overview' : 'tiers');
@@ -176,21 +140,23 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
         [
             'models',
             mode === 'diagnostics' ? '计费基准配置' : '模型基础价',
-            mode === 'diagnostics' ? 'Billing base configuration' : 'Model base prices',
+            mode === 'diagnostics' ? 'Base rates' : 'Model base prices',
         ],
-        ['overview', '价格总览', 'Price overview'],
+        ['overview', '价格总览', 'Overview'],
         ['check', '计费核对', 'Bill check'],
     ];
     const mismatches = useMemo(
         () =>
-            view?.models.reduce((sum, model) => sum + model.cells.filter((cell) => cell.status !== 'ok').length, 0) ??
-            0,
+            view?.models.reduce(
+                (sum, model) => sum + model.cells.filter((cell) => overviewStatus(cell) === 'issue').length,
+                0,
+            ) ?? 0,
         [view],
     );
 
     return (
         <div className="space-y-4">
-            <p className={`text-xs ${muted}`}>
+            <p className={mode === 'diagnostics' ? 'sr-only' : `text-xs ${muted}`}>
                 {mode === 'diagnostics'
                     ? en
                         ? 'Verify live new-api billing, catalog snapshots and underlying model bases. Edit day-to-day purchase and retail prices in Model pricing.'
@@ -218,38 +184,52 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
                     </button>
                 </div>
             )}
-            <div role="tablist" className="flex flex-wrap gap-2">
-                {tabs
-                    .filter(([key]) => mode === 'full' || key !== 'tiers')
-                    .map(([key, zh, english]) => (
-                        <button
-                            key={key}
-                            type="button"
-                            role="tab"
-                            aria-selected={tab === key}
-                            onClick={() => setTab(key)}
-                            className={[
-                                'rounded-lg border px-3 py-1.5 text-sm font-medium',
-                                tab === key
-                                    ? 'border-indigo-500 bg-indigo-600 text-white'
-                                    : isDark
-                                      ? 'border-slate-600 text-slate-200 hover:bg-slate-800'
-                                      : 'border-slate-300 text-slate-700 hover:bg-slate-100',
-                            ].join(' ')}
-                        >
-                            {en ? english : zh}
-                            {key === 'overview' && mismatches > 0 ? ` · ${mismatches}` : ''}
-                        </button>
-                    ))}
+            <div
+                className={`flex flex-wrap items-center justify-between gap-x-2 border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}
+            >
+                <div role="tablist" className="flex flex-wrap gap-x-3 sm:gap-x-6">
+                    {tabs
+                        .filter(([key]) => mode === 'full' || key !== 'tiers')
+                        .map(([key, zh, english]) => (
+                            <button
+                                key={key}
+                                type="button"
+                                role="tab"
+                                aria-selected={tab === key}
+                                onClick={() => setTab(key)}
+                                className={[
+                                    'min-h-11 cursor-pointer border-b-2 px-0.5 text-xs font-medium transition-colors sm:text-sm',
+                                    tab === key
+                                        ? isDark
+                                            ? 'border-emerald-400 text-emerald-300'
+                                            : 'border-emerald-600 text-emerald-700'
+                                        : isDark
+                                          ? 'border-transparent text-slate-300 hover:text-white'
+                                          : 'border-transparent text-slate-600 hover:text-slate-950',
+                                ].join(' ')}
+                            >
+                                {en ? english : zh}
+                                {key === 'overview' && tab !== 'overview' && mismatches > 0 && (
+                                    <span className="ml-1 tabular-nums">
+                                        {en ? `(${mismatches})` : `(${mismatches} 待处理)`}
+                                    </span>
+                                )}
+                            </button>
+                        ))}
+                </div>
                 <button
                     type="button"
                     onClick={() => void load()}
-                    className={`ml-auto rounded-lg border px-3 py-1.5 text-sm ${isDark ? 'border-slate-600 text-slate-200' : 'border-slate-300 text-slate-700'}`}
+                    disabled={loading}
+                    aria-label={en ? 'Refresh' : '刷新'}
+                    title={en ? 'Refresh' : '刷新'}
+                    className={`ml-auto inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 text-sm disabled:opacity-60 ${muted}`}
                 >
-                    {en ? 'Refresh' : '刷新'}
+                    <RotateCw size={15} aria-hidden className={loading ? 'animate-spin' : ''} />
+                    <span className="hidden sm:inline">{en ? 'Refresh' : '刷新'}</span>
                 </button>
             </div>
-            <div className={`rounded-xl border p-4 ${card}`}>
+            <div className={tab === 'overview' ? 'min-w-0' : `rounded-xl border p-4 ${card}`}>
                 {loading && !view ? (
                     <p className={`py-8 text-center ${muted}`}>{en ? 'Loading…' : '加载中…'}</p>
                 ) : !view ? null : tab === 'tiers' ? (
@@ -850,17 +830,21 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                                     </span>
                                     <span className={model.base ? '' : 'text-amber-500'}>
                                         {model.read_only
-                                            ? model.read_only_kind === 'time_of_day'
+                                            ? model.read_only_kind === 'plugin'
                                                 ? en
-                                                    ? 'Peak / off-peak'
-                                                    : '分时段计费'
-                                                : model.read_only_kind === 'request_rule'
+                                                    ? 'Channel pricing'
+                                                    : '渠道计费'
+                                                : model.read_only_kind === 'time_of_day'
                                                   ? en
-                                                      ? 'Request-based pricing'
-                                                      : '按请求参数计费'
-                                                  : en
-                                                    ? 'Media pricing'
-                                                    : '图片／视频计费'
+                                                      ? 'Peak / off-peak'
+                                                      : '分时段计费'
+                                                  : model.read_only_kind === 'request_rule'
+                                                    ? en
+                                                        ? 'Request-based pricing'
+                                                        : '按请求参数计费'
+                                                    : en
+                                                      ? 'Media pricing'
+                                                      : '图片／视频计费'
                                             : baseSummary(model.base, en, model.name)}
                                     </span>
                                 </div>
@@ -885,7 +869,11 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
             </div>
             <div>
                 {current?.read_only ? (
-                    <p className={`py-8 text-sm ${muted}`}>{current.error}</p>
+                    <p className={`py-8 text-sm ${muted}`}>
+                        {current.read_only_kind === 'plugin' && en
+                            ? 'This model uses a channel tariff. Manage its rates in Model pricing.'
+                            : current.error}
+                    </p>
                 ) : current?.base?.mode === 'video_token' && current.video_quote ? (
                     <VideoQuoteEditor
                         key={`${current.name}:${current.state}:${current.video_quote.rule?.revision ?? 0}`}
@@ -1823,17 +1811,16 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
 // ── Overview ──
 
 function OverviewPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
-    const [onlyIssues, setOnlyIssues] = useState(false);
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<'sync' | 'check' | null>(null);
     const [runtime, setRuntime] = useState<{ models: RuntimeCheck[]; groups: RuntimeCheck[] } | null>(null);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
-    const rows = view.models.filter((model) => !onlyIssues || model.cells.some((cell) => cell.status !== 'ok'));
-    const stale = view.models.some((model) =>
-        model.cells.some((cell) => cell.status === 'mismatch' || cell.status === 'missing'),
-    );
+    const stale = view.models
+        .flatMap((model) => model.cells)
+        .filter((cell) => !cell.pending && (cell.status === 'mismatch' || cell.status === 'missing')).length;
+    const names = view.upstream_models.filter((model) => model.base).map((model) => model.name);
 
     const resync = async () => {
-        setBusy(true);
+        setBusy('sync');
         onError('');
         try {
             const { result } = await api<{ result: SaveResult }>({ action: 'resync_catalog' });
@@ -1841,12 +1828,12 @@ function OverviewPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
         } catch (caught) {
             onError(caught instanceof Error ? caught.message : '同步失败。');
         } finally {
-            setBusy(false);
+            setBusy(null);
         }
     };
     const checkRuntime = async () => {
-        const names = view.upstream_models.filter((model) => model.base).map((model) => model.name);
-        setBusy(true);
+        setBusy('check');
+        setRuntime(null);
         onError('');
         try {
             const results: { models: RuntimeCheck[]; groups: RuntimeCheck[] } = { models: [], groups: [] };
@@ -1862,58 +1849,60 @@ function OverviewPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
         } catch (caught) {
             onError(caught instanceof Error ? caught.message : '核对失败。');
         } finally {
-            setBusy(false);
+            setBusy(null);
         }
     };
-    const statusCls = (status: CellStatus) =>
-        status === 'ok'
-            ? 'text-emerald-600'
-            : status === 'mismatch' || status === 'missing'
-              ? 'text-amber-600'
-              : 'text-red-500';
     const runtimeIssues = runtime ? [...runtime.groups, ...runtime.models].filter((row) => !row.ok) : [];
+    const tool = `inline-flex min-h-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-sm disabled:cursor-default disabled:opacity-60 ${isDark ? 'border-slate-600 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-50'}`;
 
     return (
-        <div className="space-y-3 text-sm">
-            <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1 text-xs">
-                    <input
-                        type="checkbox"
-                        checked={onlyIssues}
-                        onChange={(event) => setOnlyIssues(event.target.checked)}
-                    />
-                    {en ? 'Only issues' : '只看有问题的'}
-                </label>
-                <button
-                    type="button"
-                    className={buttonCls('plain', isDark)}
-                    disabled={busy || !stale}
-                    onClick={() => void resync()}
-                >
-                    {en ? 'Sync catalog from new-api' : '按 new-api 同步目录价'}
-                </button>
-                <button
-                    type="button"
-                    className={buttonCls('plain', isDark)}
-                    disabled={busy}
-                    onClick={() => void checkRuntime()}
-                >
-                    {en ? 'Check new-api runtime' : '核对 new-api 运行时'}
-                </button>
-            </div>
-            <p className={`text-xs ${muted}`}>
-                {en
-                    ? 'Each cell shows what new-api bills (input / output ¥ per 1M, or ¥ per call). "Catalog stale" means the price shown to customers differs.'
-                    : '每格为 new-api 实际扣费(输入/输出 ¥每百万，或 ¥每次)。「目录待同步」下方逐项列出目录与实际扣费的差异，核对后点上方同步即可(只改展示，不改扣费)。'}
-            </p>
+        <PricingOverviewTable
+            view={view}
+            en={en}
+            isDark={isDark}
+            actions={
+                <>
+                    {stale > 0 && (
+                        <button
+                            type="button"
+                            className={tool}
+                            disabled={busy !== null}
+                            onClick={() => void resync()}
+                            title={
+                                en
+                                    ? 'Update the displayed catalog across all groups'
+                                    : '按 new-api 更新所有分组的目录展示价'
+                            }
+                        >
+                            <RefreshCw size={15} aria-hidden className={busy === 'sync' ? 'animate-spin' : ''} />
+                            {en ? `Sync all (${stale})` : `同步全部目录价 (${stale})`}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className={tool}
+                        disabled={busy !== null || !names.length}
+                        onClick={() => void checkRuntime()}
+                    >
+                        {busy === 'check' ? (
+                            <LoaderCircle size={16} aria-hidden className="animate-spin" />
+                        ) : (
+                            <ListChecks size={16} aria-hidden />
+                        )}
+                        {en ? 'Check runtime' : '核对运行时'}
+                    </button>
+                </>
+            }
+        >
             {runtime && (
                 <div
+                    role="status"
                     className={`rounded-lg border p-3 text-xs ${runtimeIssues.length ? 'border-amber-300' : 'border-emerald-300'}`}
                 >
                     {runtimeIssues.length === 0
                         ? en
-                            ? 'new-api runtime matches its configuration.'
-                            : 'new-api 运行时与配置一致。'
+                            ? `Checked ${runtime.models.length} model base prices and ${runtime.groups.length} group ratios. No differences found.`
+                            : `核对了 ${runtime.models.length} 个模型基础价和 ${runtime.groups.length} 个分组倍率，未发现差异。`
                         : runtimeIssues.map((row) => (
                               <p key={row.name}>
                                   {row.name}:{row.diffs.join(' ')}
@@ -1928,71 +1917,7 @@ function OverviewPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                     )}
                 </div>
             )}
-            <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                    <thead className={muted}>
-                        <tr>
-                            <th className="py-2 text-left">{en ? 'Model' : '模型'}</th>
-                            {view.tiers.map((tier) => (
-                                <th key={tier.id} className="py-2 text-right">
-                                    <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
-                                    <div className="font-normal">×{tier.ratio ?? '?'}</div>
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {rows.map((model) => (
-                            <tr
-                                key={model.id}
-                                className={isDark ? 'border-t border-slate-700' : 'border-t border-slate-100'}
-                            >
-                                <td className="py-2">
-                                    <div className="font-medium">{model.display_name}</div>
-                                    <div className={muted}>{model.slug}</div>
-                                </td>
-                                {view.tiers.map((tier) => {
-                                    const cell = model.cells.find((row) => row.tier === tier.key);
-                                    if (!cell)
-                                        return (
-                                            <td key={tier.id} className={`py-2 text-right ${muted}`}>
-                                                —
-                                            </td>
-                                        );
-                                    return (
-                                        <td key={tier.id} className="py-2 text-right align-top">
-                                            <div>{amountsLabel(cell.expected, en)}</div>
-                                            <div className={statusCls(cell.status)}>
-                                                {STATUS_LABEL[cell.status][en ? 1 : 0]}
-                                            </div>
-                                            {cell.status === 'mismatch' &&
-                                                cell.diffs.map((diff) => (
-                                                    <div
-                                                        key={`${diff.tier}-${diff.field}`}
-                                                        className={`text-xs ${muted}`}
-                                                    >
-                                                        {diffLabel(diff, en)}
-                                                    </div>
-                                                ))}
-                                            {cell.expected?.billing_details &&
-                                                (cell.expected.billing_details.mode !== 'tiered_token' ||
-                                                    cell.expected.billing_details.tiers.length > 1) && (
-                                                    <div className="text-left">
-                                                        <CatalogTieredPriceDetails
-                                                            raw={cell.expected.billing_details}
-                                                            en={en}
-                                                        />
-                                                    </div>
-                                                )}
-                                        </td>
-                                    );
-                                })}
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
-        </div>
+        </PricingOverviewTable>
     );
 }
 

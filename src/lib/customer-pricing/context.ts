@@ -11,12 +11,7 @@ import { parseNestedRatioMap } from '@/lib/pricing-rules/options';
 import { internalNewApiUserGroup } from '@/lib/newapi/user-tier-multiplier';
 import { llmroutePricingEnabled, llmrouteScopeRatio, parseLLmRoutePricingRules } from '@/lib/newapi/llmroute-pricing';
 import { samePolicyTier } from './policy';
-import {
-    advancedSyncPrice,
-    aigasSecondPrice,
-    isAigasSecondPricePlugin,
-    syncDictionary,
-} from '@/lib/newapi/catalog-sync-advanced';
+import { advancedSyncPrice, pluginSecondPrice, syncDictionary } from '@/lib/newapi/catalog-sync-advanced';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import {
     CustomerPricingError,
@@ -45,6 +40,10 @@ function fixedSecondCoefficient(
     model: string,
     channels: Array<Record<string, unknown>>,
 ) {
+    const expressions = syncDictionary(options['billing_setting.plugin_billing_expr'], 'plugin_billing_expr');
+    const hasPluginExpression = Object.keys(expressions).some((entry) => entry.endsWith(`::${model}`));
+    if (!hasPluginExpression) return null;
+
     const pluginKeys = new Set(
         channels.map((channel) => {
             try {
@@ -55,13 +54,14 @@ function fixedSecondCoefficient(
             }
         }),
     );
-    if (pluginKeys.size !== 1) return null;
+    if (pluginKeys.size !== 1) throw new Error('渠道专属价格对应多个启用渠道，无法确认实际计费单位。');
     const key = [...pluginKeys][0];
-    if (typeof key !== 'string' || !isAigasSecondPricePlugin(key)) return null;
-    return aigasSecondPrice(
-        syncDictionary(options['billing_setting.plugin_billing_expr'], 'plugin_billing_expr')[`${key}::${model}`],
-    );
+    if (typeof key !== 'string' || !key) throw new Error('渠道专属价格未绑定有效任务插件。');
+    const expression = expressions[`${key}::${model}`];
+    if (expression === undefined) throw new Error('当前渠道没有对应的专属价格表达式。');
+    return pluginSecondPrice(expression);
 }
+
 const CHANNEL_FINGERPRINT_OMISSIONS = new Set([
     'key',
     'channel_info',

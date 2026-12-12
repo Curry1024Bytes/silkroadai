@@ -957,15 +957,16 @@ function TenantsContent() {
                 </div>
             )}
             {templateModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-6">
                     <div
                         className={[
-                            'relative w-full max-w-7xl overflow-y-auto rounded-2xl border p-6 shadow-2xl',
+                            'relative flex max-h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border shadow-2xl',
                             isDark ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-white',
                         ].join(' ')}
-                        style={{ maxHeight: '90vh' }}
                     >
-                        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                        <div
+                            className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-4 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}
+                        >
                             <div>
                                 <h2 className={`text-lg font-semibold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
                                     {t.editTierTemplate}
@@ -974,33 +975,39 @@ function TenantsContent() {
                                     {t.templateImpact}
                                 </p>
                             </div>
-                            <label className="flex items-center gap-2 text-sm">
-                                <span>{t.templateTierLabel}</span>
+                            <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
+                                <span className={isDark ? 'text-slate-300' : 'text-slate-600'}>
+                                    {t.templateTierLabel}
+                                </span>
                                 <select
                                     value={templateTier}
                                     onChange={(event) => setTemplateTier(event.target.value as PartnerWholesaleTier)}
-                                    className={inputCls}
+                                    className={`${inputCls} min-w-28`}
                                 >
                                     <option value="A">{t.tierA}</option>
                                     <option value="B">{t.tierB}</option>
                                 </select>
                             </label>
                         </div>
-                        <PartnerModelPrices
-                            key={templateTier}
-                            endpoint={`/api/admin/partner-wholesale-templates/${templateTier}`}
-                            side="wholesale"
-                            locale={locale}
-                            dark={isDark}
-                            allowOwnerPriceEdit={false}
-                        />
-                        <div className="mt-4 flex justify-end">
+                        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+                            <PartnerModelPrices
+                                key={templateTier}
+                                endpoint={`/api/admin/partner-wholesale-templates/${templateTier}`}
+                                side="wholesale"
+                                locale={locale}
+                                dark={isDark}
+                                allowOwnerPriceEdit={false}
+                            />
+                        </div>
+                        <div
+                            className={`flex shrink-0 justify-end border-t px-5 py-3 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}
+                        >
                             <button
                                 type="button"
                                 onClick={() => setTemplateModalOpen(false)}
                                 className={[
-                                    'rounded-lg px-4 py-2 text-sm font-medium',
-                                    isDark ? 'text-slate-400 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100',
+                                    'min-h-10 rounded-lg px-4 py-2 text-sm font-medium transition-colors',
+                                    isDark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100',
                                 ].join(' ')}
                             >
                                 {t.cancel}

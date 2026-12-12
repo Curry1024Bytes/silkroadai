@@ -2,7 +2,7 @@ import 'server-only';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { inferVendor, isImageModel, toDisplayName } from '@/lib/newapi/import-catalog';
 import { readSyncPrice } from '@/lib/newapi/catalog-sync-prices';
-import { isAigasSecondPricePlugin, syncModelModality } from '@/lib/newapi/catalog-sync-advanced';
+import { syncModelModality } from '@/lib/newapi/catalog-sync-advanced';
 import {
     parseCatalogBillingDetails,
     catalogRequestMultiplierLines,
@@ -225,7 +225,7 @@ function item(
 }
 
 type PriceStatus =
-    | { ok: true; current: SyncPrice | null; next: PriceValues | null; aigasVideo?: boolean }
+    | { ok: true; current: SyncPrice | null; next: PriceValues | null; pluginSecondVideo?: boolean }
     | { ok: false; issue: 'protected' | 'scheduled' | 'unsupported' | 'missing'; reason: string };
 
 /**
@@ -406,9 +406,9 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 ? { ok: true, current, next: null }
                 : { ok: false, issue: 'protected', reason: '' };
         const routedChannel = channelById.get(channelId);
-        const aigasOnly =
+        const pluginOnly =
             routedChannel &&
-            isAigasSecondPricePlugin(routedChannel.taskPluginKey) &&
+            typeof routedChannel.taskPluginKey === 'string' &&
             routedChannel.groups.includes(group.newapi_group) &&
             !source.channels.some(
                 (channel) =>
@@ -421,21 +421,21 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
             source.prices,
             upstream,
             group.newapi_group,
-            aigasOnly ? routedChannel.taskPluginKey : undefined,
+            pluginOnly ? routedChannel.taskPluginKey : undefined,
         );
         if (!live.price) return { ok: false, issue: 'missing', reason: live.reason ?? '价格不完整' };
         if (!live.price.billing_details && (live.basis === 'request') !== (model.modality === 'image'))
             return { ok: false, issue: 'unsupported', reason: '' };
-        const aigasVideo = aigasOnly && live.basis === 'second';
+        const pluginSecondVideo = pluginOnly && live.basis === 'second';
         if (current && equal(valueOf(current), valueOf(live.price)))
-            return { ok: true, current, next: null, aigasVideo };
+            return { ok: true, current, next: null, pluginSecondVideo };
         if (
             state.prices.some(
                 (row) => row.model_id === model.id && row.tier === tier && Date.parse(row.effective_from) > now,
             )
         )
             return { ok: false, issue: 'scheduled', reason: '' };
-        return { ok: true, current, next: live.price, aigasVideo };
+        return { ok: true, current, next: live.price, pluginSecondVideo };
     };
     const issues = {
         missing: [] as string[],
@@ -532,15 +532,15 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         if (!current && !enabled && !Object.keys(pending).length) continue;
         // A published model lists only the tiers that actually sell it.
         if (enabled) for (const [tier, entry] of Object.entries(map)) if (!sellable(tier, entry)) delete map[tier];
-        const aigasVideo =
+        const pluginSecondVideo =
             (!current || base.pricing_draft) &&
             selling.some(([tier]) => {
                 const status = statuses.get(tier);
-                return status?.ok && status.aigasVideo;
+                return status?.ok && status.pluginSecondVideo;
             });
         const next: SyncModel = {
             ...base,
-            modality: aigasVideo ? 'video' : base.modality,
+            modality: pluginSecondVideo ? 'video' : base.modality,
             upstream_map: map,
             pending_upstream_map: pending,
             pricing_draft: !enabled && (!current || base.pricing_draft),

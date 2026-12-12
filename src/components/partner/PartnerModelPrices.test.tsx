@@ -151,6 +151,51 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared wholesale pricing editor', () => {
+    it.each(['wholesale', 'retail'] as const)(
+        'restores only the selected %s override at the new markup',
+        async (side) => {
+            const retail = side === 'retail';
+            const values = retail
+                ? {
+                      retail_fixed_cny: 30,
+                      retail_fixed_unit: 'call' as const,
+                      retail_ratio: 15,
+                      effective_wholesale_ratio: 5,
+                  }
+                : { wholesale_fixed_cny: 30, wholesale_fixed_unit: 'call' as const, wholesale_ratio: 15 };
+            const names = ['A', 'B'];
+            load(
+                names.map((name) => model(name, 'call', { cells: [cell('', null, values)] })),
+                {
+                    model_comparisons: names.map((name) => ({
+                        group_key: 'group',
+                        model: name,
+                        cells: [
+                            {
+                                condition: '',
+                                purchase_prices: [{ key: 'base', label: '', amount: 10, unit: 'call' }],
+                                platform_prices: [],
+                            },
+                        ],
+                    })),
+                },
+            );
+            const price = retail ? '零售价' : '批发价';
+            change(expand(side), `Group ${retail ? '零售' : '采购'}加价 (%)`, '20');
+            const tree = render(side);
+            expect(input(tree, `${price} A Group 整模型 (元/次)`).value).toBe('30');
+            collectControls(tree, 'button')
+                .find((props) => props['aria-label'] === `恢复跟随分组 ${price} A Group 整模型`)
+                ?.onClick?.();
+            const restored = render(side);
+            expect(input(restored, `${price} A Group 整模型 (元/次)`).placeholder).toBe('12');
+            expect(input(restored, `${price} B Group 整模型 (元/次)`).value).toBe('30');
+            expect((await save(restored)).prices).toEqual([
+                { group_key: 'group', model: 'A', condition: '', ratio: null },
+            ]);
+        },
+    );
+
     it('uses group-level text pricing and allows clearing a legacy model override', async () => {
         load([
             model('Text', undefined, { cells: [cell('', null, { wholesale_ratio: 1, effective_wholesale_ratio: 1 })] }),

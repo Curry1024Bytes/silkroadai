@@ -27,8 +27,11 @@ const edits = z
                         expected_state,
                         purchase: money.nullable().optional(),
                         retail: money.nullable().optional(),
+                        convert_to_image: z.literal(true).optional(),
                     })
-                    .refine((edit) => edit.purchase !== undefined || edit.retail !== undefined),
+                    .refine(
+                        (edit) => edit.purchase !== undefined || edit.retail !== undefined || edit.convert_to_image,
+                    ),
             )
             .max(200)
             .optional(),

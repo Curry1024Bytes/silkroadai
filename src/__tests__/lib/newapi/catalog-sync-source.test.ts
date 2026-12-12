@@ -37,14 +37,20 @@ describe('catalog sync full source', () => {
                               },
                               { ...channel(2), type: 1, setting: '{"task_plugin_key":"aigas-seedance"}' },
                               { ...channel(3), type: 61, setting: '{bad json' },
+                              { ...channel(4), type: 65, setting: '{"task_plugin_key":"provider-video"}' },
                           ],
-                          total: 3,
+                          total: 4,
                       })
                     : envelope({ UserUsableGroups: '{"public":"Public"}' }),
             ),
         );
         const source = await readNewApiSyncSource();
-        expect(source.channels.map((row) => row.taskPluginKey)).toEqual(['aigas-seedance', undefined, undefined]);
+        expect(source.channels.map((row) => row.taskPluginKey)).toEqual([
+            'aigas-seedance',
+            undefined,
+            undefined,
+            'provider-video',
+        ]);
         expect(JSON.stringify(source)).not.toContain('SECRET');
     });
     it('reads modern billing rules in the same allowlisted snapshot without exposing secrets', async () => {

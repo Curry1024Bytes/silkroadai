@@ -1360,6 +1360,78 @@ describe('partner SD特惠 fixed-second prices', () => {
     });
 });
 
+describe('partner generic task-plugin fixed-second prices', () => {
+    const tier = 'vendor-video-tier';
+    const slug = 'provider-video-model';
+    const billingGroup = 'provider-video';
+
+    it('loads the mapped plugin fixed-second rate into the shared wholesale template', async () => {
+        mocks.groups.mockResolvedValue([{ key: tier, newapi_group: billingGroup, newapi_channel_ids: [42] }]);
+        mocks.models.mockResolvedValue([
+            {
+                id: 'provider-video-id',
+                slug,
+                display_name: 'Provider video',
+                modality: 'video',
+                upstream_map: { [tier]: { upstream_model: slug, channel_id: 42 } },
+            },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [billingGroup]: 1.4 },
+            'billing_setting.plugin_billing_expr': {
+                [`other-plugin::${slug}`]: 'tier("base", u("seconds") * 0.99)',
+                [`provider-video-plugin::${slug}`]: 'tier("base", u("seconds") * 0.35)',
+            },
+        });
+        mocks.channels.mockResolvedValue([
+            { id: 42, type: 65, setting: '{"task_plugin_key":"provider-video-plugin"}' },
+        ]);
+
+        const [row] = await listPartnerModelPrices(tenantId, 'wholesale');
+
+        expect(row).toMatchObject({
+            group_key: tier,
+            model: slug,
+            basis: 'fixed_video_second',
+            wholesale_amount_unit: 'second',
+            base_prices: [{ key: 'second', unit: 'second', amount: 1 }],
+            fixed_second_platform_base_cny: 0.35,
+        });
+        expect(mocks.channels).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps plugin-second models out of the template when the mapped channel price is missing or unsupported', async () => {
+        mocks.groups.mockResolvedValue([{ key: tier, newapi_group: billingGroup, newapi_channel_ids: [42] }]);
+        mocks.models.mockResolvedValue([
+            {
+                id: 'provider-video-id',
+                slug,
+                display_name: 'Provider video',
+                upstream_map: { [tier]: { upstream_model: slug, channel_id: 42 } },
+            },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [billingGroup]: 1.4 },
+            'billing_setting.plugin_billing_expr': {
+                [`different-plugin::${slug}`]: 'tier("base", u("seconds") * 0.35)',
+            },
+        });
+        mocks.channels.mockResolvedValue([
+            { id: 42, type: 65, setting: '{"task_plugin_key":"provider-video-plugin"}' },
+        ]);
+
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toEqual([]);
+
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [billingGroup]: 1.4 },
+            'billing_setting.plugin_billing_expr': {
+                [`provider-video-plugin::${slug}`]: 'tier("base", u("tokens") * 0.35)',
+            },
+        });
+        expect(await listPartnerModelPrices(tenantId, 'wholesale')).toEqual([]);
+    });
+});
+
 describe('partner text group defaults', () => {
     const textGroup = 'text-tier';
     const textModel = 'text-model';

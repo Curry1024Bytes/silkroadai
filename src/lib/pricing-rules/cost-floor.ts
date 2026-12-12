@@ -11,7 +11,7 @@
 import { calculateCostPricing, mediaProcurement } from '@/lib/admin/pricing-cost';
 import type { PricingCostConfig } from '@/lib/admin/pricing-cost-types';
 import { BASE_FX, readBasePrice } from '@/lib/admin/pricing-simple-core';
-import { aigasSecondPrice, isAigasSecondPricePlugin } from '@/lib/newapi/catalog-sync-advanced';
+import { pluginSecondPrice } from '@/lib/newapi/catalog-sync-advanced';
 import { USD_TO_CNY_RATE, quotaToCny } from '@/lib/newapi/quota-units';
 
 const CHAT_FX = quotaToCny(1_000_000);
@@ -87,9 +87,12 @@ function mediaConditions(
     options: Record<string, unknown>,
     taskPlugin?: string,
 ): MediaCondition[] {
-    if (isAigasSecondPricePlugin(taskPlugin)) {
+    if (taskPlugin) {
         const expression = dict(options, 'billing_setting.plugin_billing_expr')[`${taskPlugin}::${modelName}`];
-        if (expression !== undefined) return [{ unit: 'second', condition: '', base: aigasSecondPrice(expression) }];
+        if (expression !== undefined) {
+            if (typeof expression !== 'string' || !/u\(\s*"seconds"\s*\)/.test(expression)) return [];
+            return [{ unit: 'second', condition: '', base: pluginSecondPrice(expression) }];
+        }
     }
     const current = readBasePrice(options, modelName);
     if (current?.mode === 'per_call')

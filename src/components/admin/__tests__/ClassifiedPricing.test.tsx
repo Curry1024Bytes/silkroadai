@@ -73,7 +73,7 @@ type Props = {
     value?: string;
     placeholder?: string;
     disabled?: boolean;
-    onChange?: (event: { target: { value: string } }) => void;
+    onChange?: (event: { target: { value: string; checked?: boolean } }) => void;
     onClick?: () => unknown;
 };
 function controls(node: ReactNode, type: string): Props[] {
@@ -119,6 +119,61 @@ const retailLabel = (name: string) => `${name} 整模型 主站售价 (元/秒)`
 const purchaseLabel = (name: string) => `${name} 整模型 采购价 (元/秒)`;
 
 describe('classified platform pricing', () => {
+    it('previews and posts a switch to per-image pricing for the selected model only', async () => {
+        const rows = ['Flare', 'Sunburst'].flatMap((model) =>
+            ['', '1K', '2K', '4K'].map((size) =>
+                row(`${model}-${size}`, {
+                    display_name: model,
+                    model,
+                    label: size || '整模型',
+                    condition: size.toLowerCase(),
+                    unit: 'image',
+                    is_whole_model: !size,
+                    pending_image_conversion: true,
+                    can_edit_purchase: !!size,
+                    purchase: null,
+                    recorded_purchase: null,
+                    retail: null,
+                    purchase_source: null,
+                }),
+            ),
+        );
+        fixture.view.groups = [group('GPT', rows, { category: 'image' })];
+        const tree = chooseCategory('image');
+        expect(input(tree, 'GPT 采购加价').disabled).toBe(true);
+        input(tree, 'Flare 按张计费').onChange?.({ target: { value: 'on', checked: true } });
+        const selected = render();
+        expect(controls(selected, 'input').some((element) => element['aria-label']?.includes('Sunburst 1K'))).toBe(
+            false,
+        );
+        change(selected, 'GPT 采购加价', '15');
+        change(selected, 'Flare 1K 采购价 (元/张)', '0.028');
+        change(selected, 'Flare 2K 采购价 (元/张)', '0.03');
+        change(selected, 'Flare 4K 采购价 (元/张)', '0.04');
+        expect(input(render(), 'Flare 1K 主站售价 (元/张)').placeholder).toBe('0.0322');
+        expect((await save('GPT')).edits).toEqual([
+            { id: 'Flare-', expected_state: 'row-version', convert_to_image: true },
+            { id: 'Flare-1K', expected_state: 'row-version', purchase: 0.028 },
+            { id: 'Flare-2K', expected_state: 'row-version', purchase: 0.03 },
+            { id: 'Flare-4K', expected_state: 'row-version', purchase: 0.04 },
+        ]);
+    });
+
+    it('resets a single fixed price using the current cost and group markup', async () => {
+        fixture.view.groups = [
+            group('SD', [row('Fixed', { retail: 30, retail_source: 'manual' })], { markup_percent: 15 }),
+        ];
+        change(render(), purchaseLabel('Fixed'), '20');
+        expect(input(render(), retailLabel('Fixed')).value).toBe('30');
+        controls(render(), 'button')
+            .find((button) => button['aria-label'] === '恢复跟随分组 Fixed 整模型 主站售价')
+            ?.onClick?.();
+        expect(input(render(), retailLabel('Fixed')).placeholder).toBe('23');
+        expect((await save('SD')).edits).toEqual([
+            { id: 'Fixed', expected_state: 'row-version', purchase: 20, retail: null },
+        ]);
+    });
+
     it('shows the save result beside the group that was saved', async () => {
         fixture.view.groups = [group('上方分组', [row('First')]), group('下方分组', [row('Second')])];
         change(render(), '下方分组 采购加价', '15');

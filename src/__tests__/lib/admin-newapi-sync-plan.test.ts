@@ -117,6 +117,7 @@ describe('buildNewApiSyncPlan prices', () => {
     it.each([
         ['aigas-seedance', 'sd-2-vip-720'],
         ['aigas-wan', 'wan3.0-480p-官方版'],
+        ['vendor-x-video', 'new-provider-video'],
     ])(
         'publishes a %s fixed-second model as video only when its group has a unique eligible route',
         (taskPluginKey, slug) => {

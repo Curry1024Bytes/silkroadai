@@ -18,18 +18,9 @@ export interface NewApiSyncSource {
     prices: RawSyncPrices;
 }
 
-export async function readNewApiSyncSource(): Promise<NewApiSyncSource> {
-    const [rows, options] = await Promise.all([listChannelsForCatalogSync(), getCatalogSyncOptions()]);
-    const raw = options.UserUsableGroups;
-    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0)
-        throw new Error('Missing usable groups');
-    const groups: Record<string, string> = Object.create(null);
-    for (const [group, label] of Object.entries(parsed)) {
-        if (!group.trim() || typeof label !== 'string') throw new Error('Invalid usable group');
-        if (!label.trim().startsWith('@')) groups[group] = label.trim() || group;
-    }
-    const channels = rows
+export async function readNewApiSyncChannels(): Promise<SyncChannel[]> {
+    const rows = await listChannelsForCatalogSync();
+    return rows
         .map((row) => {
             if (typeof row.group !== 'string' || typeof row.models !== 'string' || !Number.isInteger(row.status))
                 throw new Error('Incomplete channel metadata');
@@ -45,6 +36,19 @@ export async function readNewApiSyncSource(): Promise<NewApiSyncSource> {
             };
         })
         .sort((a, b) => a.id - b.id);
+}
+
+export async function readNewApiSyncSource(): Promise<NewApiSyncSource> {
+    const [channels, options] = await Promise.all([readNewApiSyncChannels(), getCatalogSyncOptions()]);
+    const raw = options.UserUsableGroups;
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0)
+        throw new Error('Missing usable groups');
+    const groups: Record<string, string> = Object.create(null);
+    for (const [group, label] of Object.entries(parsed)) {
+        if (!group.trim() || typeof label !== 'string') throw new Error('Invalid usable group');
+        if (!label.trim().startsWith('@')) groups[group] = label.trim() || group;
+    }
     return {
         channels,
         groups,

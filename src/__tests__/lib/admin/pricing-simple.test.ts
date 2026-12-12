@@ -52,6 +52,10 @@ vi.mock('@/lib/admin/platform-media-lock', async (importOriginal) => ({
 }));
 
 vi.mock('@/lib/admin/newapi-sync-source', () => ({
+    readNewApiSyncChannels: vi.fn(async () => {
+        if (!state.source) throw new Error('channel list unavailable');
+        return state.source.channels;
+    }),
     readNewApiSyncSource: vi.fn(async () => {
         if (!state.source) throw new Error('unexpected catalog sync source read');
         return { ...structuredClone(state.source), prices: syncPricesFromOptions(state.options) };
@@ -385,12 +389,126 @@ function imageResolutionPrice() {
     };
 }
 
+describe('channel-specific prices in the billing overview', () => {
+    const pluginKey = 'billing_setting.plugin_billing_expr';
+    function setUp(plugin = 'aigas-seedance', name = 'sd-2-vip-1080') {
+        const details = {
+            version: 1,
+            mode: 'media',
+            unit: 'cny_per_second',
+            default_price: 0.96,
+            resolution_prices: {},
+        };
+        const model = {
+            id: 'video',
+            slug: name,
+            display_name: name,
+            modality: 'video',
+            vendor: 'test',
+            upstream_map: { pool: { upstream_model: name, channel_id: 13 } },
+            prices: [{ tier: 'pool', billing_details: details }],
+        };
+        state.models = [model];
+        state.options[pluginKey] = { [`${plugin}::${name}`]: 'tier("base", u("seconds") * 0.8)' };
+        state.options.ModelPrice = JSON.stringify({ [name]: 99 });
+        const channel = {
+            id: 13,
+            name: 'Task channel',
+            models: [name],
+            status: 1,
+            groups: ['default'],
+            taskPluginKey: plugin,
+        };
+        state.source = {
+            channels: [channel],
+            groups: { default: '号池' },
+            prices: syncPricesFromOptions(state.options),
+        };
+        return { model, channel, details };
+    }
+
+    it.each([
+        ['aigas-seedance', 'sd-2-vip-1080'],
+        ['aigas-wan', 'wan3.0-1080p-prime-官方版'],
+        ['vendor-x-video', 'new-provider-video'],
+    ])('reads %s by mapped channel in the overview, preview and resync', async (plugin, name) => {
+        const { details } = setUp(plugin, name);
+        const view = await loadSimplePricing(admin);
+        expect(view.models[0].cells[0]).toMatchObject({ status: 'ok', expected: { billing_details: details } });
+        expect(view.upstream_models[0]).toMatchObject({ base: null, read_only: true, read_only_kind: 'plugin' });
+        const preview = await previewTier(admin, 'g-pool', 1.5);
+        expect(preview.rows[0].before?.billing_details).toMatchObject({ default_price: 0.96 });
+        expect(preview.rows[0].after?.billing_details).toMatchObject({ default_price: 1.2 });
+        expect((await resyncCatalog(context)).catalog_rows).toBe(0);
+        details.default_price = 0.9;
+        expect((await loadSimplePricing(admin)).models[0].cells[0].status).toBe('mismatch');
+        expect((await resyncCatalog(context)).catalog_rows).toBe(1);
+        expect(state.created[0]).toMatchObject({ tier: 'pool', billing_details: { default_price: 0.96 } });
+        expect(state.puts).toEqual([]);
+    });
+
+    it('refuses ambiguous, mismatched, missing or unavailable routes even with a scalar fallback', async () => {
+        const { channel } = setUp();
+        for (const channels of [
+            [channel, { ...channel, id: 23 }],
+            [{ ...channel, id: 23 }],
+            [{ ...channel, status: 2 }],
+            [],
+        ]) {
+            state.source!.channels = channels;
+            expect((await loadSimplePricing(admin)).models[0].cells[0]).toMatchObject({
+                status: 'invalid',
+                issue: 'channel_mismatch',
+                expected: null,
+            });
+            expect((await resyncCatalog(context)).catalog_rows).toBe(0);
+        }
+        state.source = null;
+        expect((await loadSimplePricing(admin)).models[0].cells[0]).toMatchObject({
+            status: 'invalid',
+            issue: 'channel_unavailable',
+            expected: null,
+        });
+    });
+
+    it('keeps malformed formulas visible and never snapshots the fallback price', async () => {
+        setUp();
+        state.options[pluginKey] = { 'aigas-seedance::sd-2-vip-1080': 'tier("base", u("seconds") * 0.8 + 1)' };
+        expect((await loadSimplePricing(admin)).models[0].cells[0]).toMatchObject({
+            status: 'invalid',
+            issue: 'formula',
+            issue_detail: expect.stringContaining('不符合固定秒价格式'),
+            expected: null,
+        });
+        expect((await resyncCatalog(context)).catalog_rows).toBe(0);
+    });
+});
+
 describe('saveModel publishes pending catalog images', () => {
+    it('restores the prior image tariff if persisting classified prices fails', async () => {
+        const model = setupPendingImageModel();
+        state.configExtra = { AudioRatio: 0.5 };
+        const view = await loadSimplePricing(admin);
+        const persist = vi.fn().mockRejectedValue(new Error('classified price write failed'));
+        await expect(
+            saveModel(
+                { ...context, imagePurchaseOverrides: { tier: 'pool', amounts: new Map([['1k', 0.028]]), persist } },
+                model.slug,
+                imageResolutionPrice(),
+                view.upstream_models[0].state,
+            ),
+        ).rejects.toThrow('classified price write failed');
+        expect(persist).toHaveBeenCalledTimes(1);
+        expect(state.patchCalls).toHaveLength(2);
+        expect(state.patchCalls[1]).toEqual([expect.objectContaining({ pricing: { AudioRatio: 0.5 } })]);
+        expect(state.partnerFinishCalls).toEqual([]);
+    });
+
     it('shows an unpriced imported image in pricing and activates only after new-api keeps the complete rule', async () => {
         const model = setupPendingImageModel();
         const view = await loadSimplePricing(admin);
         expect(view.upstream_models[0]).toMatchObject({ name: model.slug, base: null, read_only: false });
-        expect(view.models[0].cells[0]).toMatchObject({ tier: 'pool', status: 'unpriced' });
+        expect(view.models[0].cells[0]).toMatchObject({ tier: 'pool', status: 'unpriced', pending: true });
         const base = imageResolutionPrice();
         await previewModel(admin, model.slug, base);
         expect(state.puts).toEqual([]);

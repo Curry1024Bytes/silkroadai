@@ -154,7 +154,7 @@ function platformAmounts(row: PartnerModelPricingRow, options: Record<string, un
                 : [],
         );
     if (row.basis === 'fixed_video_second')
-        return sdPriceAmounts(
+        return secondPriceAmounts(
             row.fixed_second_platform_base_cny == null
                 ? null
                 : scalePricingAmount(row.fixed_second_platform_base_cny, ratio),
@@ -171,7 +171,7 @@ function platformAmounts(row: PartnerModelPricingRow, options: Record<string, un
     }
 }
 
-function sdPriceAmounts(amount: number | null | undefined): PartnerAdminPriceAmount[] {
+function secondPriceAmounts(amount: number | null | undefined): PartnerAdminPriceAmount[] {
     return amount == null ? [] : [{ key: 'second', label: '', unit: 'second', amount }];
 }
 
@@ -199,7 +199,12 @@ export async function loadPartnerAdminPriceComparison(
     if (admin.role !== 'superadmin') return { group_comparisons: [], model_comparisons: [] };
 
     const costRows = requirePurchasePrices
-        ? prices.filter((row) => row.basis !== 'fixed_video_second' || wanSecondSku.test(row.model))
+        ? prices.filter(
+              (row) =>
+                  row.basis !== 'fixed_video_second' ||
+                  !isActiveSdSpecialSku(row.model) ||
+                  wanSecondSku.test(row.model),
+          )
         : prices;
     const [options, groups, costRules, fixedRules] = await Promise.all([
         getPricingPublishOptions(),
@@ -280,17 +285,22 @@ export async function loadPartnerAdminPriceComparison(
             group_key: row.group_key,
             model: row.model,
             cells: row.cells.map(({ condition }) => {
-                if (row.basis === 'fixed_video_second' && !wanSecondSku.test(row.model)) {
+                if (
+                    row.basis === 'fixed_video_second' &&
+                    !wanSecondSku.test(row.model) &&
+                    (sd.has(row.model) || isActiveSdSpecialSku(row.model))
+                ) {
                     const special = sd.get(row.model);
-                    const purchaseMarkupEligible = Boolean(special?.ready && isActiveSdRow(row));
+                    const explicitPurchase = fixedPurchase(row, condition);
+                    const purchaseMarkupEligible = Boolean(
+                        explicitPurchase?.length === 1 || (special?.ready && isActiveSdRow(row)),
+                    );
+                    const purchasePrices = explicitPurchase ?? secondPriceAmounts(special?.purchase);
                     return {
                         condition,
                         purchase_markup_eligible: purchaseMarkupEligible,
-                        purchase_prices:
-                            requirePurchasePrices && !purchaseMarkupEligible
-                                ? []
-                                : (fixedPurchase(row, condition) ?? sdPriceAmounts(special?.purchase)),
-                        platform_prices: sdPriceAmounts(special?.ready ? special.retail : null),
+                        purchase_prices: requirePurchasePrices && !purchaseMarkupEligible ? [] : purchasePrices,
+                        platform_prices: secondPriceAmounts(special?.ready ? special.retail : null),
                     };
                 }
                 if (row.basis === 'fixed_video_second') {
@@ -298,11 +308,25 @@ export async function loadPartnerAdminPriceComparison(
                         cost?.config.basis === 'video' && cost.config.video_unit === 'second'
                             ? cost.lines.filter((line) => line.unit === 'second' && line.cost != null)
                             : [];
+                    const explicitPurchase = fixedPurchase(row, condition);
+                    const purchasePrices =
+                        explicitPurchase ??
+                        (recorded.length === 1
+                            ? secondPriceAmounts(recorded[0].cost)
+                            : recorded.length > 1
+                              ? []
+                              : !wanSecondSku.test(row.model) &&
+                                  row.fixed_second_platform_base_cny != null &&
+                                  purchaseRatio != null
+                                ? priceWithGroupRate(
+                                      secondPriceAmounts(row.fixed_second_platform_base_cny),
+                                      purchaseRatio,
+                                  )
+                                : []);
                     return {
                         condition,
-                        purchase_prices:
-                            fixedPurchase(row, condition) ??
-                            (recorded.length === 1 ? sdPriceAmounts(recorded[0].cost) : []),
+                        purchase_markup_eligible: purchasePrices.length === 1,
+                        purchase_prices: purchasePrices,
                         platform_prices: platform,
                     };
                 }

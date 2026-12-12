@@ -15,7 +15,7 @@ import { QUOTA_PER_USD } from '@/lib/newapi/quota-units';
 import { parseCatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
 import { advancedSyncPrice } from '@/lib/newapi/catalog-sync-advanced';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
-import { readNewApiSyncSource } from './newapi-sync-source';
+import { readNewApiSyncChannels, readNewApiSyncSource, type SyncChannel } from './newapi-sync-source';
 import { promotePendingCatalogModels } from './newapi-sync';
 import { completeImagePublication, prepareImagePublication, recoverImagePublication } from './image-price-publication';
 import { assertPricingCatalogWritable, PricingPublishError } from './pricing-publish-lock';
@@ -84,7 +84,11 @@ export interface SimplePricingContext {
     admin: AdminPrincipal;
     ip: string | null;
     userAgent: string | null;
-    imagePurchaseOverrides?: { tier: string; amounts: ReadonlyMap<string, number | null> };
+    imagePurchaseOverrides?: {
+        tier: string;
+        amounts: ReadonlyMap<string, number | null>;
+        persist: (tx: Prisma.TransactionClient) => Promise<void>;
+    };
 }
 
 export type CellStatus = 'ok' | 'mismatch' | 'missing' | 'unpriced' | 'no_ratio' | 'invalid';
@@ -108,6 +112,9 @@ export interface SimpleCell {
     tier: string;
     upstream_model: string;
     status: CellStatus;
+    pending?: boolean;
+    issue?: 'channel_unavailable' | 'channel_mismatch' | 'formula';
+    issue_detail?: string;
     catalog: CatalogAmounts | null;
     expected: CatalogAmounts | null;
     /** Only for status 'mismatch': which fields differ. */
@@ -129,7 +136,7 @@ export interface SimpleUpstreamModel {
     error: string | null;
     read_only?: boolean;
     /** Why `read_only`: structured image/video pricing, time-of-day, or request-rule pricing kept in new-api. */
-    read_only_kind?: 'media' | 'time_of_day' | 'request_rule';
+    read_only_kind?: 'media' | 'time_of_day' | 'request_rule' | 'plugin';
     /** Optimistic-lock token for save_model. */
     state: string;
     /** new-api forces output = input × this ratio for token pricing. */
@@ -186,6 +193,7 @@ async function loadCatalog(tenantId: string, db: Prisma.TransactionClient | type
                 key: true,
                 display_name: true,
                 newapi_group: true,
+                newapi_channel_ids: true,
                 tier_level: true,
                 purchase_rate: true,
             },
@@ -244,24 +252,62 @@ function latestCatalog(model: CatalogRow, tier: string) {
     };
 }
 
-/** Enabled tier → upstream model name, from the model's upstream_map. */
-function mappings(
-    model: CatalogRow,
-    tierKeys: Set<string>,
-    includePending = true,
-): Array<{ tier: string; upstream_model: string }> {
-    const active = model.upstream_map;
+type PricingMapping = { tier: string; upstream_model: string; channel_id: number | null; pending: boolean };
+type MappingFilter = (cell: { tier: string; upstream_model: string }) => boolean;
+
+/** An active mapping takes precedence over a draft for the same tier. */
+function mappings(model: CatalogRow, tierKeys: Set<string>, includePending = true): PricingMapping[] {
+    const raw = model.upstream_map;
+    const active = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const pending = model.pending_upstream_map;
     const map =
         includePending && pending && typeof pending === 'object' && !Array.isArray(pending)
-            ? { ...pending, ...(active && typeof active === 'object' && !Array.isArray(active) ? active : {}) }
+            ? { ...pending, ...active }
             : active;
-    if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
     return Object.entries(map as Record<string, unknown>).flatMap(([tier, entry]) => {
         if (!tierKeys.has(tier) || !entry || typeof entry !== 'object') return [];
-        const name = (entry as { upstream_model?: unknown }).upstream_model;
-        return typeof name === 'string' && name.trim() ? [{ tier, upstream_model: name }] : [];
+        const { upstream_model: name, channel_id } = entry as { upstream_model?: unknown; channel_id?: unknown };
+        if (typeof name !== 'string' || !name.trim()) return [];
+        return [
+            {
+                tier,
+                upstream_model: name,
+                channel_id: typeof channel_id === 'number' ? channel_id : null,
+                pending: !Object.hasOwn(active, tier),
+            },
+        ];
     });
+}
+
+type PricingCatalog = Awaited<ReturnType<typeof loadCatalog>>;
+type PluginContext = { models: Set<string>; channels: SyncChannel[] | null };
+
+async function pluginContext(
+    catalog: PricingCatalog,
+    options: Record<string, unknown>,
+    filter?: MappingFilter,
+): Promise<PluginContext> {
+    const models = new Set<string>();
+    let expressions: Record<string, unknown>;
+    try {
+        expressions = optionDict(options, 'billing_setting.plugin_billing_expr', true);
+    } catch {
+        // advancedSyncPrice will report the malformed dictionary on each affected row.
+        return { models, channels: null };
+    }
+    for (const key of Object.keys(expressions)) {
+        const separator = key.indexOf('::');
+        if (separator > 0) models.add(key.slice(separator + 2));
+    }
+    const tiers = new Set(catalog.groups.map((group) => group.key));
+    const needed =
+        models.size > 0 &&
+        catalog.models.some((model) =>
+            mappings(model, tiers).some((row) => models.has(row.upstream_model) && (!filter || filter(row))),
+        );
+    // A failed channel read must not substitute a global ModelPrice for a plugin tariff.
+    const channels = needed ? await readNewApiSyncChannels().catch(() => null) : null;
+    return { models, channels };
 }
 
 function safeBase(options: Record<string, unknown>, name: string): { base: BasePrice | null; error: string | null } {
@@ -282,30 +328,70 @@ function notesFor(options: Record<string, unknown>, name: string): string[] {
     return notes;
 }
 
-function expectedFor(options: Record<string, unknown>, name: string, group: string) {
-    const configuredRatio = groupRatioOf(options, group);
-    if (configuredRatio !== null) {
-        const advanced = advancedSyncPrice(syncPricesFromOptions(options), name, configuredRatio);
+function expectedFor(
+    options: Record<string, unknown>,
+    mapping: PricingMapping,
+    group: PricingCatalog['groups'][number],
+    plugins: PluginContext,
+): Pick<SimpleCell, 'status' | 'expected' | 'issue' | 'issue_detail'> {
+    const name = mapping.upstream_model;
+    const ratio = groupRatioOf(options, group.newapi_group);
+    let plugin: string | undefined;
+    if (plugins.models.has(name)) {
+        if (ratio === null) return { status: 'no_ratio', expected: null };
+        if (!plugins.channels)
+            return {
+                status: 'invalid',
+                expected: null,
+                issue: 'channel_unavailable',
+                issue_detail: '无法读取 new-api 渠道列表，不能确认该模型使用的专属计费公式。',
+            };
+        const routes = plugins.channels.filter(
+            (channel) =>
+                channel.status === 1 && channel.groups.includes(group.newapi_group) && channel.models.includes(name),
+        );
+        if (
+            routes.length !== 1 ||
+            routes[0].id !== mapping.channel_id ||
+            !group.newapi_channel_ids.includes(routes[0].id) ||
+            typeof routes[0].taskPluginKey !== 'string' ||
+            routes[0].taskPluginKey.length === 0
+        )
+            return {
+                status: 'invalid',
+                expected: null,
+                issue: 'channel_mismatch',
+                issue_detail: '无法将模型唯一对应到已启用且登记的任务插件渠道。',
+            };
+        plugin = routes[0].taskPluginKey;
+    }
+    if (ratio !== null) {
+        const advanced = advancedSyncPrice(syncPricesFromOptions(options), name, ratio, plugin);
         if (advanced)
             return advanced.price
                 ? {
-                      status: 'ok' as const,
+                      status: 'ok',
                       expected: { ...advanced.price, billing_details: advanced.price.billing_details ?? null },
                   }
-                : { status: 'invalid' as const, expected: null };
+                : {
+                      status: 'invalid',
+                      expected: null,
+                      issue: 'formula',
+                      issue_detail: advanced.reason ?? '计费公式无法解析。',
+                  };
     }
     const { base, error } = safeBase(options, name);
-    const ratio = groupRatioOf(options, group);
-    if (error) return { status: 'invalid' as const, expected: null };
+    if (error) return { status: 'invalid', expected: null, issue: 'formula', issue_detail: error };
     if (!base) return { status: 'unpriced' as const, expected: null };
     if (ratio === null) return { status: 'no_ratio' as const, expected: null };
     return { status: 'ok' as const, expected: customerPrice(base, ratio) };
 }
 
 function buildView(
-    catalog: Awaited<ReturnType<typeof loadCatalog>>,
+    catalog: PricingCatalog,
     options: Record<string, unknown>,
     counts: { keys: Map<string, number>; overrides: Map<string, number>; managed: Set<string> },
+    plugins: PluginContext,
 ): SimplePricingView {
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const groupByKey = new Map(catalog.groups.map((group) => [group.key, group]));
@@ -314,7 +400,8 @@ function buildView(
     const models = catalog.models.map((model): SimpleCatalogModel => {
         const cells = mappings(model, tierKeys)
             .sort((a, b) => tierOrder(a.tier) - tierOrder(b.tier) || a.tier.localeCompare(b.tier))
-            .map(({ tier, upstream_model }): SimpleCell => {
+            .map((mapping): SimpleCell => {
+                const { tier, upstream_model } = mapping;
                 modelCount.set(tier, (modelCount.get(tier) ?? 0) + 1);
                 let entry = upstream.get(upstream_model);
                 if (!entry) {
@@ -349,6 +436,12 @@ function buildView(
                         ],
                         used_by: [],
                     };
+                    if (plugins.models.has(upstream_model)) {
+                        entry.base = null;
+                        entry.read_only = true;
+                        entry.read_only_kind = 'plugin';
+                        entry.error = '此模型使用渠道专属公式，请在统一定价中查看和维护对应规格。';
+                    }
                     upstream.set(upstream_model, entry);
                 }
                 entry.used_by.push({
@@ -359,11 +452,19 @@ function buildView(
                     tier,
                 });
                 const current = latestCatalog(model, tier)?.amounts ?? null;
-                const { status, expected } = expectedFor(options, upstream_model, groupByKey.get(tier)!.newapi_group);
+                const { status, expected, issue, issue_detail } = expectedFor(
+                    options,
+                    mapping,
+                    groupByKey.get(tier)!,
+                    plugins,
+                );
                 const diffs = status === 'ok' && current ? catalogDiffs(current, expected!) : [];
                 return {
                     tier,
                     upstream_model,
+                    ...(mapping.pending && { pending: true }),
+                    ...(issue && { issue }),
+                    ...(issue_detail && { issue_detail }),
                     status: status !== 'ok' ? status : !current ? 'missing' : diffs.length === 0 ? 'ok' : 'mismatch',
                     catalog: current,
                     expected,
@@ -429,7 +530,7 @@ export async function loadSimplePricing(admin: AdminPrincipal): Promise<SimplePr
         getPricingPublishOptions(),
         loadCounts(tenantId),
     ]);
-    const view = buildView(catalog, options, counts);
+    const view = buildView(catalog, options, counts, await pluginContext(catalog, options));
     const imageModels = view.upstream_models.filter((model) => model.used_by.some((use) => use.modality === 'image'));
     const configs = imageModels.length ? await getModelPricingConfigs(imageModels.map((model) => model.name)) : [];
     for (const model of imageModels) {
@@ -607,26 +708,28 @@ function describeWrites(options: Record<string, unknown>, writes: OptionWrite[])
     });
 }
 
-function previewRows(
-    catalog: Awaited<ReturnType<typeof loadCatalog>>,
+async function previewRows(
+    catalog: PricingCatalog,
     before: Record<string, unknown>,
     after: Record<string, unknown>,
-    filter: (cell: { tier: string; upstream_model: string }) => boolean,
-): PreviewRow[] {
+    filter: MappingFilter,
+): Promise<PreviewRow[]> {
+    const plugins = await pluginContext(catalog, before, filter);
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const groupByKey = new Map(catalog.groups.map((group) => [group.key, group]));
     return catalog.models.flatMap((model) =>
         mappings(model, tierKeys)
             .filter(filter)
-            .map(({ tier, upstream_model }) => {
-                const group = groupByKey.get(tier)!.newapi_group;
+            .map((mapping) => {
+                const { tier } = mapping;
+                const group = groupByKey.get(tier)!;
                 return {
                     model_id: model.id,
                     slug: model.slug,
                     display_name: model.display_name,
                     tier,
-                    before: expectedFor(before, upstream_model, group).expected,
-                    after: expectedFor(after, upstream_model, group).expected,
+                    before: expectedFor(before, mapping, group, plugins).expected,
+                    after: expectedFor(after, mapping, group, plugins).expected,
                 };
             }),
     );
@@ -698,7 +801,9 @@ export async function previewTier(admin: AdminPrincipal, groupId: string, ratio:
     return {
         unchanged: writes.length === 0,
         writes: describeWrites(options, writes),
-        rows: previewRows(catalog, options, after, ({ tier }) => [group, ...shared].some((row) => row.key === tier)),
+        rows: await previewRows(catalog, options, after, ({ tier }) =>
+            [group, ...shared].some((row) => row.key === tier),
+        ),
         warnings,
     };
 }
@@ -719,7 +824,7 @@ export async function previewModel(
     return {
         unchanged: writes.length === 0,
         writes: describeWrites(options, writes),
-        rows: previewRows(catalog, options, after, ({ upstream_model }) => upstream_model === name),
+        rows: await previewRows(catalog, options, after, ({ upstream_model }) => upstream_model === name),
         warnings: notesFor(options, name),
     };
 }
@@ -862,9 +967,10 @@ export async function snapshotCatalog(
     tenantId: string,
     options: Record<string, unknown>,
     createdBy: string | null,
-    filter: (cell: { tier: string; upstream_model: string }) => boolean,
+    filter: MappingFilter,
 ): Promise<number> {
     const catalog = await loadCatalog(tenantId, tx);
+    const plugins = await pluginContext(catalog, options, filter);
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const groupByKey = new Map(catalog.groups.map((group) => [group.key, group]));
     const now = new Date();
@@ -872,11 +978,7 @@ export async function snapshotCatalog(
     for (const model of catalog.models) {
         for (const mapping of mappings(model, tierKeys, false)) {
             if (!filter(mapping)) continue;
-            const { expected } = expectedFor(
-                options,
-                mapping.upstream_model,
-                groupByKey.get(mapping.tier)!.newapi_group,
-            );
+            const { expected } = expectedFor(options, mapping, groupByKey.get(mapping.tier)!, plugins);
             if (!expected) continue;
             const current = latestCatalog(model, mapping.tier);
             if (current && catalogMatches(current.amounts, expected)) continue;
@@ -1105,7 +1207,10 @@ export async function saveModel(
                     after: parsed,
                     catalog_rows: rows + promoted,
                 });
-                if (journal) await completeImagePublication(tx, journal.id);
+                if (journal) {
+                    await context.imagePurchaseOverrides?.persist(tx);
+                    await completeImagePublication(tx, journal.id);
+                }
                 return {
                     unchanged: writes.length === 0 && promoted === 0,
                     written_keys: writes.map((write) => write.key),

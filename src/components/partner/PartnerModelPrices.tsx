@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useEffect, useId, useState } from 'react';
-import { ChevronDown, Save, Search } from 'lucide-react';
+import { ChevronDown, RotateCcw, Save, Search } from 'lucide-react';
 import {
     PRICING_CATEGORIES,
     pricingCategoryForUnit,
@@ -335,7 +335,8 @@ export function PartnerModelPrices({
     const disclosureId = useId();
     const field = side === 'retail' ? 'retail_ratio' : 'wholesale_ratio';
     const failure = en ? 'Unable to load prices.' : '价格加载失败。';
-    const inputClass = `rounded-lg border px-3 py-2 text-sm ${dark ? 'border-slate-600 bg-slate-700 text-white' : 'border-portal-line bg-portal-canvas text-portal-ink'}`;
+    const inputClass = `h-11 rounded-lg border px-3 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-navy/15 ${dark ? 'border-slate-600 bg-slate-700 text-white focus:border-slate-400' : 'border-portal-line bg-portal-panel text-portal-ink focus:border-navy'}`;
+    const panelClass = dark ? 'border-slate-700 bg-slate-800' : 'border-portal-line bg-portal-panel';
     useEffect(() => {
         const controller = new AbortController();
         fetch(endpoint, { signal: controller.signal })
@@ -682,9 +683,11 @@ export function PartnerModelPrices({
 
     function renderModelPrices(groupRows: PartnerModelPricingRow[], name: string) {
         return (
-            <div className="w-0 min-w-full overflow-x-auto rounded-lg border border-portal-line">
-                <table className="min-w-full text-sm" aria-label={en ? `${name} model pricing` : `${name} 单模型定价`}>
-                    <thead className="border-b border-portal-line text-left">
+            <div className={`w-0 min-w-full overflow-x-auto rounded-xl border ${panelClass}`}>
+                <table className="w-max text-sm" aria-label={en ? `${name} model pricing` : `${name} 单模型定价`}>
+                    <thead
+                        className={`sticky top-0 z-[1] border-b text-left ${dark ? 'border-slate-700 bg-slate-700 text-slate-200' : 'border-portal-line bg-portal-soft text-portal-muted'}`}
+                    >
                         <tr>
                             <th scope="col" className="p-3">
                                 {en ? 'Model / tier' : '模型 / 档次'}
@@ -798,6 +801,14 @@ export function PartnerModelPrices({
                                         draft === undefined
                                             ? ratio !== null || fixed.amount != null
                                             : draft.trim() !== '';
+                                    const restoreLabel =
+                                        inheritedSource === 'model'
+                                            ? en
+                                                ? 'Use model price'
+                                                : '恢复跟随整模型'
+                                            : en
+                                              ? 'Use group pricing'
+                                              : '恢复跟随分组';
                                     const priceRatio = blocked ? null : (manualRatio ?? inherited ?? autoRatio);
                                     const visiblePriceRatio = allowWholesalePriceEdit
                                         ? priceRatio
@@ -971,23 +982,40 @@ export function PartnerModelPrices({
                                                                 setSaved(false);
                                                             }}
                                                         />
-                                                        {(legacyModelRatio !== null || unitChanged) && (
+                                                        {hasManualPrice && (
                                                             <button
                                                                 type="button"
-                                                                className="mt-1 block whitespace-nowrap text-xs underline"
+                                                                aria-label={
+                                                                    unitChanged || legacyModelRatio !== null
+                                                                        ? undefined
+                                                                        : `${restoreLabel} ${primaryLabel} ${accessibleLabel}`
+                                                                }
+                                                                className="mt-1 flex min-h-9 items-center gap-1 whitespace-nowrap text-xs underline underline-offset-2 hover:text-indigo-600 focus-visible:outline-2 disabled:opacity-50 dark:hover:text-indigo-300"
                                                                 disabled={saving}
                                                                 onClick={() => {
                                                                     setDrafts((current) => ({ ...current, [id]: '' }));
                                                                     setSaved(false);
                                                                 }}
                                                             >
-                                                                {unitChanged
-                                                                    ? en
-                                                                        ? 'Clear previous unit price'
-                                                                        : '清除旧计价单位单价'
-                                                                    : en
-                                                                      ? `Clear legacy ${legacyModelRatio}×`
-                                                                      : `清除旧倍率 ${legacyModelRatio}×`}
+                                                                {unitChanged ? (
+                                                                    en ? (
+                                                                        'Clear previous unit price'
+                                                                    ) : (
+                                                                        '清除旧计价单位单价'
+                                                                    )
+                                                                ) : legacyModelRatio === null ? (
+                                                                    <>
+                                                                        <RotateCcw
+                                                                            className="size-3.5"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                        {restoreLabel}
+                                                                    </>
+                                                                ) : en ? (
+                                                                    `Clear legacy ${legacyModelRatio}×`
+                                                                ) : (
+                                                                    `清除旧倍率 ${legacyModelRatio}×`
+                                                                )}
                                                             </button>
                                                         )}
                                                         {blocked && (
@@ -1147,12 +1175,12 @@ export function PartnerModelPrices({
     return (
         <section className="space-y-3">
             <div
-                className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 py-2 ${adminEdit ? (dark ? 'bg-slate-800' : 'bg-white') : 'bg-portal-canvas'}`}
+                className={`sticky top-0 z-20 flex flex-col gap-3 rounded-xl border p-3 shadow-sm backdrop-blur sm:flex-row sm:items-center sm:justify-between ${panelClass}`}
             >
-                <div className="flex flex-wrap gap-2">
+                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
                     <select
                         aria-label={en ? 'Billing type' : '计费类型'}
-                        className={inputClass}
+                        className={`${inputClass} w-full sm:w-auto sm:min-w-44`}
                         value={category}
                         onChange={(event) => {
                             setCategory(event.target.value as PricingCategory | '');
@@ -1172,7 +1200,7 @@ export function PartnerModelPrices({
                         ariaLabel={en ? 'Tier' : '档次'}
                         value={group}
                         onValueChange={setGroup}
-                        className={inputClass}
+                        className={`${inputClass} w-full sm:w-auto sm:min-w-40`}
                         dark={dark}
                         options={[
                             { value: '', name: en ? 'All tiers' : '全部档次' },
@@ -1201,7 +1229,7 @@ export function PartnerModelPrices({
                             type="search"
                             aria-label={en ? 'Search models' : '搜索模型'}
                             placeholder={en ? 'Search models' : '搜索模型'}
-                            className={`${inputClass} w-52 pl-9`}
+                            className={`${inputClass} w-full pl-9 sm:w-52`}
                             value={search}
                             onChange={(event) => setSearch(event.target.value)}
                         />
@@ -1211,25 +1239,36 @@ export function PartnerModelPrices({
                     type="button"
                     onClick={save}
                     disabled={!changeCount || changeCount > 100 || invalid || invalidMarkupGroups.size > 0 || saving}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-accent px-3 py-2 text-sm text-white disabled:opacity-50"
+                    className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-brand-accent px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     <Save size={15} aria-hidden />
                     {saving ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
-                    {changeCount ? ` (${changeCount})` : ''}
+                    {changeCount > 0 && (
+                        <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs tabular-nums">{changeCount}</span>
+                    )}
                 </button>
             </div>
             {error && (
-                <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
                     {error}
                 </p>
             )}
             {saved && (
-                <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
+                <p
+                    role="status"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                >
                     {en ? 'Prices saved.' : '价格已保存。'}
                 </p>
             )}
             {invalid && (
-                <p role="alert" className="text-sm text-red-600">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
                     {invalidFixedPrice
                         ? en
                             ? 'Enter a positive unit price up to 100 times each applicable base price, with up to eight decimal places.'
@@ -1240,72 +1279,101 @@ export function PartnerModelPrices({
                 </p>
             )}
             {belowCostOwnerChanges.length > 0 && (
-                <p role="alert" className="text-sm text-amber-600 dark:text-amber-400">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                >
                     {en
                         ? `${belowCostOwnerChanges.length} self-use price(s) are below the upstream purchase price. The partner's own calls will lose money; you will be asked to confirm when saving.`
                         : `有 ${belowCostOwnerChanges.length} 项自用价低于上游采购价，代理本人调用会亏本，保存时需要确认。`}
                 </p>
             )}
             {invalidMarkupGroups.size > 0 && (
-                <p role="alert" className="text-sm text-red-600">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
                     {en
                         ? `Enter a ${markupLabel.toLowerCase()} from 0% to 1,000% with up to four decimal places.`
                         : `${markupLabel}须在 0% 至 1000% 之间，最多四位小数。`}
                 </p>
             )}
             {changeCount > 100 && (
-                <p role="alert" className="text-sm text-red-600">
+                <p
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
                     {en ? 'Save up to 100 changes at a time.' : '每次最多保存 100 项改动。'}
                 </p>
             )}
             {adminEdit && pricing.comparison_unavailable && (
-                <p role="status" className="text-sm">
+                <p
+                    role="status"
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                >
                     {en
                         ? 'Purchase and platform prices are temporarily unavailable.'
                         : '暂时无法读取采购价和主站售价。'}
                 </p>
             )}
             {groupOverview.length > 0 && (
-                <section className="space-y-2">
-                    <h3 className="text-sm font-semibold">{en ? 'Group pricing' : '分组定价'}</h3>
-                    {groupDefaults.length > 0 && (
-                        <p id={groupHelpId} className="text-xs">
+                <section className={`overflow-hidden rounded-2xl border shadow-sm ${panelClass}`}>
+                    <header
+                        className={`flex flex-col gap-1 border-b px-4 py-4 sm:px-5 ${dark ? 'border-slate-700' : 'border-portal-line'}`}
+                    >
+                        <h3 className={`text-base font-semibold ${dark ? 'text-slate-100' : 'text-portal-ink'}`}>
+                            {en ? 'Group pricing' : '分组定价'}
+                        </h3>
+                        {groupDefaults.length > 0 && (
+                            <p
+                                id={groupHelpId}
+                                className={`text-sm leading-6 ${dark ? 'text-slate-400' : 'text-portal-muted'}`}
+                            >
+                                {adminEdit
+                                    ? en
+                                        ? 'Group prices provide the default. A model price overrides it, and a condition price overrides the model price.'
+                                        : '分组价格作为默认值。单模型价格优先于分组，单规格价格优先于单模型。'
+                                    : en
+                                      ? 'Group prices provide the default. Model and condition prices override them.'
+                                      : '分组价格作为默认值。单模型或单规格价格优先，留空时恢复继承。'}
+                            </p>
+                        )}
+                        {category && (
+                            <p className={`text-sm ${dark ? 'text-slate-300' : 'text-portal-ink'}`}>
+                                {en
+                                    ? 'A group pricing change applies to every model in that group.'
+                                    : '分组定价修改会影响该组全部模型。'}
+                            </p>
+                        )}
+                        {pricing.pending_tenant_count != null && pricing.pending_tenant_count > 0 && (
+                            <p
+                                role="status"
+                                className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                            >
+                                {pricing.pending_tenant_count}{' '}
+                                {en
+                                    ? 'partners are waiting for price synchronization. Requests remain paused until synchronization succeeds.'
+                                    : '个代理等待价格同步。同步完成前，这些代理无法接收新请求。'}
+                            </p>
+                        )}
+                        <p
+                            id={markupHelpId}
+                            className={`text-sm leading-6 ${dark ? 'text-slate-400' : 'text-portal-muted'}`}
+                        >
                             {adminEdit
                                 ? en
-                                    ? 'Set text model prices by group. For models with editable unit prices, condition prices take precedence over whole-model prices, which take precedence over group settings.'
-                                    : '文本模型按分组设置。支持手填实际单价的模型，单规格价格优先于整模型价格，均优先于分组设置。'
+                                    ? 'Purchase markup recalculates with eligible purchase prices. Clear a model or condition override to inherit again.'
+                                    : '采购加价只作用于有采购价且未单独定价的模型或规格，并随采购价重算。清空单独价格即可恢复继承。'
                                 : en
-                                  ? 'Set a default multiplier for supported models in each group. Model and condition prices take precedence.'
-                                  : '文本模型按分组设置。其他模型按实际计费单位填写单价，单规格优先于整模型，留空继承分组设置。'}
+                                  ? 'Retail markup follows your wholesale price. A manual model or condition price takes precedence.'
+                                  : '零售加价跟随批发价计算。手动设置的单模型或规格价格优先。'}
                         </p>
-                    )}
-                    {category && (
-                        <p className="text-xs opacity-80">
-                            {en
-                                ? 'A group pricing change applies to every model in that group.'
-                                : '分组定价修改影响该分组下的全部模型。'}
-                        </p>
-                    )}
-                    {pricing.pending_tenant_count != null && pricing.pending_tenant_count > 0 && (
-                        <p role="status" className="text-sm text-amber-600 dark:text-amber-400">
-                            {pricing.pending_tenant_count}{' '}
-                            {en
-                                ? 'partners are waiting for price synchronization. Requests remain paused until synchronization succeeds.'
-                                : '个代理等待价格同步。同步完成前，这些代理无法接收新请求。'}
-                        </p>
-                    )}
-                    <p id={markupHelpId} className="text-xs">
-                        {adminEdit
-                            ? en
-                                ? 'Purchase markup applies to all priced models and conditions in the group unless overridden by a manual unit price. Clearing a model or condition price restores inheritance.'
-                                : '采购加价应用于分组内有采购价且未手填价格的模型和规格，随采购价自动重算。清空模型或规格价格恢复继承，清空分组加价恢复分组倍率。'
-                            : en
-                              ? 'Retail prices follow changes in your wholesale prices. Manually set model prices take precedence. Clear the markup to restore the previous group default.'
-                              : '零售价随批发价变动自动重算，手动设置的单模型零售价优先。清空零售加价可恢复原分组默认价。'}
-                    </p>
-                    <div className="overflow-x-auto rounded-lg border border-portal-line">
-                        <table className="w-full text-left text-sm" aria-label={en ? 'Group pricing' : '分组定价'}>
-                            <thead className="border-b border-portal-line">
+                    </header>
+                    <div className="overflow-x-auto">
+                        <table className="w-max text-left text-sm" aria-label={en ? 'Group pricing' : '分组定价'}>
+                            <thead
+                                className={`border-b ${dark ? 'border-slate-700 bg-slate-700 text-slate-200' : 'border-portal-line bg-portal-soft text-portal-muted'}`}
+                            >
                                 <tr>
                                     <th scope="col" className="p-3">
                                         {en ? 'Group' : '分组'}
@@ -1611,7 +1679,7 @@ export function PartnerModelPrices({
                                             {groupRows.length > 0 && (
                                                 <tr
                                                     hidden={!expanded}
-                                                    className="border-b border-portal-line last:border-0"
+                                                    className={`border-b last:border-0 ${dark ? 'border-slate-700' : 'border-portal-line'}`}
                                                 >
                                                     <td
                                                         colSpan={adminEdit ? (showOwnerColumn ? 6 : 5) : 5}
@@ -1632,18 +1700,24 @@ export function PartnerModelPrices({
                 </section>
             )}
             {adminEdit && allowOwnerPriceEdit && (
-                <p className="text-xs opacity-80">
+                <p className="rounded-lg bg-portal-soft px-3 py-2 text-sm text-portal-muted">
                     {en
                         ? 'The partner pays the self-use price for their own requests. A blank price inherits the applicable self-use default, then the wholesale price.'
                         : '代理本人调用按自用价扣费。留空时继承适用的默认自用价，再沿用批发价。'}
                 </p>
             )}
             {loading ? (
-                <p role="status" className="text-sm">
-                    {en ? 'Loading…' : '加载中…'}
+                <p role="status" className={`rounded-xl border px-4 py-6 text-center text-sm ${panelClass}`}>
+                    {en ? 'Loading prices…' : '正在加载价格…'}
                 </p>
             ) : (
-                !groupOverview.length && <p className="text-sm">{en ? 'No matching models.' : '没有匹配的模型。'}</p>
+                !groupOverview.length && (
+                    <p className={`rounded-xl border px-4 py-8 text-center text-sm ${panelClass}`}>
+                        {en
+                            ? 'No matching models. Adjust the filters or search term.'
+                            : '没有匹配的模型，请调整筛选条件或搜索词。'}
+                    </p>
+                )
             )}
         </section>
     );

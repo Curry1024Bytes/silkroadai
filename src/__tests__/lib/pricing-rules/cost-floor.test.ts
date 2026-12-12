@@ -93,9 +93,9 @@ describe('actual media cost floor', () => {
         ).toBeCloseTo(10 / USD_TO_CNY_RATE);
     });
 
-    it('recognizes the current task plugin and rejects other units', () => {
+    it('recognizes fixed-second prices by expression for any task plugin', () => {
         const options = {
-            'billing_setting.plugin_billing_expr': { 'aigas-wan::m': 'tier("base", u("seconds") * 0.5)' },
+            'billing_setting.plugin_billing_expr': { 'vendor-x::m': 'tier("base", u("seconds") * 0.5)' },
         };
         expect(
             mediaCostFloor(
@@ -104,7 +104,7 @@ describe('actual media cost floor', () => {
                 'm',
                 'video',
                 options,
-                'aigas-wan',
+                'vendor-x',
             ),
         ).toBeCloseTo(4 / USD_TO_CNY_RATE);
         expect(
@@ -114,7 +114,7 @@ describe('actual media cost floor', () => {
                 'm',
                 'video',
                 options,
-                'aigas-wan',
+                'vendor-x',
             ),
         ).toBeNull();
         expect(
@@ -124,7 +124,7 @@ describe('actual media cost floor', () => {
                 'm',
                 'video',
                 options,
-                'aigas-seedance',
+                'different-vendor',
             ),
         ).toBeNull();
     });

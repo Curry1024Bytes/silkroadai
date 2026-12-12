@@ -7,7 +7,15 @@ import { catalogRequestMultiplierLines, parseCatalogBillingDetails } from '@/lib
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
 
 /** The same verified tariff is retained in both the current catalog and its history. */
-export default function CatalogTieredPriceDetails({ raw, en }: { raw: unknown; en: boolean }) {
+export default function CatalogTieredPriceDetails({
+    raw,
+    en,
+    expanded = false,
+}: {
+    raw: unknown;
+    en: boolean;
+    expanded?: boolean;
+}) {
     let details;
     try {
         details = parseCatalogBillingDetails(raw);
@@ -17,17 +25,8 @@ export default function CatalogTieredPriceDetails({ raw, en }: { raw: unknown; e
     if (!details) return null;
     if (details.mode !== 'tiered_token') return <CatalogMediaPriceDetails details={details} en={en} />;
     const uniform = isUniformPricingDetails(details);
-    return (
-        <details className="mt-2 max-w-xl text-xs">
-            <summary className="cursor-pointer font-medium text-emerald-600">
-                {uniform
-                    ? en
-                        ? 'Uniform prices · view rates'
-                        : '统一单价 · 查看价格'
-                    : en
-                      ? 'Tiered prices · view all rates'
-                      : '阶梯价 · 查看完整价格'}
-            </summary>
+    const rates = (
+        <div className="max-w-xl text-xs">
             <p className="my-2">
                 {uniform
                     ? en
@@ -46,7 +45,7 @@ export default function CatalogTieredPriceDetails({ raw, en }: { raw: unknown; e
                 {details.tiers.map((tier) => (
                     <div key={tier.name} className="rounded border border-slate-400/30 p-2">
                         <p className="font-medium">{tieredPricingConditionLabel(tier, en)}</p>
-                        <dl className="mt-1 grid grid-cols-[auto_auto] gap-x-4 gap-y-1">
+                        <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 wrap-anywhere">
                             {(
                                 [
                                     ['input', en ? 'Input' : '输入'],
@@ -68,6 +67,21 @@ export default function CatalogTieredPriceDetails({ raw, en }: { raw: unknown; e
                     </div>
                 ))}
             </div>
+        </div>
+    );
+    if (expanded) return rates;
+    return (
+        <details className="mt-2 max-w-xl text-xs">
+            <summary className="cursor-pointer font-medium text-emerald-600">
+                {uniform
+                    ? en
+                        ? 'Uniform prices · view rates'
+                        : '统一单价 · 查看价格'
+                    : en
+                      ? 'Tiered prices · view all rates'
+                      : '阶梯价 · 查看完整价格'}
+            </summary>
+            {rates}
         </details>
     );
 }

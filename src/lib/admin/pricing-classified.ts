@@ -13,7 +13,8 @@ import { PLATFORM_TENANT_ID } from './tenant-scope';
 import { costMapping, listCostRules } from './pricing-cost-store';
 import { mediaProcurement } from './pricing-cost';
 import type { StoredPricingCostRule } from './pricing-cost-types';
-import { BASE_FX, SimplePricingError, type BasePrice } from './pricing-simple-core';
+import { BASE_FX, canConvertImageComponentPrice, SimplePricingError, type BasePrice } from './pricing-simple-core';
+import { buildImageResolutionExpression, IMAGE_RESOLUTIONS } from './pricing-image-expression';
 import {
     loadSimplePricing,
     saveDirectVideoPrices,
@@ -71,7 +72,6 @@ function sourceCells(base: BasePrice | null, ratio: number | null, modality: str
             condition: `${resolution}·${video_input}`,
             label: `${resolution} · ${video_input === 'video' ? '有参考视频' : '无参考视频'}`,
             retail: amount(price),
-            base: price,
         }));
     }
     if (base?.mode === 'image_resolution') {
@@ -80,7 +80,6 @@ function sourceCells(base: BasePrice | null, ratio: number | null, modality: str
             condition: resolution.toLowerCase(),
             label: resolution,
             retail: amount(price),
-            base: price,
         }));
     }
     if (base?.mode === 'per_call')
@@ -90,7 +89,6 @@ function sourceCells(base: BasePrice | null, ratio: number | null, modality: str
                 condition: '',
                 label: '',
                 retail: amount(base.price),
-                base: base.price,
             },
         ];
     return [];
@@ -176,7 +174,19 @@ async function loadState(admin: AdminPrincipal) {
             }
             const second = wanByTier.get(tier.key)?.get(source.name);
             const sdPrice = tier.newapi_group === SD_SPECIAL_GROUP ? sdBySku.get(source.name) : undefined;
-            const cells =
+            const scheduled = Boolean(
+                catalogScheduledDiscount(options['billing_setting.scheduled_discount'], source.name),
+            );
+            const convertible =
+                model.modality === 'image' &&
+                !source.base &&
+                !source.read_only &&
+                source.used_by.length === 1 &&
+                !tier.sale_rules_managed &&
+                !scheduled &&
+                !!tier.ratio &&
+                canConvertImageComponentPrice(options, source.name);
+            let cells =
                 sdPrice || second
                     ? [
                           {
@@ -184,7 +194,6 @@ async function loadState(admin: AdminPrincipal) {
                               condition: '',
                               label: '',
                               retail: sdPrice?.retail ?? second?.price_cny_per_second ?? null,
-                              base: null,
                           },
                       ]
                     : sourceCells(source.base, tier.ratio, model.modality);
@@ -193,13 +202,18 @@ async function loadState(admin: AdminPrincipal) {
                 classified(tier, category).public.models!.push({
                     model: source.name,
                     display_name: model.display_name,
+                    ...(convertible && { can_convert_image: true }),
                 });
-                continue;
+                if (!convertible) continue;
+                // Keep the live Token editor until an explicit, complete per-image conversion is saved.
+                cells = IMAGE_RESOLUTIONS.map((resolution) => ({
+                    unit: 'image' as const,
+                    condition: resolution.toLowerCase(),
+                    label: resolution,
+                    retail: null,
+                }));
             }
             const legacy = legacyCosts.get(JSON.stringify([model.id, tier.key]));
-            const scheduled = Boolean(
-                catalogScheduledDiscount(options['billing_setting.scheduled_discount'], source.name),
-            );
             const multiple = cells.some((cell) => cell.condition !== '');
             const whole = multiple ? fixedById.get(rowId(model.id, tier.key, '')) : undefined;
             const wholeRule =
@@ -210,7 +224,7 @@ async function loadState(admin: AdminPrincipal) {
                     ? whole
                     : undefined;
             const allCells = multiple
-                ? [{ unit: cells[0].unit, condition: '', label: '整模型', retail: null, base: null }, ...cells]
+                ? [{ unit: cells[0].unit, condition: '', label: '整模型', retail: null }, ...cells]
                 : cells;
             for (const cell of allCells) {
                 const isWholeModel = multiple && !cell.condition;
@@ -242,7 +256,7 @@ async function loadState(admin: AdminPrincipal) {
                             )
                           : Boolean(
                                 tier.ratio &&
-                                (isWholeModel || cell.retail !== null) &&
+                                (convertible || isWholeModel || cell.retail !== null) &&
                                 (source.base?.mode === 'video_token'
                                     ? source.read_only_kind !== 'time_of_day' &&
                                       source.read_only_kind !== 'request_rule'
@@ -259,6 +273,7 @@ async function loadState(admin: AdminPrincipal) {
                     purchase: fixed?.purchase_fixed_cny != null ? Number(fixed.purchase_fixed_cny) : recorded,
                     retail: isWholeModel ? NumberOrNull(fixed?.retail_fixed_cny) : cell.retail,
                     ...(isWholeModel && { is_whole_model: true }),
+                    ...(convertible && { pending_image_conversion: true }),
                     purchase_source:
                         fixed?.purchase_fixed_cny != null ? 'manual' : recorded !== null ? 'recorded' : null,
                     retail_source:
@@ -283,6 +298,7 @@ async function loadState(admin: AdminPrincipal) {
                             ? finitePrice(priceRow.purchase * (1 + group.public.markup_percent / 100))
                             : null;
                 if (
+                    !convertible &&
                     !isWholeModel &&
                     group.public.markup_percent !== null &&
                     !fixed?.retail_fixed_cny &&
@@ -293,6 +309,7 @@ async function loadState(admin: AdminPrincipal) {
                     if (intendedRetail !== null) priceRow.intended_retail = intendedRetail;
                     priceRow.reason = '当前计费售价尚未与已保存的分组加价一致。请核对采购价并重新保存分组定价。';
                 } else if (
+                    !convertible &&
                     !isWholeModel &&
                     (fixed?.retail_fixed_cny != null || wholeRule?.retail_fixed_cny != null) &&
                     !same(intendedRetail, priceRow.retail)
@@ -303,6 +320,7 @@ async function loadState(admin: AdminPrincipal) {
                 }
                 priceRow.expected_state = fingerprint([
                     route,
+                    convertible,
                     priceRow.purchase,
                     priceRow.recorded_purchase,
                     priceRow.retail,
@@ -334,7 +352,9 @@ async function loadState(admin: AdminPrincipal) {
         group.public.rows = group.rows.map((row) => row.public);
         const homogeneous = [...groups.values()]
             .filter((candidate) => candidate.tier.key === group.tier.key)
-            .every((candidate) => !candidate.unit);
+            .every(
+                (candidate) => !candidate.unit || candidate.rows.every((row) => row.public.pending_image_conversion),
+            );
         // Text and component-token rows can coexist in one group and share the same native multiplier.
         // Keep the text category as the sole editor when both categories are present.
         const duplicateGroupControls =
@@ -394,12 +414,13 @@ function planRow(
             storedPurchase: null,
             storedRetail,
             target: null,
-            changed: edit?.retail !== undefined,
+            changed: !!edit?.convert_to_image || edit?.retail !== undefined,
         };
     }
     const wholeAmount = wholeEdit?.retail !== undefined ? wholeEdit.retail : NumberOrNull(row.whole?.retail_fixed_cny);
     const inherited = storedRetail === null && wholeAmount === null && markup !== null;
     const touchesPrice =
+        wholeEdit?.convert_to_image ||
         edit?.retail !== undefined ||
         (storedRetail === null && wholeEdit?.retail !== undefined) ||
         (inherited && (markupChanged || edit?.purchase !== undefined));
@@ -430,7 +451,43 @@ function NumberOrNull(value: { toNumber(): number } | null | undefined): number 
     return value?.toNumber() ?? null;
 }
 
-async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[]) {
+function priceCoefficient(price: number, ratio: number) {
+    const result = Number((price / (ratio * BASE_FX)).toFixed(8));
+    if (!(result > 0) || Math.abs(result * ratio * BASE_FX - price) > 1e-8)
+        throw new PricingPublishError('pricing_sale_precision', '售价超过当前计费公式可表示的精度。', 400);
+    return result;
+}
+
+function prepareImageConversion(rows: ModelEdit[], whole: Row) {
+    const cells = IMAGE_RESOLUTIONS.map((resolution) => {
+        const edit = rows.find(
+            ({ row }) => row.modelId === whole.modelId && row.public.condition === resolution.toLowerCase(),
+        );
+        if (!edit?.target)
+            throw new PricingPublishError(
+                'pricing_sale_invalid',
+                `${whole.public.display_name} 缺少 ${resolution} 按张售价，请填写售价或设置采购加价。`,
+                400,
+            );
+        return { resolution, price: priceCoefficient(edit.target, whole.tier.ratio!) };
+    });
+    try {
+        buildImageResolutionExpression(cells);
+    } catch (error) {
+        throw new PricingPublishError(
+            'pricing_sale_invalid',
+            error instanceof Error ? error.message : '图片规格定价无效。',
+            400,
+        );
+    }
+    return { mode: 'image_resolution' as const, cells, fallbackResolution: '4K' as const };
+}
+
+async function saveModelAmounts(
+    context: SimplePricingContext,
+    edits: ModelEdit[],
+    conversion?: ReturnType<typeof prepareImageConversion>,
+) {
     const row = edits[0].row;
     const changed = edits.filter(
         (edit) => !edit.row.public.is_whole_model && !same(edit.target, edit.row.public.retail),
@@ -487,7 +544,7 @@ async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[
         );
         return;
     }
-    const base = row.source.base;
+    const base = conversion ?? row.source.base;
     const ratio = row.tier.ratio!;
     if (base?.mode === 'video_token') {
         await saveDirectVideoPrices(
@@ -500,19 +557,13 @@ async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[
         );
         return;
     }
-    const coefficient = (price: number) => {
-        const result = Number((price / (ratio * BASE_FX)).toFixed(8));
-        if (!(result > 0) || Math.abs(result * ratio * BASE_FX - price) > 1e-8)
-            throw new PricingPublishError('pricing_sale_precision', '售价超过当前计费公式可表示的精度。', 400);
-        return result;
-    };
     if (base?.mode === 'per_call') {
         if (Number(changed[0].target!.toFixed(4)) !== changed[0].target)
             throw new PricingPublishError('pricing_sale_precision', '按次价格目前支持至人民币四位小数。', 400);
         await saveModel(
             context,
             row.source.name,
-            { ...base, price: coefficient(changed[0].target!) },
+            { ...base, price: priceCoefficient(changed[0].target!, ratio) },
             row.source.state,
         );
         return;
@@ -524,6 +575,9 @@ async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[
                 ...context,
                 imagePurchaseOverrides: {
                     tier: row.tier.key,
+                    persist: async (tx) => {
+                        for (const edit of edits) await persistEdit(tx, edit);
+                    },
                     amounts: new Map(
                         edits
                             .filter((edit) => !edit.row.public.is_whole_model)
@@ -532,16 +586,16 @@ async function saveModelAmounts(context: SimplePricingContext, edits: ModelEdit[
                 },
             },
             row.source.name,
-            {
+            conversion ?? {
                 ...base,
                 cells: base.cells.map((cell) => {
                     const target = targets.get(cell.resolution.toLowerCase());
-                    return target === undefined ? cell : { ...cell, price: coefficient(target) };
+                    return target === undefined ? cell : { ...cell, price: priceCoefficient(target, ratio) };
                 }),
             },
             row.source.state,
         );
-        return;
+        return 'image_rules_persisted';
     }
     throw new PricingPublishError('pricing_model_unavailable', '当前模型无法独立修改实际售价。');
 }
@@ -577,6 +631,7 @@ export async function saveClassifiedPricing(
             const groupEdits = new Map((input.groups ?? []).map((edit) => [edit.id, edit]));
             const rowEdits = new Map((input.edits ?? []).map((edit) => [edit.id, edit]));
             const matchedRows = new Set<string>();
+            const conversions = new Map<string, ReturnType<typeof prepareImageConversion>>();
             const plan = new Map<
                 Group,
                 { edit: ClassifiedGroupEdit | undefined; rows: ModelEdit[]; markup: number | null }
@@ -601,11 +656,13 @@ export async function saveClassifiedPricing(
                         '按实际金额计费的分组请使用采购价加价。',
                         400,
                     );
-                const rows = group.rows.map((row) => {
+                const rows = group.rows.flatMap<ModelEdit>((row) => {
                     const rowEdit = rowEdits.get(row.public.id);
                     if (rowEdit) {
                         if (
                             rowEdit.expected_state !== row.public.expected_state ||
+                            (rowEdit.convert_to_image &&
+                                !(row.public.pending_image_conversion && row.public.is_whole_model)) ||
                             (rowEdit.purchase !== undefined && !row.public.can_edit_purchase)
                         )
                             throw new PricingPublishError('pricing_stale', '模型价格或渠道已变化，请刷新后重试。');
@@ -615,6 +672,15 @@ export async function saveClassifiedPricing(
                         (candidate) => candidate.modelId === row.modelId && candidate.public.is_whole_model,
                     );
                     const wholeEdit = wholeRow ? rowEdits.get(wholeRow.public.id) : undefined;
+                    if (row.public.pending_image_conversion && !wholeEdit?.convert_to_image) {
+                        if (rowEdit)
+                            throw new PricingPublishError(
+                                'pricing_image_mode',
+                                '请先选择要切换为按张计费的图片模型。',
+                                400,
+                            );
+                        return [];
+                    }
                     return planRow(
                         row,
                         rowEdit,
@@ -623,6 +689,12 @@ export async function saveClassifiedPricing(
                         wholeEdit,
                     );
                 });
+                if (edit?.markup_percent != null && !rows.length)
+                    throw new PricingPublishError('pricing_image_mode', '请先选择要切换为按张计费的图片模型。', 400);
+                for (const { row } of rows) {
+                    if (row.public.pending_image_conversion && row.public.is_whole_model)
+                        conversions.set(row.source.name, prepareImageConversion(rows, row));
+                }
                 if (edit || rows.some((row) => row.changed)) plan.set(group, { edit, rows, markup });
             }
             if (
@@ -671,7 +743,12 @@ export async function saveClassifiedPricing(
                         let failed = false;
                         for (const modelEdits of byModel.values()) {
                             try {
-                                await saveModelAmounts(context, modelEdits);
+                                const result = await saveModelAmounts(
+                                    context,
+                                    modelEdits,
+                                    conversions.get(modelEdits[0].row.source.name),
+                                );
+                                if (result === 'image_rules_persisted') continue;
                                 await prisma.$transaction(async (writeTx) => {
                                     await assertPricingCatalogWritable(writeTx);
                                     for (const row of modelEdits) await persistEdit(writeTx, row);

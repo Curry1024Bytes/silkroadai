@@ -77,7 +77,7 @@ function componentExpression(expression: string): CatalogBillingDetails {
 }
 
 export function readTaskPluginKey(type: unknown, setting: unknown): string | undefined {
-    if (type !== 61) return undefined; // new-api Task Plugin channel
+    if (type !== 61 && type !== 65) return undefined; // Fork and official builds use different Task Plugin IDs.
     try {
         const parsed: unknown = typeof setting === 'string' ? JSON.parse(setting) : setting;
         if (!parsed || typeof parsed !== 'object' || !('task_plugin_key' in parsed)) return undefined;
@@ -94,15 +94,18 @@ export function isAigasSecondPricePlugin(key: string | undefined): key is string
     return key !== undefined && AIGAS_SECOND_PRICE_PLUGINS.has(key);
 }
 
-// Only import the fixed per-second expression used by the AIGAS task plugin.
-export function aigasSecondPrice(expression: unknown): number {
+/** Read the supported fixed per-second form without depending on a provider plugin name. */
+export function pluginSecondPrice(expression: unknown): number {
     const match =
         typeof expression === 'string' &&
         /^tier\(\s*"base"\s*,\s*u\(\s*"seconds"\s*\)\s*\*\s*((?:0|[1-9]\d*)(?:\.\d+)?)\s*\)$/.exec(expression.trim());
     const price = match ? Number(match[1]) : NaN;
-    if (!Number.isFinite(price) || price <= 0) throw new Error('AIGAS 渠道专属表达式不符合固定秒价格式');
+    if (!Number.isFinite(price) || price <= 0) throw new Error('渠道专属表达式不符合固定秒价格式');
     return price;
 }
+
+// Keep the AIGAS-named export for AIGAS-specific workflows and compatibility.
+export const aigasSecondPrice = pluginSecondPrice;
 
 export function advancedSyncPrice(
     raw: RawSyncPrices,
@@ -116,10 +119,11 @@ export function advancedSyncPrice(
         const task = own(syncDictionary(raw.taskBillingPricing, 'task_billing_pricing'), model);
         const discount = own(syncDictionary(raw.scheduledDiscount, 'scheduled_discount'), model);
         const plugins = syncDictionary(raw.pluginBillingExpr, 'plugin_billing_expr');
-        const aigasPriceKey = isAigasSecondPricePlugin(taskPluginKey) ? `${taskPluginKey}::${model}` : null;
-        const aigasPrice = aigasPriceKey && Object.hasOwn(plugins, aigasPriceKey) ? plugins[aigasPriceKey] : undefined;
-        if (aigasPrice === undefined && Object.keys(plugins).some((key) => key.endsWith(`::${model}`)))
-            throw new Error('模型配置了渠道专属表达式，目录暂不能表示多个不同计费规则');
+        const pluginPriceKey = taskPluginKey ? `${taskPluginKey}::${model}` : null;
+        const pluginPrice =
+            pluginPriceKey && Object.hasOwn(plugins, pluginPriceKey) ? plugins[pluginPriceKey] : undefined;
+        if (pluginPrice === undefined && Object.keys(plugins).some((key) => key.endsWith(`::${model}`)))
+            throw new Error('模型配置了渠道专属表达式，但当前渠道未提供对应价格');
         if (
             mode !== undefined &&
             !['standard', 'ratio', 'tiered_expr', 'image_resolution', 'per-second', 'per-request'].includes(
@@ -129,12 +133,12 @@ export function advancedSyncPrice(
             throw new Error(`暂不支持的计费方式：${String(mode)}`);
         let details: CatalogBillingDetails;
         let basis: SyncPriceResult['basis'] = 'token';
-        if (aigasPrice !== undefined) {
+        if (pluginPrice !== undefined) {
             details = parseCatalogBillingDetails({
                 version: 1,
                 mode: 'media',
                 unit: 'cny_per_second',
-                default_price: aigasSecondPrice(aigasPrice),
+                default_price: pluginSecondPrice(pluginPrice),
                 resolution_prices: {},
             })!;
             basis = 'second';

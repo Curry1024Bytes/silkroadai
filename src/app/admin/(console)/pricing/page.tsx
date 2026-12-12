@@ -2,7 +2,6 @@
 
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState, type KeyboardEvent } from 'react';
-import PayPageLayout from '@/components/PayPageLayout';
 import SimplePricing from '@/components/admin/SimplePricing';
 import SaleRules from '@/components/admin/SaleRules';
 import ClassifiedPricing from '@/components/admin/ClassifiedPricing';
@@ -27,12 +26,12 @@ function PricingWorkspace({
     const [section, setSection] = useState<PricingSection>(initialSection);
     const labels = {
         classified: en ? 'Model pricing' : '统一定价',
-        diagnostics: en ? 'Billing and reference prices' : '计费核对与基准',
+        diagnostics: en ? 'Billing checks' : '计费核对与基准',
         rules: en ? 'Sale rules' : '售卖规则',
     };
 
     const tabClass = (active: boolean) =>
-        `min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${active ? 'border-emerald-600 bg-emerald-600 text-white' : isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'}`;
+        `min-h-11 cursor-pointer rounded-md px-1.5 py-1 text-xs font-medium transition-colors sm:px-4 sm:text-sm ${active ? 'bg-emerald-700 text-white' : isDark ? 'text-slate-200 hover:bg-slate-700' : 'text-slate-700 hover:bg-slate-200/60'}`;
 
     const handleTabKey = (event: KeyboardEvent<HTMLButtonElement>, current: PricingSection) => {
         const index = sections.indexOf(current);
@@ -51,23 +50,30 @@ function PricingWorkspace({
 
     return (
         <div>
-            <div role="tablist" aria-label={en ? 'Pricing tools' : '定价工具'} className="mb-5 flex flex-wrap gap-2">
-                {sections.map((key) => (
-                    <button
-                        key={key}
-                        type="button"
-                        role="tab"
-                        id={`pricing-section-${key}`}
-                        aria-controls={`pricing-section-panel-${key}`}
-                        aria-selected={section === key}
-                        tabIndex={section === key ? 0 : -1}
-                        onClick={() => setSection(key)}
-                        onKeyDown={(event) => handleTabKey(event, key)}
-                        className={tabClass(section === key)}
-                    >
-                        {labels[key]}
-                    </button>
-                ))}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-semibold">{en ? 'Model pricing' : '模型定价'}</h1>
+                <div
+                    role="tablist"
+                    aria-label={en ? 'Pricing tools' : '定价工具'}
+                    className={`grid w-full grid-cols-[1fr_1.4fr_1fr] gap-1 rounded-lg p-1 sm:flex sm:w-auto ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}
+                >
+                    {sections.map((key) => (
+                        <button
+                            key={key}
+                            type="button"
+                            role="tab"
+                            id={`pricing-section-${key}`}
+                            aria-controls={`pricing-section-panel-${key}`}
+                            aria-selected={section === key}
+                            tabIndex={section === key ? 0 : -1}
+                            onClick={() => setSection(key)}
+                            onKeyDown={(event) => handleTabKey(event, key)}
+                            className={tabClass(section === key)}
+                        >
+                            {labels[key]}
+                        </button>
+                    ))}
+                </div>
             </div>
             <div
                 id="pricing-section-panel-classified"
@@ -102,19 +108,14 @@ function PricingContent() {
     const isDark = searchParams.get('theme') === 'dark';
     const isEmbedded = (searchParams.get('ui_mode') || 'standalone') === 'embedded';
     const locale = resolveLocale(searchParams.get('lang'));
-    const en = locale === 'en';
     const requestedView = searchParams.get('view');
     const initialSection = sections.find((section) => section === requestedView) ?? 'classified';
     const initialCategory = requestedView === 'sd-special' ? 'second' : undefined;
 
     return (
-        <PayPageLayout
-            isDark={isDark}
-            isEmbedded={isEmbedded}
-            maxWidth="full"
-            title={en ? 'Pricing' : '模型定价'}
-            subtitle={en ? 'Manage purchase and retail prices by billing type' : '按计费方式管理采购价、主站售价与毛利'}
-            locale={locale}
+        <div
+            data-theme={isDark ? 'dark' : 'light'}
+            className={`min-h-screen min-w-0 p-3 sm:p-6 ${isEmbedded ? '' : 'lg:px-8'} ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-900'}`}
         >
             <PricingWorkspace
                 isDark={isDark}
@@ -122,7 +123,7 @@ function PricingContent() {
                 initialSection={initialSection}
                 initialCategory={initialCategory}
             />
-        </PayPageLayout>
+        </div>
     );
 }
 

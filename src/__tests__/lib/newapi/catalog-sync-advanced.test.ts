@@ -43,7 +43,29 @@ describe('catalog synchronization of new-api billing rules', () => {
             },
         });
         expect(readSyncPrice(raw, model, 'sale').price).toBeNull();
-        expect(readSyncPrice(raw, model, 'sale', 'other-provider').price).toBeNull();
+        expect(readSyncPrice(raw, model, 'sale', 'other-provider')).toMatchObject({
+            basis: 'second',
+            reason: null,
+            price: { billing_details: { unit: 'cny_per_second', default_price: amount(9) } },
+        });
+        expect(readSyncPrice(raw, model, 'sale', 'different-provider').price).toBeNull();
+    });
+    it('reads the same fixed-second form for a provider plugin without a special-case name', () => {
+        const model = 'new-provider-video';
+        const raw = syncPricesFromOptions(
+            options({
+                ModelPrice: { [model]: 99 },
+                'billing_setting.plugin_billing_expr': {
+                    [`vendor-x::${model}`]: 'tier("base", u("seconds") * 0.72)',
+                },
+            }),
+        );
+        expect(readSyncPrice(raw, model, 'sale', 'vendor-x')).toMatchObject({
+            basis: 'second',
+            reason: null,
+            price: { billing_details: { mode: 'media', unit: 'cny_per_second', default_price: amount(0.72) } },
+        });
+        expect(readSyncPrice(raw, model, 'sale', 'different-vendor').price).toBeNull();
     });
     it('imports Wan by the bound AIGAS plugin and rejects an unrelated channel', () => {
         const model = 'wan3.0-1080p-prime-官方版';

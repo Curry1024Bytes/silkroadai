@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, RefreshCw, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { pricingNumberFromInput, pricingNumberInput } from '@/components/admin/pricing-number-input';
 import { PRICING_CATEGORIES, pricingCategoryLabel, type PricingCategory } from '@/lib/pricing-categories';
 import type {
@@ -13,7 +13,7 @@ import type {
 } from '@/lib/admin/pricing-classified-types';
 
 type Props = { isDark: boolean; en: boolean; initialCategory?: PricingCategory };
-type RowDraft = Partial<Record<'purchase' | 'retail', string>>;
+type RowDraft = { purchase?: string; retail?: string; convert_to_image?: true };
 type GroupDraft = Partial<Record<'purchase_rate' | 'retail_rate' | 'markup_percent', string>>;
 type Drafts = Record<string, RowDraft>;
 type GroupDrafts = Record<string, GroupDraft>;
@@ -115,7 +115,7 @@ function retailPricing(
     if (draft?.retail === undefined && row.retail_source === 'manual')
         return { amount: row.retail, inherited: null, preview: false };
     const whole = wholeModelPrice(row, group, drafts);
-    const preview = markupChanged || !!draft || whole.changed;
+    const preview = markupChanged || !!draft || whole.changed || !!row.pending_image_conversion;
     if (whole.amount !== null) return { amount: preview ? whole.amount : row.retail, inherited: 'model', preview };
     const purchase = purchaseValue(row, draft);
     if (markup !== null && row.can_edit_retail && purchase !== null) {
@@ -138,7 +138,7 @@ function sourceLabel(
         return preview ? (en ? 'Group markup preview' : '分组加价预估') : en ? 'Group markup' : '按采购加价';
     const source = field === 'purchase' ? row.purchase_source : row.retail_source;
     if (draft?.[field]?.trim() || (source === 'manual' && draft?.[field] === undefined))
-        return en ? 'Manual price' : '手填单价';
+        return field === 'retail' ? (en ? 'Fixed price' : '固定价') : en ? 'Manual price' : '手填单价';
     if (field === 'purchase')
         return source === 'recorded' || row.recorded_purchase !== null
             ? en
@@ -233,6 +233,12 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     const query = search.trim().toLowerCase();
     const visibleGroups = groups.filter(
         (group) =>
+            !(
+                category === 'all' &&
+                group.category === 'component_token' &&
+                group.models?.length &&
+                group.models.every((model) => model.can_convert_image)
+            ) &&
             (category === 'all' || group.category === category) &&
             (groupFilter === 'all' || group.key === groupFilter) &&
             (!query ||
@@ -250,10 +256,28 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     const visibleCategories = PRICING_CATEGORIES.filter(
         (key) => key !== 'component_token' || groups.some((group) => group.category === key),
     );
-    const editRow = (row: ClassifiedPriceRow, field: keyof RowDraft, value: string) => {
+    const editRow = (row: ClassifiedPriceRow, field: 'purchase' | 'retail', value: string) => {
         setDrafts((current) => ({ ...current, [row.id]: { ...current[row.id], [field]: value } }));
         setSaveFeedback(null);
     };
+
+    function toggleImage(group: ClassifiedGroup, whole: ClassifiedPriceRow, checked: boolean) {
+        setDrafts((current) => {
+            if (checked) return { ...current, [whole.id]: { convert_to_image: true } };
+            const next = { ...current };
+            for (const row of group.rows) if (row.model === whole.model) delete next[row.id];
+            return next;
+        });
+        if (
+            !checked &&
+            group.rows.every(
+                (row) => row.pending_image_conversion && (row.id === whole.id || !drafts[row.id]?.convert_to_image),
+            )
+        ) {
+            setGroupDrafts((current) => ({ ...current, [group.id]: {} }));
+        }
+        setSaveFeedback(null);
+    }
 
     const editGroupRate = (group: ClassifiedGroup, field: keyof GroupDraft, value: string) => {
         setGroupDrafts((current) => ({ ...current, [group.id]: { ...current[group.id], [field]: value } }));
@@ -265,6 +289,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
             const draft = drafts[row.id];
             if (!draft) return [];
             const update: ClassifiedRowEdit = { id: row.id, expected_state: row.expected_state };
+            if (draft.convert_to_image) update.convert_to_image = true;
             for (const field of ['purchase', 'retail'] as const) {
                 if (draft[field] === undefined) continue;
                 const source = field === 'purchase' ? row.purchase_source : row.retail_source;
@@ -283,7 +308,9 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                 if (source !== 'manual' || value !== row[field] || (field === 'retail' && canRepairRetail(row, group)))
                     update[field] = value;
             }
-            return update.purchase === undefined && update.retail === undefined ? [] : [update];
+            return update.purchase === undefined && update.retail === undefined && !update.convert_to_image
+                ? []
+                : [update];
         });
     }
 
@@ -338,6 +365,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
             return true;
         return group.rows.some((row) => {
             const values = drafts[row.id];
+            if (values?.convert_to_image) return true;
             return (
                 values &&
                 (['purchase', 'retail'] as const).some((field) => {
@@ -561,11 +589,18 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                 const key = group.id;
                 const grouped = group.category === 'text' || group.category === 'component_token';
                 const open = expanded[key] ?? (category !== 'all' || query.length > 0 || groupFilter !== 'all');
-                const rows = group.rows.filter((row) => matchesSearch(group, row, query));
+                const candidates = group.rows.filter((row) => row.pending_image_conversion && row.is_whole_model);
+                const converting = new Set(
+                    candidates.filter((row) => drafts[row.id]?.convert_to_image).map((row) => row.model),
+                );
+                const activeRows = group.rows.filter(
+                    (row) => !row.pending_image_conversion || converting.has(row.model),
+                );
+                const rows = activeRows.filter((row) => matchesSearch(group, row, query));
                 const unit = group.rows[0]?.unit;
                 const groupDraft = groupDrafts[group.id];
                 const markup = markupPercent(group, groupDraft);
-                const conditions = group.rows.filter((row) => !row.is_whole_model);
+                const conditions = activeRows.filter((row) => !row.is_whole_model);
                 const purchase = conditions.map((row) => purchaseValue(row, drafts[row.id]));
                 const retail = conditions.map(
                     (row) => retailPricing(row, group, drafts, markup, groupDraft?.markup_percent !== undefined).amount,
@@ -587,7 +622,12 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                 <span>
                                     <span className="block">{group.display_name}</span>
                                     <span className={`block text-xs font-normal ${muted}`}>
-                                        {pricingCategoryLabel(group.category, en)} ·{' '}
+                                        {candidates.length && !activeRows.length
+                                            ? en
+                                                ? 'Images · currently billed by token'
+                                                : '图片模型 · 当前按 Token'
+                                            : pricingCategoryLabel(group.category, en)}{' '}
+                                        ·{' '}
                                         {grouped
                                             ? (group.models?.length ?? 0)
                                             : new Set(group.rows.map((row) => row.model)).size}{' '}
@@ -619,7 +659,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                             max="1000"
                                             step="any"
                                             className={inputClass}
-                                            disabled={busy || !group.can_edit_markup}
+                                            disabled={busy || !group.can_edit_markup || !activeRows.length}
                                             value={
                                                 groupDraft?.markup_percent ?? pricingNumberInput(group.markup_percent)
                                             }
@@ -703,11 +743,56 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                         aria-label={`${en ? 'Save' : '保存'} ${group.display_name}`}
                                         onClick={() => save(group)}
                                     >
-                                        {saving === key ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
+                                        {saving === key
+                                            ? en
+                                                ? 'Saving…'
+                                                : '保存中…'
+                                            : converting.size
+                                              ? en
+                                                  ? `Save and switch ${converting.size} to per-image billing`
+                                                  : `保存并切换 ${converting.size} 个模型为按张计费`
+                                              : en
+                                                ? 'Save'
+                                                : '保存'}
                                     </button>
                                 </div>
                             </div>
                         </div>
+                        {open && candidates.length > 0 && (
+                            <div className={`border-t px-4 py-3 text-sm ${line}`}>
+                                <fieldset>
+                                    <legend className="font-medium">
+                                        {en
+                                            ? 'Switch from token to per-image billing on save'
+                                            : '当前按 Token 计费，勾选的模型保存后改为按张计费'}
+                                    </legend>
+                                    <div className="flex flex-wrap gap-x-6">
+                                        {candidates
+                                            .filter(
+                                                (row) => matchesSearch(group, row, query) || converting.has(row.model),
+                                            )
+                                            .map((row) => (
+                                                <label
+                                                    key={row.id}
+                                                    className="flex min-h-11 cursor-pointer items-center gap-2 break-all"
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        className="size-4"
+                                                        disabled={busy}
+                                                        checked={converting.has(row.model)}
+                                                        aria-label={`${row.display_name} ${en ? 'Bill per image' : '按张计费'}`}
+                                                        onChange={(event) =>
+                                                            toggleImage(group, row, event.target.checked)
+                                                        }
+                                                    />
+                                                    {row.display_name}
+                                                </label>
+                                            ))}
+                                    </div>
+                                </fieldset>
+                            </div>
+                        )}
                         {open && grouped && !group.rows.length && (
                             <ul className={`grid gap-x-8 gap-y-3 border-t p-4 sm:grid-cols-2 xl:grid-cols-3 ${line}`}>
                                 {(group.models ?? [])
@@ -804,6 +889,21 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                             : row.retail_source;
                                                         const amount = isPurchase ? purchase : retail;
                                                         const manuallySet = source === 'manual';
+                                                        const canClear =
+                                                            draft?.[field] === undefined
+                                                                ? manuallySet
+                                                                : !!draft[field]?.trim();
+                                                        const restoreLabel = isPurchase
+                                                            ? en
+                                                                ? 'Clear'
+                                                                : '清空继承'
+                                                            : wholeModelPrice(row, group, drafts).amount !== null
+                                                              ? en
+                                                                  ? 'Use model price'
+                                                                  : '恢复跟随整模型'
+                                                              : en
+                                                                ? 'Use group pricing'
+                                                                : '恢复跟随分组';
                                                         return (
                                                             <td key={field} className="px-3 py-3 align-top">
                                                                 {allowed ? (
@@ -865,14 +965,19 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                                                         : '恢复已保存单价'}
                                                                                 </button>
                                                                             )}
-                                                                        {manuallySet && draft?.[field] !== '' && (
+                                                                        {canClear && (
                                                                             <button
                                                                                 type="button"
-                                                                                className="ml-2 underline"
+                                                                                aria-label={`${restoreLabel} ${label} ${name}`}
+                                                                                className="ml-2 inline-flex min-h-9 items-center gap-1 whitespace-nowrap underline underline-offset-2 hover:text-indigo-600 focus-visible:outline-2 disabled:opacity-50 dark:hover:text-indigo-300"
                                                                                 disabled={busy}
                                                                                 onClick={() => editRow(row, field, '')}
                                                                             >
-                                                                                {en ? 'Clear' : '清空继承'}
+                                                                                <RotateCcw
+                                                                                    className="size-3.5"
+                                                                                    aria-hidden="true"
+                                                                                />
+                                                                                {restoreLabel}
                                                                             </button>
                                                                         )}
                                                                     </p>

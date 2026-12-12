@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
 import type { AdminPrincipal } from './auth';
 import type { SimplePricingView } from './pricing-simple';
+import { BASE_FX } from './pricing-simple-core';
 
 const mocks = vi.hoisted(() => ({
     load: vi.fn(),
@@ -163,6 +164,31 @@ beforeEach(() => {
 });
 
 describe('classified platform second prices', () => {
+    it('keeps a fixed 30 through cost and markup changes until explicitly reset', async () => {
+        let [current] = (await loadClassifiedPricing(admin)).groups;
+        const setMarkup = (percent: number) => [
+            { id: current.id, expected_state: current.expected_state, markup_percent: percent },
+        ];
+        const changeCosts = (purchase: number) =>
+            current.rows.map(({ id, expected_state }) => ({ id, expected_state, purchase }));
+        const setFixed = (retail: number | null) => ({
+            id: current.rows[1].id,
+            expected_state: current.rows[1].expected_state,
+            retail,
+        });
+        const save = async (input: Parameters<typeof saveClassifiedPricing>[1]) => {
+            const result = await saveClassifiedPricing(context, input);
+            expect(result.errors).toBeUndefined();
+            current = result.groups[0];
+            return current.rows.map((row) => row.retail);
+        };
+        expect(await save({ groups: setMarkup(15), edits: changeCosts(10) })).toEqual([11.5, 11.5]);
+        expect(await save({ edits: [setFixed(30)] })).toEqual([11.5, 30]);
+        expect(await save({ edits: changeCosts(20) })).toEqual([23, 30]);
+        expect(await save({ groups: setMarkup(20) })).toEqual([24, 30]);
+        expect(await save({ edits: [setFixed(null)] })).toEqual([24, 24]);
+    });
+
     it('exposes all Wan rows including missing procurement without generating writes', async () => {
         const [group] = (await loadClassifiedPricing(admin)).groups;
         expect(group).toMatchObject({ category: 'second', can_edit_markup: true, markup_percent: null });
@@ -276,10 +302,134 @@ describe('classified platform second prices', () => {
     });
 });
 
+describe('per-image billing from unified pricing', () => {
+    const images = ['gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'];
+    beforeEach(() => {
+        view.tiers = [{ ...group, ratio: 1 / BASE_FX }];
+        view.upstream_models = images.map((name) => ({
+            name,
+            base: null,
+            error: null,
+            state: `version-${name}`,
+            notes: [],
+            locked_completion: null,
+            used_by: [{ model_id: name, slug: name, display_name: name, modality: 'image', tier: group.key }],
+        }));
+        mocks.catalog.mockResolvedValue(
+            images.map((name) => ({
+                id: name,
+                display_name: name,
+                modality: 'image',
+                route: { channel_id: 29, upstream_model: name },
+            })),
+        );
+        mocks.options.mockResolvedValue({
+            'billing_setting.billing_mode': Object.fromEntries(images.map((name) => [name, 'tiered_expr'])),
+            'billing_setting.billing_expr': Object.fromEntries(
+                images.map((name) => [name, 'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)']),
+            ),
+        });
+        mocks.model.mockImplementation(async (context, name, base) => {
+            await context.imagePurchaseOverrides.persist({
+                platformMediaPricingRule: { upsert: mocks.upsert, deleteMany: mocks.remove },
+            });
+            view.upstream_models.find((source) => source.name === name)!.base = base;
+        });
+    });
+
+    async function imageGroup() {
+        return (await loadClassifiedPricing(admin)).groups.find((item) => item.category === 'image')!;
+    }
+
+    it('switches only the selected model and keeps a fixed 2K price when applying a new group percentage', async () => {
+        const current = await imageGroup();
+        expect(current.rows).toHaveLength(12);
+        expect(current.rows.every((row) => row.pending_image_conversion && row.retail === null)).toBe(true);
+        const [whole, ...specs] = current.rows.slice(0, 4);
+        const result = await saveClassifiedPricing(context, {
+            groups: [{ id: current.id, expected_state: current.expected_state, markup_percent: 15 }],
+            edits: [
+                { id: whole.id, expected_state: whole.expected_state, convert_to_image: true },
+                ...specs.map(({ id, expected_state }, i) => ({
+                    id,
+                    expected_state,
+                    purchase: [0.028, 0.03, 0.04][i],
+                    ...(i === 1 && { retail: 0.04 }),
+                })),
+            ],
+        });
+        expect(result.errors).toBeUndefined();
+        expect(mocks.model).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                imagePurchaseOverrides: expect.objectContaining({
+                    tier: group.key,
+                    amounts: new Map([
+                        ['1k', 0.028],
+                        ['2k', 0.03],
+                        ['4k', 0.04],
+                    ]),
+                }),
+            }),
+            images[0],
+            {
+                mode: 'image_resolution',
+                fallbackResolution: '4K',
+                cells: [
+                    { resolution: '1K', price: 0.0322 },
+                    { resolution: '2K', price: 0.04 },
+                    { resolution: '4K', price: 0.046 },
+                ],
+            },
+            `version-${images[0]}`,
+        );
+        const updated = await imageGroup();
+        await saveClassifiedPricing(context, {
+            groups: [{ id: updated.id, expected_state: updated.expected_state, markup_percent: 20 }],
+        });
+        expect(
+            (await imageGroup()).rows
+                .filter((row) => !row.pending_image_conversion && !row.is_whole_model)
+                .map((row) => row.retail),
+        ).toEqual([0.0336, 0.04, 0.048]);
+        expect(mocks.model.mock.calls.map((call) => call[1])).toEqual([images[0], images[0]]);
+    });
+
+    it('keeps the selected model and all three drafts available for a failed conversion retry', async () => {
+        const [whole, ...specs] = (await imageGroup()).rows.slice(0, 4);
+        mocks.model.mockRejectedValueOnce(new Error('image write failed'));
+        const input = {
+            edits: [
+                { id: whole.id, expected_state: whole.expected_state, convert_to_image: true as const },
+                ...specs.map(({ id, expected_state }) => ({ id, expected_state, retail: 0.05 })),
+            ],
+        };
+        const failed = await saveClassifiedPricing(context, input);
+        expect(failed.errors?.map(({ id }) => id)).toEqual(input.edits.map(({ id }) => id));
+        expect(mocks.upsert).not.toHaveBeenCalled();
+        const retry = await saveClassifiedPricing(context, input);
+        expect(retry.errors).toBeUndefined();
+        expect(mocks.upsert).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects implicit conversion, incomplete prices and an invalid 4K ceiling before writing', async () => {
+        const [whole, first, second, last] = (await imageGroup()).rows;
+        const select = { id: whole.id, expected_state: whole.expected_state, convert_to_image: true as const };
+        const edits = [first, second, last].map(({ id, expected_state }, index) => ({
+            id,
+            expected_state,
+            retail: [0.05, 0.06, 0.04][index],
+        }));
+        await expect(saveClassifiedPricing(context, { edits })).rejects.toMatchObject({ code: 'pricing_image_mode' });
+        await expect(saveClassifiedPricing(context, { edits: [select, edits[0]] })).rejects.toThrow('2K');
+        await expect(saveClassifiedPricing(context, { edits: [select, ...edits] })).rejects.toThrow('4K');
+        expect(mocks.publish).not.toHaveBeenCalled();
+        expect(mocks.model).not.toHaveBeenCalled();
+    });
+});
+
 describe('multi-spec price inheritance', () => {
     const name = 'doubao-seedance-flash-261101';
     beforeEach(async () => {
-        const { BASE_FX } = await import('./pricing-simple-core');
         const base = {
             mode: 'video_token' as const,
             fallback: { resolution: '720p' as const, video_input: 'none' as const },

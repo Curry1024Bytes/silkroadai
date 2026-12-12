@@ -18,10 +18,11 @@ import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
 import { scaleCatalogBillingDetails, type CatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import {
-    AIGAS_TASK_PLUGIN_KEY,
     advancedSyncPrice,
     aigasSecondPrice,
     catalogScheduledDiscount,
+    pluginSecondPrice,
+    readTaskPluginKey,
     syncDictionary,
 } from '@/lib/newapi/catalog-sync-advanced';
 import { arkOfficialPrice } from '@/lib/seedance/official-rates';
@@ -205,7 +206,12 @@ interface EligibleModel {
     wholesaleAmountUnit?: PartnerWholesaleAmountUnit;
 }
 
-async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled?: boolean): Promise<EligibleModel[]> {
+async function loadEligibleModels(
+    db: DB,
+    filter: PriceInput = {},
+    policyEnabled?: boolean,
+    knownChannels?: Promise<Awaited<ReturnType<typeof listChannelsForCatalogSync>>>,
+): Promise<EligibleModel[]> {
     const [groups, models, options, refs, costRules, policy] = await Promise.all([
         db.channelGroup.findMany({
             where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, key: filter.groupKey },
@@ -231,6 +237,15 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
     );
     const costs = new Map(costRules.map((rule) => [groupModelKey(rule.tier, rule.model_id), rule]));
     const pluginExpressions = syncDictionary(options['billing_setting.plugin_billing_expr'], 'plugin_billing_expr');
+    const pluginModels = new Set(
+        Object.keys(pluginExpressions).flatMap((key) => {
+            const separator = key.lastIndexOf('::');
+            return separator > 0 ? [key.slice(separator + 2)] : [];
+        }),
+    );
+    const hasPluginModels = models.some((model) => pluginModels.has(model.slug));
+    const pluginChannels = hasPluginModels ? await (knownChannels ?? listChannelsForCatalogSync()) : [];
+    const channelsById = new Map(pluginChannels.map((channel) => [channel.id, channel]));
     const priced: EligibleModel[] = [];
     for (const group of groups) {
         const publicRatio = groupRatioOf(options, group.newapi_group);
@@ -248,15 +263,23 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                 if (catalogScheduledDiscount(options['billing_setting.scheduled_discount'], model.slug)) continue;
                 const sdModel = sdSpecialPublicModelForSku(model.slug);
                 const sdSpecial = group.newapi_group === SD_SPECIAL_GROUP && sdModel;
-                const wan = /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model.slug);
-                if (sdSpecial || wan) {
+                const pluginModel = pluginModels.has(model.slug);
+                if (pluginModel) {
+                    const sourceChannel = channelsById.get(mapping.channel_id);
+                    const pluginKey = sourceChannel
+                        ? readTaskPluginKey(sourceChannel.type, sourceChannel.setting)
+                        : undefined;
+                    const expression = pluginKey ? pluginExpressions[`${pluginKey}::${model.slug}`] : undefined;
+                    let publicCoefficient: number | null = null;
+                    try {
+                        publicCoefficient = pluginSecondPrice(expression);
+                    } catch {
+                        continue;
+                    }
                     const spec = sdSpecial ? activeSdSpecialSpec(model.slug, sdModel) : undefined;
-                    const publicCoefficient = aigasCoefficient(
-                        pluginExpressions[`${sdSpecial ? AIGAS_TASK_PLUGIN_KEY : 'aigas-wan'}::${model.slug}`],
-                    );
-                    if ((sdSpecial && !spec) || !positive(BASE_FX) || publicCoefficient === null) continue;
+                    if ((sdSpecial && !spec) || !positive(BASE_FX)) continue;
 
-                    // Save absolute yuan/second against the fixed private coefficient. Quote only once new-api has it.
+                    // Partner private billing is available only for the existing, explicitly verified AIGAS route.
                     const rateCny = BASE_FX;
                     const privateCoefficient = sdSpecial
                         ? aigasCoefficient(pluginExpressions[`${PARTNER_AIGAS_TASK_PLUGIN_KEY}::${model.slug}`])
@@ -284,7 +307,6 @@ async function loadEligibleModels(db: DB, filter: PriceInput = {}, policyEnabled
                     });
                     continue;
                 }
-                if (Object.keys(pluginExpressions).some((key) => key.endsWith(`::${model.slug}`))) continue;
                 // The native component-token expression bills text and image tokens independently.
                 // A single group multiplier scales all verified components.
                 if (policy) {
@@ -852,10 +874,11 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
     if (!stored.models.size && !stored.groups.size) return result;
     const policy = await llmroutePricingEnabled();
     const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
+    const channelsPromise = listChannelsForCatalogSync();
     const [models, options, channels, tenant] = await Promise.all([
-        loadEligibleModels(prisma, {}, policy),
+        loadEligibleModels(prisma, {}, policy, channelsPromise),
         getSaleRuleOptions(),
-        listChannelsForCatalogSync(),
+        channelsPromise,
         prisma.tenant.findUnique({ where: { id: tenantId }, select: { partner_price_sync_pending: true } }),
     ]);
     const live = parseLiveSaleOptions(options);
@@ -1019,10 +1042,11 @@ export async function listPartnerModelPrices(
 ) {
     const policy = await llmroutePricingEnabled();
     const routes = policy ? new Map() : loadProvisionedPartnerRoutes();
+    const channelsPromise = listChannelsForCatalogSync();
     const [models, stored, channels, options] = await Promise.all([
-        loadEligibleModels(prisma, {}, policy),
+        loadEligibleModels(prisma, {}, policy, channelsPromise),
         loadRates(prisma, tenantId, {}, tierOverride),
-        listChannelsForCatalogSync(),
+        channelsPromise,
         getSaleRuleOptions(),
     ]);
     const live = parseLiveSaleOptions(options);

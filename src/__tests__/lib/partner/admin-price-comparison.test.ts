@@ -70,6 +70,23 @@ const sdModel: PartnerModelPricingRow = {
     basis: 'fixed_video_second',
     base_prices: [{ key: 'second', label: '', unit: 'second', amount: BASE_FX }],
 };
+const pluginSecondTier = {
+    ...tier,
+    key: 'vendor-video',
+    display_name: '供应商视频',
+    newapi_group: 'video-native',
+    newapi_channel_ids: [42],
+    purchase_rate: '0.25',
+};
+const pluginSecondModel: PartnerModelPricingRow = {
+    ...sdModel,
+    group_key: pluginSecondTier.key,
+    group_name: pluginSecondTier.display_name,
+    billing_group: pluginSecondTier.newapi_group,
+    model: 'provider-video-model',
+    display_name: 'Provider video',
+    fixed_second_platform_base_cny: 0.4,
+};
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -139,6 +156,76 @@ describe('partner admin price comparison', () => {
         expect(current.model_comparisons[0].cells[0].purchase_prices[0].amount).toBe(2.4);
         const obsolete = await loadPartnerAdminPriceComparison(admin, [model]);
         expect(obsolete.model_comparisons[0].cells[0].purchase_prices[0].amount).toBeCloseTo(0.8 * BASE_FX);
+    });
+
+    it('uses verified per-second procurement costs for generic plugin models and falls back only to a saved group rate', async () => {
+        mocks.groups.mockResolvedValue([pluginSecondTier]);
+        mocks.options.mockResolvedValue({ GroupRatio: { 'video-native': 2 } });
+        const quote = {
+            tier: pluginSecondTier.key,
+            channel_id: 42,
+            upstream_model: pluginSecondModel.model,
+            model: {
+                slug: pluginSecondModel.model,
+                tenant_id: PLATFORM_TENANT_ID,
+                enabled: true,
+                upstream_map: {
+                    [pluginSecondTier.key]: { channel_id: 42, upstream_model: pluginSecondModel.model },
+                },
+            },
+            config: {
+                version: 1,
+                basis: 'video',
+                video_unit: 'second',
+                currency: 'cny',
+                credits_per_cny: 1,
+                upstream_multiplier: 0.5,
+                markup_percent: 0,
+                source_note: '',
+                token_rates: {
+                    input: null,
+                    output: null,
+                    cache_read: null,
+                    cache_write: null,
+                    cache_write_1h: null,
+                    cache_write_12h: null,
+                },
+                variants: [
+                    {
+                        key: 'base',
+                        label: '基础',
+                        resolution: '720p',
+                        audio: 'any',
+                        reference_video: 'any',
+                        price: 0.4,
+                        minimum_units: 1,
+                        step_units: 1,
+                    },
+                ],
+            },
+        };
+        mocks.costs.mockResolvedValue([quote]);
+
+        const recorded = await loadPartnerAdminPriceComparison(admin, [pluginSecondModel]);
+        expect(recorded.model_comparisons[0].cells[0]).toMatchObject({
+            purchase_markup_eligible: true,
+            purchase_prices: [{ key: 'second', unit: 'second', amount: 0.2 }],
+            platform_prices: [{ key: 'second', unit: 'second', amount: 0.8 }],
+        });
+
+        mocks.costs.mockResolvedValue([]);
+        const groupRate = await loadPartnerAdminPriceComparison(admin, [pluginSecondModel]);
+        expect(groupRate.model_comparisons[0].cells[0]).toMatchObject({
+            purchase_markup_eligible: true,
+            purchase_prices: [{ key: 'second', unit: 'second', amount: 0.1 }],
+        });
+
+        mocks.groups.mockResolvedValue([{ ...pluginSecondTier, purchase_rate: null }]);
+        const unknown = await loadPartnerAdminPriceComparison(admin, [pluginSecondModel]);
+        expect(unknown.model_comparisons[0].cells[0]).toMatchObject({
+            purchase_markup_eligible: false,
+            purchase_prices: [],
+        });
     });
 
     it('shows verified active SD per-second ranges even without a partner edit row', async () => {
