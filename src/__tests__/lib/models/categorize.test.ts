@@ -62,6 +62,7 @@ describe('categorizeByType', () => {
         expect(categorizeByType('whisper-1')).toBe('audio');
         expect(categorizeByType('tts-1-hd')).toBe('audio');
         expect(categorizeByType('gpt-4o-mini-tts')).toBe('audio');
+        expect(categorizeByType('seed-audio-1.5')).toBe('audio');
     });
 
     it('video: seedance / dreamina / sora / *-video → video', () => {

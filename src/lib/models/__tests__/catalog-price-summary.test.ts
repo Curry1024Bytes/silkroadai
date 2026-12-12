@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { catalogPriceSummary, catalogSummaryTier } from '../catalog-price-summary';
+import { catalogDetailLines, parseCatalogBillingDetails } from '../catalog-pricing-details';
 import type { TierPricing } from '../machine-catalog';
 import type { CatalogBillingDetails } from '../catalog-pricing-details';
 
@@ -75,6 +76,80 @@ describe('catalog card price summary', () => {
         ]);
         expect(summary?.condition).toBe(`完整输入 token ${inclusive ? '≤' : '<'} 272,000`);
         expect(summary?.unit).toBe('元 / 百万 token');
+    });
+
+    it('includes a distinct audio rate in a tiered model summary', () => {
+        const summary = catalogPriceSummary(
+            price({
+                version: 1,
+                mode: 'tiered_token',
+                unit: 'cny_per_million_tokens',
+                semantics: 'whole_request',
+                tiers: [
+                    {
+                        name: 'base',
+                        min_input_tokens: null,
+                        max_input_tokens: null,
+                        min_inclusive: false,
+                        max_inclusive: false,
+                        rates: {
+                            input: 0.6,
+                            output: 3.6,
+                            cache_read: null,
+                            cache_write: null,
+                            cache_write_1h: null,
+                            audio_input: 0.6,
+                        },
+                    },
+                ],
+            }),
+            'chat',
+        );
+        expect(summary?.rates).toEqual([
+            { label: '输入', amount: 0.6 },
+            { label: '输出', amount: 3.6 },
+            { label: '音频输入', amount: 0.6 },
+        ]);
+    });
+
+    it('preserves audio pricing in time-conditioned catalog details and summaries', () => {
+        const details = parseCatalogBillingDetails({
+            version: 1,
+            mode: 'time_token',
+            unit: 'cny_per_million_tokens',
+            timezone: 'Asia/Shanghai',
+            window: {
+                name: 'peak',
+                rates: {
+                    input: 2,
+                    output: 8,
+                    cache_read: null,
+                    cache_write: null,
+                    cache_write_1h: null,
+                    audio_input: 4,
+                },
+            },
+            otherwise: {
+                name: 'off_peak',
+                rates: {
+                    input: 1,
+                    output: 4,
+                    cache_read: null,
+                    cache_write: null,
+                    cache_write_1h: null,
+                    audio_input: 4,
+                },
+            },
+            schedule: [{ weekdays: [1, 2, 3, 4, 5], start_hour: 9, end_hour: 17 }],
+            exceptions: [],
+        });
+        if (!details || details.mode !== 'time_token') throw Error('wrong billing detail mode');
+        expect(catalogPriceSummary(price(details), 'chat')?.rates).toContainEqual({ label: '音频输入', amount: 4 });
+        expect(catalogDetailLines(details).join(' ')).toContain('音频输入 ¥4');
+
+        const mismatched = structuredClone(details);
+        mismatched.otherwise.rates.audio_input = null;
+        expect(parseCatalogBillingDetails(mismatched)).toBeNull();
     });
 
     it.each([

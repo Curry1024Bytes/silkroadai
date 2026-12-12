@@ -69,6 +69,7 @@ const detailsSchema = z
                                 cache_write: rate.nullable(),
                                 cache_write_1h: rate.nullable(),
                                 cache_write_12h: rate.nullable().optional(),
+                                audio_input: rate.nullable().optional(),
                             })
                             .strict(),
                     })
@@ -105,7 +106,13 @@ const detailsSchema = z
                 const prior = value.tiers[index - 1];
                 if (tier.min_input_tokens !== prior.max_input_tokens || tier.min_inclusive === prior.max_inclusive)
                     invalid();
-                for (const key of ['cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h'] as const)
+                for (const key of [
+                    'cache_read',
+                    'cache_write',
+                    'cache_write_1h',
+                    'cache_write_12h',
+                    'audio_input',
+                ] as const)
                     if ((tier.rates[key] == null) !== (value.tiers[0].rates[key] == null)) invalid();
             }
         }
@@ -159,6 +166,7 @@ export function scaleTieredPricingDetails(
             'cache_write',
             'cache_write_1h',
             'cache_write_12h',
+            'audio_input',
         ] as const) {
             const value = tier.rates[key];
             if (value == null) continue;

@@ -133,6 +133,48 @@ describe('estimateBill — per call and tiered', () => {
         ]);
     });
 
+    it('splits priced audio from ordinary input but selects the tier by full input length', () => {
+        const audioTiers: TieredPricingBuildTier[] = [
+            {
+                max_input_tokens: 272_000,
+                max_inclusive: true,
+                rates: {
+                    input: 8,
+                    output: 40,
+                    cache_read: null,
+                    cache_write: null,
+                    cache_write_1h: null,
+                    audio_input: 8,
+                },
+            },
+            {
+                max_input_tokens: null,
+                max_inclusive: false,
+                rates: {
+                    input: 16,
+                    output: 60,
+                    cache_read: null,
+                    cache_write: null,
+                    cache_write_1h: null,
+                    audio_input: 8,
+                },
+            },
+        ];
+        const bill = estimateBill(
+            { mode: 'tiered', tiers: audioTiers },
+            usage({ prompt: 272_001, audio_input: 100, completion: 10 }),
+            1,
+            null,
+            units,
+        );
+        expect(bill.tier).toBe(1);
+        expect(bill.lines.map(({ key, tokens, price }) => [key, tokens, price])).toEqual([
+            ['input', 271_901, 16],
+            ['output', 10, 60],
+            ['audio_input', 100, 8],
+        ]);
+    });
+
     it('does not treat a legacy tier without cc12h as pricing that cache bucket', () => {
         const bill = estimateBill(
             { mode: 'tiered', tiers },
@@ -211,6 +253,7 @@ describe('parseLoggedBill', () => {
                 cache_creation_tokens: 700,
                 cache_creation_tokens_5m: 400,
                 cache_creation_tokens_1h: 200,
+                audio_input: 42,
                 model_ratio: 1.5,
                 completion_ratio: 5,
                 group_ratio: 1.2,
@@ -225,6 +268,7 @@ describe('parseLoggedBill', () => {
             cache_read: 300,
             cache_write: 500,
             cache_write_1h: 200,
+            audio_input: 42,
             anthropic: true,
         });
         expect(parsed.recorded).toMatchObject({

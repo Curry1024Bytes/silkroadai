@@ -29,9 +29,11 @@ export interface BillUsage {
     cache_write_1h: number;
     /** OpenAI 12-hour cache write; billed at cache_write × 2 in legacy ratio mode. */
     cache_write_12h?: number;
+    /** Audio input tokens (`ai`) when the tiered expression prices them separately. */
+    audio_input?: number;
     /**
      * Anthropic usage: prompt excludes cache tokens. OpenAI usage: prompt includes
-     * them and new-api subtracts cache read/write before pricing the rest.
+     * them and new-api subtracts separately priced cache/audio tokens before pricing the rest.
      */
     anthropic: boolean;
 }
@@ -44,7 +46,15 @@ export const DEFAULT_CACHE_READ_RATIO = 1;
 export const DEFAULT_CACHE_WRITE_RATIO = 1.25;
 
 export interface BillLine {
-    key: 'input' | 'output' | 'cache_read' | 'cache_write' | 'cache_write_1h' | 'cache_write_12h' | 'per_call';
+    key:
+        | 'input'
+        | 'output'
+        | 'cache_read'
+        | 'cache_write'
+        | 'cache_write_1h'
+        | 'cache_write_12h'
+        | 'audio_input'
+        | 'per_call';
     tokens: number;
     /** Official $ per 1M tokens, or per call. */
     price: number;
@@ -117,13 +127,14 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
     let cc = tokens(usage.cache_write);
     let cc1h = tokens(usage.cache_write_1h);
     const cc12h = tokens(usage.cache_write_12h ?? 0);
+    const ai = tokens(usage.audio_input ?? 0);
     if (!usage.anthropic) {
         // new-api only splits 5m/1h for Anthropic usage.
         cc += cc1h;
         cc1h = 0;
     }
-    // A cache variable used by any tier changes normalization for every tier.
-    const uses = (key: 'cache_read' | 'cache_write' | 'cache_write_1h' | 'cache_write_12h') =>
+    // A separately priced component used by any tier changes normalization for every tier.
+    const uses = (key: 'cache_read' | 'cache_write' | 'cache_write_1h' | 'cache_write_12h' | 'audio_input') =>
         tiers.some((tier) => tier.rates[key] != null);
     // Claude usage: prompt is already text-only, so only the tier length adds cache.
     const length = usage.anthropic ? p + cr + cc + cc1h : p;
@@ -132,6 +143,7 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
         if (uses('cache_write')) p -= cc;
         if (uses('cache_write_1h')) p -= cc1h;
         if (uses('cache_write_12h')) p -= cc12h;
+        if (uses('audio_input')) p -= ai;
     }
     const tier = pickTier(tiers, length);
     const rates = tiers[tier].rates;
@@ -142,6 +154,7 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
         ...(uses('cache_write') ? [line('cache_write', cc, rates.cache_write ?? 0)] : []),
         ...(uses('cache_write_1h') ? [line('cache_write_1h', cc1h, rates.cache_write_1h ?? 0)] : []),
         ...(uses('cache_write_12h') ? [line('cache_write_12h', cc12h, rates.cache_write_12h ?? 0)] : []),
+        ...(uses('audio_input') ? [line('audio_input', ai, rates.audio_input ?? 0)] : []),
     ].filter((row) => row.tokens > 0);
     return { tier, lines };
 }
@@ -269,6 +282,7 @@ export function parseLoggedBill(log: {
             cache_write: split ? split5m + Math.max(total - split5m - split1h - split12h, 0) : total,
             cache_write_1h: split1h,
             ...(split12hRaw === null ? {} : { cache_write_12h: split12h }),
+            audio_input: field('audio_input_token_count') || field('audio_input'),
             anthropic: other.usage_semantic === 'anthropic',
         },
         recorded: {

@@ -125,7 +125,7 @@ export function categorizeByType(modelName: string): TypeName {
     const n = modelName.toLowerCase();
 
     // Audio first — `gpt-4o-mini-tts` should NOT land in vision.
-    if (n.includes('whisper') || n.includes('tts')) return 'audio';
+    if (n.includes('whisper') || n.includes('tts') || /(?:^|-)seed-audio(?:-|$)/.test(n)) return 'audio';
 
     // Video — before image-gen so `…-video` / `seedance` don't get caught
     // by a stray image signal.

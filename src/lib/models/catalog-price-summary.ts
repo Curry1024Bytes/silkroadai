@@ -91,6 +91,7 @@ export function catalogPriceSummary(price: TierPricing | null, type: TypeName): 
             rates: [
                 { label: '输入', amount: rates.input },
                 { label: '输出', amount: rates.output },
+                ...(rates.audio_input == null ? [] : [{ label: '音频输入', amount: rates.audio_input }]),
             ],
             condition: peak ? '高峰时段' : '优惠时段',
             note: details.scheduled_discount ? '分时优惠与完整规格见详情' : '其他时段价格见详情',
@@ -103,6 +104,7 @@ export function catalogPriceSummary(price: TierPricing | null, type: TypeName): 
             rates: [
                 { label: '输入', amount: first.rates.input },
                 { label: '输出', amount: first.rates.output },
+                ...(first.rates.audio_input == null ? [] : [{ label: '音频输入', amount: first.rates.audio_input }]),
             ],
             condition: isUniformPricingDetails(details) ? null : tieredPricingConditionLabel(first),
             note: details.scheduled_discount

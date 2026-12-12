@@ -51,6 +51,19 @@ describe('parseTimeTokenExpression', () => {
         expect(parsed.exceptions).toHaveLength(1);
     });
 
+    it('reads separately priced audio in both time tiers and rejects a one-sided audio rate', () => {
+        const expression =
+            'hour("Asia/Shanghai") < 9 ? tier("off_peak", p * 1 + ai * 8 + c * 4) : tier("peak", p * 2 + ai * 8 + c * 8)';
+        const parsed = parseTimeTokenExpression(expression);
+        expect(parsed.window.rates.audio_input).toBe(8);
+        expect(parsed.otherwise.rates.audio_input).toBe(8);
+        expect(() =>
+            parseTimeTokenExpression(
+                'hour("Asia/Shanghai") < 9 ? tier("off_peak", p * 1 + ai * 8 + c * 4) : tier("peak", p * 2 + c * 8)',
+            ),
+        ).toThrow(TimeTokenExpressionError);
+    });
+
     it('follows new-api weekday numbering (0 = Sunday) and reverses int-first comparisons', () => {
         const parsed = parseTimeTokenExpression(
             '(weekday("Asia/Shanghai") == 0 || 6 == weekday("Asia/Shanghai")) && 20 <= hour("Asia/Shanghai") ? tier("night", p * 1 + c * 2) : tier("day", p * 3 + c * 6)',

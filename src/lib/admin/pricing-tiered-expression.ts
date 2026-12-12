@@ -14,6 +14,8 @@ export interface TieredPricingRates {
     cache_write_1h: number | null;
     /** OpenAI's long-lived 12-hour cache-write price (new-api `cc12h`). */
     cache_write_12h?: number | null;
+    /** Audio input tokens (`ai`) are separated from ordinary input when priced. */
+    audio_input?: number | null;
 }
 
 export interface TieredPricingTier {
@@ -25,7 +27,7 @@ export interface TieredPricingTier {
     rates: TieredPricingRates;
 }
 
-export type TieredPricingVariable = 'p' | 'c' | 'cr' | 'cc' | 'cc1h' | 'cc12h';
+export type TieredPricingVariable = 'p' | 'c' | 'cr' | 'cc' | 'cc1h' | 'cc12h' | 'ai';
 
 export interface ParsedTieredPricingExpression {
     version: 1;
@@ -33,7 +35,7 @@ export interface ParsedTieredPricingExpression {
     semantics: 'whole_request';
     /** `len` is full input length, including cached input, before cache exclusion. */
     input_length: 'full_input_tokens';
-    /** A cache variable present in any branch affects normalization in all branches. */
+    /** A separately priced token variable present in any branch affects normalization in all branches. */
     cache_normalization: 'expression_wide';
     used_variables: TieredPricingVariable[];
     tiers: TieredPricingTier[];
@@ -73,7 +75,7 @@ const MAX_TOKENS = 2_048;
 const MAX_TIERS = 32;
 const MAX_DEPTH = 64;
 const DECIMAL_PLACES = 12;
-const VARIABLES = ['p', 'c', 'cr', 'cc', 'cc1h', 'cc12h'] as const;
+const VARIABLES = ['p', 'c', 'cr', 'cc', 'cc1h', 'cc12h', 'ai'] as const;
 const RATE_KEYS = {
     p: 'input',
     c: 'output',
@@ -81,6 +83,7 @@ const RATE_KEYS = {
     cc: 'cache_write',
     cc1h: 'cache_write_1h',
     cc12h: 'cache_write_12h',
+    ai: 'audio_input',
 } as const;
 const ZERO = BigInt(0);
 const ONE = BigInt(1);
@@ -361,7 +364,7 @@ function parseWithSpans(expression: string): {
                 variableToken?.kind !== 'identifier' ||
                 !VARIABLES.includes(variableToken.text as TieredPricingVariable)
             ) {
-                unsupported('仅支持 p、c、cr、cc、cc1h、cc12h 的独立线性单价。');
+                unsupported('仅支持 p、c、cr、cc、cc1h、cc12h、ai 的独立线性单价。');
             }
             const variable = variableToken.text as TieredPricingVariable;
             if (variables.has(variable)) invalid('同一档位不能重复计价同一 Token 类别。');
@@ -437,6 +440,8 @@ function parseWithSpans(expression: string): {
     // shape for backwards compatibility, so normalize only expressions that use it.
     if (rawTiers.some((rawTier) => Object.hasOwn(rawTier.rates, 'cache_write_12h')))
         for (const rawTier of rawTiers) rawTier.rates.cache_write_12h ??= null;
+    if (rawTiers.some((rawTier) => Object.hasOwn(rawTier.rates, 'audio_input')))
+        for (const rawTier of rawTiers) rawTier.rates.audio_input ??= null;
     if (cursor !== tokens.length) unsupported('表达式包含不支持的额外规则。');
     let previous: RawTier['maximum'] = null;
     const tiers = rawTiers.map((rawTier): TieredPricingTier => {
@@ -525,7 +530,7 @@ export function scaleTieredPricingExpression(expression: string, numerator: numb
  * converted independently; neither existing tiers nor their price ratios apply. */
 export function uniformTokenPricingExpression(
     rates: Pick<TieredPricingRates, 'input' | 'output' | 'cache_read'> &
-        Partial<Pick<TieredPricingRates, 'cache_write' | 'cache_write_1h' | 'cache_write_12h'>>,
+        Partial<Pick<TieredPricingRates, 'cache_write' | 'cache_write_1h' | 'cache_write_12h' | 'audio_input'>>,
     groupRatio: number,
     currencyFactor: number,
 ): string {
@@ -548,6 +553,7 @@ export function uniformTokenPricingExpression(
     if (rates.cache_write != null) terms.push(`cc * ${coefficient(rates.cache_write)}`);
     if (rates.cache_write_1h != null) terms.push(`cc1h * ${coefficient(rates.cache_write_1h)}`);
     if (rates.cache_write_12h != null) terms.push(`cc12h * ${coefficient(rates.cache_write_12h)}`);
+    if (rates.audio_input != null) terms.push(`ai * ${coefficient(rates.audio_input)}`);
     const expression = `tier("uniform", ${terms.join(' + ')})`;
     parseWithSpans(expression);
     return expression;
@@ -572,10 +578,14 @@ export function buildTieredPricingExpression(tiers: TieredPricingBuildTier[]): s
         readPrice({ kind: 'number', text, start: 0, end: text.length });
         return text;
     };
-    const cacheKeys = ['cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h'] as const;
-    for (const key of cacheKeys)
+    const consistentKeys = ['cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h', 'audio_input'] as const;
+    for (const key of consistentKeys)
         if (tiers.some((tier) => (tier.rates[key] == null) !== (tiers[0].rates[key] == null)))
-            invalid('缓存价须在所有阶梯同时填写或同时留空。');
+            invalid(
+                key === 'audio_input'
+                    ? '音频输入价须在所有阶梯同时填写或同时留空。'
+                    : '缓存价须在所有阶梯同时填写或同时留空。',
+            );
     const branches = tiers.map((tier, index) => {
         const last = index === tiers.length - 1;
         if (last !== (tier.max_input_tokens === null)) invalid('只有最后一档不设输入长度上限。');
@@ -586,6 +596,7 @@ export function buildTieredPricingExpression(tiers: TieredPricingBuildTier[]): s
             terms.push(`cc1h * ${literal(tier.rates.cache_write_1h, '1 小时缓存写入价')}`);
         if (tier.rates.cache_write_12h != null)
             terms.push(`cc12h * ${literal(tier.rates.cache_write_12h, '12 小时缓存写入价')}`);
+        if (tier.rates.audio_input != null) terms.push(`ai * ${literal(tier.rates.audio_input, '音频输入价')}`);
         const body = `tier("${index === 0 ? 'base' : `tier_${index + 1}`}", ${terms.join(' + ')})`;
         if (last) return body;
         const max = tier.max_input_tokens!;

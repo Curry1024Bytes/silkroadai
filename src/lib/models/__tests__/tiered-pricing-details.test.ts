@@ -55,6 +55,19 @@ describe('customer tiered pricing details', () => {
         expect(formatTieredPrice(0)).toBe('0');
         expect(formatTieredPrice(1.000000000001)).toBe('1.000000000001');
     });
+
+    it('validates and scales a distinct audio input rate through customer details', () => {
+        const value = fixture();
+        value.tiers[0].rates.audio_input = 0.8;
+        value.tiers[1].rates.audio_input = 0.8;
+        const parsed = parseTieredPricingDetails(value)!;
+        expect(parsed.tiers.map((tier) => tier.rates.audio_input)).toEqual([0.8, 0.8]);
+        const scaled = scaleTieredPricingDetails(parsed, 1.5);
+        expect(scaled.tiers.map((tier) => tier.rates.audio_input)).toEqual([1.2, 1.2]);
+        value.tiers[1].rates.audio_input = null;
+        expect(() => parseTieredPricingDetails(value)).toThrow('Invalid tiered');
+    });
+
     it.each(['gap', 'overlap', 'open-end', 'different-cache', 'duplicate', 'negative', 'unknown'] as const)(
         'rejects malformed %s metadata instead of showing a flat price',
         (kind) => {

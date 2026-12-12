@@ -662,6 +662,7 @@ interface TierDraft {
     cache_write: string;
     cache_write_1h: string;
     cache_write_12h: string;
+    audio_input: string;
 }
 
 interface ModelDraft {
@@ -722,6 +723,7 @@ function draftFrom(base: BasePrice | null, modality: string, imageFactor = 1): M
             cache_write: text(tier.rates.cache_write),
             cache_write_1h: text(tier.rates.cache_write_1h),
             cache_write_12h: text(tier.rates.cache_write_12h ?? null),
+            audio_input: text(tier.rates.audio_input ?? null),
         })),
     };
 }
@@ -759,6 +761,7 @@ function baseFrom(draft: ModelDraft, imageFactor = 1): EditableBasePrice {
                 cache_write: optional(tier.cache_write),
                 cache_write_1h: optional(tier.cache_write_1h),
                 cache_write_12h: optional(tier.cache_write_12h),
+                audio_input: optional(tier.audio_input),
             },
         })),
     };
@@ -1162,6 +1165,7 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
                         cache_write: draft.cache_write,
                         cache_write_1h: '',
                         cache_write_12h: '',
+                        audio_input: '',
                     },
                 ],
             });
@@ -1431,14 +1435,20 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
                                         onChange={(cache_write_12h) => setTier(index, { cache_write_12h })}
                                         isDark={isDark}
                                     />
+                                    <Field
+                                        label={en ? 'Audio input' : '音频输入'}
+                                        value={tier.audio_input}
+                                        onChange={(audio_input) => setTier(index, { audio_input })}
+                                        isDark={isDark}
+                                    />
                                 </div>
                             </div>
                         );
                     })}
                     <p className={`text-xs ${muted}`}>
                         {en
-                            ? 'All prices in $/1M. The full input length picks one tier for the whole request. Cache fields must be filled in every tier or none.'
-                            : '单位 $/百万。按完整输入长度选一档，整次请求用该档价格。缓存价须每档都填或都不填。'}
+                            ? 'All prices in $/1M. The full input length picks one tier for the whole request. Cache and audio fields must be filled in every tier or none.'
+                            : '单位 $/百万。按完整输入长度选一档，整次请求用该档价格。缓存价和音频输入价须每档都填或都不填。'}
                     </p>
                     <button
                         type="button"
@@ -1930,6 +1940,7 @@ const LINE_LABEL: Record<BillLine['key'], [string, string]> = {
     cache_write: ['缓存写', 'Cache write'],
     cache_write_1h: ['缓存写 1h', 'Cache write 1h'],
     cache_write_12h: ['缓存写 12h', 'Cache write 12h'],
+    audio_input: ['音频输入', 'Audio input'],
     per_call: ['按次', 'Per call'],
 };
 
@@ -1939,9 +1950,17 @@ interface UsageDraft {
     cache_read: string;
     cache_write: string;
     cache_write_1h: string;
+    audio_input: string;
 }
 
-const EMPTY_USAGE: UsageDraft = { prompt: '', completion: '', cache_read: '', cache_write: '', cache_write_1h: '' };
+const EMPTY_USAGE: UsageDraft = {
+    prompt: '',
+    completion: '',
+    cache_read: '',
+    cache_write: '',
+    cache_write_1h: '',
+    audio_input: '',
+};
 
 function count(raw: string): number {
     const value = Number(raw.trim() || 0);
@@ -1996,6 +2015,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                 cache_read: String(log.usage.cache_read),
                 cache_write: String(log.usage.cache_write),
                 cache_write_1h: String(log.usage.cache_write_1h),
+                audio_input: String(log.usage.audio_input),
             });
             setAnthropic(log.usage.anthropic);
             setCustomerActual(pricingNumberInput(Number(logCny(log.quota).toFixed(6))));
@@ -2021,6 +2041,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                       cache_read: count(usage.cache_read),
                       cache_write: count(usage.cache_write),
                       cache_write_1h: count(usage.cache_write_1h),
+                      audio_input: count(usage.audio_input),
                       anthropic,
                   },
                   tier.ratio,
@@ -2193,6 +2214,12 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                         onChange={(value) => setField('cache_write_1h', value)}
                         isDark={isDark}
                     />
+                    <Field
+                        label={en ? 'Audio input' : '音频输入'}
+                        value={usage.audio_input}
+                        onChange={(value) => setField('audio_input', value)}
+                        isDark={isDark}
+                    />
                     <label className="flex items-center gap-1 pb-1 text-xs">
                         <input
                             type="checkbox"
@@ -2206,8 +2233,8 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
             {!perCall && (
                 <p className={`text-xs ${muted}`}>
                     {en
-                        ? 'Claude format: input excludes cache tokens. OpenAI format: input includes them and new-api subtracts them. Loading a log sets this for you.'
-                        : 'Claude 格式：输入 tokens 不含缓存；OpenAI 格式：输入 tokens 含缓存，new-api 会先扣掉缓存部分再计价。从日志带出时自动判断。'}
+                        ? 'Claude format: input excludes cache tokens. OpenAI format: input includes separately priced cache/audio tokens and new-api subtracts them. Loading a log sets this for you.'
+                        : 'Claude 格式：输入 tokens 不含缓存；OpenAI 格式：输入 tokens 包含单独计价的缓存和音频，new-api 会先扣除再计价。从日志带出时自动判断。'}
                 </p>
             )}
             <div className="flex flex-wrap items-end gap-3">

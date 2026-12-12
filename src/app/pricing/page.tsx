@@ -475,6 +475,7 @@ function TieredPriceTable({
         (tier) =>
             tier.rates.cache_write !== null || tier.rates.cache_write_1h !== null || tier.rates.cache_write_12h != null,
     );
+    const hasAudioInput = details.tiers.some((tier) => tier.rates.audio_input != null);
     return (
         <div className="rounded-xl border border-brand-border bg-paper-muted p-3">
             <p className="m-0 mb-2 text-xs">{uniform ? t.introUniform : t.introTiered}</p>
@@ -490,6 +491,7 @@ function TieredPriceTable({
                         <th className="py-2 pr-3 text-right">{t.input}</th>
                         <th className="py-2 pr-3 text-right">{t.output}</th>
                         <th className="py-2 text-right">{t.cacheRead}</th>
+                        {hasAudioInput && <th className="py-2 pl-3 text-right">{t.audioInput}</th>}
                         {hasWrite && (
                             <>
                                 <th className="py-2 pl-3 text-right">{t.cacheWrite}</th>
@@ -508,6 +510,13 @@ function TieredPriceTable({
                             <td className="py-2 text-right tabular-nums">
                                 {tier.rates.cache_read === null ? t.notListed : `¥${fmtCny(tier.rates.cache_read)}`}
                             </td>
+                            {hasAudioInput && (
+                                <td className="py-2 pl-3 text-right tabular-nums">
+                                    {tier.rates.audio_input == null
+                                        ? t.notListed
+                                        : `¥${fmtCny(tier.rates.audio_input)}`}
+                                </td>
+                            )}
                             {hasWrite && (
                                 <>
                                     <td className="py-2 pl-3 text-right tabular-nums">

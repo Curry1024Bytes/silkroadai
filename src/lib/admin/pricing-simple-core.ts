@@ -120,6 +120,7 @@ const tierSchema = z
                 cache_write: optionalAmount,
                 cache_write_1h: optionalAmount,
                 cache_write_12h: optionalAmount.optional(),
+                audio_input: optionalAmount.optional(),
             })
             .strict(),
     })
@@ -639,6 +640,9 @@ export function customerPrice(base: BasePrice, groupRatio: number): CatalogAmoun
                               ...(tier.rates.cache_write_12h === undefined
                                   ? {}
                                   : { cache_write_12h: optional(tier.rates.cache_write_12h) }),
+                              ...(tier.rates.audio_input === undefined
+                                  ? {}
+                                  : { audio_input: optional(tier.rates.audio_input) }),
                           },
                       };
                   }),
@@ -665,6 +669,7 @@ export type CatalogDiffField =
     | 'cache_write'
     | 'cache_write_1h'
     | 'cache_write_12h'
+    | 'audio_input'
     | 'tier_count'
     | 'bound'
     | 'billing_rule';
@@ -677,7 +682,15 @@ export interface CatalogDiff {
     expected: number | null;
 }
 
-const RATE_KEYS = ['input', 'output', 'cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h'] as const;
+const RATE_KEYS = [
+    'input',
+    'output',
+    'cache_read',
+    'cache_write',
+    'cache_write_1h',
+    'cache_write_12h',
+    'audio_input',
+] as const;
 
 /**
  * Where the displayed catalog row differs from what new-api bills; empty = match.
@@ -722,7 +735,8 @@ export function catalogDiffs(catalog: CatalogAmounts, expected: CatalogAmounts):
                     tier.rates.cache_read !== null ||
                     tier.rates.cache_write !== null ||
                     tier.rates.cache_write_1h != null ||
-                    tier.rates.cache_write_12h != null,
+                    tier.rates.cache_write_12h != null ||
+                    tier.rates.audio_input != null,
             ));
     if (!want || !have) {
         const present = want ?? have;
@@ -735,7 +749,13 @@ export function catalogDiffs(catalog: CatalogAmounts, expected: CatalogAmounts):
                 expected: want ? want.tiers.length : null,
             });
         else
-            for (const key of ['cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h'] as const) {
+            for (const key of [
+                'cache_read',
+                'cache_write',
+                'cache_write_1h',
+                'cache_write_12h',
+                'audio_input',
+            ] as const) {
                 const value = present.tiers[0].rates[key];
                 if (value != null)
                     push({ tier: null, field: key, catalog: have ? value : null, expected: want ? value : null });

@@ -88,6 +88,8 @@ export function readTaskPluginKey(type: unknown, setting: unknown): string | und
 }
 
 export const AIGAS_TASK_PLUGIN_KEY = 'aigas-seedance';
+const AIGAS_AUDIO_PLUGIN_KEY = 'aigas-audio';
+const AIGAS_AUDIO_MODEL = 'seed-audio-1.5';
 const AIGAS_SECOND_PRICE_PLUGINS = new Set([AIGAS_TASK_PLUGIN_KEY, 'aigas-wan']);
 
 export function isAigasSecondPricePlugin(key: string | undefined): key is string {
@@ -106,6 +108,16 @@ export function pluginSecondPrice(expression: unknown): number {
 
 // Keep the AIGAS-named export for AIGAS-specific workflows and compatibility.
 export const aigasSecondPrice = pluginSecondPrice;
+
+/** AIGAS Seed Audio reports exactly one call per task. */
+function aigasAudioCallPrice(expression: unknown): number {
+    const match =
+        typeof expression === 'string' &&
+        /^tier\(\s*"base"\s*,\s*u\(\s*"calls"\s*\)\s*\*\s*((?:0|[1-9]\d*)(?:\.\d+)?)\s*\)$/.exec(expression.trim());
+    const price = match ? Number(match[1]) : NaN;
+    if (!Number.isFinite(price) || price <= 0) throw new Error('AIGAS 音频渠道专属表达式不符合固定按次价格式');
+    return price;
+}
 
 export function advancedSyncPrice(
     raw: RawSyncPrices,
@@ -133,7 +145,16 @@ export function advancedSyncPrice(
             throw new Error(`暂不支持的计费方式：${String(mode)}`);
         let details: CatalogBillingDetails;
         let basis: SyncPriceResult['basis'] = 'token';
-        if (pluginPrice !== undefined) {
+        if (taskPluginKey === AIGAS_AUDIO_PLUGIN_KEY && model === AIGAS_AUDIO_MODEL) {
+            details = parseCatalogBillingDetails({
+                version: 1,
+                mode: 'media',
+                unit: 'cny_per_request',
+                default_price: aigasAudioCallPrice(pluginPrice),
+                resolution_prices: {},
+            })!;
+            basis = 'request';
+        } else if (pluginPrice !== undefined) {
             details = parseCatalogBillingDetails({
                 version: 1,
                 mode: 'media',
@@ -261,6 +282,7 @@ export function advancedSyncPrice(
 }
 
 export function syncModelModality(raw: RawSyncPrices, model: string, fallback: string): string {
+    if (/^seed-audio(?:-|$)/i.test(model)) return 'audio';
     try {
         if (Object.hasOwn(syncDictionary(raw.imageResolutionPrice, 'ImageResolutionPrice'), model)) return 'image';
         if (Object.hasOwn(syncDictionary(raw.taskBillingPricing, 'task_billing_pricing'), model)) return 'video';

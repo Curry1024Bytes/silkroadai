@@ -45,6 +45,7 @@ const RATE_LABELS: Record<string, string> = {
     cache_write: '缓存写入',
     cache_write_1h: '缓存写入 1 小时',
     cache_write_12h: '缓存写入 12 小时',
+    audio_input: '音频输入',
 };
 
 export interface BaseCell {

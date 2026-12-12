@@ -21,6 +21,7 @@ const fields: Record<CatalogDiffField, [string, string]> = {
     cache_write: ['缓存写', 'Cache write'],
     cache_write_1h: ['缓存写 1h', 'Cache write 1h'],
     cache_write_12h: ['缓存写 12h', 'Cache write 12h'],
+    audio_input: ['音频输入', 'Audio input'],
     tier_count: ['阶梯档数', 'Tier count'],
     bound: ['档位上限', 'Tier bound'],
     billing_rule: ['计费规则', 'Billing rule'],

@@ -247,6 +247,33 @@ describe('planModelWrites', () => {
         expect(readBasePrice(apply(source, writes), 'gpt-5.5')).toEqual({ mode: 'tiered', tiers: twoTiers });
     });
 
+    it('writes, reads, prices and verifies audio rates without folding them into text input', () => {
+        const source = options();
+        const audioTiers = twoTiers.map((tier) => ({
+            ...tier,
+            rates: { ...tier.rates, audio_input: 8 },
+        }));
+        const base: BasePrice = { mode: 'tiered', tiers: audioTiers };
+        const writes = planModelWrites(source, 'gpt-6.3-astra', base);
+        expect(writes.map((write) => write.key)).toEqual(['ModelRatio', 'CompletionRatio', EXPR, MODE]);
+        expect(writes[2].value).toMatchObject({
+            'gpt-6.3-astra': expect.stringContaining('ai * 8'),
+        });
+
+        const readback = apply(source, writes);
+        expect(unverifiedWrites(readback, writes)).toEqual([]);
+        expect(readBasePrice(readback, 'gpt-6.3-astra')).toEqual(base);
+
+        const customer = customerPrice(base, 2);
+        expect(customer.billing_details?.mode).toBe('tiered_token');
+        if (customer.billing_details?.mode !== 'tiered_token') throw Error('wrong billing detail mode');
+        expect(customer.billing_details.tiers.map((tier) => tier.rates.audio_input)).toEqual([16, 16]);
+        const changed = structuredClone(customer);
+        if (changed.billing_details?.mode !== 'tiered_token') throw Error('wrong billing detail mode');
+        changed.billing_details.tiers[1].rates.audio_input = 15;
+        expect(catalogDiffs(changed, customer)).toEqual([{ tier: 1, field: 'audio_input', catalog: 15, expected: 16 }]);
+    });
+
     it('switches tiered back to token and removes the mode then the expression last', () => {
         const source = options({
             [MODE]: JSON.stringify({ 'gpt-5.5': 'tiered_expr' }),

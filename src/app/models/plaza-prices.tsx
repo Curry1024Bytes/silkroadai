@@ -99,6 +99,7 @@ function tokenColumns(m: ModelsMessages): [RateKey, string][] {
         ['cache_write', m.prices.cacheWrite5m],
         ['cache_write_1h', m.prices.cacheWrite1h],
         ['cache_write_12h', m.prices.cacheWrite12h],
+        ['audio_input', m.prices.audioInput],
     ];
 }
 

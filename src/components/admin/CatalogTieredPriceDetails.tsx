@@ -54,6 +54,7 @@ export default function CatalogTieredPriceDetails({
                                     ['cache_write', en ? 'Cache write' : '缓存写入'],
                                     ['cache_write_1h', en ? 'Cache write · 1h' : '缓存写入 · 1 小时'],
                                     ['cache_write_12h', en ? 'Cache write · 12h' : '缓存写入 · 12 小时'],
+                                    ['audio_input', en ? 'Audio input' : '音频输入'],
                                 ] as const
                             ).flatMap(([key, label]) => {
                                 const value = tier.rates[key];

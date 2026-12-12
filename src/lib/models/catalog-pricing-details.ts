@@ -131,6 +131,7 @@ const timeRates = z
         cache_write: rate.nullable(),
         cache_write_1h: rate.nullable(),
         cache_write_12h: rate.nullable().optional(),
+        audio_input: rate.nullable().optional(),
     })
     .strict();
 const timeTier = z.object({ name: z.string().min(1).max(64), rates: timeRates }).strict();
@@ -168,7 +169,14 @@ const timeTokenSchema = z
             .max(32),
         scheduled_discount: discount.optional(),
     })
-    .strict();
+    .strict()
+    .superRefine((value, context) => {
+        if ((value.window.rates.audio_input == null) !== (value.otherwise.rates.audio_input == null))
+            context.addIssue({
+                code: 'custom',
+                message: 'Audio input rate must be present in both time tiers or neither',
+            });
+    });
 
 export type MediaPricingDetails = z.infer<typeof mediaSchema>;
 export type ComponentTokenPricingDetails = z.infer<typeof componentSchema>;
@@ -409,6 +417,9 @@ function timeTokenLines(details: TimeTokenPricingDetails, en: boolean, now: numb
             ...(r.cache_write_12h == null
                 ? []
                 : [`${en ? 'Cache write / 12 hours' : '缓存写入 12 小时'} ¥${formatTieredPrice(r.cache_write_12h)}`]),
+            ...(r.audio_input == null
+                ? []
+                : [`${en ? 'Audio input' : '音频输入'} ¥${formatTieredPrice(r.audio_input)}`]),
             `${en ? 'Output' : '输出'} ¥${formatTieredPrice(r.output)}`,
         ].join(en ? ', ' : '，');
     const schedule = details.schedule.length

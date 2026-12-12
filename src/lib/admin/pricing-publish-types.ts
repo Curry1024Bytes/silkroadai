@@ -45,6 +45,8 @@ export interface TieredPricingDetails {
             cache_write_1h: number | null;
             /** OpenAI long-lived 12-hour cache writes (`cc12h`). */
             cache_write_12h?: number | null;
+            /** Audio input tokens (`ai`) are billed separately from ordinary input. */
+            audio_input?: number | null;
         };
     }>;
     /** Read-only new-api request-rule multipliers; editable Portal pricing excludes them. */

@@ -86,6 +86,48 @@ describe('catalog synchronization of new-api billing rules', () => {
         });
         expect(readSyncPrice(raw, model, 'sale', 'aigas-seedance').price).toBeNull();
     });
+    it('imports the AIGAS Seed Audio call price only for a matching plugin and billing unit', () => {
+        const model = 'seed-audio-1.5';
+        const raw = syncPricesFromOptions(
+            options({
+                ModelPrice: { [model]: 99 },
+                'billing_setting.plugin_billing_expr': {
+                    [`aigas-audio::${model}`]: 'tier("base", u("calls") * 2.5)',
+                },
+            }),
+        );
+        expect(readSyncPrice(raw, model, 'sale', 'aigas-audio', 'call')).toMatchObject({
+            basis: 'request',
+            reason: null,
+            price: {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: null,
+                billing_details: { mode: 'media', unit: 'cny_per_request', default_price: amount(2.5) },
+            },
+        });
+        expect(readSyncPrice(raw, model, 'sale', 'aigas-audio', 'second').price).toBeNull();
+        expect(readSyncPrice(raw, model, 'sale', undefined, 'call').price).toBeNull();
+        expect(readSyncPrice(raw, model, 'sale', 'aigas-wan', 'call').price).toBeNull();
+        expect(syncModelModality(raw, model, 'chat')).toBe('audio');
+    });
+    it.each([undefined, 'tier("base", u("calls") * 2.5 + 1)', 'tier("base", u("seconds") * 2.5)'])(
+        'refuses a missing or unsupported AIGAS audio expression without using ModelPrice: %s',
+        (expression) => {
+            const model = 'seed-audio-1.5';
+            const raw = syncPricesFromOptions(
+                options({
+                    ModelPrice: { [model]: 99 },
+                    'billing_setting.plugin_billing_expr':
+                        expression === undefined ? {} : { [`aigas-audio::${model}`]: expression },
+                }),
+            );
+            expect(readSyncPrice(raw, model, 'sale', 'aigas-audio', 'call')).toMatchObject({
+                price: null,
+                reason: expect.stringContaining('不符合固定按次价格式'),
+            });
+        },
+    );
     it.each([
         'tier("base", u("seconds") * 0.24 + 1)',
         'tier("base", u("tokens") * 0.24)',
@@ -164,6 +206,26 @@ describe('catalog synchronization of new-api billing rules', () => {
         if (details.mode !== 'tiered_token') throw Error('wrong mode');
         expect(details.tiers[0].rates).toMatchObject({ cache_write: amount(12.5), cache_write_12h: amount(25) });
         expect(details.tiers[1].rates).toMatchObject({ cache_write: amount(25), cache_write_12h: amount(50) });
+    });
+
+    it('imports audio input as a distinct CNY rate while preserving the full-input boundary', () => {
+        const result = read({
+            'billing_setting.billing_mode': { test: 'tiered_expr' },
+            'billing_setting.billing_expr': {
+                test:
+                    'len <= 272000 ? tier("standard", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + ai * 8 + c * 40) : ' +
+                    'tier("long", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + ai * 8 + c * 60)',
+            },
+        });
+        expect(result.reason).toBeNull();
+        expect(result.price?.input_cny_per_1m).toBe(amount(8));
+        expect(result.price?.billing_details).toMatchObject({
+            mode: 'tiered_token',
+            tiers: [
+                { max_input_tokens: 272000, max_inclusive: true, rates: { audio_input: amount(8) } },
+                { min_input_tokens: 272000, min_inclusive: false, rates: { audio_input: amount(8) } },
+            ],
+        });
     });
 
     it('imports GPT-6 request-rule multipliers without dropping the base tiers', () => {

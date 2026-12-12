@@ -81,18 +81,33 @@ describe('absolute official customer pricing', () => {
                     {
                         max_input_tokens: 128000,
                         max_inclusive: true,
-                        rates: { input: 2, output: 10, cache_read: 0.2, cache_write: null, cache_write_1h: null },
+                        rates: {
+                            input: 2,
+                            output: 10,
+                            cache_read: 0.2,
+                            cache_write: null,
+                            cache_write_1h: null,
+                            audio_input: 0.8,
+                        },
                     },
                     {
                         max_input_tokens: null,
                         max_inclusive: false,
-                        rates: { input: 4, output: 20, cache_read: 0.4, cache_write: null, cache_write_1h: null },
+                        rates: {
+                            input: 4,
+                            output: 20,
+                            cache_read: 0.4,
+                            cache_write: null,
+                            cache_write_1h: null,
+                            audio_input: 1.6,
+                        },
                     },
                 ],
             },
             1,
         );
-        expect(tiers.cells).toHaveLength(6);
-        expect(tiers.cells[3].key).toBe('1:input');
+        expect(tiers.cells).toHaveLength(8);
+        expect(tiers.cells.find((cell) => cell.key === '1:input')?.amount).toBe(4);
+        expect(tiers.cells.find((cell) => cell.key === '0:audio_input')?.amount).toBe(0.8);
     });
 });

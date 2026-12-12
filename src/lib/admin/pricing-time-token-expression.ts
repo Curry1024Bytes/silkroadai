@@ -3,12 +3,12 @@
  * DeepSeek (2026-11-06, channel 14):
  *
  *   let t = now(); (!(t >= date("…+08:00") && t < date("…+08:00")) && (weekday("Asia/Shanghai") >= 1 && …))
- *     ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)
+ *     ? tier("peak", p * 3 + cr * 0.1 + ai * 8 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + ai * 8 + c * 4.5)
  *
  * Only a whitelist is read: one optional `let x = now();`, then `condition ? tier(…) : tier(…)`, where the
  * condition combines `weekday("Asia/Shanghai")` / `hour("Asia/Shanghai")` against integers and `now()`
- * against `date("…")` with `!`, `&&`, `||` and parentheses. Each tier is the same linear `p/c/cr/cc/cc1h`
- * term the length-tier reader accepts. Anything else is refused in full, never guessed.
+ * against `date("…")` with `!`, `&&`, `||` and parentheses. Each tier is the same linear token term the
+ * length-tier reader accepts. Anything else is refused in full, never guessed.
  *
  * Semantics follow new-api's billing expression runtime: `weekday()` is Go's `time.Weekday` (0 = Sunday),
  * `hour()` is 0–23 in the named zone, `now()` / `date()` are absolute instants. The condition is evaluated
@@ -425,6 +425,8 @@ function windows(cells: boolean[][]): TimeTokenWindow[] {
 /** Unsupported or ambiguous syntax is refused in full; nothing is partially read or evaluated on a request. */
 export function parseTimeTokenExpression(expression: string): ParsedTimeTokenExpression {
     const program = parse(expression);
+    if ((program.window.rates.audio_input == null) !== (program.otherwise.rates.audio_input == null))
+        refuse('音频输入价须在两个时段同时填写或同时留空。');
     const boundaries = [...instants(program.condition, new Set())].sort((a, b) => a - b);
     if (boundaries.length > MAX_DATE_ATOMS) refuse('date() 边界过多。');
     // One representative instant per segment between boundaries; 1 ms off a boundary so strict and

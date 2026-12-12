@@ -236,6 +236,7 @@ function TokenPriceRows({
         cache_write: number | null;
         cache_write_1h: number | null;
         cache_write_12h?: number | null;
+        audio_input?: number | null;
     };
 }) {
     const labels = [
@@ -245,6 +246,7 @@ function TokenPriceRows({
         ['cache_write', rates.cache_write_1h !== null ? '缓存写入 / 5 分钟' : '缓存写入'],
         ['cache_write_1h', '缓存写入 / 1 小时'],
         ['cache_write_12h', '缓存写入 / 12 小时'],
+        ['audio_input', '音频输入'],
     ] as const;
     return (
         <dl className="m-0 space-y-2 text-sm">

@@ -100,6 +100,9 @@ export function verifiedPlazaBreakdown(
                             cache_write: rates.get(`${index}:cache_write`) ?? null,
                             cache_write_1h: rates.get(`${index}:cache_write_1h`) ?? null,
                             cache_write_12h: rates.get(`${index}:cache_write_12h`) ?? null,
+                            ...(Object.hasOwn(tier.rates, 'audio_input')
+                                ? { audio_input: rates.get(`${index}:audio_input`) ?? null }
+                                : {}),
                         },
                     })),
                 };

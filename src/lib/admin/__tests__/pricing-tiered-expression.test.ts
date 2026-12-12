@@ -3,6 +3,8 @@ import {
     parseCatalogTieredPricingExpression,
     parseTieredPricingExpression,
     scaleTieredPricingExpression,
+    buildTieredPricingExpression,
+    uniformTokenPricingExpression,
     TieredPricingExpressionError,
     type ParsedTieredPricingExpression,
 } from '../pricing-tiered-expression';
@@ -15,7 +17,7 @@ const GPT_EXPRESSION =
 // an OpenAI/Anthropic usage normalization policy in the Portal.
 function fixtureCharge(
     parsed: ParsedTieredPricingExpression,
-    usage: { len: number; p: number; c: number; cr?: number; cc?: number; cc1h?: number },
+    usage: { len: number; p: number; c: number; cr?: number; cc?: number; cc1h?: number; cc12h?: number; ai?: number },
 ): number {
     const tier = parsed.tiers.find(
         (candidate) =>
@@ -34,7 +36,9 @@ function fixtureCharge(
             usage.c * tier.rates.output +
             (usage.cr ?? 0) * (tier.rates.cache_read ?? 0) +
             (usage.cc ?? 0) * (tier.rates.cache_write ?? 0) +
-            (usage.cc1h ?? 0) * (tier.rates.cache_write_1h ?? 0)) /
+            (usage.cc1h ?? 0) * (tier.rates.cache_write_1h ?? 0) +
+            (usage.cc12h ?? 0) * (tier.rates.cache_write_12h ?? 0) +
+            (usage.ai ?? 0) * (tier.rates.audio_input ?? 0)) /
         1_000_000
     );
 }
@@ -74,6 +78,41 @@ describe('strict new-api tiered token expression reader', () => {
                     rates: { input: 10, output: 45, cache_read: 1, cache_write: null, cache_write_1h: null },
                 },
             ],
+        });
+    });
+
+    it('reads and scales the new-api audio input variable without changing full-input tier selection', () => {
+        const expression =
+            'len <= 272000 ? tier("standard", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + ai * 8 + c * 40) : ' +
+            'tier("long", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + ai * 8 + c * 60)';
+        const parsed = parseTieredPricingExpression(expression);
+        expect(parsed.used_variables).toEqual(['p', 'c', 'cr', 'cc', 'cc12h', 'ai']);
+        expect(parsed.tiers.map((tier) => tier.rates.audio_input)).toEqual([8, 8]);
+        expect(fixtureCharge(parsed, { len: 272000, p: 271900, ai: 100, c: 10, cr: 20, cc: 5, cc12h: 2 })).toBe(
+            2.176498,
+        );
+        expect(fixtureCharge(parsed, { len: 272001, p: 272000, ai: 1, c: 10 })).toBe(4.352608);
+
+        const scaled = parseTieredPricingExpression(scaleTieredPricingExpression(expression, 2, 1));
+        expect(scaled.tiers.map((tier) => tier.rates.audio_input)).toEqual([16, 16]);
+        expect(scaled.tiers.map((tier) => tier.max_input_tokens)).toEqual([272000, null]);
+
+        const roundTrip = parseTieredPricingExpression(
+            buildTieredPricingExpression(parsed.tiers.map((tier) => ({ ...tier, rates: { ...tier.rates } }))),
+        );
+        expect(roundTrip.tiers.map((tier) => tier.rates.audio_input)).toEqual([8, 8]);
+    });
+
+    it('includes separately priced audio in a uniform token expression', () => {
+        const expression = uniformTokenPricingExpression(
+            { input: 8, output: 40, cache_read: null, audio_input: 8 },
+            1,
+            1,
+        );
+        expect(parseTieredPricingExpression(expression).tiers[0].rates).toMatchObject({
+            input: 8,
+            output: 40,
+            audio_input: 8,
         });
     });
 
@@ -183,7 +222,7 @@ describe('strict new-api tiered token expression reader', () => {
         'tier("a", p * Infinity + c * 30)',
         'tier("a", p * 5 + c * 30 + img * 1)',
         'tier("a", p * 5 + c * 30 + img_o * 1)',
-        'tier("a", p * 5 + c * 30 + ai * 1)',
+        'tier("a", p * 5 + c * 30 + ao * 1)',
         'tier("a", p * 5 + c * 30 + ao * 1)',
         'tier("a", p * 5 + c * 30 + unknown * 1)',
         'tier("a", c * 30)',
