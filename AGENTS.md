@@ -67,7 +67,7 @@
 
 - `main`：仅用于同步上游 Fork 变更。禁止在此分支提交项目自定义改动、解决项目冲突或部署线上。
 - `dev`：开发集成分支。将本项目开发提交与 `main` 的上游变更在这里合并；所有冲突在这里解决，并完成类型检查和测试。
-- `prod`：唯一的线上发布分支。仅当 `dev` 测试通过后，才以 fast-forward 方式同步到 `prod`；VPS 只允许拉取和部署 `prod`。
+- `prod`：唯一的线上发布分支。`dev` 测试通过后，将批准的候选提交以 fast-forward 方式同步到 `prod`；现役 VPS 只发布已进入 `prod` 的候选镜像。
 
 ### 分组模型价格台账
 
@@ -100,11 +100,16 @@
 
 ---
 
-## 当前生产环境快照(2026-08-06)— 必读
+## 现役生产环境（2026-12-12）
 
-当前环境与 2026-05/06 的旧 VPS 不同。今后的生产操作以
-[`deploy/部署与运维手册.md`](deploy/部署与运维手册.md)为唯一权威手册;
-`docs/W5-DEPLOY-RUNBOOK.md` 是旧 `portal.silkroadai.io` / Caddy 环境的历史归档,不能照它操作当前服务器。
+生产运维以[部署与运维手册](deploy/部署与运维手册.md)为准。现役 VPS 是 `DS7898`（Ubuntu 24.04 LTS），
+在 Mac 上用 `ssh llmroute-new` 登录 `root@103.214.172.38:22`。
+用 `llmroute_connect` 连接 DS7898 并开启本地 new-api（3000）、Portal PostgreSQL（5432）及 new-api PostgreSQL（15432）三条隧道。
+`/opt/silkroadai-portal` 是运行配置目录。按手册在独立 Linux/amd64 环境构建 Portal 镜像，在 DS7898 加载已校验工件后发布。
+
+## 历史生产环境快照（2026-08-06）
+
+以下记录对应当时的 AlmaLinux 服务器。`docs/W5-DEPLOY-RUNBOOK.md` 对应更早的 `portal.silkroadai.io` / Caddy 环境。
 
 - 服务器:`82.29.71.122`,AlmaLinux 9.7,SSH `root:22` key-only,项目目录 `/opt/silkroadai-portal`。
 - 入口:Cloudflare 橙云 + Full (strict) → 宿主机 Nginx → Portal `127.0.0.1:3002`。
@@ -865,7 +870,7 @@ pnpm vitest                                     # watch 模式
 pnpm vitest run                                 # 单次
 pnpm vitest run src/lib/newapi                  # 跑某目录(B3 之后)
 # 真实 new-api 烟雾测试需要 SSH 隧道:
-ssh -4 -fN -L 3000:127.0.0.1:3000 -o ServerAliveInterval=60 root@82.29.71.122
+llmroute_connect
 
 # 渠道 model_mapping 重建(防 gotcha #15 回归)
 pnpm tsx scripts/rebuild-channel-model-mapping.ts <channel_id>           # dry-run 看 diff
@@ -882,19 +887,8 @@ EMAIL_DEBUG_LOG=/tmp/mail-debug.log pnpm dev
 pnpm tsc --noEmit
 pnpm lint
 
-# 部署到当前 VPS(上线后)
-# ⚠️ CI 实际**不**自动部署 — `.github/workflows/ci.yml` 只跑 typecheck/lint/test;
-#    `release.yml` 仅在 `v*` tag 触发 Docker 镜像 push 到 dockerhub。
-#    prod 更新后必须手动 deploy(W7 D4 PR-R 实测确认 — 2026-05-09):
-ssh -4 root@82.29.71.122
-# 登录后按 deploy/部署与运维手册.md 执行备份,再显式 build/up portal:
-cd /opt/silkroadai-portal
-git switch prod && git pull --ff-only origin prod
-docker compose -f docker-compose.prod.yml build portal
-docker compose -f docker-compose.prod.yml up -d portal
-# 注:实际 VPS 路径是 /opt/silkroadai-portal(不是 silkroad-portal),
-#     实际 compose 文件是 docker-compose.prod.yml,服务名 portal。线上不从 main 发布。
-#     API 副本/Seedance 已由 profile 隔离;标准发布仍显式写 portal,不要启用可选 profile。
+# 登录现役 VPS，按 deploy/部署与运维手册.md 的两阶段流程发布 Portal。
+ssh llmroute-new
 ```
 
 上线前配置检查提醒:
@@ -904,8 +898,7 @@ docker compose -f docker-compose.prod.yml up -d portal
 - Google/GitHub 登录必查:`APP_URL` / `NEXT_PUBLIC_APP_URL` / `BRAND_COOKIE_DOMAIN` / `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` / `GOOGLE_OAUTH_REDIRECT_URI` / `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_SECRET` / `GITHUB_OAUTH_REDIRECT_URI`。
 - 生产 Google redirect 必须逐字为 `https://llmroute.club/api/auth/oauth/google/callback`,并且 Google Cloud Console OAuth Web Client 里也要填同一个 URI。
 - 生产 GitHub callback 必须逐字为 `https://llmroute.club/api/auth/oauth/github/callback`,并且 GitHub OAuth App 的 Authorization callback URL 里也要填同一个 URI。
-- OAuth 变量是运行时变量,改完重启 portal 即可;如果同时改了任意 `NEXT_PUBLIC_*`,必须按
-  `deploy/部署与运维手册.md` 重新 `build portal`,再 `up -d portal`。Compose 会从 `.env` 传公开 build args。
+- OAuth 变量在运行时读取，更新后按运维手册使用现役 Compose 配置重建 Portal 容器。若改动 `NEXT_PUBLIC_*`，在独立构建环境传入对应公开参数并发布新镜像。
 - 验证命令:`curl -I https://llmroute.club/api/auth/oauth/google/start`,期望 302 到 `accounts.google.com`;`curl -I https://llmroute.club/api/auth/oauth/github/start`,期望 302 到 `github.com/login/oauth/authorize`。
 - 支付上线必查:`PAYMENT_PROVIDERS=easypay` / `ENABLED_PAYMENT_TYPES=alipay,wxpay` / `EASY_PAY_PID=2026072211025295` / `EASY_PAY_PKEY` / `EASY_PAY_API_BASE=https://zpayz.cn` / `EASY_PAY_NOTIFY_URL=https://llmroute.club/api/easy-pay/notify` / `EASY_PAY_RETURN_URL=https://llmroute.club/pay/result`。`EASY_PAY_API_BASE` 不带末尾 `/`;`EASY_PAY_PKEY` 不进 git,只填 VPS `.env`。
 - zpayz 易支付对应关系:创建支付走 `POST /mapi.php`(不是 `/submit.php`),notify 是 `GET /api/easy-pay/notify?...` 且必须返回纯 `success`;成功响应的 `payurl` / `qrcode` / `img` 都已兼容。zpayz 文档订单查询示例是 GET 带 `key`,代码当前为避免密钥进 URL 日志用 POST 查询;查询不是入账主路径,上线 smoke 若发现不兼容再调整。
@@ -920,7 +913,7 @@ docker compose -f docker-compose.prod.yml up -d portal
 DATABASE_URL="postgresql://portal:devpass123@localhost:5433/silkroadai_portal_dev"
 
 # new-api 后端(B3 主链路)— 本地通过 SSH 隧道:
-#   master存在时: ssh -O forward llmroute-newapi；否则: ssh -fN llmroute-newapi（运维手册7.3）
+#   在 Mac 的 zsh 运行 llmroute_connect（运维手册「现役 SSH 与本地管理隧道」）
 NEWAPI_BASE_URL="http://127.0.0.1:3000"
 NEWAPI_ADMIN_TOKEN="<在当前 new-api 后台个人设置生成,密码管理器存档>"
 NEWAPI_ADMIN_USER_ID=1                            # root 通常是 1
@@ -946,9 +939,8 @@ LiteLLM 时代的 `LITELLM_*` 变量保留作 fallback,W3 D1 关停后可删。
 
 ## 项目外部依赖说明
 
-- **new-api**: 当前部署在 `82.29.71.122`,容器端口发布到宿主机 `172.17.0.1:3000`,Portal 通过
-  `host.docker.internal:3000` 访问;公网 `api.llmroute.club` 已启用 API-only Nginx virtual host 和
-  Cloudflare cache bypass。正式渠道/模型尚未上货,真实模型调用待配置后验收
+- **new-api**：部署于 `DS7898`，容器端口绑定到宿主机 `172.17.0.1:3000`，Portal 通过
+  `host.docker.internal:3000` 访问。公网 `api.llmroute.club` 使用独立 API Nginx virtual host 和 Cloudflare cache bypass。
 - ~~**LiteLLM**~~ — Stopped at W3 D1 (2026-05-02), container deprecated, config archived
 - **Sub2API**: 部署在 VPS,作为 new-api 的一个 Custom 渠道上游(portal 不直接调)
 - **易支付**: zpayz (`https://zpayz.cn`),支付宝充值/callback 已在当前生产验证;PID/KEY 只放生产 `.env`
