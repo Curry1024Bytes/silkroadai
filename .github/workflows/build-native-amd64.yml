@@ -239,3 +239,98 @@ jobs:
               run: |
                   rm -rf -- "$RUNNER_TEMP/llmroute-build-context"
                   rm -f -- "$RUNNER_TEMP/llmroute-source.tar"
+
+    prepare-production:
+        name: Prepare isolated DS7898 candidate (no traffic change)
+        needs: image
+        if: >-
+            vars.DS7898_AUTO_PREPARE_ENABLED == 'true'
+            && github.event_name == 'push'
+            && github.repository == 'Curry1024Bytes/silkroadai'
+            && github.ref == 'refs/heads/dev'
+        runs-on: ubuntu-24.04
+        environment: portal-candidate
+        timeout-minutes: 35
+        defaults:
+            run:
+                shell: bash
+        env:
+            GH_TOKEN: ${{ github.token }}
+            SOURCE_SHA: ${{ github.sha }}
+            ARTIFACT_NAME: llmroute-linux-amd64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        steps:
+            - name: Load the restricted SSH identity into an ephemeral agent
+              env:
+                  DEPLOY_KEY: ${{ secrets.DS7898_RELEASE_KEY }}
+                  DEPLOY_HOST_KEY: ${{ vars.DS7898_RELEASE_HOSTKEY }}
+              run: |
+                  set -euo pipefail
+                  [[ -n "$DEPLOY_KEY" && -n "$DEPLOY_HOST_KEY" ]]
+                  [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+                  install -d -m 700 "$RUNNER_TEMP/release-ssh"
+                  eval "$(ssh-agent -s)" > /dev/null
+                  printf '%s' "$DEPLOY_KEY" | ssh-add - > /dev/null 2>&1
+                  unset DEPLOY_KEY
+                  printf 'SSH_AUTH_SOCK=%s\n' "$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+                  printf 'SSH_AGENT_PID=%s\n' "$SSH_AGENT_PID" >> "$GITHUB_ENV"
+                  printf '%s\n' "$DEPLOY_HOST_KEY" > "$RUNNER_TEMP/release-ssh/known_hosts"
+                  chmod 600 "$RUNNER_TEMP/release-ssh/known_hosts"
+
+            - name: Download and verify the exact image artifact
+              run: |
+                  set -euo pipefail
+                  artifact="$RUNNER_TEMP/portal-candidate"
+                  mkdir -m 700 "$artifact"
+                  gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                    --name "$ARTIFACT_NAME" --dir "$artifact"
+                  [[ "$(find "$artifact" -maxdepth 1 -type f | wc -l | tr -d ' ')" == 4 ]]
+                  (cd "$artifact" && sha256sum --check SHA256SUMS)
+                  [[ "$(cat "$artifact/SOURCE_SHA.txt")" == "$SOURCE_SHA" ]]
+                  python3 - "$artifact/llmroute-portal-linux-amd64.tar" "$SOURCE_SHA" "$artifact/IMAGE_ID.txt" <<'PY'
+                  import hashlib, json, pathlib, sys, tarfile
+                  archive = pathlib.Path(sys.argv[1])
+                  sha = sys.argv[2]
+                  image_id = pathlib.Path(sys.argv[3]).read_text().strip()
+                  with tarfile.open(archive) as saved:
+                      manifests = json.load(saved.extractfile('manifest.json'))
+                      if len(manifests) != 1 or manifests[0].get('RepoTags') != [f'llmroute-portal:{sha}']:
+                          raise SystemExit('Unexpected release image manifest')
+                      raw = saved.extractfile(manifests[0]['Config']).read()
+                      config = json.loads(raw)
+                      digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+                      labels = config.get('config', {}).get('Labels') or {}
+                      if (config.get('os') != 'linux' or config.get('architecture') != 'amd64'
+                              or labels.get('org.opencontainers.image.revision') != sha or image_id != digest):
+                          raise SystemExit('Image platform, source label or image digest mismatch')
+                  PY
+
+            - name: Prepare only when this SHA has not already been staged
+              run: |
+                  set -euo pipefail
+                  ssh_cmd=(ssh -T -o IdentityAgent="$SSH_AUTH_SOCK" \
+                    -o BatchMode=yes -o StrictHostKeyChecking=yes \
+                    -o UserKnownHostsFile="$RUNNER_TEMP/release-ssh/known_hosts" \
+                    -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=10 \
+                    -o ServerAliveInterval=30 root@103.214.172.38)
+                  current=$("${ssh_cmd[@]}" "status $SOURCE_SHA")
+                  state=$(jq -r '.state' <<< "$current")
+                  if [[ "$state" == ready || "$state" == deployed ]]; then
+                    printf 'Candidate already prepared: %s\n' "$current" >> "$GITHUB_STEP_SUMMARY"
+                  else
+                    tar -C "$RUNNER_TEMP/portal-candidate" -cf - \
+                      llmroute-portal-linux-amd64.tar SOURCE_SHA.txt IMAGE_ID.txt SHA256SUMS \
+                      | "${ssh_cmd[@]}" "prepare $SOURCE_SHA" | tee "$RUNNER_TEMP/prepared.json"
+                    jq -e --arg sha "$SOURCE_SHA" '.sha == $sha and .state == "ready"' \
+                      "$RUNNER_TEMP/prepared.json" > /dev/null
+                    printf 'Candidate passed isolated migration preview and is ready for an explicit release: `%s`. Production traffic was not changed.\n' \
+                      "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+                  fi
+
+            - name: Remove temporary deployment credentials
+              if: always()
+              run: |
+                  if [[ -n "${SSH_AGENT_PID:-}" ]]; then
+                    SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-}" ssh-add -D >/dev/null 2>&1 || true
+                    kill "$SSH_AGENT_PID" 2>/dev/null || true
+                  fi
+                  rm -rf -- "$RUNNER_TEMP/release-ssh"

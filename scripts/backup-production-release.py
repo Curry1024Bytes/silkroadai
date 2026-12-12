@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -18,8 +19,8 @@ from uuid import uuid4
 
 VPS_ROOT = Path("/data/llmroute-deploy-backups")
 MAC_ROOT = Path.home() / "Backups/LLmRoute/deploy-backups"
-SSH_HOST = "llmroute-prod"
-SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes"]
+SSH_HOST = "llmroute-new"
+SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes"]
 BUNDLE_ID = re.compile(r"release-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 RELEASE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 SERVICES = ("silkroadai-portal", "silkroadai-portal-db", "new-api", "postgres", "redis")
@@ -219,6 +220,15 @@ def backup_from_mac(release, deploy):
         print(f"VPS {VPS_ROOT / name}\nMac {local}\nSHA256SUMS digest {checksum}", flush=True)
         if deploy:
             run(*deploy)
+        return {"name": name, "checksum": checksum, "metadata": json.loads((local / "release.json").read_text())}
+
+
+def check_target():
+    # DS7898 uses the root filesystem for /data; only the Studio volume is a mount.
+    if (platform.node() != "DS7898" or os.geteuid() != 0
+            or Path("/data").resolve() != Path("/data") or not Path("/data").is_dir()
+            or not Path("/opt/silkroadai-portal/compose.recovery.yml").is_file()):
+        raise ValueError("Expected the active DS7898 production host")
 
 
 def main():
@@ -232,8 +242,9 @@ def main():
     if len(sys.argv) != 4:
         raise ValueError("Usage: python3 scripts/backup-production-release.py RELEASE [-- DEPLOY_COMMAND ...]")
     action, name, value = sys.argv[1:]
-    if not BUNDLE_ID.fullmatch(name) or not Path("/data").is_mount():
-        raise ValueError("Expected a valid bundle name and the mounted VPS data disk")
+    check_target()
+    if not BUNDLE_ID.fullmatch(name):
+        raise ValueError("Invalid backup name")
     if action == "--capture" and RELEASE_NAME.fullmatch(value):
         capture(VPS_ROOT, name, value)
     elif action == "--rotate" and re.fullmatch(r"[0-9a-f]{64}", value):
