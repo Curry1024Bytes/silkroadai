@@ -53,18 +53,32 @@ describe('AIGAS Seed Audio task plugin', () => {
             decode({
                 model,
                 prompt: 'Bad URL',
-                references: [{ ...audio, url: 'https://user:pass@example.test/a.mp3' }],
+                references: [{ ...audio, url: 'https://user:pass@example.com/a.mp3' }],
             }),
         ).toThrow('public HTTP(S) URL');
         expect(() => decode({ model, prompt: 'Bad role', references: [{ ...audio, role: 'source' }] })).toThrow(
             'public HTTP(S) URL',
         );
-        expect(() =>
-            decode({ model, prompt: 'Private URL', references: [{ ...audio, url: 'http://127.0.0.1/a.mp3' }] }),
-        ).toThrow('public HTTP(S) URL');
-        expect(() =>
-            decode({ model, prompt: 'Local URL', references: [{ ...audio, url: 'http://service.local/a.mp3' }] }),
-        ).toThrow('public HTTP(S) URL');
+        for (const url of [
+            'http://localhost/audio.mp3',
+            'http://internal.example.local/audio.mp3',
+            'http://@assets.example.com/audio.mp3',
+            'http://127.0.0.1/audio.mp3',
+            'http://10.0.0.8/audio.mp3',
+            'http://2130706433/audio.mp3',
+            'http://0x7f.0.0.1/audio.mp3',
+            'http://[::1]/audio.mp3',
+            'http://[fd00::1]/audio.mp3',
+            'http://[2001:db8::1]/audio.mp3',
+            'http://[::ffff:127.0.0.1]/audio.mp3',
+            'http://assets.example.com:65536/audio.mp3',
+            'http://assets.example.com./audio.mp3 ',
+            'file:///tmp/audio.mp3',
+        ]) {
+            expect(() => decode({ model, prompt: 'Bad reference URL', references: [{ ...audio, url }] })).toThrow(
+                'public HTTP(S) URL',
+            );
+        }
     });
 
     it('submits the documented body and uses a gateway-scoped idempotency key', () => {
@@ -116,7 +130,7 @@ describe('AIGAS Seed Audio task plugin', () => {
             status: 'FAILURE',
             reason: 'Rejected input',
         });
-        expect(plugin.parseTaskResult({}, { status: 'completed' })).toEqual({ status: 'SUCCESS' });
+        expect(plugin.parseTaskResult({}, { status: 'completed' })).toEqual({ status: 'UNKNOWN' });
         expect(
             plugin.native.renderTask(
                 { artifacts: {} },
@@ -124,7 +138,7 @@ describe('AIGAS Seed Audio task plugin', () => {
             ),
         ).toEqual({ id: 'task_public-id', status: 'completed' });
 
-        const wavUrl = 'https://media.example.test/result.wav?signature=abc';
+        const wavUrl = 'https://media.example.com/result.wav?signature=abc';
         const wavTask = plugin.parseTaskResult({}, { status: 'completed', url: wavUrl });
         expect(wavTask).toEqual({
             status: 'SUCCESS',
@@ -151,7 +165,7 @@ describe('AIGAS Seed Audio task plugin', () => {
             ),
         ).toEqual({ id: 'task_public-id', status: 'failed', error: { message: 'Task polling failed' } });
 
-        const audioUrl = 'https://media.example.test/result.mp3';
+        const audioUrl = 'https://media.example.com/result.mp3';
         const audioTask = {
             task_id: 'task_public-id',
             status: 'SUCCESS',
@@ -171,7 +185,7 @@ describe('AIGAS Seed Audio task plugin', () => {
             plugin.native.renderTask({ artifacts: { audio: { url: 'https://gateway.example.com/audio' } } }, audioTask),
         ).toEqual({ id: 'task_public-id', status: 'completed', url: 'https://gateway.example.com/audio' });
 
-        const videoUrl = 'https://media.example.test/result.mp4';
+        const videoUrl = 'https://media.example.com/result.mp4';
         const videoTask = plugin.parseTaskResult({}, { status: 'completed', url: videoUrl });
         expect(videoTask).toEqual({
             status: 'SUCCESS',
@@ -181,7 +195,7 @@ describe('AIGAS Seed Audio task plugin', () => {
             { key: 'video', type: 'video', mimeType: 'video/mp4' },
         ]);
 
-        const movUrl = 'https://media.example.test/result.mov';
+        const movUrl = 'https://media.example.com/result.mov';
         expect(
             plugin.listArtifacts({ status: 'SUCCESS', data: { url: movUrl }, state: { url: movUrl, type: 'video' } }),
         ).toEqual([{ key: 'video', type: 'video', mimeType: 'video/quicktime' }]);
