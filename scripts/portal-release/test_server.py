@@ -48,6 +48,20 @@ class ReleaseArtifactTests(unittest.TestCase):
                 server.wait_formal(self.sha, seconds=0)
         probe.assert_not_called()
 
+    def test_studio_smoke_checks_the_shell_root_redirect(self):
+        calls = []
+        codes = iter(expected for _, _, expected in server.PUBLIC_PROBES.values())
+
+        def respond(args, **kwargs):
+            calls.append(args)
+            return next(codes)
+
+        with patch.object(server, 'run', side_effect=respond):
+            result = server.health_public()
+
+        self.assertEqual(result['studio'], '303')
+        self.assertEqual(calls[-1][-1], 'https://studio.llmroute.club/')
+
     def test_expected_release_migrations_uses_reviewed_baseline_and_candidate(self):
         baseline = ['20261210100000_initial', '20261211110000_partner_pricing']
         candidate = ['20261212120000_billing_unit']

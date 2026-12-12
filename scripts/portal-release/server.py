@@ -45,7 +45,7 @@ PUBLIC_PROBES = {
     'main_adapter_blocked': ('llmroute.club', '/image-adapter/ominiapi/v1/images/generations', '404'),
     'modelfree_login': ('modelfree.cc', '/login', '200'),
     'modshare_login': ('modshare.cn', '/login', '200'),
-    'studio': ('studio.llmroute.club', '/login', '303'),
+    'studio': ('studio.llmroute.club', '/', '303'),
 }
 
 
