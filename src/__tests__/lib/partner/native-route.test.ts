@@ -13,9 +13,16 @@ vi.mock('@/lib/newapi/client', () => ({
     listGroupUserRatios: mocks.perUser,
     getLLmRoutePricingVersion: mocks.policyVersion,
 }));
-vi.mock('@/lib/newapi/catalog-sync-advanced', () => ({ AIGAS_TASK_PLUGIN_KEY: 'llmroute_partner_aigas' }));
+vi.mock('@/lib/newapi/catalog-sync-advanced', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/newapi/catalog-sync-advanced')>()),
+    AIGAS_TASK_PLUGIN_KEY: 'llmroute_partner_aigas',
+}));
 
-import { ensurePartnerNativeRoute, PARTNER_OWNER_SHARED_GROUP_RATIO } from '@/lib/partner/native-route';
+import {
+    ensurePartnerNativeRoute,
+    PARTNER_OWNER_SHARED_GROUP_RATIO,
+    partnerPolicyRouteMatches,
+} from '@/lib/partner/native-route';
 import { partnerOwnerUserGroup, partnerUserGroup } from '@/lib/partner/group';
 import type { PartnerModelPriceQuote } from '@/lib/partner/model-pricing';
 
@@ -182,4 +189,19 @@ describe('model policy authorization', () => {
         mocks.channels.mockResolvedValue([CHANNEL, { ...CHANNEL, id: 191 }]);
         await expect(verify({ quote: policy })).rejects.toMatchObject({ status: 503 });
     });
+});
+
+it('requires the matching plugin for a published audio route', () => {
+    const model = 'seed-audio-1.5';
+    const matches = (plugin: string) =>
+        partnerPolicyRouteMatches({
+            group: GROUP,
+            model,
+            condition: '',
+            channelIds: [42],
+            groupRatio: { [GROUP]: 1 },
+            channels: [{ ...CHANNEL, type: 61, models: model, setting: JSON.stringify({ task_plugin_key: plugin }) }],
+        });
+    expect(matches('aigas-audio')).toBe(true);
+    expect(matches('aigas-seedance')).toBe(false);
 });

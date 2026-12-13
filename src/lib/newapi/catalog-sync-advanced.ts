@@ -88,8 +88,8 @@ export function readTaskPluginKey(type: unknown, setting: unknown): string | und
 }
 
 export const AIGAS_TASK_PLUGIN_KEY = 'aigas-seedance';
-const AIGAS_AUDIO_PLUGIN_KEY = 'aigas-audio';
-const AIGAS_AUDIO_MODEL = 'seed-audio-1.5';
+export const AIGAS_AUDIO_PLUGIN_KEY = 'aigas-audio';
+export const AIGAS_AUDIO_MODEL = 'seed-audio-1.5';
 const AIGAS_SECOND_PRICE_PLUGINS = new Set([AIGAS_TASK_PLUGIN_KEY, 'aigas-wan']);
 
 export function isAigasSecondPricePlugin(key: string | undefined): key is string {

@@ -19,6 +19,8 @@ import { scaleCatalogBillingDetails, type CatalogBillingDetails } from '@/lib/mo
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import {
     advancedSyncPrice,
+    AIGAS_AUDIO_MODEL,
+    AIGAS_AUDIO_PLUGIN_KEY,
     aigasSecondPrice,
     catalogScheduledDiscount,
     pluginSecondPrice,
@@ -264,6 +266,45 @@ async function loadEligibleModels(
                 const sdModel = sdSpecialPublicModelForSku(model.slug);
                 const sdSpecial = group.newapi_group === SD_SPECIAL_GROUP && sdModel;
                 const pluginModel = pluginModels.has(model.slug);
+                if (model.slug === AIGAS_AUDIO_MODEL) {
+                    const channel = channelsById.get(mapping.channel_id);
+                    if (
+                        !policy ||
+                        model.modality !== 'audio' ||
+                        !channel ||
+                        readTaskPluginKey(channel.type, channel.setting) !== AIGAS_AUDIO_PLUGIN_KEY
+                    )
+                        continue;
+                    const details = advancedSyncPrice(
+                        syncPricesFromOptions(options),
+                        model.slug,
+                        1,
+                        AIGAS_AUDIO_PLUGIN_KEY,
+                    )?.price?.billing_details;
+                    if (
+                        details?.mode !== 'media' ||
+                        details.unit !== 'cny_per_request' ||
+                        !positive(details.default_price)
+                    )
+                        continue;
+                    const base = { mode: 'per_call' as const, price: details.default_price / BASE_FX };
+                    priced.push({
+                        groupKey: group.key,
+                        groupName: group.display_name,
+                        billingGroup: group.newapi_group,
+                        publicRatio,
+                        model: model.slug,
+                        displayName: model.display_name,
+                        channelIds: [mapping.channel_id],
+                        base,
+                        basePrices: flattenBase(base, BASE_FX).cells,
+                        conditionCells: [],
+                        referenceSource: null,
+                        supportsGroupDefault: true,
+                        wholesaleAmountUnit: 'call',
+                    });
+                    continue;
+                }
                 if (pluginModel) {
                     const sourceChannel = channelsById.get(mapping.channel_id);
                     const pluginKey = sourceChannel
@@ -1027,7 +1068,22 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
                 : published(model, '', nativeRatio(rates.charge));
             if (!ready) continue;
             const { billing_details: details, ...amounts } = customerPrice(model.base, rates.charge);
-            prices.set(key, { ...amounts, ...(details ? { billing_details: details } : {}) });
+            if (model.model === AIGAS_AUDIO_MODEL && model.base.mode === 'per_call') {
+                prices.set(key, {
+                    input_cny_per_1m: null,
+                    output_cny_per_1m: null,
+                    per_image_cny: null,
+                    billing_details: {
+                        version: 1,
+                        mode: 'media',
+                        unit: 'cny_per_request',
+                        default_price: scalePricingAmount(model.base.price * BASE_FX, rates.charge),
+                        resolution_prices: {},
+                    },
+                });
+            } else {
+                prices.set(key, { ...amounts, ...(details ? { billing_details: details } : {}) });
+            }
             ratios.set(key, rates.charge);
         }
         openTiers.add(model.groupKey);

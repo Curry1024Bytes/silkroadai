@@ -2100,3 +2100,62 @@ describe('partner text group defaults', () => {
         expect(await resolvePartnerModelPrice(textArgs)).toMatchObject({ wholesaleRatio: 0.5, retailRatio: 0.6 });
     });
 });
+
+describe('AIGAS audio per-call pricing', () => {
+    const audio = 'seed-audio-1.5';
+    const identity = { group_key: 'audio', model: audio, condition: '' };
+    const lookup = { tenantId, groupKey: 'audio', model: audio };
+    const channel = {
+        id: 56,
+        status: 1,
+        type: 61,
+        group: 'Audio',
+        models: audio,
+        setting: { task_plugin_key: 'aigas-audio' },
+    };
+
+    beforeEach(() => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        mocks.groups.mockResolvedValue([{ key: 'audio', newapi_group: 'Audio', newapi_channel_ids: [56] }]);
+        mocks.models.mockResolvedValue([
+            {
+                id: 'audio-id',
+                slug: audio,
+                modality: 'audio',
+                display_name: audio,
+                upstream_map: { audio: { upstream_model: audio, channel_id: 56 } },
+            },
+        ]);
+        mocks.channels.mockResolvedValue([channel]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { Audio: 1.3 },
+            'billing_setting.plugin_billing_expr': { [`aigas-audio::${audio}`]: 'tier("base", u("calls") * 1.8)' },
+        });
+        mocks.prices.mockResolvedValue([{ ...identity, wholesale_ratio: 1.1, retail_ratio: 1.21 }]);
+    });
+
+    it('uses the plugin call rate independently of the public multiplier', async () => {
+        expect(await resolvePartnerModelPrice(lookup)).toMatchObject({
+            basis: 'native',
+            publicGroupRatio: 1.3,
+            nativeWholesaleGroupRatio: 1.1,
+            nativeRetailGroupRatio: 1.21,
+            basePrices: [{ unit: 'call', amount: 1.8 }],
+            channelIds: [56],
+        });
+    });
+
+    it('rejects seconds and stale global prices on an audio channel', async () => {
+        mocks.options.mockResolvedValue({
+            GroupRatio: { Audio: 1 },
+            ModelPrice: { [audio]: 1 },
+            'billing_setting.plugin_billing_expr': { [`aigas-audio::${audio}`]: 'tier("base", u("seconds") * 1.8)' },
+        });
+        expect(await resolvePartnerModelPrice(lookup)).toBeNull();
+    });
+
+    it('requires an audio plugin on the mapped channel', async () => {
+        mocks.channels.mockResolvedValue([{ ...channel, setting: { task_plugin_key: 'aigas-seedance' } }]);
+        expect(await resolvePartnerModelPrice(lookup)).toBeNull();
+    });
+});

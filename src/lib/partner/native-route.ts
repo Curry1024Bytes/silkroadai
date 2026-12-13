@@ -14,7 +14,7 @@ import {
     type LLmRoutePricingRules,
 } from '@/lib/newapi/llmroute-pricing';
 import { parseLiveSaleOptions } from '@/lib/pricing-rules/options';
-import { AIGAS_TASK_PLUGIN_KEY } from '@/lib/newapi/catalog-sync-advanced';
+import { AIGAS_AUDIO_MODEL, AIGAS_AUDIO_PLUGIN_KEY, AIGAS_TASK_PLUGIN_KEY } from '@/lib/newapi/catalog-sync-advanced';
 import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 import { PartnerPricingError } from './errors';
 import { partnerOwnerUserGroup, partnerUserGroup } from './group';
@@ -221,13 +221,15 @@ export function partnerPolicyRouteMatches(args: {
         (channel) => channel.status === 1 && csv(channel.group).includes(group) && csv(channel.models).includes(model),
     );
     const plugin =
-        group === SD_SPECIAL_GROUP && sdSpecialPublicModelForSku(model)
-            ? AIGAS_TASK_PLUGIN_KEY
-            : /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model)
-              ? 'aigas-wan'
-              : condition && !/^[124]k$/.test(condition)
-                ? SEEDANCE_PLUGIN
-                : undefined;
+        model === AIGAS_AUDIO_MODEL
+            ? AIGAS_AUDIO_PLUGIN_KEY
+            : group === SD_SPECIAL_GROUP && sdSpecialPublicModelForSku(model)
+              ? AIGAS_TASK_PLUGIN_KEY
+              : /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(model)
+                ? 'aigas-wan'
+                : condition && !/^[124]k$/.test(condition)
+                  ? SEEDANCE_PLUGIN
+                  : undefined;
     return (
         serving.length > 0 &&
         serving.every((channel) => channelIds.includes(channel.id) && (!plugin || usesTaskPlugin(channel, plugin)))
