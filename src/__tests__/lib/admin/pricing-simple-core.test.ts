@@ -12,6 +12,7 @@ import {
     catalogMatches,
     customerPrice,
     modelOptionState,
+    groupRatioOf,
     planGroupRatioWrites,
     planModelWrites,
     planVideoTokenWrites,
@@ -584,5 +585,25 @@ describe('video-token matrices', () => {
         expect(catalogDiffs(changed, expected)).toEqual([
             { tier: null, field: 'billing_rule', catalog: null, expected: null },
         ]);
+    });
+});
+
+describe('pricing option snapshots', () => {
+    it('reuses JSON within a snapshot and reads replacements without leaking planned writes', () => {
+        const snapshot = { GroupRatio: '{"audio":1.21}' };
+        const parse = vi.spyOn(JSON, 'parse');
+        try {
+            expect(groupRatioOf(snapshot, 'audio')).toBe(1.21);
+            expect(groupRatioOf(snapshot, 'video')).toBeNull();
+            expect(parse.mock.calls.filter(([raw]) => raw === snapshot.GroupRatio)).toHaveLength(1);
+            expect(planGroupRatioWrites(snapshot, 'audio', 2)[0].value.audio).toBe(2);
+            expect(groupRatioOf(snapshot, 'audio')).toBe(1.21);
+            snapshot.GroupRatio = '{"audio":1.1}';
+            expect(groupRatioOf(snapshot, 'audio')).toBe(1.1);
+            snapshot.GroupRatio = 'invalid';
+            expect(() => groupRatioOf(snapshot, 'audio')).toThrow();
+        } finally {
+            parse.mockRestore();
+        }
     });
 });

@@ -238,7 +238,17 @@ async function loadEligibleModels(
         refs.map((reference) => [groupModelKey(reference.tier_key, reference.model_id), reference]),
     );
     const costs = new Map(costRules.map((rule) => [groupModelKey(rule.tier, rule.model_id), rule]));
-    const pluginExpressions = syncDictionary(options['billing_setting.plugin_billing_expr'], 'plugin_billing_expr');
+    // The same option dictionaries serve every group and model in this snapshot.
+    const prices = syncPricesFromOptions(options);
+    for (const [key, raw] of Object.entries(prices)) {
+        if (typeof raw !== 'string') continue;
+        try {
+            Object.assign(prices, { [key]: syncDictionary(raw, key) });
+        } catch {
+            // Leave malformed options to the existing per-model validation.
+        }
+    }
+    const pluginExpressions = syncDictionary(prices.pluginBillingExpr, 'plugin_billing_expr');
     const pluginModels = new Set(
         Object.keys(pluginExpressions).flatMap((key) => {
             const separator = key.lastIndexOf('::');
@@ -262,7 +272,7 @@ async function loadEligibleModels(
             )
                 continue;
             try {
-                if (catalogScheduledDiscount(options['billing_setting.scheduled_discount'], model.slug)) continue;
+                if (catalogScheduledDiscount(prices.scheduledDiscount, model.slug)) continue;
                 const sdModel = sdSpecialPublicModelForSku(model.slug);
                 const sdSpecial = group.newapi_group === SD_SPECIAL_GROUP && sdModel;
                 const pluginModel = pluginModels.has(model.slug);
@@ -275,12 +285,8 @@ async function loadEligibleModels(
                         readTaskPluginKey(channel.type, channel.setting) !== AIGAS_AUDIO_PLUGIN_KEY
                     )
                         continue;
-                    const details = advancedSyncPrice(
-                        syncPricesFromOptions(options),
-                        model.slug,
-                        1,
-                        AIGAS_AUDIO_PLUGIN_KEY,
-                    )?.price?.billing_details;
+                    const details = advancedSyncPrice(prices, model.slug, 1, AIGAS_AUDIO_PLUGIN_KEY)?.price
+                        ?.billing_details;
                     if (
                         details?.mode !== 'media' ||
                         details.unit !== 'cny_per_request' ||
@@ -351,8 +357,7 @@ async function loadEligibleModels(
                 // The native component-token expression bills text and image tokens independently.
                 // A single group multiplier scales all verified components.
                 if (policy) {
-                    const advanced = advancedSyncPrice(syncPricesFromOptions(options), model.slug, 1)?.price
-                        ?.billing_details;
+                    const advanced = advancedSyncPrice(prices, model.slug, 1)?.price?.billing_details;
                     if (advanced?.mode === 'component_token' && !advanced.scheduled_discount) {
                         const labels: Record<string, string> = {
                             input: '输入',

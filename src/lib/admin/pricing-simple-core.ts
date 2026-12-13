@@ -164,15 +164,26 @@ function finiteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+// Each options snapshot may be read by hundreds of models. Never reuse a parsed value across snapshots.
+type ParsedOption = { raw: string; value: Record<string, unknown> };
+const parsedOptions = new WeakMap<Record<string, unknown>, Map<string, ParsedOption>>();
+
 /** Option dictionaries arrive as JSON strings or objects; absence is allowed only when `optional`. */
-export function optionDict(options: Record<string, unknown>, key: string, optional = false): Record<string, unknown> {
+function readOptionDict(
+    options: Record<string, unknown>,
+    key: string,
+    optional = false,
+): Readonly<Record<string, unknown>> {
     if (!Object.hasOwn(options, key)) {
         if (optional) return {};
         throw new SimplePricingError('pricing_options_invalid', `未读到 new-api 的 ${key} 配置。`, 503);
     }
-    let parsed = options[key];
+    const raw = options[key];
+    let parsed = raw;
     if (typeof parsed === 'string') {
         if (!parsed.trim() && optional) return {};
+        const cached = parsedOptions.get(options)?.get(key);
+        if (cached?.raw === parsed) return cached.value;
         try {
             parsed = JSON.parse(parsed);
         } catch {
@@ -181,11 +192,22 @@ export function optionDict(options: Record<string, unknown>, key: string, option
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
         throw new SimplePricingError('pricing_options_invalid', `new-api 的 ${key} 配置格式无效。`, 503);
-    return { ...(parsed as Record<string, unknown>) };
+    const value = parsed as Record<string, unknown>;
+    if (typeof raw === 'string') {
+        const entries = parsedOptions.get(options) ?? new Map<string, ParsedOption>();
+        entries.set(key, { raw, value });
+        parsedOptions.set(options, entries);
+    }
+    return value;
+}
+
+/** Write planners need an independent dictionary for each proposed change. */
+export function optionDict(options: Record<string, unknown>, key: string, optional = false): Record<string, unknown> {
+    return { ...readOptionDict(options, key, optional) };
 }
 
 function completionMeta(options: Record<string, unknown>, name: string): { ratio: number; locked: boolean } | null {
-    const meta = optionDict(options, 'CompletionRatioMeta', true)[name];
+    const meta = readOptionDict(options, 'CompletionRatioMeta', true)[name];
     if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
     const { ratio, locked } = meta as { ratio?: unknown; locked?: unknown };
     return finiteNumber(ratio) ? { ratio, locked: locked === true } : null;
@@ -202,9 +224,9 @@ export function readBasePrice(options: Record<string, unknown>, name: string): B
         );
     if (hasTimeOfDayPrice(options, name)) throw timeOfDayReadonly();
     if (hasRequestRulePrice(options, name)) throw requestRuleReadonly();
-    const modes = optionDict(options, MODE_KEY, true);
+    const modes = readOptionDict(options, MODE_KEY, true);
     if (modes[name] === 'tiered_expr') {
-        const expression = optionDict(options, EXPR_KEY, true)[name];
+        const expression = readOptionDict(options, EXPR_KEY, true)[name];
         if (typeof expression !== 'string') return null;
         if (isImageResolutionExpression(expression))
             return { mode: 'image_resolution', ...parseImageResolutionExpression(expression, name) };
@@ -222,14 +244,14 @@ export function readBasePrice(options: Record<string, unknown>, name: string): B
             })),
         };
     }
-    const price = optionDict(options, 'ModelPrice')[name];
+    const price = readOptionDict(options, 'ModelPrice')[name];
     if (finiteNumber(price)) return { mode: 'per_call', price };
-    const ratio = optionDict(options, 'ModelRatio')[name];
+    const ratio = readOptionDict(options, 'ModelRatio')[name];
     if (!finiteNumber(ratio)) return null;
     const input = round(ratio * RATIO_UNIT);
-    const completion = completionMeta(options, name)?.ratio ?? optionDict(options, 'CompletionRatio')[name];
-    const cache = optionDict(options, 'CacheRatio', true)[name];
-    const create = optionDict(options, 'CreateCacheRatio', true)[name];
+    const completion = completionMeta(options, name)?.ratio ?? readOptionDict(options, 'CompletionRatio')[name];
+    const cache = readOptionDict(options, 'CacheRatio', true)[name];
+    const create = readOptionDict(options, 'CreateCacheRatio', true)[name];
     return {
         mode: 'token',
         input,
@@ -245,15 +267,15 @@ export function readBasePrice(options: Record<string, unknown>, name: string): B
  */
 export function hasTimeOfDayPrice(options: Record<string, unknown>, name: string): boolean {
     return (
-        optionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
-        isTimeOfDayExpression(optionDict(options, EXPR_KEY, true)[name])
+        readOptionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
+        isTimeOfDayExpression(readOptionDict(options, EXPR_KEY, true)[name])
     );
 }
 
 /** Request-rule multipliers are retained for catalog display, but cannot be edited as one scalar tariff. */
 export function hasRequestRulePrice(options: Record<string, unknown>, name: string): boolean {
-    if (optionDict(options, MODE_KEY, true)[name] !== 'tiered_expr') return false;
-    const expression = optionDict(options, EXPR_KEY, true)[name];
+    if (readOptionDict(options, MODE_KEY, true)[name] !== 'tiered_expr') return false;
+    const expression = readOptionDict(options, EXPR_KEY, true)[name];
     if (typeof expression !== 'string') return false;
     try {
         return parseCatalogTieredPricingExpression(expression).request_multipliers.length > 0;
@@ -277,9 +299,9 @@ function requestRuleReadonly(): SimplePricingError {
 }
 
 export function hasStructuredMediaPrice(options: Record<string, unknown>, name: string): boolean {
-    const expr = optionDict(options, EXPR_KEY, true)[name];
-    const mode = optionDict(options, MODE_KEY, true)[name];
-    const hasTaskBilling = Object.hasOwn(optionDict(options, 'billing_setting.task_billing_pricing', true), name);
+    const expr = readOptionDict(options, EXPR_KEY, true)[name];
+    const mode = readOptionDict(options, MODE_KEY, true)[name];
+    const hasTaskBilling = Object.hasOwn(readOptionDict(options, 'billing_setting.task_billing_pricing', true), name);
     // Seedance stores task metadata alongside its token formula. Treat that
     // combination as editable video-token pricing only when the strict matrix
     // parser accepts it; malformed or other task billing stays read-only.
@@ -293,7 +315,7 @@ export function hasStructuredMediaPrice(options: Record<string, unknown>, name: 
         }
     }
     return (
-        Object.hasOwn(optionDict(options, 'ImageResolutionPrice', true), name) ||
+        Object.hasOwn(readOptionDict(options, 'ImageResolutionPrice', true), name) ||
         (hasTaskBilling && !taskBillingIsVideoToken) ||
         mode === 'per-second' ||
         (mode === 'tiered_expr' && typeof expr === 'string' && /\bimg(?:_cr)?\b/.test(expr))
@@ -314,7 +336,7 @@ const MODEL_KEYS: SimpleOptionKey[] = [
 export function modelOptionState(options: Record<string, unknown>, name: string): string {
     return JSON.stringify(
         MODEL_KEYS.map((key) => {
-            const dict = optionDict(
+            const dict = readOptionDict(
                 options,
                 key,
                 key !== 'ModelRatio' && key !== 'CompletionRatio' && key !== 'ModelPrice',
@@ -366,15 +388,15 @@ function setEntry(
  * before the mode switch; obsolete keys are removed after it.
  */
 export function canConvertImageComponentPrice(options: Record<string, unknown>, name: string): boolean {
-    const expression = optionDict(options, EXPR_KEY, true)[name];
+    const expression = readOptionDict(options, EXPR_KEY, true)[name];
     if (!(
-        optionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
+        readOptionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
         typeof expression === 'string' &&
         /\bimg(?:_cr)?\b/.test(expression) &&
         !/\bcc(?:1h)?\b/.test(expression) &&
-        !Object.hasOwn(optionDict(options, 'ImageResolutionPrice', true), name) &&
-        !Object.hasOwn(optionDict(options, 'billing_setting.task_billing_pricing', true), name) &&
-        !Object.keys(optionDict(options, 'billing_setting.plugin_billing_expr', true)).some((key) =>
+        !Object.hasOwn(readOptionDict(options, 'ImageResolutionPrice', true), name) &&
+        !Object.hasOwn(readOptionDict(options, 'billing_setting.task_billing_pricing', true), name) &&
+        !Object.keys(readOptionDict(options, 'billing_setting.plugin_billing_expr', true)).some((key) =>
             key.endsWith(`::${name}`),
         ) &&
         !isTaskUsageExpression(expression) &&
@@ -407,8 +429,8 @@ export function planModelWrites(
     if (hasTimeOfDayPrice(options, name)) throw timeOfDayReadonly();
     if (hasRequestRulePrice(options, name)) throw requestRuleReadonly();
     if (
-        optionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
-        isTaskUsageExpression(optionDict(options, EXPR_KEY, true)[name])
+        readOptionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
+        isTaskUsageExpression(readOptionDict(options, EXPR_KEY, true)[name])
     )
         throw new SimplePricingError(
             'pricing_video_token_quote_only',
@@ -417,7 +439,7 @@ export function planModelWrites(
     const parsed = basePriceSchema.parse(base);
     const early: Array<OptionWrite | null> = [];
     const late: Array<OptionWrite | null> = [];
-    const modes = optionDict(options, MODE_KEY, true);
+    const modes = readOptionDict(options, MODE_KEY, true);
     if (parsed.mode === 'token') {
         const completion = round(parsed.output / parsed.input);
         const meta = completionMeta(options, name);
@@ -451,7 +473,7 @@ export function planModelWrites(
         if (!Object.hasOwn(options, MODE_KEY) || !Object.hasOwn(options, EXPR_KEY))
             throw new SimplePricingError('pricing_tiered_unsupported', '当前 new-api 版本不支持阶梯计费。');
         const expression = buildTieredPricingExpression(parsed.tiers);
-        const ratios = optionDict(options, 'ModelRatio');
+        const ratios = readOptionDict(options, 'ModelRatio');
         // new-api still wants a ratio for the model to be listed; it never bills it in tiered mode.
         if (!finiteNumber(ratios[name])) {
             const first = parsed.tiers[0].rates;
@@ -485,12 +507,12 @@ export function planVideoTokenWrites(
     name: string,
     cells: VideoTokenCell[],
 ): OptionWrite[] {
-    if (optionDict(options, MODE_KEY, true)[name] !== 'tiered_expr')
+    if (readOptionDict(options, MODE_KEY, true)[name] !== 'tiered_expr')
         throw new SimplePricingError('pricing_video_token_invalid', '该模型已不再按视频 token 公式计费，请刷新。');
-    const expression = optionDict(options, EXPR_KEY, true)[name];
+    const expression = readOptionDict(options, EXPR_KEY, true)[name];
     if (typeof expression !== 'string' || !isTaskUsageExpression(expression))
         throw new SimplePricingError('pricing_video_token_invalid', '未读到该模型的视频计费公式，请刷新。');
-    if (Object.hasOwn(optionDict(options, 'ModelPrice'), name))
+    if (Object.hasOwn(readOptionDict(options, 'ModelPrice'), name))
         throw new SimplePricingError('pricing_tiered_ambiguous', '该模型同时配置了按次价格，请先在 new-api 核对。');
     const next = rewriteVideoTokenExpression(expression, cells, name);
     const write = setEntry(options, EXPR_KEY, name, next);
@@ -535,7 +557,7 @@ export function unverifiedWrites(readback: Record<string, unknown>, writes: Opti
 }
 
 export function groupRatioOf(options: Record<string, unknown>, group: string): number | null {
-    const ratio = optionDict(options, 'GroupRatio')[group];
+    const ratio = readOptionDict(options, 'GroupRatio')[group];
     return finiteNumber(ratio) && ratio > 0 ? ratio : null;
 }
 
