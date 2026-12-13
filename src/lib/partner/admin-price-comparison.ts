@@ -9,7 +9,7 @@ import { flattenBase } from '@/lib/customer-pricing/math';
 import { prisma } from '@/lib/db';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
 import { getPricingPublishOptions } from '@/lib/newapi/client';
-import { advancedSyncPrice } from '@/lib/newapi/catalog-sync-advanced';
+import { advancedSyncPrice, AIGAS_AUDIO_MODEL, AIGAS_AUDIO_PLUGIN_KEY } from '@/lib/newapi/catalog-sync-advanced';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import { isActiveSdSpecialSku, SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
 import type { PartnerModelPricingRow } from './model-pricing-types';
@@ -160,6 +160,13 @@ function platformAmounts(row: PartnerModelPricingRow, options: Record<string, un
                 : scalePricingAmount(row.fixed_second_platform_base_cny, ratio),
         );
     try {
+        if (row.model === AIGAS_AUDIO_MODEL) {
+            const details = advancedSyncPrice(syncPricesFromOptions(options), row.model, ratio, AIGAS_AUDIO_PLUGIN_KEY)
+                ?.price?.billing_details;
+            if (details?.mode !== 'media' || details.unit !== 'cny_per_request' || details.default_price == null)
+                return [];
+            return [{ key: 'call', label: '每次', unit: 'call' as const, amount: details.default_price }];
+        }
         const base = readBasePrice(options, row.model);
         if (!base) return [];
         return flattenBase(base, BASE_FX * ratio).cells;

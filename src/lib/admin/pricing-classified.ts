@@ -160,6 +160,7 @@ async function loadState(admin: AdminPrincipal) {
         return group;
     }
 
+    const liveModels = new Map(view.models.map((model) => [model.id, model]));
     for (const source of view.upstream_models) {
         for (const use of source.used_by) {
             const model = catalogById.get(use.model_id);
@@ -197,6 +198,17 @@ async function loadState(admin: AdminPrincipal) {
                           },
                       ]
                     : sourceCells(source.base, tier.ratio, model.modality);
+            if (source.read_only_kind === 'plugin' && model.modality === 'audio') {
+                const live = liveModels
+                    .get(model.id)
+                    ?.cells.find(
+                        (cell) => cell.tier === tier.key && cell.upstream_model === source.name && !cell.pending,
+                    );
+                const price = live?.expected?.billing_details;
+                if (price?.mode === 'media' && price.unit === 'cny_per_request' && price.default_price != null) {
+                    cells = [{ unit: 'call', condition: '', label: '', retail: price.default_price }];
+                }
+            }
             if (!cells.length) {
                 const category = model.modality === 'chat' ? 'text' : 'component_token';
                 classified(tier, category).public.models!.push({

@@ -102,6 +102,23 @@ beforeEach(() => {
 });
 
 describe('partner admin price comparison', () => {
+    it('uses the audio channel tariff even when an obsolete global call price exists', async () => {
+        const audio = {
+            ...model,
+            model: 'seed-audio-1.5',
+            base_prices: [{ key: 'call', label: '每次', unit: 'call' as const, amount: 2 }],
+        };
+        mocks.options.mockResolvedValue({
+            GroupRatio: { 'text-native': 1.2 },
+            ModelPrice: { [audio.model]: 17 },
+            'billing_setting.plugin_billing_expr': { [`aigas-audio::${audio.model}`]: 'tier("base", u("calls") * 2)' },
+        });
+        const result = await loadPartnerAdminPriceComparison(admin, [audio]);
+        expect(result.model_comparisons[0].cells[0].platform_prices).toMatchObject([
+            { unit: 'call', amount: 2.4 * BASE_FX },
+        ]);
+    });
+
     it('shows the saved tier purchase rate and live platform rate, including groups with no editable models', async () => {
         mocks.groups.mockResolvedValue([
             tier,

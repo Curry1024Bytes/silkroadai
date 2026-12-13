@@ -163,6 +163,56 @@ beforeEach(() => {
     });
 });
 
+it('records procurement for verified per-request audio while keeping the plugin retail price read-only', async () => {
+    const name = 'seed-audio-1.5';
+    const model = { id: 'audio', slug: name, display_name: name, vendor: 'test', modality: 'audio' };
+    mocks.catalog.mockResolvedValue([{ ...model, route: { channel_id: 8, upstream_model: name } }]);
+    view.upstream_models = [
+        {
+            ...view.upstream_models[0],
+            name,
+            read_only: true,
+            read_only_kind: 'plugin',
+            used_by: [{ ...model, model_id: model.id, tier: group.key }],
+        },
+    ];
+    view.models = [
+        {
+            ...model,
+            cells: [
+                {
+                    tier: group.key,
+                    upstream_model: name,
+                    status: 'missing',
+                    catalog: null,
+                    diffs: [],
+                    expected: {
+                        input_cny_per_1m: null,
+                        output_cny_per_1m: null,
+                        per_image_cny: null,
+                        billing_details: {
+                            version: 1,
+                            mode: 'media',
+                            unit: 'cny_per_request',
+                            default_price: 2.4,
+                            resolution_prices: {},
+                        },
+                    },
+                },
+            ],
+        },
+    ];
+    const [row] = (await loadClassifiedPricing(admin)).groups[0].rows;
+    expect(row).toMatchObject({ unit: 'call', retail: 2.4, can_edit_purchase: true, can_edit_retail: false });
+    const saved = await saveClassifiedPricing(context, {
+        edits: [{ id: row.id, expected_state: row.expected_state, purchase: 2 }],
+    });
+    expect(saved.groups[0].rows[0].purchase).toBe(2);
+    expect(mocks.model).not.toHaveBeenCalled();
+    view.models[0].cells[0].expected = null;
+    expect((await loadClassifiedPricing(admin)).groups.flatMap((item) => item.rows)).toHaveLength(0);
+});
+
 describe('classified platform second prices', () => {
     it('keeps a fixed 30 through cost and markup changes until explicitly reset', async () => {
         let [current] = (await loadClassifiedPricing(admin)).groups;
