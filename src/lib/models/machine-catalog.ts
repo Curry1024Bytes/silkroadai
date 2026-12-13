@@ -24,7 +24,8 @@ import {
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { categorizeByType, categorizeByVendor, type TypeName, type VendorName } from '@/lib/models/categorize';
-import { getOption, getTokenForCustomer } from '@/lib/newapi/client';
+import { AIGAS_AUDIO_MODEL, AIGAS_AUDIO_PLUGIN_KEY, readTaskPluginKey } from '@/lib/newapi/catalog-sync-advanced';
+import { getOption, getTokenForCustomer, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import { resolveVerifiedSystemTokenOwner } from '@/lib/newapi/system-token-ownership';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { isPartnerTenant } from '@/lib/partner/group';
@@ -66,6 +67,7 @@ export interface CatalogPricingContext {
     sdSpecial?: true;
     /** Native key scope for the authenticated empty-list fallback. Null means unrestricted. */
     sdSpecialFallbackSkus?: ReadonlySet<string> | null;
+    taskModels?: Set<string>;
 }
 
 export interface CatalogMetaEntry {
@@ -264,7 +266,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
                 enabled: true,
                 ...(system ? { newapi_group: system.publicGroup } : {}),
             },
-            select: { newapi_group: true },
+            select: { newapi_group: true, newapi_channel_ids: true },
         }),
         listUserTierMultipliers(userId),
         loadCustomerOfficialQuotes(userId),
@@ -279,10 +281,19 @@ export async function resolveCatalogPricingContextFromAuthHeader(
             .map(([key, price]) => [key.split('\u0000')[0], price]),
     );
     let fallbackSkus: ReadonlySet<string> | null | undefined;
-    if (group.newapi_group === SD_SPECIAL_GROUP && upstreamListIsEmpty && system?.nativeGroup === SD_SPECIAL_GROUP) {
+    // Native /models omits models billed exclusively by a task plugin.
+    const plugin =
+        group.newapi_group === 'Seed Audio'
+            ? AIGAS_AUDIO_PLUGIN_KEY
+            : group.newapi_group === 'Wan 3.0'
+              ? 'aigas-wan'
+              : undefined;
+    const checkScope =
+        upstreamListIsEmpty && (group.newapi_group === SD_SPECIAL_GROUP || (plugin && nativeBearerAuthenticated));
+    if (checkScope && system?.nativeGroup === group.newapi_group) {
         // The verified managed token is unlimited and carries no model restriction.
         fallbackSkus = null;
-    } else if (group.newapi_group === SD_SPECIAL_GROUP && upstreamListIsEmpty && token) {
+    } else if (checkScope && token) {
         const binding = await prisma.newApiToken.findUnique({
             where: { newapi_token_value: raw },
             select: {
@@ -297,17 +308,43 @@ export async function resolveCatalogPricingContextFromAuthHeader(
                 binding.newapi_token_id,
                 2000,
             );
-            if (native.group === SD_SPECIAL_GROUP && native.status === 1 && native.user_id === owner.newapi_user_id) {
+            if (native.group === group.newapi_group && native.status === 1 && native.user_id === owner.newapi_user_id) {
                 fallbackSkus = native.model_limits_enabled
                     ? new Set(native.model_limits.split(',').map((sku) => sku.trim()))
                     : null;
             }
         }
     }
+    const taskModels = new Set<string>();
+    if (plugin && fallbackSkus !== undefined) {
+        for (const channel of await listChannelsForCatalogSync()) {
+            if (
+                channel.status !== 1 ||
+                !group.newapi_channel_ids.includes(channel.id) ||
+                readTaskPluginKey(channel.type, channel.setting) !== plugin ||
+                typeof channel.group !== 'string' ||
+                !channel.group
+                    .split(',')
+                    .map((name) => name.trim())
+                    .includes(group.newapi_group) ||
+                typeof channel.models !== 'string'
+            )
+                continue;
+            for (const id of channel.models.split(',').map((name) => name.trim())) {
+                if (fallbackSkus && !fallbackSkus.has(id)) continue;
+                const matchesPlugin =
+                    plugin === AIGAS_AUDIO_PLUGIN_KEY
+                        ? id === AIGAS_AUDIO_MODEL
+                        : /^wan3\.0-(?:480p|720p|1080p)(?:-prime)?-官方版$/.test(id);
+                if (matchesPlugin) taskModels.add(id);
+            }
+        }
+    }
     const context = (multiplierScale: number): CatalogPricingContext => {
         const value: CatalogPricingContext = { tier: tier, multiplierScale };
         if (group.newapi_group === SD_SPECIAL_GROUP) value.sdSpecial = true;
-        if (fallbackSkus !== undefined) value.sdSpecialFallbackSkus = fallbackSkus;
+        if (value.sdSpecial && fallbackSkus !== undefined) value.sdSpecialFallbackSkus = fallbackSkus;
+        if (taskModels.size) value.taskModels = taskModels;
         if (modelPrices.size > 0) value.modelPrices = modelPrices;
         return value;
     };
@@ -366,6 +403,15 @@ export function enrichModelList(
     const entries = partnerModels
         ? data.filter((entry) => entry && typeof entry === 'object' && partnerModels.has(entry.id))
         : data;
+    if (!data.length && typeof context !== 'string' && context.taskModels && !partnerModels) {
+        const visible = [...context.taskModels].flatMap((id) => {
+            const details = meta.get(id)?.pricesByTier.get(tier)?.billing_details;
+            const unit = id === AIGAS_AUDIO_MODEL ? 'cny_per_request' : 'cny_per_second';
+            if (details?.mode !== 'media' || details.unit !== unit || !details.default_price) return [];
+            return [{ id, object: 'model', created: 0, owned_by: 'llmroute' }];
+        });
+        if (visible.length) return enrichModelList({ ...payload, data: visible }, context, meta);
+    }
     const enriched = entries.map((entry) => {
         if (!entry || typeof entry !== 'object' || typeof (entry as Record<string, unknown>).id !== 'string') {
             return entry; // 形状怪的条目原样保留

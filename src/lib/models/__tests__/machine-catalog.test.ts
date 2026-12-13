@@ -11,11 +11,13 @@ const mockFindGroup = vi.fn();
 const mockMultipliers = vi.fn();
 const mockGetOption = vi.fn();
 const mockLiveToken = vi.fn();
+const mockChannels = vi.fn();
 const mockSystemOwner = vi.fn();
 vi.mock('@/lib/newapi/system-token-ownership', () => ({
     resolveVerifiedSystemTokenOwner: (...args: unknown[]) => mockSystemOwner(...args),
 }));
 vi.mock('@/lib/newapi/client', () => ({
+    listChannelsForCatalogSync: () => mockChannels(),
     getOption: (...args: unknown[]) => mockGetOption(...args),
     getTokenForCustomer: (...args: unknown[]) => mockLiveToken(...args),
 }));
@@ -701,5 +703,83 @@ describe('SD special catalog discovery', () => {
         expect(enrichModelList({ data: [] }, { tier: 'sd', multiplierScale: 1, sdSpecial: true }, sdMeta())).toEqual({
             data: [],
         });
+    });
+});
+
+describe('task plugin catalog', () => {
+    it.each([
+        ['Seed Audio', 'aigas-audio', 'seed-audio-1.5', 'cny_per_request'],
+        ['Wan 3.0', 'aigas-wan', 'wan3.0-480p-官方版', 'cny_per_second'],
+    ] as const)('checks the native key scope, live plugin and price for %s', async (group, plugin, model, unit) => {
+        mockFindUniqueToken
+            .mockResolvedValueOnce({ tier: 'media', user_id: 'owner', status: 'active' })
+            .mockResolvedValueOnce({
+                newapi_token_id: 91,
+                user: { newapi_user_id: 25, newapi_access_token: 'test-token' },
+            });
+        mockFindGroup.mockResolvedValueOnce({ newapi_group: group, newapi_channel_ids: [55] });
+        mockLiveToken.mockResolvedValueOnce({
+            user_id: 25,
+            status: 1,
+            group,
+            model_limits_enabled: true,
+            model_limits: model,
+        });
+        mockChannels.mockResolvedValueOnce([
+            {
+                id: 55,
+                status: 1,
+                type: 61,
+                group,
+                models: model + ',wan3.0-720p-官方版',
+                setting: { task_plugin_key: plugin },
+            },
+        ]);
+        const context = await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', true, true);
+        expect(context.taskModels).toEqual(new Set([model]));
+        expect(enrichModelList({ data: [] }, context, new Map())).toEqual({ data: [] });
+        const meta = new Map<string, CatalogMetaEntry>([
+            [
+                model,
+                {
+                    display_name: model,
+                    context_window: null,
+                    pricesByTier: new Map([
+                        [
+                            'media',
+                            {
+                                input_cny_per_1m: null,
+                                output_cny_per_1m: null,
+                                per_image_cny: null,
+                                billing_details: {
+                                    version: 1,
+                                    mode: 'media',
+                                    unit,
+                                    default_price: 2.178,
+                                    resolution_prices: {},
+                                },
+                            },
+                        ],
+                    ]),
+                },
+            ],
+        ]);
+        expect(enrichModelList({ data: [] }, context, meta)).toMatchObject({
+            data: [{ id: model, silkroadai: { pricing: { billing_details: { unit, default_price: 2.178 } } } }],
+        });
+        mockFindUniqueToken
+            .mockResolvedValueOnce({ tier: 'media', user_id: 'owner', status: 'active' })
+            .mockResolvedValueOnce({
+                newapi_token_id: 91,
+                user: { newapi_user_id: 25, newapi_access_token: 'test-token' },
+            });
+        mockFindGroup.mockResolvedValueOnce({ newapi_group: group, newapi_channel_ids: [55] });
+        mockLiveToken.mockResolvedValueOnce({ user_id: 25, status: 1, group, model_limits_enabled: false });
+        mockChannels.mockResolvedValueOnce([
+            { id: 55, status: 1, type: 61, group, models: model, setting: { task_plugin_key: 'other' } },
+        ]);
+        expect(
+            (await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', true, true)).taskModels,
+        ).toBeUndefined();
     });
 });
