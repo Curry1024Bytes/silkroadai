@@ -1,5 +1,6 @@
 import 'server-only';
 import {
+    groupTieredExpression,
     parseCatalogTieredPricingExpression,
     parseTieredPricingExpression,
 } from '@/lib/admin/pricing-tiered-expression';
@@ -124,6 +125,7 @@ export function advancedSyncPrice(
     model: string,
     groupRatio: number,
     taskPluginKey?: string,
+    group?: string,
 ): SyncPriceResult | null {
     try {
         const mode = own(syncDictionary(raw.billingMode, 'billing_mode'), model);
@@ -164,7 +166,9 @@ export function advancedSyncPrice(
             })!;
             basis = 'second';
         } else if (mode === 'tiered_expr') {
-            const expression = own(syncDictionary(raw.billingExpr, 'billing_expr'), model);
+            const expression =
+                groupTieredExpression(syncDictionary(raw.groupBillingExpr, 'group_billing_expr'), model, group) ??
+                own(syncDictionary(raw.billingExpr, 'billing_expr'), model);
             if (typeof expression !== 'string' || !expression.trim()) throw new Error('阶梯计费表达式缺失');
             if (isImageResolutionExpression(expression)) {
                 const { cells } = parseImageResolutionExpression(expression, model);

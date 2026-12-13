@@ -110,6 +110,34 @@ describe('estimateBill — per call and tiered', () => {
         },
     ];
 
+    it('rounds an exact half quota up after applying the tiered group multiplier', () => {
+        const rates = { ...tiers[0].rates, cache_write_12h: 5 };
+        const base = { mode: 'tiered' as const, tiers: [{ ...tiers[1], rates }] };
+        const request = usage({ prompt: 10_000, cache_write_12h: 10_000 });
+        expect(estimateBill(base, request, 0.071499999, null, units).quota).toBe(1787);
+        expect(estimateBill(base, request, 0.0715, null, units).quota).toBe(1788);
+    });
+
+    it('sums mixed tiered usage before rounding the group charge', () => {
+        const rates = {
+            input: 20,
+            output: 75,
+            cache_read: 2,
+            cache_write: 20,
+            cache_write_1h: null,
+            cache_write_12h: 50,
+        };
+        const base = { mode: 'tiered' as const, tiers: [{ ...tiers[1], rates }] };
+        const request = usage({
+            prompt: 271991,
+            completion: 64,
+            cache_read: 200,
+            cache_write: 112,
+            cache_write_12h: 57,
+        });
+        expect(estimateBill(base, request, 0.1, null, units).quota).toBe(272137);
+    });
+
     it('picks the tier by full input length', () => {
         expect(pickTier(tiers, 200_000)).toBe(0);
         expect(pickTier(tiers, 200_001)).toBe(1);

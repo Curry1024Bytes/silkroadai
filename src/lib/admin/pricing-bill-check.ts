@@ -8,6 +8,7 @@
  * Units come from the server view: the browser cannot read the prod env
  * (quota-units falls back to 7.2 there), so nothing here imports those constants.
  */
+import { divide, multiply, parseDecimal, type Rational } from '@/lib/pricing-rules/decimal';
 import type { EditableBasePrice } from './pricing-simple-core';
 import type { TieredPricingBuildTier } from './pricing-tiered-expression';
 
@@ -159,6 +160,18 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
     return { tier, lines };
 }
 
+function tieredQuota(lines: BillLine[], quotaPerUsd: number, ratio: number): number {
+    // Sum before conversion so individual fractional prices cannot move a half-quota boundary.
+    let sum: Rational = parseDecimal(0);
+    for (const row of lines) {
+        const cost = multiply(parseDecimal(row.tokens), parseDecimal(row.price));
+        sum = { n: sum.n * cost.d + cost.n * sum.d, d: sum.d * cost.d };
+    }
+    const units = divide(parseDecimal(quotaPerUsd), parseDecimal(PER_MILLION));
+    const { n, d } = multiply(multiply(sum, units), parseDecimal(ratio));
+    return Number((n + d / BigInt(2)) / d);
+}
+
 export function estimateBill(
     base: Exclude<EditableBasePrice, { mode: 'image_resolution' }>,
     usage: BillUsage,
@@ -173,8 +186,11 @@ export function estimateBill(
     else ({ tier, lines } = tieredLines(base.tiers, usage));
     const officialUsd = lines.reduce((sum, row) => sum + row.usd, 0);
     const raw = officialUsd * units.quota_per_usd * groupRatio;
-    // new-api charges at least 1 quota for a non-zero ratio.
-    const quota = raw > 0 ? Math.max(Math.round(raw), 1) : 0;
+    const rounded =
+        base.mode === 'tiered' && raw > 0 && Number.isFinite(raw)
+            ? tieredQuota(lines, units.quota_per_usd, groupRatio)
+            : Math.round(raw);
+    const quota = raw > 0 ? Math.max(rounded, 1) : 0;
     return {
         mode: base.mode,
         tier,

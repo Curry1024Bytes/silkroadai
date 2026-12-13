@@ -232,7 +232,8 @@ export async function loadOfficialContext(
                         : null;
                 const components =
                     advanced?.mode === 'component_token' && !advanced.scheduled_discount ? advanced.rates : null;
-                const base = coefficient == null && !components ? readBasePrice(options, name) : null;
+                const base =
+                    coefficient == null && !components ? readBasePrice(options, name, group.newapi_group) : null;
                 if (!base && coefficient == null && !components)
                     throw new CustomerPricingError('model_unpriced', 'new-api 未设置模型价格。');
                 const flat = components

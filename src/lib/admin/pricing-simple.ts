@@ -42,6 +42,7 @@ import {
     type VideoQuoteInput,
     type VideoQuoteOfficialCell,
 } from './pricing-video-quote';
+import { groupTieredExpression } from './pricing-tiered-expression';
 import { videoTokenKey } from './pricing-video-token-expression';
 import {
     BASE_FX,
@@ -133,6 +134,7 @@ export interface SimpleCatalogModel {
 export interface SimpleUpstreamModel {
     name: string;
     base: BasePrice | null;
+    base_by_tier?: Record<string, BasePrice>;
     error: string | null;
     read_only?: boolean;
     /** Why `read_only`: structured image/video pricing, time-of-day, or request-rule pricing kept in new-api. */
@@ -366,7 +368,7 @@ function expectedFor(
         plugin = routes[0].taskPluginKey;
     }
     if (ratio !== null) {
-        const advanced = advancedSyncPrice(syncPricesFromOptions(options), name, ratio, plugin);
+        const advanced = advancedSyncPrice(syncPricesFromOptions(options), name, ratio, plugin, group.newapi_group);
         if (advanced)
             return advanced.price
                 ? {
@@ -395,6 +397,7 @@ function buildView(
 ): SimplePricingView {
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const groupByKey = new Map(catalog.groups.map((group) => [group.key, group]));
+    const groupExpressions = optionDict(options, 'llmroute_pricing.group_billing_expr', true);
     const upstream = new Map<string, SimpleUpstreamModel>();
     const modelCount = new Map<string, number>();
     const models = catalog.models.map((model): SimpleCatalogModel => {
@@ -444,6 +447,17 @@ function buildView(
                     }
                     upstream.set(upstream_model, entry);
                 }
+                const group = groupByKey.get(tier)!;
+                if (
+                    entry.base?.mode === 'tiered' &&
+                    groupTieredExpression(groupExpressions, upstream_model, group.newapi_group)
+                ) {
+                    const effective = readBasePrice(options, upstream_model, group.newapi_group);
+                    if (effective) {
+                        entry.base_by_tier ??= {};
+                        entry.base_by_tier[tier] = effective;
+                    }
+                }
                 entry.used_by.push({
                     model_id: model.id,
                     slug: model.slug,
@@ -452,12 +466,7 @@ function buildView(
                     tier,
                 });
                 const current = latestCatalog(model, tier)?.amounts ?? null;
-                const { status, expected, issue, issue_detail } = expectedFor(
-                    options,
-                    mapping,
-                    groupByKey.get(tier)!,
-                    plugins,
-                );
+                const { status, expected, issue, issue_detail } = expectedFor(options, mapping, group, plugins);
                 const diffs = status === 'ok' && current ? catalogDiffs(current, expected!) : [];
                 return {
                     tier,

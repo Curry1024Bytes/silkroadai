@@ -16,6 +16,7 @@ export interface RawSyncPrices {
     groupRatio: unknown;
     billingMode?: unknown;
     billingExpr?: unknown;
+    groupBillingExpr?: unknown;
     imageResolutionPrice?: unknown;
     taskBillingPricing?: unknown;
     scheduledDiscount?: unknown;
@@ -32,6 +33,7 @@ export function syncPricesFromOptions(options: Record<string, unknown>): RawSync
         groupRatio: options.GroupRatio,
         billingMode: options['billing_setting.billing_mode'],
         billingExpr: options['billing_setting.billing_expr'],
+        groupBillingExpr: options['llmroute_pricing.group_billing_expr'],
         imageResolutionPrice: options.ImageResolutionPrice,
         taskBillingPricing: options['billing_setting.task_billing_pricing'],
         scheduledDiscount: options['billing_setting.scheduled_discount'],
@@ -124,7 +126,7 @@ function readSyncPriceLegacy(
     const groupRatio = readNumber(groupRatios.dictionary, group, 'GroupRatio');
     if (groupRatio.value === null) return unavailable(groupRatio.reason, basis);
 
-    const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey);
+    const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey, group);
     if (advanced) return advanced;
 
     if (basis === 'request') {
@@ -273,7 +275,7 @@ export function readSyncPrice(
     const groupRatio = readNumber(groupRatios.dictionary, group, 'GroupRatio');
     if (groupRatio.value === null) return unavailable(groupRatio.reason, basis);
 
-    const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey);
+    const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey, group);
     if (advanced) {
         if (!advanced.price) return unavailable(advanced.reason ?? '价格配置不完整', basis);
         if (billingDetailsUnit(advanced.price) !== detailsUnitForGroupUnit(groupBillingUnit))

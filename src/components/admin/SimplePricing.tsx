@@ -1950,6 +1950,7 @@ interface UsageDraft {
     cache_read: string;
     cache_write: string;
     cache_write_1h: string;
+    cache_write_12h: string;
     audio_input: string;
 }
 
@@ -1959,6 +1960,7 @@ const EMPTY_USAGE: UsageDraft = {
     cache_read: '',
     cache_write: '',
     cache_write_1h: '',
+    cache_write_12h: '',
     audio_input: '',
 };
 
@@ -2015,6 +2017,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                 cache_read: String(log.usage.cache_read),
                 cache_write: String(log.usage.cache_write),
                 cache_write_1h: String(log.usage.cache_write_1h),
+                cache_write_12h: String(log.usage.cache_write_12h ?? 0),
                 audio_input: String(log.usage.audio_input),
             });
             setAnthropic(log.usage.anthropic);
@@ -2029,8 +2032,8 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
 
     // Video-token models are billed from task usage (resolution, reference video), not token
     // counts, so this token-usage estimator cannot reproduce their charge.
-    const billBase =
-        model?.base && model.base.mode !== 'video_token' && model.base.mode !== 'image_resolution' ? model.base : null;
+    const base = model?.base_by_tier?.[tierKey] ?? model?.base;
+    const billBase = base && base.mode !== 'video_token' && base.mode !== 'image_resolution' ? base : null;
     const estimate =
         billBase && tier?.ratio
             ? estimateBill(
@@ -2041,6 +2044,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                       cache_read: count(usage.cache_read),
                       cache_write: count(usage.cache_write),
                       cache_write_1h: count(usage.cache_write_1h),
+                      cache_write_12h: count(usage.cache_write_12h),
                       audio_input: count(usage.audio_input),
                       anthropic,
                   },
@@ -2178,7 +2182,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                 </label>
                 {model && (
                     <span className={`pb-1 text-xs ${muted}`}>
-                        {en ? 'Base price' : '基础价'} {baseSummary(model.base, en, model.name)}
+                        {en ? 'Base price' : '基础价'} {baseSummary(base ?? null, en, model.name)}
                     </span>
                 )}
             </div>
@@ -2212,6 +2216,12 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                         label={en ? 'Cache write 1h' : '缓存写 1h'}
                         value={usage.cache_write_1h}
                         onChange={(value) => setField('cache_write_1h', value)}
+                        isDark={isDark}
+                    />
+                    <Field
+                        label={en ? 'Cache write 12h' : '缓存写 12h'}
+                        value={usage.cache_write_12h}
+                        onChange={(value) => setField('cache_write_12h', value)}
                         isDark={isDark}
                     />
                     <Field

@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { QUOTA_PER_USD, USD_TO_CNY_RATE } from '@/lib/newapi/quota-units';
 import { mirrorRowPresent, sameRatioMaps } from '@/lib/pricing-rules/options';
 import {
+    groupTieredExpression,
     parseCatalogTieredPricingExpression,
     buildTieredPricingExpression,
     parseTieredPricingExpression,
@@ -216,7 +217,7 @@ function completionMeta(options: Record<string, unknown>, name: string): { ratio
 // ── read ──
 
 /** The base price new-api actually bills for `name`, or null when unpriced. */
-export function readBasePrice(options: Record<string, unknown>, name: string): BasePrice | null {
+export function readBasePrice(options: Record<string, unknown>, name: string, group?: string): BasePrice | null {
     if (hasStructuredMediaPrice(options, name))
         throw new SimplePricingError(
             'pricing_media_readonly',
@@ -226,7 +227,9 @@ export function readBasePrice(options: Record<string, unknown>, name: string): B
     if (hasRequestRulePrice(options, name)) throw requestRuleReadonly();
     const modes = readOptionDict(options, MODE_KEY, true);
     if (modes[name] === 'tiered_expr') {
-        const expression = readOptionDict(options, EXPR_KEY, true)[name];
+        const expression =
+            groupTieredExpression(readOptionDict(options, 'llmroute_pricing.group_billing_expr', true), name, group) ??
+            readOptionDict(options, EXPR_KEY, true)[name];
         if (typeof expression !== 'string') return null;
         if (isImageResolutionExpression(expression))
             return { mode: 'image_resolution', ...parseImageResolutionExpression(expression, name) };

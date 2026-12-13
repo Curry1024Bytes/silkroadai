@@ -95,7 +95,9 @@ function verifiedQuotes(context: Awaited<ReturnType<typeof loadOfficialContext>>
             if (tier.binding_status !== 'active')
                 throw new CustomerPricingError('unverified_customer_price', '客户价格尚未核验完成。');
             const base =
-                model.fixed_second || model.component_base ? null : readBasePrice(context.options, model.model_name);
+                model.fixed_second || model.component_base
+                    ? null
+                    : readBasePrice(context.options, model.model_name, tier.public_group);
             if (!base && !model.fixed_second && !model.component_base)
                 throw new CustomerPricingError('customer_price_missing', '该模型实际价格无法核对。');
             const expected = policy

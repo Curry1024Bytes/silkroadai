@@ -607,3 +607,18 @@ export function buildTieredPricingExpression(tiers: TieredPricingBuildTier[]): s
     parseWithSpans(expression);
     return expression;
 }
+
+/** Resolve the server's effective formula by exact billing identity, including equal-ratio groups. */
+export function groupTieredExpression(
+    formulas: Readonly<Record<string, unknown>>,
+    model: string,
+    group?: string,
+): string | undefined {
+    if (!group || !Object.hasOwn(formulas, model)) return undefined;
+    const groups = formulas[model];
+    if (!groups || typeof groups !== 'object' || Array.isArray(groups)) throw new Error('分组计费配置格式无效');
+    if (!Object.hasOwn(groups, group)) return undefined;
+    const expression = (groups as Record<string, unknown>)[group];
+    if (typeof expression !== 'string' || !expression.trim()) throw new Error('分组计费公式缺失');
+    return expression;
+}

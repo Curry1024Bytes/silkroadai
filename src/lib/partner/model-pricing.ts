@@ -390,7 +390,7 @@ async function loadEligibleModels(
                         continue;
                     }
                 }
-                const base = readBasePrice(options, model.slug);
+                const base = readBasePrice(options, model.slug, group.newapi_group);
                 if (!base) continue;
                 if (base.mode === 'image_resolution') {
                     if (!policy || model.modality !== 'image') continue;

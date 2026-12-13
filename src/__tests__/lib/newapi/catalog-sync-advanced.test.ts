@@ -1,3 +1,4 @@
+import { readBasePrice } from '@/lib/admin/pricing-simple-core';
 import { describe, expect, it } from 'vitest';
 import { readSyncPrice, syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import { CHAT_FX, IMAGE_FX } from '@/lib/newapi/pricing-sync';
@@ -605,5 +606,36 @@ describe('catalog synchronization of new-api billing rules', () => {
                 resolution_prices: {},
             }),
         ).toBeNull();
+    });
+});
+
+describe('billing group cache-write quotes', () => {
+    const standard = 'tier("base", p * 2 + cr * 0.2 + cc * 2.5 + cc12h * 5 + c * 12)';
+    const discounted = standard.replace('cc * 2.5', 'cc * 2');
+    const source = options({
+        GroupRatio: { sale: 0.12, other: 0.12 },
+        'billing_setting.billing_mode': { test: 'tiered_expr' },
+        'billing_setting.billing_expr': { test: standard },
+        'llmroute_pricing.group_billing_expr': JSON.stringify({ test: { sale: discounted } }),
+    });
+    it.each([
+        ['sale', 2],
+        ['other', 2.5],
+    ] as const)('uses exact billing group %s for catalog and partner prices', (group, write) => {
+        const quote = readSyncPrice(syncPricesFromOptions(source), 'test', group);
+        expect(quote.price?.billing_details).toMatchObject({
+            mode: 'tiered_token',
+            tiers: [{ rates: { cache_write: amount(write), cache_write_12h: amount(5) } }],
+        });
+        expect(readBasePrice(source, 'test', group)).toMatchObject({
+            mode: 'tiered',
+            tiers: [{ rates: { cache_write: write, cache_write_12h: 5 } }],
+        });
+    });
+    it('rejects malformed overrides and preserves the global editing formula', () => {
+        const bad = { ...source, 'llmroute_pricing.group_billing_expr': { test: { sale: null } } };
+        expect(readSyncPrice(syncPricesFromOptions(bad), 'test', 'sale').price).toBeNull();
+        expect(() => readBasePrice(bad, 'test', 'sale')).toThrow();
+        expect(readBasePrice(source, 'test')).toMatchObject({ tiers: [{ rates: { cache_write: 2.5 } }] });
     });
 });

@@ -48,7 +48,7 @@ export function verifiedPlazaBreakdown(
         const dynamic = Object.hasOwn(modes, upstreamModel) && modes[upstreamModel] === 'tiered_expr';
         if (!reference) return dynamic ? { dynamic } : null;
         try {
-            const native = readBasePrice(options, upstreamModel);
+            const native = readBasePrice(options, upstreamModel, publicGroup);
             if (!native || !Array.isArray(reference.cells)) return { dynamic };
             const flat = flattenBase(native, BASE_FX);
             if (flat.shape !== reference.shape || flat.cells.length !== reference.cells.length) return { dynamic };

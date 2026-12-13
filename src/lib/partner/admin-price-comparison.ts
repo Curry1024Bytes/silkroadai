@@ -167,7 +167,7 @@ function platformAmounts(row: PartnerModelPricingRow, options: Record<string, un
                 return [];
             return [{ key: 'call', label: '每次', unit: 'call' as const, amount: details.default_price }];
         }
-        const base = readBasePrice(options, row.model);
+        const base = readBasePrice(options, row.model, row.billing_group);
         if (!base) return [];
         return flattenBase(base, BASE_FX * ratio).cells;
     } catch {
