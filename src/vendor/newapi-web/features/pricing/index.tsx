@@ -27,12 +27,11 @@ import {
   EmptyState,
   SearchBar,
   PricingTable,
-  PricingSidebar,
   PricingToolbar,
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
-import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
+import { ENDPOINT_TYPES, EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPES, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import type { PricingData } from './types'
@@ -82,7 +81,6 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     setShowRechargePrice,
     filteredModels,
     hasActiveFilters,
-    activeFilterCount,
     availableTags,
     clearFilters,
     clearSearch,
@@ -113,6 +111,23 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
       ),
     [usableGroup, portalTariffs]
   )
+
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const model of models || []) {
+      for (const group of new Set(model.enable_groups || [])) {
+        counts.set(group, (counts.get(group) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [models])
+
+  const advancedFilterCount =
+    (vendorFilter !== FILTER_ALL ? 1 : 0) +
+    (quotaTypeFilter !== QUOTA_TYPES.ALL ? 1 : 0) +
+    (endpointTypeFilter !== ENDPOINT_TYPES.ALL ? 1 : 0) +
+    (tagFilter !== FILTER_ALL ? 1 : 0)
+  const hasAdvancedFilters = advancedFilterCount > 0
 
   const handleClearAll = useCallback(() => {
     clearFilters()
@@ -178,37 +193,27 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
   return (
     <PublicLayout showMainContainer={false}>
       <div className='relative'>
-        <div
-          aria-hidden
-          className='pointer-events-none absolute inset-x-0 top-0 h-[600px] opacity-20 dark:opacity-[0.10]'
-          style={{
-            background: [
-              'radial-gradient(ellipse 60% 50% at 20% 20%, oklch(0.72 0.18 250 / 80%) 0%, transparent 70%)',
-              'radial-gradient(ellipse 50% 40% at 80% 15%, oklch(0.65 0.15 200 / 60%) 0%, transparent 70%)',
-              'radial-gradient(ellipse 40% 35% at 50% 70%, oklch(0.70 0.12 280 / 40%) 0%, transparent 70%)',
-            ].join(', '),
-            maskImage:
-              'linear-gradient(to bottom, black 40%, transparent 100%)',
-            WebkitMaskImage:
-              'linear-gradient(to bottom, black 40%, transparent 100%)',
-          }}
-        />
-        <PageTransition className={`relative mx-auto w-full max-w-[1800px] px-3 pb-8 sm:px-6 sm:pb-10 xl:px-8 ${embedded ? 'pt-3' : 'pt-6 sm:pt-8'}` }>
-          <header className='mx-auto mb-5 max-w-3xl pt-5 text-center sm:mb-10 sm:pt-10'>
-            <h1 className='text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight'>
-              {t('Model Square')}
-            </h1>
-            <p className='text-muted-foreground/80 mt-3 text-sm sm:mt-4 sm:text-base'>
-              {t('This site currently has {{count}} models enabled', {
-                count: models?.length || 0,
-              })}
-            </p>
-            <p className='text-muted-foreground/60 mx-auto mt-2 max-w-2xl text-xs leading-relaxed sm:text-sm'>
-              {t(
-                'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
-              )}
-            </p>
-            <p className='mt-2 text-xs text-muted-foreground'>人民币 · 使用价格所示分组的 API Key 调用 · {CUSTOMER_API_BASE_URL}</p>
+        <PageTransition className={`relative mx-auto w-full max-w-[1800px] px-3 pb-8 sm:px-6 sm:pb-10 xl:px-8 ${embedded ? 'pt-3' : 'pt-5 sm:pt-6'}`}>
+          <header className='mb-4 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:mb-5 sm:p-6'>
+            <div className='flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between'>
+              <div className='min-w-0'>
+                <p className='text-primary m-0 text-[11px] font-semibold tracking-[0.16em] uppercase'>LLmRoute · Catalog</p>
+                <h1 className='m-0 mt-1 text-[clamp(1.75rem,3.2vw,2.5rem)] leading-tight font-bold tracking-tight'>
+                  {t('Model Square')}
+                </h1>
+                <p className='text-muted-foreground m-0 mt-2 text-sm leading-relaxed'>
+                  {t('This site currently has {{count}} models enabled', {
+                    count: models?.length || 0,
+                  })}
+                  <span className='mx-2 text-border'>·</span>
+                  {t('Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.')}
+                </p>
+              </div>
+              <p className='text-muted-foreground m-0 shrink-0 text-xs'>
+                {t('Prices in CNY')} <span className='mx-1 text-border'>·</span>
+                <span className='font-mono text-foreground/80'>{CUSTOMER_API_BASE_URL}</span>
+              </p>
+            </div>
             <SearchBar
               value={searchInput}
               onChange={setSearchInput}
@@ -216,34 +221,50 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
               placeholder={t(
                 'Search model name, provider, endpoint, or tag...'
               )}
-              className='mx-auto mt-4 max-w-2xl sm:mt-6'
+              className='mt-5 w-full max-w-3xl'
             />
+            {availableGroups.length > 0 && (
+              <nav className='mt-5 border-t border-border/70 pt-4' aria-label={t('Groups')}>
+                <div className='mb-2.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between'>
+                  <h2 className='text-foreground m-0 text-sm font-semibold'>{t('Pricing by Group')}</h2>
+                  <span className='text-muted-foreground text-xs'>
+                    {groupFilter === FILTER_ALL
+                      ? t('Each model shows its default group; verified multipliers appear on its card.')
+                      : t('Showing prices for the selected group; multipliers appear when verified.')}
+                  </span>
+                </div>
+                <div className='flex gap-2 overflow-x-auto pb-1' role='group' aria-label={t('Groups')}>
+                  <button
+                    type='button'
+                    aria-pressed={groupFilter === FILTER_ALL}
+                    onClick={() => setGroupFilter(FILTER_ALL)}
+                    className={`inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-200 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98] ${groupFilter === FILTER_ALL ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted/70'}`}
+                  >
+                    <span>{t('All Groups')}</span>
+                    <span className='text-[11px] tabular-nums opacity-75'>{models?.length ?? 0}</span>
+                  </button>
+                  {portalGroups
+                    .filter((tier) => availableGroups.includes(tier.key))
+                    .map((tier) => (
+                      <button
+                        key={tier.key}
+                        type='button'
+                        aria-pressed={groupFilter === tier.key}
+                        title={groupDescriptions[tier.key] || tier.label}
+                        onClick={() => setGroupFilter(tier.key)}
+                        className={`inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-200 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98] ${groupFilter === tier.key ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted/70'}`}
+                      >
+                        <span className='max-w-48 truncate'>{tier.label}</span>
+                        {tier.isDefault && <span className='rounded bg-background/15 px-1.5 py-0.5 text-[10px]'>{t('Default')}</span>}
+                        <span className='text-[11px] tabular-nums opacity-75'>{groupCounts.get(tier.key) ?? 0}</span>
+                      </button>
+                    ))}
+                </div>
+              </nav>
+            )}
           </header>
 
-          <div className='grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]'>
-            <PricingSidebar
-              quotaTypeFilter={quotaTypeFilter}
-              endpointTypeFilter={endpointTypeFilter}
-              vendorFilter={vendorFilter}
-              groupFilter={groupFilter}
-              tagFilter={tagFilter}
-              onQuotaTypeChange={setQuotaTypeFilter}
-              onEndpointTypeChange={setEndpointTypeFilter}
-              onVendorChange={setVendorFilter}
-              onGroupChange={setGroupFilter}
-              onTagChange={setTagFilter}
-              vendors={vendors || []}
-              groups={availableGroups}
-              groupRatios={groupRatio}
-              groupLabels={groupLabels}
-              groupDescriptions={groupDescriptions}
-              tags={availableTags}
-              models={models || []}
-              hasActiveFilters={hasActiveFilters}
-              onClearFilters={clearFilters}
-              className='hover-scrollbar sticky top-20 hidden max-h-[calc(100dvh-6rem)] self-start overflow-y-auto xl:block'
-            />
-
+          <div className='space-y-4'>
             <section aria-label='模型列表' className='min-w-0 space-y-4'>
               <PricingToolbar
                 portalTariffs={portalTariffs}
@@ -271,11 +292,11 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                 groups={availableGroups}
                 groupRatios={groupRatio}
                 groupLabels={groupLabels}
-              groupDescriptions={groupDescriptions}
+                groupDescriptions={groupDescriptions}
                 tags={availableTags}
                 models={models || []}
-                hasActiveFilters={hasActiveFilters}
-                activeFilterCount={activeFilterCount}
+                activeFilterCount={advancedFilterCount}
+                hasActiveFilters={hasAdvancedFilters}
                 onClearFilters={clearFilters}
               />
 

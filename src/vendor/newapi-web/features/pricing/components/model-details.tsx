@@ -612,10 +612,19 @@ function ModelHeader(props: { model: PricingModel }) {
   const description = model.description || model.vendor_description || null
 
   return (
-    <header className='pb-4'>
-      <div className='flex items-center gap-2.5'>
-        {modelIcon}
-        <h1 className='m-0 min-w-0 break-all font-mono! text-xl font-bold tracking-tight sm:text-2xl'>
+    <header className='rounded-xl border bg-card p-4 shadow-sm sm:p-5'>
+      <div className='flex items-start gap-3'>
+        <div
+          className='bg-muted/60 grid size-10 shrink-0 place-items-center rounded-lg'
+          aria-hidden
+        >
+          {modelIcon || (
+            <span className='text-sm font-semibold'>
+              {model.model_name?.charAt(0).toUpperCase() || '?'}
+            </span>
+          )}
+        </div>
+        <h1 className='m-0 min-w-0 flex-1 break-all font-sans text-xl font-bold tracking-tight sm:text-2xl'>
           {model.model_name}
         </h1>
         <CopyButton
@@ -1521,7 +1530,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
         <TabsContent value='overview' className='space-y-6 outline-none'>
           <OverviewSummaryGrid model={props.model} />
 
-          <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
+          <section className='space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-5'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
             {props.model.portal ? <PlazaPriceDetails model={props.model} selectedGroup={props.selectedGroup} /> : <>
             {showBasePrices && (

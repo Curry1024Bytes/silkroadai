@@ -40,8 +40,6 @@ import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { PlazaPriceSummary } from '@/app/models/plaza-prices'
-import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
-import { plazaGroupLabel } from '@/lib/models/plaza-pricing'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -67,9 +65,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
-  const groups = props.model.enable_groups || []
-  const groupLabels = groups.map((group) => plazaGroupLabel(props.model, group))
-  const firstTier = props.model.portal?.tiers.find((tier) => tier.key === groups[0])
   const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
@@ -273,7 +268,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='plaza-model-card hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'>
+    <Card className='plaza-model-card h-full min-w-0 gap-3'>
       <CardHeader className='flex flex-row items-start gap-3'>
         <div
           aria-hidden
@@ -287,7 +282,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         </div>
         <div className='min-w-0 flex-1'>
           <h3
-            className='line-clamp-2 font-mono text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]'
+            className='line-clamp-2 font-sans text-[15px] leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]'
             title={props.model.model_name}
           >
             {props.model.model_name}
@@ -350,28 +345,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             {priceSummary}
           </div>
         </div>
-        {(groups.length > 0 || endpoints.length > 0) && (
+        {endpoints.length > 0 && (
           <dl
             className='mt-auto grid min-w-0 gap-2 text-xs'
           >
-            {groups.length > 0 && (
-              <div className='flex min-w-0 items-baseline gap-1.5'>
-                <dt className='text-muted-foreground shrink-0'>
-                  {t('Groups')}
-                </dt>
-                <dd className='flex min-w-0 flex-1 items-baseline gap-1'>
-                  <BillingGroupLabel name={groupLabels[0]} description={firstTier?.description} className='min-w-0 break-words' />
-                  {groups.length > 1 && (
-                    <span
-                      className='text-muted-foreground shrink-0'
-                      title={groupLabels.slice(1).join(', ')}
-                    >
-                      +{groups.length - 1}
-                    </span>
-                  )}
-                </dd>
-              </div>
-            )}
             {endpoints.length > 0 && (
               <div className='flex min-w-0 items-baseline gap-1.5'>
                 <dt className='text-muted-foreground shrink-0'>
@@ -396,7 +373,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         )}
       </CardContent>
       <CardFooter className='mt-auto flex-col items-stretch gap-1 border-0 bg-transparent pt-0'>
-        <p className='text-muted-foreground text-[10px]'>模型整体 · 近 24 小时</p>
+        <p className='text-muted-foreground text-[10px]'>{t('Model performance · last 24 hours')}</p>
         <ModelPerfBadge
           perf={props.perf}
           className='border-border/60 border-t pt-2'

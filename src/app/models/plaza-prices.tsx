@@ -3,6 +3,7 @@
 import { Tag } from 'lucide-react';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { TierPricing } from '@/lib/models/machine-catalog';
+import type { PlazaPriceBreakdown } from '@/lib/models/plaza-types';
 import type { TieredPricingDetails } from '@/lib/admin/pricing-publish-types';
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
 import type { PricingModel, TokenUnit } from '@newapi/features/pricing/types';
@@ -32,6 +33,7 @@ export function PlazaPriceSummary({
     const m = pickMessages(modelsMessages, locale);
     const quote = plazaQuote(model, selectedGroup);
     const summary = quote?.summary;
+    const breakdown = quote?.tier ? model.portal?.breakdownByTier?.[quote.tier.key] : undefined;
     // `summary` labels come from catalog-price-summary.ts in Chinese; the unit check below
     // compares that source value, translation happens only at display time.
     const perToken = summary?.unit === '元 / 百万 token';
@@ -49,14 +51,26 @@ export function PlazaPriceSummary({
             className="col-span-full flex min-w-0 flex-col gap-2"
             aria-label={m.prices.summaryAria(quote?.tier?.label ?? null)}
         >
+            {quote?.tier && (
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                        <span className="text-muted-foreground text-[10px] font-medium uppercase tracking-wide">
+                            {locale === 'zh' ? '当前计费分组' : 'Priced group'}
+                        </span>
+                        <span className="min-w-0 text-sm font-semibold">
+                            <BillingGroupLabel name={quote.tier.label} description={quote.tier.description} />
+                        </span>
+                    </div>
+                    <PlazaMultiplierBadge price={quote.price ?? null} breakdown={breakdown} locale={locale} />
+                </div>
+            )}
             {summary ? (
                 <>
-                    {quote?.price?.customer_pricing && <PriceProvenanceNote price={quote.price} />}
                     <dl
                         className={`m-0 grid gap-x-4 gap-y-1 ${summary.rates.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
                     >
                         {summary.rates.map((rate) => (
-                            <div key={rate.label} className="row-span-2 grid min-w-0 grid-rows-subgrid gap-y-1">
+                            <div key={rate.label} className="flex min-w-0 flex-col gap-1">
                                 <dt className="text-muted-foreground text-xs leading-5">
                                     {translateSummaryLabel(m, rate.label)}
                                 </dt>
@@ -75,17 +89,117 @@ export function PlazaPriceSummary({
                             {translateSummaryLabel(m, summary.note)}
                         </p>
                     )}
-                    {!quote?.price?.customer_pricing && <PriceProvenanceNote price={quote?.price ?? null} />}
+                    {quote?.price?.customer_pricing?.condition_overrides && <PriceProvenanceNote price={quote.price} />}
                 </>
             ) : (
                 <p className="text-muted-foreground m-0 text-sm">{m.prices.unpriced}</p>
             )}
-            {quote?.tier && (
-                <p className="m-0 text-xs leading-5 font-medium break-words">
-                    <BillingGroupLabel name={quote.tier.label} description={quote.tier.description} />
-                </p>
-            )}
         </div>
+    );
+}
+
+export function PlazaMultiplierBadge({
+    price,
+    breakdown,
+    locale,
+}: {
+    price: TierPricing | null;
+    breakdown?: PlazaPriceBreakdown;
+    locale: string;
+}) {
+    const zh = locale === 'zh';
+    const customer = price?.customer_pricing;
+    if (customer?.condition_overrides) {
+        return (
+            <span className="inline-flex shrink-0 items-center rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-[10px] text-warning-foreground">
+                {zh ? '规格专属定价' : 'Condition-specific pricing'}
+            </span>
+        );
+    }
+
+    if (customer && Number.isFinite(customer.multiplier) && customer.multiplier > 0) {
+        const label =
+            customer.basis === 'official'
+                ? zh
+                    ? '官方价倍率'
+                    : 'Official-price multiplier'
+                : customer.scope === 'tier'
+                  ? zh
+                      ? '专属分组倍率'
+                      : 'Exclusive group multiplier'
+                  : zh
+                    ? '模型专属倍率'
+                    : 'Model-specific multiplier';
+        const basis =
+            customer.basis === 'public'
+                ? zh
+                    ? '相对标准售价'
+                    : 'of standard price'
+                : zh
+                  ? '相对官方价'
+                  : 'of official price';
+        return (
+            <span
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-brand-accent/20 bg-brand-accent/5 px-2 py-1 text-xs text-navy"
+                title={`${label} · ${basis}`}
+            >
+                <strong className="font-mono tabular-nums">
+                    {zh
+                        ? `专属倍率:${formatTieredPrice(customer.multiplier)}x`
+                        : `Exclusive multiplier: ${formatTieredPrice(customer.multiplier)}x`}
+                </strong>
+            </span>
+        );
+    }
+
+    if (breakdown?.groupMultiplier != null && Number.isFinite(breakdown.groupMultiplier)) {
+        return (
+            <span
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-brand-accent/20 bg-brand-accent/5 px-2 py-1 text-xs text-navy"
+                title={
+                    zh
+                        ? '标准售价相对于已核验官方参考价的倍率'
+                        : 'Standard price relative to the verified official reference price'
+                }
+            >
+                <span className="text-[10px] text-muted-ink">{zh ? '标准售价倍率' : 'Standard-price multiplier'}</span>
+                <strong className="font-mono tabular-nums">×{formatTieredPrice(breakdown.groupMultiplier)}</strong>
+            </span>
+        );
+    }
+
+    if (price?.price_provenance?.verifiable) {
+        const discount = price.price_provenance.discount;
+        if (discount != null && Number.isFinite(discount)) {
+            return (
+                <span
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-brand-accent/20 bg-brand-accent/5 px-2 py-1 text-xs text-navy"
+                    title={
+                        zh
+                            ? '标准售价相对于已核验官方参考价的倍率'
+                            : 'Standard price relative to the verified official reference price'
+                    }
+                >
+                    <span className="text-[10px] text-muted-ink">
+                        {zh ? '标准售价倍率' : 'Standard-price multiplier'}
+                    </span>
+                    <strong className="font-mono tabular-nums">×{formatTieredPrice(discount)}</strong>
+                </span>
+            );
+        }
+    }
+
+    return (
+        <span
+            className="inline-flex shrink-0 items-center rounded-md bg-muted px-2 py-1 text-[10px] text-muted-foreground"
+            title={
+                zh
+                    ? '倍率只在参考价格通过核验后显示；当前报价已包含在上方单价中。'
+                    : 'A multiplier is shown only when its reference price is verified; the displayed rate is already final.'
+            }
+        >
+            {zh ? '倍率未核验' : 'Multiplier not verified'}
+        </span>
     );
 }
 
@@ -281,10 +395,6 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                     // A multiplier shown here must apply to the base displayed above.
                     const sameBase =
                         !!base && !!groupBreakdown && JSON.stringify(base) === JSON.stringify(groupBreakdown.base);
-                    // official_multiplier is the customer's final price relative to the official base.
-                    const exclusive = price?.customer_pricing;
-                    const exclusiveMultiplier = sameBase ? exclusive?.official_multiplier : undefined;
-                    const groupMultiplier = sameBase ? groupBreakdown!.groupMultiplier : undefined;
                     const details = price?.billing_details;
                     return (
                         <section
@@ -292,27 +402,16 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                             aria-label={m.prices.tierAria(tier.label)}
                             className="overflow-hidden rounded-xl border"
                         >
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-3 py-2.5">
-                                <h4 className="text-success m-0 min-w-0 text-sm font-semibold break-words">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-3 py-2.5 sm:px-4">
+                                <h4 className="text-foreground m-0 min-w-0 text-sm font-semibold break-words">
                                     <BillingGroupLabel name={tier.label} description={tier.description} />
                                 </h4>
-                                {exclusiveMultiplier != null ? (
-                                    <span
-                                        className="text-brand-accent font-mono text-xs font-semibold"
-                                        title={m.prices.exclusiveGroupMultiplier}
-                                    >
-                                        {formatTieredPrice(exclusiveMultiplier)}x {m.prices.exclusiveTag}
-                                    </span>
-                                ) : (
-                                    groupMultiplier !== undefined &&
-                                    !exclusive && (
-                                        <span
-                                            className="text-muted-foreground font-mono text-xs"
-                                            title={m.prices.publicGroupMultiplier}
-                                        >
-                                            {formatTieredPrice(groupMultiplier)}x
-                                        </span>
-                                    )
+                                {price && (
+                                    <PlazaMultiplierBadge
+                                        price={price}
+                                        breakdown={sameBase ? groupBreakdown : undefined}
+                                        locale={locale}
+                                    />
                                 )}
                             </div>
                             {details?.mode === 'tiered_token' && price?.per_image_cny == null ? (
