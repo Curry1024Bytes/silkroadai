@@ -342,8 +342,11 @@ async function verifyOriginal(req: NextRequest, partner: Partner, forCatalog = f
 const VIDEO_SUBMIT = /^\/(v1\/(videos(?:\/generations)?|video\/generations)|api\/v3\/contents\/generations\/tasks)\/?$/;
 const VIDEO_QUERY =
     /^\/(v1\/(videos(?:\/generations)?|video\/generations|tasks)|api\/v3\/contents\/generations\/tasks)\/(task_[A-Za-z0-9_-]+)(?:\/content|\/artifacts(?:\/[^/]+)?)?\/?$/;
+const AUDIO_MODEL = 'seed-audio-1.5';
+const AUDIO_SUBMIT = /^\/v1\/audio\/generations\/?$/;
+const AUDIO_QUERY = /^\/v1\/audio\/generations\/(task_[A-Za-z0-9_-]+)(?:\/artifacts(?:\/[^/]+)?)?\/?$/;
 const RELAY_POST =
-    /^\/(v1\/(chat\/completions|messages|responses|completions|embeddings|images\/(generations|edits)|audio\/(speech|transcriptions|translations)|moderations)|v1beta\/(?:openai\/)?models\/[^/]+:[\w]+)\/?$/;
+    /^\/(v1\/(chat\/completions|messages|responses|completions|embeddings|images\/(generations|edits)|audio\/(speech|transcriptions|translations|generations)|moderations)|v1beta\/(?:openai\/)?models\/[^/]+:[\w]+)\/?$/;
 const ARK_TASK_PATH = '/api/v3/contents/generations/tasks';
 
 function estimatedCny(
@@ -453,10 +456,12 @@ export async function partnerRelayFetch(
     if (target.origin !== new URL(BASE).origin) throw new Error('Invalid partner relay origin');
     const path = target.pathname;
     const method = init.method ?? req.method;
-    const taskMatch = method === 'GET' ? VIDEO_QUERY.exec(path) : null;
-    if (taskMatch) {
+    const videoTaskMatch = method === 'GET' ? VIDEO_QUERY.exec(path) : null;
+    const audioTaskMatch = method === 'GET' ? AUDIO_QUERY.exec(path) : null;
+    const taskId = videoTaskMatch?.[3] ?? audioTaskMatch?.[1];
+    if (taskId) {
         const task = await prisma.partnerRequest.findFirst({
-            where: { user_id: partner.user.id, tenant_id: partner.user.tenant_id!, task_id: taskMatch[3] },
+            where: { user_id: partner.user.id, tenant_id: partner.user.tenant_id!, task_id: taskId },
         });
         if (!task) return fetch(url, init);
         const original = await verifyOriginalToken(req, partner, true);
@@ -471,8 +476,13 @@ export async function partnerRelayFetch(
         )
             throw new PartnerPricingError('任务不可用。', 404);
         const token = await getPartnerRelayToken(auth, task.billing_group, task.model);
-        if (path.startsWith(`${ARK_TASK_PATH}/`) && task.condition && PARTNER_BILLING_GROUP.test(task.billing_group))
-            target.pathname = `${PARTNER_SEEDANCE_TASK_PATH}/${taskMatch[3]}`;
+        if (
+            videoTaskMatch &&
+            path.startsWith(`${ARK_TASK_PATH}/`) &&
+            task.condition &&
+            PARTNER_BILLING_GROUP.test(task.billing_group)
+        )
+            target.pathname = `${PARTNER_SEEDANCE_TASK_PATH}/${taskId}`;
         target.searchParams.delete('key');
         return fetch(target.href, { ...init, headers: relayHeaders(init, token.key), redirect: 'error' });
     }
@@ -480,7 +490,8 @@ export async function partnerRelayFetch(
         if (path.startsWith('/v1beta/')) throw new PartnerPricingError('请使用 /v1/models 查询代理可售模型。', 404);
         return fetch(url, init);
     }
-    const submittedTask = VIDEO_SUBMIT.test(path);
+    const audioTask = AUDIO_SUBMIT.test(path);
+    const submittedTask = VIDEO_SUBMIT.test(path) || audioTask;
     if (method !== 'POST' || (!submittedTask && !RELAY_POST.test(path)))
         throw new PartnerPricingError('代理计费暂不支持此 API。', 400);
     const body = parseBody(init.body);
@@ -504,6 +515,12 @@ export async function partnerRelayFetch(
         forOwner: owner,
     });
     if (!quote) throw new PartnerPricingError('当前分组未开放此模型或价格条件。', 404);
+    const fixedCall = quote.basePrices?.some((price) => price.unit === 'call') ?? false;
+    if (audioTask && (model !== AUDIO_MODEL || quote.model !== AUDIO_MODEL || !fixedCall || quote.basis !== 'native'))
+        throw new PartnerPricingError('音频生成仅支持已核验的按次计费模型。', 400);
+    if (model === AUDIO_MODEL && !audioTask) throw new PartnerPricingError('请使用音频生成接口。', 400);
+    if (audioTask && Object.hasOwn(body, 'n') && body.n !== 1)
+        throw new PartnerPricingError('音频生成每次请求只能提交一个任务。', 400);
     if (quote.basis === 'image_resolution') {
         if (!/^\/v1\/images\/(?:generations|edits)\/?$/.test(path))
             throw new PartnerPricingError('请使用图片生成或编辑接口。', 400);

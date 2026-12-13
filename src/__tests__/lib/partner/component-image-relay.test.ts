@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     keys: vi.fn(),
     user: vi.fn(),
     token: vi.fn(),
+    taskLookup: vi.fn(),
     nativeUser: vi.fn(),
     tier: vi.fn(),
     quote: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('@/lib/db', () => ({
     prisma: {
         newApiToken: { findMany: mocks.keys },
         user: { findUnique: mocks.user },
-        partnerRequest: { findFirst: vi.fn() },
+        partnerRequest: { findFirst: mocks.taskLookup },
     },
 }));
 vi.mock('@/lib/newapi/client', () => ({
@@ -496,5 +497,80 @@ describe('partner fixed image resolution relay', () => {
             status: 400,
         });
         expect(mocks.reserve).not.toHaveBeenCalled();
+    });
+});
+
+describe('partner AIGAS audio task relay', () => {
+    const audioModel = 'seed-audio-1.5';
+    const audioPrice = 2.178;
+
+    beforeEach(() => {
+        mocks.quote.mockResolvedValue({
+            model: audioModel,
+            basis: 'native',
+            wholesaleRatio: 1.98 / audioPrice,
+            retailRatio: 1,
+            nativeRetailGroupRatio: 1,
+            nativeWholesaleGroupRatio: 1.98 / audioPrice,
+            basePrices: [{ key: 'call', unit: 'call', amount: audioPrice }],
+        });
+    });
+
+    it('admits a single fixed-price audio task and reserves the wholesale estimate', async () => {
+        mocks.fetch.mockResolvedValue(
+            new Response(JSON.stringify({ id: 'task_audio_123' }), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'x-oneapi-request-id': 'audio-request-123' },
+            }),
+        );
+
+        const response = await relay('/v1/audio/generations', {
+            model: audioModel,
+            prompt: 'A short test sound',
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ id: 'task_audio_123' });
+        expect(mocks.reserve).toHaveBeenCalledWith(
+            expect.objectContaining({ quote: expect.objectContaining({ model: audioModel }), estimateCny: 1.98 }),
+        );
+        expect(mocks.record).toHaveBeenCalledWith('reserved', expect.any(Response), true);
+    });
+
+    it('routes task status and artifact reads through the task owner relay token', async () => {
+        mocks.taskLookup.mockResolvedValue({
+            task_id: 'task_audio_123',
+            user_id: 'customer',
+            tenant_id: tenantId,
+            newapi_user_id: 7,
+            owner_call: false,
+            group_key: tierKey,
+            billing_group: 'pp-audio',
+            model: audioModel,
+        });
+
+        const path = '/v1/audio/generations/task_audio_123/artifacts/audio';
+        const target = new URL(path, base);
+        const request = new NextRequest(target, {
+            headers: { authorization: 'Bearer sk-customer' },
+            method: 'GET',
+        });
+        const response = await partnerRelayFetch(request, target.href, { method: 'GET' });
+
+        expect(response.status).toBe(200);
+        expect(mocks.taskLookup).toHaveBeenCalledWith(
+            expect.objectContaining({ where: expect.objectContaining({ task_id: 'task_audio_123' }) }),
+        );
+        expect(mocks.relayToken).toHaveBeenCalledWith(
+            { userId: 7, accessToken: 'customer-access-token' },
+            'pp-audio',
+            audioModel,
+        );
+        expect(mocks.fetch).toHaveBeenCalledWith(
+            target.href,
+            expect.objectContaining({ headers: expect.any(Headers), redirect: 'error' }),
+        );
+        const fetchHeaders = mocks.fetch.mock.calls.at(-1)?.[1]?.headers as Headers;
+        expect(fetchHeaders.get('authorization')).toBe('Bearer sk-native');
     });
 });
