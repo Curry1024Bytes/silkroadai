@@ -25,6 +25,21 @@ const usage = (patch: Partial<BillUsage>): BillUsage => ({
 const token = { mode: 'token' as const, input: 5, output: 40, cache_read: 0.5, cache_write: 6.25 };
 
 describe('estimateBill — token mode', () => {
+    it('rounds a mixed cache charge once at the half-quota boundary', () => {
+        const base = { mode: 'token' as const, input: 3, output: 15, cache_read: 3, cache_write: 3.75 };
+        const request = usage({
+            prompt: 30_292,
+            completion: 853,
+            cache_read: 1_871,
+            cache_write: 314,
+            cache_write_1h: 291,
+            anthropic: true,
+        });
+        // 0.1122075 × 500,000 × 1.2 = 67,324.5 quota.
+        expect(estimateBill(base, request, 1.199999999, null, units).quota).toBe(67_324);
+        expect(estimateBill(base, request, 1.2, null, units).quota).toBe(67_325);
+    });
+
     it('subtracts cache from an OpenAI-style prompt', () => {
         const bill = estimateBill(
             token,

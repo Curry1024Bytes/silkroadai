@@ -160,7 +160,7 @@ function tieredLines(tiers: TieredPricingBuildTier[], usage: BillUsage): { tier:
     return { tier, lines };
 }
 
-function tieredQuota(lines: BillLine[], quotaPerUsd: number, ratio: number): number {
+function tokenQuota(lines: BillLine[], quotaPerUsd: number, ratio: number): number {
     // Sum before conversion so individual fractional prices cannot move a half-quota boundary.
     let sum: Rational = parseDecimal(0);
     for (const row of lines) {
@@ -187,8 +187,8 @@ export function estimateBill(
     const officialUsd = lines.reduce((sum, row) => sum + row.usd, 0);
     const raw = officialUsd * units.quota_per_usd * groupRatio;
     const rounded =
-        base.mode === 'tiered' && raw > 0 && Number.isFinite(raw)
-            ? tieredQuota(lines, units.quota_per_usd, groupRatio)
+        base.mode !== 'per_call' && raw > 0 && Number.isFinite(raw)
+            ? tokenQuota(lines, units.quota_per_usd, groupRatio)
             : Math.round(raw);
     const quota = raw > 0 ? Math.max(rounded, 1) : 0;
     return {
