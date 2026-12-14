@@ -27,6 +27,14 @@ map $toonflow_upgrade $toonflow_connection {
     "" "";
 }
 
+# Only fingerprinted editor bundles can be reused by the same browser. Check
+# the original request and upstream MIME so a login or SPA fallback stays private.
+map "$request_method:$status:$request_uri:$upstream_http_content_type" $toonflow_browser_cache {
+    default "no-store";
+    "~^GET:200:/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js:(?:text|application)/javascript(?:;|$)" "private, max-age=31536000, immutable";
+    "~^GET:200:/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.css:text/css(?:;|$)" "private, max-age=31536000, immutable";
+}
+
 log_format toonflow_gateway '$remote_addr [$time_local] '
                            '"$request_method $uri $server_protocol" $status $body_bytes_sent '
                            'host=$host rt=$request_time urt=$upstream_response_time';
@@ -54,7 +62,7 @@ server {
     # Standard nginx error logs can include request queries and raw URI values.
     error_log /dev/null crit;
 
-    add_header Cache-Control "no-store" always;
+    add_header Cache-Control $toonflow_browser_cache always;
     add_header Referrer-Policy "same-origin" always;
     add_header Content-Security-Policy "frame-ancestors https://${TOONFLOW_SHELL_HOST}" always;
     add_header X-Content-Type-Options "nosniff" always;
@@ -110,6 +118,11 @@ server {
         if ($toonflow_effective_origin != $toonflow_expected_origin) { return 403; }
 
         auth_request /_llmroute/authorize;
+        gzip on;
+        gzip_types text/javascript application/javascript text/css;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_min_length 1024;
         client_max_body_size 100m;
 
         auth_request_set $toonflow_node_origin $upstream_http_x_toonflow_node_origin;
