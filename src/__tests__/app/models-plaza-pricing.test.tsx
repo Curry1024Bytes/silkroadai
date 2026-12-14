@@ -4,7 +4,8 @@ vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }));
 import { renderToString } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { PricingData, PricingModel } from '@newapi/features/pricing/types';
-import { filterAndSortModels } from '@newapi/features/pricing/lib/filters';
+import type { PerformanceSummary } from '@newapi/features/performance-metrics/types';
+import { filterAndSortModels, vendorFacets } from '@newapi/features/pricing/lib/filters';
 import { usePricingData } from '@newapi/features/pricing/hooks/use-pricing-data';
 import '@newapi/i18n/config';
 import { ModelCard } from '@newapi/features/pricing/components/model-card';
@@ -41,6 +42,39 @@ const filters = {
     sortBy: 'price-low',
 };
 
+function renderModelViews(value: PricingModel, selectedGroup?: string, summary?: PerformanceSummary) {
+    const client = new QueryClient();
+    if (summary) {
+        client.setQueryData(['perf-metrics', value.model_name], {
+            success: true,
+            data: { model_name: value.model_name, summary, groups: [] },
+        });
+    }
+    const card = renderToString(
+        <QueryClientProvider client={client}>
+            <ModelCard model={value} selectedGroup={selectedGroup} onClick={() => {}} />
+        </QueryClientProvider>,
+    );
+    const cell = renderToString(<ModelPriceCell model={value} options={{ selectedGroup }} />);
+    const details = renderToString(
+        <QueryClientProvider client={client}>
+            <ModelDetailsContent
+                model={value}
+                selectedGroup={selectedGroup}
+                groupRatio={{}}
+                usableGroup={{}}
+                endpointMap={{}}
+                autoGroups={[]}
+                priceRate={7}
+                usdExchangeRate={7}
+                tokenUnit="M"
+            />
+        </QueryClientProvider>,
+    );
+    client.clear();
+    return { card, cell, details };
+}
+
 describe('model plaza exact Portal tariffs', () => {
     it('keeps small nonzero prices exact when switching to per-thousand token units', () => {
         expect(formatPlazaTokenAmount(0.000000000001, 'K')).toBe('0.000000000000001');
@@ -48,35 +82,77 @@ describe('model plaza exact Portal tariffs', () => {
         expect(formatPlazaTokenAmount(0, 'K')).toBe('0');
     });
     it('uses the same exact quote in the adopted upstream card, table price cell and details', () => {
-        const client = new QueryClient();
-        const value = model();
-        const card = renderToString(
-            <QueryClientProvider client={client}>
-                <ModelCard model={value} selectedGroup="deal" onClick={() => {}} />
-            </QueryClientProvider>,
-        );
-        const cell = renderToString(<ModelPriceCell model={value} options={{ selectedGroup: 'deal' }} />);
-        const details = renderToString(
-            <QueryClientProvider client={client}>
-                <ModelDetailsContent
-                    model={value}
-                    selectedGroup="deal"
-                    groupRatio={{}}
-                    usableGroup={{}}
-                    endpointMap={{}}
-                    autoGroups={[]}
-                    priceRate={7}
-                    usdExchangeRate={7}
-                    tokenUnit="M"
-                />
-            </QueryClientProvider>,
-        );
+        const { card, cell, details } = renderModelViews(model(), 'deal');
         for (const html of [card, cell, details]) {
             expect(html).toContain('¥0');
             expect(html).toContain('优惠档');
             expect(html).not.toContain('¥3');
         }
-        client.clear();
+    });
+
+    it('keeps model text separate from the priced group and shows selected notes once per detail', () => {
+        const value = model();
+        value.description = '用于代码审查。\n支持多轮对话。\n也可生成测试。';
+        const retail = '适合日常使用。';
+        const deal = '适合非实时任务。\n高峰时段可能排队。';
+        value.portal = {
+            ...value.portal!,
+            tiers: [
+                { ...tiers[0], description: retail },
+                { ...tiers[1], description: deal },
+            ],
+        };
+        const initial = renderModelViews(value);
+        for (const html of [initial.card, initial.cell]) {
+            expect(html).toContain(retail);
+            expect(html).not.toContain(deal);
+        }
+        for (const note of [retail, deal]) expect(initial.details.split(note)).toHaveLength(2);
+        const selected = renderModelViews(value, 'deal');
+        for (const html of [selected.card, selected.cell]) {
+            expect(html).not.toContain(retail);
+            expect(html).not.toContain(deal);
+        }
+        expect(selected.card).toContain(value.description);
+        expect(selected.details).toContain(value.description);
+        expect(selected.details.split(deal)).toHaveLength(2);
+        expect(selected.details).not.toContain(retail);
+    });
+
+    it('does not replace missing model descriptions with vendor text or placeholders', () => {
+        const { card, details } = renderModelViews({
+            ...model(),
+            description: '  ',
+            vendor_description: '厂商简介示例',
+        });
+        for (const html of [card, details]) {
+            expect(html).not.toMatch(/厂商简介示例|暂无描述|No description available|模型描述|Model description/);
+        }
+    });
+
+    it('highlights one current quote before the official reference and keeps the selected group alone', () => {
+        const value = model();
+        value.portal!.breakdownByTier = { retail: { base: { ...regular, input_cny_per_1m: 20 }, dynamic: false } };
+        const html = renderToString(<PlazaPriceDetails model={value} />);
+        expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+        expect(html).toMatch(/aria-label="标准档价格"[^>]*aria-current="true"/);
+        expect(html.match(/>当前报价</g)).toHaveLength(1);
+        expect(html).toContain('¥20');
+        expect(html.indexOf('>当前报价<')).toBeLessThan(html.indexOf('基础价格（官方价）'));
+        expect(html).not.toContain('暂无已确认的官方价');
+
+        const selected = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
+        expect(selected).toMatch(/aria-label="优惠档价格"[^>]*aria-current="true"/);
+        expect(selected).not.toMatch(/>当前报价<|标准档|¥20/);
+        expect(selected).toContain('暂无已确认的官方价');
+    });
+
+    it('hides unavailable overview metrics and retains a measured zero success rate', () => {
+        const value = model();
+        expect(renderModelViews(value).details).not.toMatch(/模型表现 · 最近 24 小时|吞吐量|平均延迟|成功率/);
+        const { details } = renderModelViews(value, undefined, { success_rate: 0, avg_tps: 0, avg_latency_ms: 0 });
+        expect(details).toContain('模型表现 · 最近 24 小时');
+        expect(details).toContain('0.00%');
     });
 
     it('uses a named default tariff instead of the lowest group price; selection is exact', () => {
@@ -92,6 +168,64 @@ describe('model plaza exact Portal tariffs', () => {
         expect(selected).not.toContain('¥3');
         expect(renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />)).toContain('¥0');
     });
+    it('only offers the selected vendor’s groups, with distinct multipliers in numeric order', () => {
+        const catalogTiers = [
+            { ...tiers[0], multiplier: 1 },
+            { ...tiers[1], multiplier: 0.5 },
+            { key: 'other', label: '其他厂商专属', isDefault: false, multiplier: 0.1 },
+            { key: 'fast', label: '高速档', isDefault: false, multiplier: 0.5 },
+        ];
+        const models = [
+            { ...model('claude-sonnet', { retail: regular, deal: regular }), vendor_name: 'Anthropic' },
+            { ...model('claude-opus', { fast: regular }), vendor_name: 'Anthropic' },
+            { ...model('gpt-5.5', { retail: regular, other: regular }), vendor_name: 'OpenAI' },
+        ];
+        expect(vendorFacets(models, catalogTiers, 'all')).toMatchObject({ groups: [], multipliers: [] });
+        const selected = vendorFacets(models, catalogTiers, 'Anthropic');
+        expect(selected.counts.get('Anthropic')).toBe(2);
+        expect(selected.groups.map((tier) => tier.key)).toEqual(['retail', 'deal', 'fast']);
+        expect(selected.multipliers).toEqual([0.5, 1]);
+    });
+
+    it('filters models by the selected vendor, group, and configured multiplier and labels the ratio in details', () => {
+        const anthropic = model('claude-sonnet');
+        anthropic.vendor_name = 'Anthropic';
+        anthropic.portal!.tiers = [
+            { ...tiers[0], multiplier: 0.2 },
+            { ...tiers[1], multiplier: 0.5 },
+        ];
+        const openai = model('gpt-5.5');
+        openai.vendor_name = 'OpenAI';
+        openai.portal!.tiers = anthropic.portal!.tiers;
+
+        const matches = filterAndSortModels([anthropic, openai], {
+            ...filters,
+            vendor: 'Anthropic',
+            multiplier: '0.5',
+        });
+        expect(matches.map((row) => row.model_name)).toEqual(['claude-sonnet']);
+        expect(matches[0].enable_groups).toEqual(['deal']);
+        expect(plazaQuote(matches[0])).toMatchObject({ tier: { key: 'deal' }, price: { input_cny_per_1m: 0 } });
+        expect(renderToString(<PlazaPriceDetails model={matches[0]} />)).not.toContain('标准档');
+        expect(plazaQuote(anthropic)?.tier?.key).toBe('retail');
+        expect(anthropic.enable_groups).toEqual(['retail', 'deal']);
+        expect(
+            filterAndSortModels([anthropic, openai], {
+                ...filters,
+                vendor: 'Anthropic',
+                group: 'retail',
+                multiplier: '0.5',
+            }),
+        ).toEqual([]);
+
+        const summary = renderToString(<PlazaPriceSummary model={anthropic} />);
+        const details = renderToString(<PlazaPriceDetails model={anthropic} />);
+        expect(summary).toContain('分组倍率');
+        expect(summary).toContain('0.2</strong>');
+        expect(details).toContain('分组倍率');
+        expect(details).toContain('0.5</strong>');
+    });
+
     it('retains exact membership with missing prices and never falls back for an unknown group', () => {
         const value = model('gpt-5.5', { retail: null, deal: regular });
         expect(renderToString(<PlazaPriceSummary model={value} />)).toContain('未定价');
@@ -214,6 +348,8 @@ describe('model plaza exact Portal tariffs', () => {
         expect(html).toContain('&quot;resolution&quot;: &quot;720p&quot;');
         expect(html).toContain('&quot;duration&quot;: 5');
         expect(html).not.toContain('messages');
+        expect(html).toContain('请将环境变量 LLMROUTE_API_KEY 设为你的 API Key。');
+        expect(html).not.toContain('YOUR_API_KEY');
     });
     it('keeps image token components distinct from per-image prices', () => {
         const price: TierPricing = {

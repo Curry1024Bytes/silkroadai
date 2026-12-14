@@ -24,6 +24,7 @@ import {
   ENDPOINT_TYPES,
 } from '../constants'
 import type { PricingModel } from '../types'
+import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 import { hasTaskUsageSchema } from './dynamic-price'
 import { comparePlazaPrices, plazaBillingKind } from '@/lib/models/plaza-pricing'
 
@@ -59,6 +60,43 @@ export function filterByVendor(
 ): PricingModel[] {
   if (vendor === FILTER_ALL) return models
   return models.filter((m) => m.vendor_name === vendor)
+}
+
+/** The catalog contains every public tier. Only offer memberships of this vendor. */
+export function vendorFacets(models: PricingModel[], tiers: BrowserTier[], vendor: string) {
+  const counts = new Map<string, number>()
+  const memberships = new Set<string>()
+  for (const model of models) {
+    if (!model.vendor_name) continue
+    counts.set(model.vendor_name, (counts.get(model.vendor_name) ?? 0) + 1)
+    if (vendor !== FILTER_ALL && model.vendor_name === vendor) {
+      for (const key of model.enable_groups ?? []) memberships.add(key)
+    }
+  }
+  const groups = tiers.filter((tier) => memberships.has(tier.key))
+  const ratios = new Set(groups.flatMap(({ multiplier }) => multiplier == null ? [] : [multiplier]))
+  return { counts, groups, multipliers: [...ratios].sort((a, b) => a - b) }
+}
+
+/** Keep the matched tariffs for sorting, previews and details, without mutating the catalog. */
+export function filterByMultiplier(
+  models: PricingModel[],
+  multiplier: string,
+  group: string = FILTER_ALL
+): PricingModel[] {
+  if (multiplier === FILTER_ALL) return models
+  const target = Number(multiplier)
+  if (!Number.isFinite(target) || target <= 0) return []
+  return models.flatMap((model) => {
+    if (!model.portal) return []
+    const tiers = model.portal.tiers.filter((tier) =>
+      tier.multiplier === target &&
+      (group === FILTER_ALL || tier.key === group) &&
+      model.enable_groups?.includes(tier.key)
+    )
+    if (!tiers.length) return []
+    return [{ ...model, enable_groups: tiers.map((tier) => tier.key), portal: { ...model.portal, tiers } }]
+  })
 }
 
 /**
@@ -154,6 +192,7 @@ export function filterAndSortModels(
     search: string
     vendor: string
     group: string
+    multiplier?: string
     quotaType: string
     endpointType: string
     tag: string
@@ -163,6 +202,7 @@ export function filterAndSortModels(
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
+  result = filterByMultiplier(result, filters.multiplier ?? FILTER_ALL, filters.group)
   result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)

@@ -46,7 +46,7 @@ export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
           Boolean(details?.scheduled_discount)
       })
     )
-  const label = portal ? dynamic ? t('Dynamic Pricing') : '人民币报价' : t(labelKey)
+  const label = portal ? dynamic ? t('Dynamic Pricing') : t('CNY pricing') : t(labelKey)
   const isCaption = props.appearance === 'caption'
   let variant: StatusVariant = 'purple'
 

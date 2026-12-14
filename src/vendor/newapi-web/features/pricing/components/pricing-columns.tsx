@@ -61,11 +61,18 @@ export function usePricingColumns(
         const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 14) : null
 
         return (
-          <div className='flex max-w-full min-w-0 items-center gap-2'>
-            {modelIcon}
-            <span className='truncate font-mono text-sm font-medium'>
-              {model.model_name}
-            </span>
+          <div className='min-w-0 space-y-1'>
+            <div className='flex min-w-0 items-center gap-2'>
+              {modelIcon}
+              <span className='truncate font-mono text-sm font-medium'>
+                {model.model_name}
+              </span>
+            </div>
+            {model.description?.trim() && (
+              <p className='text-muted-foreground m-0 line-clamp-2 max-w-64 text-xs leading-5 whitespace-pre-line [overflow-wrap:anywhere]'>
+                {model.description.trim()}
+              </p>
+            )}
           </div>
         )
       },
@@ -194,7 +201,11 @@ export function usePricingColumns(
           <BadgeListCell
             items={groups.map((group) => (
               row.original.portal ? (
-                <BillingGroupLabel key={group} name={plazaGroupLabel(row.original, group)} description={row.original.portal.tiers.find((tier) => tier.key === group)?.description} className='min-w-0 whitespace-normal break-words text-xs' />
+                <BillingGroupLabel
+                  key={group}
+                  name={plazaGroupLabel(row.original, group)}
+                  className='min-w-0 text-xs whitespace-normal [overflow-wrap:anywhere]'
+                />
               ) : (
                 <GroupBadge key={group} group={group} size='sm' />
               )

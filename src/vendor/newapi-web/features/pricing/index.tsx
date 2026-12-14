@@ -16,11 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Globe2, Info } from 'lucide-react'
+import { formatTieredPrice } from '@/lib/models/tiered-pricing-details'
 
 import { PublicLayout } from '@newapi/components/layout'
 import { PageTransition } from '@newapi/components/page-transition'
+import { getLobeIcon } from '@newapi/lib/lobe-icon'
 
 import {
   LoadingSkeleton,
@@ -31,11 +34,63 @@ import {
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
-import { ENDPOINT_TYPES, EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPES, VIEW_MODES } from './constants'
+import { EXCLUDED_GROUPS, FILTER_ALL, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import type { PricingData } from './types'
 import { usePlazaRuntime } from '@newapi/lib/plaza-runtime'
+
+function CatalogFilterChip({
+  label,
+  selected,
+  onClick,
+  count,
+  icon,
+  suffix,
+  title,
+}: {
+  label: string
+  selected: boolean
+  onClick: () => void
+  count?: number
+  icon?: ReactNode
+  suffix?: ReactNode
+  title?: string
+}) {
+  return (
+    <button
+      type='button'
+      aria-pressed={selected}
+      onClick={onClick}
+      title={title || label}
+      className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-[13px] font-medium tabular-nums transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.98] motion-reduce:transition-none sm:min-h-9 ${selected ? 'border-foreground bg-foreground text-background shadow-sm' : 'border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted/70'}`}
+    >
+      {icon && <span aria-hidden='true' className='inline-flex size-4 shrink-0 items-center justify-center'>{icon}</span>}
+      <span className='min-w-0 text-left leading-snug [overflow-wrap:anywhere]'>{label}</span>
+      {suffix}
+      {count != null && <span className='text-[11px] tabular-nums opacity-75 max-[360px]:sr-only'>{count}</span>}
+    </button>
+  )
+}
+
+function FilterRow({
+  label,
+  children,
+  mobileGrid = false,
+}: {
+  label: string
+  children: ReactNode
+  mobileGrid?: boolean
+}) {
+  return (
+    <div role='group' aria-label={label} className='grid min-w-0 gap-1.5 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-3'>
+      <span className='text-muted-foreground text-xs font-semibold sm:pt-2.5'>{label}</span>
+      <div className={`min-w-0 flex-wrap gap-2 ${mobileGrid ? 'grid grid-cols-2 sm:flex max-sm:[&>button]:justify-center max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1.5 max-sm:[&>button]:text-xs' : 'flex'}`}>
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export function Pricing({ initialData, embedded = false }: { initialData?: PricingData; embedded?: boolean }) {
   const { server_address, system_name } = usePlazaRuntime((s) => s.config)
@@ -47,7 +102,6 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
   const {
     models,
     vendors,
-    groupRatio,
     usableGroup,
     portalGroups,
     endpointMap,
@@ -65,6 +119,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     sortBy,
     vendorFilter,
     groupFilter,
+    multiplierFilter,
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
@@ -74,6 +129,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     setSortBy,
     setVendorFilter,
     setGroupFilter,
+    setMultiplierFilter,
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
@@ -82,13 +138,21 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     setShowRechargePrice,
     filteredModels,
     hasActiveFilters,
+    activeFilterCount,
+    vendorCounts,
+    visibleGroups,
+    selectedTier,
+    multipliers,
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [])
+  } = useFilters(models, portalGroups)
 
   const showRechargePrice = false
   const groupLabels = Object.fromEntries(Object.entries(usableGroup).map(([key, value]) => [key, value.desc]))
+  const portalGroupRatios = Object.fromEntries(
+    portalGroups.flatMap((tier) => tier.multiplier == null ? [] : [[tier.key, tier.multiplier]])
+  )
   const groupDescriptions = Object.fromEntries(portalGroups.map((tier) => [tier.key, tier.description]))
 
   const handleModelClick = useCallback((modelName: string) => {
@@ -98,11 +162,11 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
   const selectedModel = useMemo(
     () =>
       selectedModelName
-        ? (models || []).find(
+        ? filteredModels.find(
             (model) => model.model_name === selectedModelName
           ) || null
         : null,
-    [models, selectedModelName]
+    [filteredModels, selectedModelName]
   )
 
   const availableGroups = useMemo(
@@ -112,23 +176,6 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
       ),
     [usableGroup, portalTariffs]
   )
-
-  const groupCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const model of models || []) {
-      for (const group of new Set(model.enable_groups || [])) {
-        counts.set(group, (counts.get(group) ?? 0) + 1)
-      }
-    }
-    return counts
-  }, [models])
-
-  const advancedFilterCount =
-    (vendorFilter !== FILTER_ALL ? 1 : 0) +
-    (quotaTypeFilter !== QUOTA_TYPES.ALL ? 1 : 0) +
-    (endpointTypeFilter !== ENDPOINT_TYPES.ALL ? 1 : 0) +
-    (tagFilter !== FILTER_ALL ? 1 : 0)
-  const hasAdvancedFilters = advancedFilterCount > 0
 
   const handleClearAll = useCallback(() => {
     clearFilters()
@@ -196,71 +243,112 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
       <div className='relative'>
         <PageTransition className={`relative mx-auto w-full max-w-[1800px] px-3 pb-8 sm:px-6 sm:pb-10 xl:px-8 ${embedded ? 'pt-3' : 'pt-5 sm:pt-6'}`}>
           <header className='mb-4 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:mb-5 sm:p-6'>
-            <div className='flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between'>
+            <div className='flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between'>
               <div className='min-w-0'>
-                <p className='text-primary m-0 text-[11px] font-semibold tracking-[0.16em] uppercase'>{system_name} · Catalog</p>
-                <h1 className='m-0 mt-1 text-[clamp(1.75rem,3.2vw,2.5rem)] leading-tight font-bold tracking-tight'>
+                <p className='text-muted-foreground m-0 text-[11px] font-semibold tracking-[0.14em] uppercase'>
+                  {system_name} · Catalog
+                </p>
+                <h1 className='m-0 mt-1 text-[clamp(1.65rem,3vw,2.1rem)] leading-tight font-bold tracking-tight'>
                   {t('Model Square')}
                 </h1>
-                <p className='text-muted-foreground m-0 mt-2 text-sm leading-relaxed'>
-                  {t('This site currently has {{count}} models enabled', {
-                    count: models?.length || 0,
-                  })}
-                  <span className='mx-2 text-border'>·</span>
-                  {t('Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.')}
+                <p className='text-muted-foreground m-0 mt-1.5 text-xs leading-5'>
+                  {t('Prices in CNY')} <span className='mx-1 text-border'>·</span>
+                  <span className='font-mono [overflow-wrap:anywhere]'>{server_address}</span>
                 </p>
               </div>
-              <p className='text-muted-foreground m-0 shrink-0 text-xs'>
-                {t('Prices in CNY')} <span className='mx-1 text-border'>·</span>
-                <span className='font-mono text-foreground/80'>{server_address}</span>
-              </p>
+              <SearchBar
+                value={searchInput}
+                onChange={setSearchInput}
+                onClear={clearSearch}
+                placeholder={t('Search model name, provider, endpoint, or tag...')}
+                className='w-full lg:max-w-md'
+              />
             </div>
-            <SearchBar
-              value={searchInput}
-              onChange={setSearchInput}
-              onClear={clearSearch}
-              placeholder={t(
-                'Search model name, provider, endpoint, or tag...'
-              )}
-              className='mt-5 w-full max-w-3xl'
-            />
-            {availableGroups.length > 0 && (
-              <nav className='mt-5 border-t border-border/70 pt-4' aria-label={t('Groups')}>
-                <div className='mb-2.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between'>
-                  <h2 className='text-foreground m-0 text-sm font-semibold'>{t('Pricing by Group')}</h2>
-                  <span className='text-muted-foreground text-xs'>
-                    {groupFilter === FILTER_ALL
-                      ? t('Each model shows its default group; verified multipliers appear on its card.')
-                      : t('Showing prices for the selected group; multipliers appear when verified.')}
-                  </span>
-                </div>
-                <div className='flex gap-2 overflow-x-auto pb-1' role='group' aria-label={t('Groups')}>
-                  <button
-                    type='button'
-                    aria-pressed={groupFilter === FILTER_ALL}
-                    onClick={() => setGroupFilter(FILTER_ALL)}
-                    className={`inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-200 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98] ${groupFilter === FILTER_ALL ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted/70'}`}
-                  >
-                    <span>{t('All Groups')}</span>
-                    <span className='text-[11px] tabular-nums opacity-75'>{models?.length ?? 0}</span>
-                  </button>
-                  {portalGroups
-                    .filter((tier) => availableGroups.includes(tier.key))
-                    .map((tier) => (
-                      <button
-                        key={tier.key}
-                        type='button'
-                        aria-pressed={groupFilter === tier.key}
-                        title={groupDescriptions[tier.key] || tier.label}
-                        onClick={() => setGroupFilter(tier.key)}
-                        className={`inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-200 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98] ${groupFilter === tier.key ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted/70'}`}
+            {vendors.length > 0 && (
+              <nav className='mt-4 space-y-3 border-t border-border/70 pt-4' aria-label={t('Filter')}>
+                <FilterRow label={t('Vendor')} mobileGrid>
+                  <CatalogFilterChip
+                    label={t('All Vendors')}
+                    selected={vendorFilter === FILTER_ALL}
+                    onClick={() => setVendorFilter(FILTER_ALL)}
+                    count={models.length}
+                    icon={<Globe2 className='size-4' />}
+                  />
+                  {vendors.filter((vendor) => vendorCounts.has(vendor.name)).map((vendor) => (
+                    <CatalogFilterChip
+                      key={vendor.id}
+                      label={vendor.name}
+                      selected={vendorFilter === vendor.name}
+                      onClick={() => setVendorFilter(vendor.name)}
+                      count={vendorCounts.get(vendor.name)}
+                      icon={getLobeIcon(vendor.icon || vendor.name, 16)}
+                    />
+                  ))}
+                </FilterRow>
+                {vendorFilter === FILTER_ALL ? (
+                  <p className='text-muted-foreground m-0 text-xs leading-5 sm:pl-[5.75rem]'>
+                    {t('Choose a vendor to see its groups.')}
+                  </p>
+                ) : visibleGroups.length > 0 && (
+                  <div key={vendorFilter} className='space-y-3 motion-safe:animate-[plaza-card-enter_180ms_ease-out]'>
+                    <FilterRow label={t('Groups')}>
+                      <CatalogFilterChip
+                        label={t('All Groups')}
+                        selected={groupFilter === FILTER_ALL}
+                        onClick={() => setGroupFilter(FILTER_ALL)}
+                      />
+                      {visibleGroups.map((tier) => (
+                        <CatalogFilterChip
+                          key={tier.key}
+                          label={tier.label}
+                          title={tier.description ? `${tier.label} · ${tier.description}` : tier.label}
+                          selected={groupFilter === tier.key}
+                          onClick={() => setGroupFilter(tier.key)}
+                          suffix={
+                            <>
+                              {tier.isDefault && <span className='shrink-0 text-[11px] opacity-80'>{t('Default')}</span>}
+                              {tier.multiplier != null && (
+                                <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs ${groupFilter === tier.key ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
+                                  {`×${formatTieredPrice(tier.multiplier)}`}
+                                </span>
+                              )}
+                            </>
+                          }
+                        />
+                      ))}
+                    </FilterRow>
+                    {multipliers.length > 0 && (
+                      <FilterRow label={t('Multipliers')}>
+                        <CatalogFilterChip
+                          label={t('All Multipliers')}
+                          selected={multiplierFilter === FILTER_ALL}
+                          onClick={() => setMultiplierFilter(FILTER_ALL)}
+                        />
+                        {multipliers.map((ratio) => (
+                          <CatalogFilterChip
+                            key={ratio}
+                            label={`×${formatTieredPrice(ratio)}`}
+                            selected={multiplierFilter === String(ratio)}
+                            onClick={() => setMultiplierFilter(String(ratio))}
+                          />
+                        ))}
+                      </FilterRow>
+                    )}
+                    {selectedTier?.description && (
+                      <div
+                        key={selectedTier.key}
+                        role='status'
+                        className='grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 rounded-lg bg-muted/60 px-3 py-2.5 text-[13px] leading-5 motion-safe:animate-[plaza-card-enter_180ms_ease-out] sm:ml-[5.75rem] sm:grid-cols-[auto_auto_minmax(0,1fr)]'
                       >
-                        <span className='max-w-48 truncate'>{tier.label}</span>
-                        {tier.isDefault && <span className='rounded bg-background/15 px-1.5 py-0.5 text-[10px]'>{t('Default')}</span>}
-                        <span className='text-[11px] tabular-nums opacity-75'>{groupCounts.get(tier.key) ?? 0}</span>
-                      </button>
-                    ))}
-                </div>
+                        <Info aria-hidden className='text-primary mt-0.5 size-4 shrink-0' />
+                        <span className='font-semibold'>{t('Group description')}</span>
+                        <p className='col-span-full m-0 whitespace-pre-line [overflow-wrap:anywhere] sm:col-span-1'>
+                          {selectedTier.description}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </nav>
             )}
           </header>
@@ -291,13 +379,13 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                 onTagChange={setTagFilter}
                 vendors={vendors || []}
                 groups={availableGroups}
-                groupRatios={groupRatio}
+                groupRatios={portalGroupRatios}
                 groupLabels={groupLabels}
                 groupDescriptions={groupDescriptions}
                 tags={availableTags}
                 models={models || []}
-                activeFilterCount={advancedFilterCount}
-                hasActiveFilters={hasAdvancedFilters}
+                activeFilterCount={activeFilterCount}
+                hasActiveFilters={hasActiveFilters}
                 onClearFilters={clearFilters}
               />
 
@@ -313,7 +401,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
               }}
               model={selectedModel}
               selectedGroup={groupFilter}
-              groupRatio={groupRatio || {}}
+              groupRatio={portalGroupRatios}
               usableGroup={usableGroup || {}}
               endpointMap={
                 (endpointMap as Record<

@@ -295,6 +295,51 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         expect(plazaCatalog.models).toEqual(defaultCatalog.models);
     });
 
+    it('only shows distinct public group notes, not empty text, repeated names or internal remarks', async () => {
+        catalogFixture(
+            [model('gpt-5.5', { sale: route(1), premium: route(2), fast: route(3) })],
+            [
+                group('sale', 1, { display_name: '   ', description: '内部备注' }),
+                group('premium', 2, { display_name: '  billing-premium  ' }),
+                group('fast', 3, { display_name: '  适合交互式对话。\n优先响应。  ' }),
+            ],
+        );
+        const catalog = await loadBrowserCatalog(undefined, { useNewApiGroupNames: true });
+        expect(catalog.tiers.map((tier) => tier.description)).toEqual([
+            undefined,
+            undefined,
+            '适合交互式对话。\n优先响应。',
+        ]);
+        expect(JSON.stringify(catalog)).not.toContain('内部备注');
+    });
+
+    it('exposes configured platform group ratios for the public plaza but not partner catalogs', async () => {
+        catalogFixture(
+            [model('claude-opus', { sale: route(1), premium: route(2) }, [price('sale'), price('premium')])],
+            [group('sale', 1), group('premium', 2)],
+        );
+        mockGetPricingPublishOptions.mockResolvedValue({
+            GroupRatio: JSON.stringify({ 'billing-sale': 0.2, 'billing-premium': 0.5 }),
+        });
+
+        const catalog = await loadBrowserCatalog(undefined, {
+            includePriceBreakdown: true,
+            useNewApiGroupNames: true,
+        });
+        expect(catalog.tiers.map(({ key, multiplier }) => [key, multiplier])).toEqual([
+            ['sale', 0.2],
+            ['premium', 0.5],
+        ]);
+
+        const partner = await loadBrowserCatalog(undefined, {
+            partner: partnerDisplay(
+                ['sale'],
+                [['claude-opus', 'sale', { input_cny_per_1m: 1, output_cny_per_1m: 5, per_image_cny: null }]],
+            ),
+        });
+        expect(partner.tiers).toEqual([{ key: 'sale', label: 'Label sale', isDefault: true }]);
+    });
+
     it('keeps exact prices isolated for a shared slug and includes linked but unpriced tiers', async () => {
         catalogFixture([
             model('shared', { sale: route(1), premium: route(2) }, [price('sale', 1, 5), price('premium', 3, 15)]),

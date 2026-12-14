@@ -18,25 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import {
-  ArrowLeft,
+  Box,
   CalendarClock,
   Code2,
   FileText,
+  Gauge,
   HeartPulse,
-  Info,
+  LayoutGrid,
   Layers,
   Maximize2,
   Sparkles,
   Timer,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { type Ref, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@newapi/components/copy-button'
 import { StaticDataTable } from '@newapi/components/data-table'
 import { sideDrawerContentClassName } from '@newapi/components/drawer-layout'
 import { GroupBadge } from '@newapi/components/group-badge'
-import { Button } from '@newapi/components/ui/button'
 import {
   Sheet,
   SheetContent,
@@ -45,14 +45,13 @@ import {
   SheetTitle,
 } from '@newapi/components/ui/sheet'
 import { usePortalContainer } from '@newapi/components/ui/portal-container'
-import { Skeleton } from '@newapi/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@newapi/components/ui/tabs'
 import { getPerfMetrics } from '@newapi/features/performance-metrics/api'
 import {
   formatLatency,
   formatThroughput,
   formatUptimePct,
-  getSuccessRateTextClass,
+  getSuccessRateLevel,
 } from '@newapi/features/performance-metrics/lib/format'
 import { PluginIcon } from '@newapi/features/task-plugins/components/plugin-icon'
 import { getLobeIcon } from '@newapi/lib/lobe-icon'
@@ -60,9 +59,7 @@ import { requireServerSuccess } from '@newapi/lib/server-error-message'
 import { cn } from '@newapi/lib/utils'
 import { useSystemConfigStore } from '@newapi/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
-import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
 import {
@@ -79,8 +76,6 @@ import {
 import { parseTags } from '../lib/filters'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import { PlazaPriceDetails } from '@/app/models/plaza-prices'
-import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel'
-import { plazaGroupLabel } from '@/lib/models/plaza-pricing'
 import { withPluginPricing } from '../lib/plugin-pricing'
 import { formatFixedPrice, formatGroupPrice } from '../lib/price'
 import {
@@ -113,7 +108,7 @@ import { ModelDetailsPerformance } from './model-details-performance'
 
 function SectionTitle(props: { children: React.ReactNode }) {
   return (
-    <h2 className='text-muted-foreground mb-3 text-xs font-semibold tracking-wider uppercase'>
+    <h2 className='mb-3 flex items-center gap-2 text-base font-semibold text-slate-900'>
       {props.children}
     </h2>
   )
@@ -211,7 +206,6 @@ const MODALITY_LABEL_KEYS: Record<string, string> = {
 const TOKEN_FORMAT = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 })
-const MODEL_DETAILS_SKELETON_KEYS = ['first', 'second', 'third', 'fourth']
 
 function formatCatalogTokenCount(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return ''
@@ -242,29 +236,30 @@ function normalizeCatalogItems(items?: readonly string[]): string[] {
 function OverviewMetric(props: {
   icon: React.ComponentType<{ className?: string }>
   label: string
-  value: React.ReactNode
+  value: string
+  iconClassName: string
   valueClassName?: string
 }) {
   const Icon = props.icon
-
   return (
-    <div className='flex min-w-0 items-center gap-2 px-3 py-2'>
-      <Icon className='text-muted-foreground/70 size-3.5 shrink-0' />
-      <div className='min-w-0 flex-1'>
-        <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
-          {props.label}
-        </div>
-        <div
-          className={cn(
-            'text-foreground truncate font-mono text-sm font-semibold tabular-nums',
-            props.valueClassName
-          )}
-        >
-          {props.value}
-        </div>
-      </div>
+    <div className='flex min-w-0 flex-col gap-1 px-1.5 text-center @lg/details:px-4 @lg/details:text-left'>
+      <dt className='flex flex-1 items-center justify-center gap-1 text-xs text-slate-600 @lg/details:justify-start'>
+        <Icon className={cn('size-3.5 shrink-0', props.iconClassName)} aria-hidden />
+        {props.label}
+      </dt>
+      <dd className={cn('m-0 text-sm font-semibold tabular-nums text-slate-900 @lg/details:text-lg', props.valueClassName)}>
+        {props.value}
+      </dd>
     </div>
   )
+}
+
+const successRateColors = {
+  excellent: 'text-emerald-800',
+  good: 'text-emerald-700',
+  warning: 'text-amber-800',
+  critical: 'text-red-700',
+  unknown: 'text-slate-600',
 }
 
 function OverviewSummaryGrid(props: { model: PricingModel }) {
@@ -277,29 +272,38 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   })
 
   const summary = metricsQuery.data?.data.summary
-  const successRate = summary?.success_rate ?? Number.NaN
-  const avgTps = summary?.avg_tps ?? 0
-  const avgLatency = summary?.avg_latency_ms ?? 0
+  if (!summary) return null
+  const { success_rate, avg_tps, avg_latency_ms } = summary
+  if (!Number.isFinite(success_rate) && !(avg_tps > 0) && !(avg_latency_ms > 0)) return null
+  const successColor = successRateColors[getSuccessRateLevel(success_rate)]
 
   return (
-    <div className='bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x'>
-      <OverviewMetric
-        icon={Timer}
-        label='TPS'
-        value={formatThroughput(avgTps)}
-      />
-      <OverviewMetric
-        icon={Timer}
-        label={t('Average latency')}
-        value={formatLatency(avgLatency)}
-      />
-      <OverviewMetric
-        icon={HeartPulse}
-        label={t('Success rate')}
-        value={formatUptimePct(successRate)}
-        valueClassName={getSuccessRateTextClass(successRate)}
-      />
-    </div>
+    <section className='flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white py-3.5 @2xl/details:flex-row @2xl/details:items-center @2xl/details:gap-0'>
+      <h2 className='m-0 px-4 text-xs font-medium text-slate-600 @lg/details:leading-5'>
+        {t('Model performance · last 24 hours')}
+      </h2>
+      <dl className='m-0 grid min-w-0 flex-1 grid-cols-3 divide-x divide-slate-200 @2xl/details:border-l'>
+        <OverviewMetric
+          icon={Gauge}
+          iconClassName='text-blue-600'
+          label={t('Throughput')}
+          value={formatThroughput(avg_tps)}
+        />
+        <OverviewMetric
+          icon={Timer}
+          iconClassName='text-violet-600'
+          label={t('Average latency')}
+          value={formatLatency(avg_latency_ms)}
+        />
+        <OverviewMetric
+          icon={HeartPulse}
+          iconClassName={successColor}
+          label={t('Success rate')}
+          value={formatUptimePct(success_rate)}
+          valueClassName={successColor}
+        />
+      </dl>
+    </section>
   )
 }
 
@@ -309,7 +313,7 @@ function CatalogPillList(props: { items: string[] }) {
       {props.items.map((item) => (
         <span
           key={item}
-          className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium'
+          className='min-w-0 rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 [overflow-wrap:anywhere]'
         >
           {item}
         </span>
@@ -329,7 +333,7 @@ function CatalogTextValue(props: { children: React.ReactNode }) {
 function CatalogInfoCell(props: { label: string; children: React.ReactNode }) {
   return (
     <div className='bg-card flex min-w-0 flex-col gap-1 px-3 py-2.5'>
-      <span className='text-muted-foreground text-[10px] font-medium tracking-wider uppercase'>
+      <span className='text-xs font-medium text-slate-500'>
         {props.label}
       </span>
       {props.children}
@@ -342,7 +346,7 @@ function ModalityLabels(props: { items: string[] }) {
   if (props.items.length === 0) return null
 
   return (
-    <span className='inline-flex items-center gap-1 align-middle'>
+    <span className='inline-flex flex-wrap items-center gap-1 align-middle'>
       {props.items.map((item) => (
         <span key={item} className='font-medium'>
           {t(MODALITY_LABEL_KEYS[item] ?? item)}
@@ -396,7 +400,7 @@ function ModelBackendQuickStats(props: { model: PricingModel }) {
       icon: FileText,
       label: t('Modalities'),
       value: (
-        <span className='inline-flex items-center gap-1'>
+        <span className='inline-flex flex-wrap items-center gap-1'>
           <ModalityLabels items={inputModalities} />
           {inputModalities.length > 0 && outputModalities.length > 0 && (
             <span className='text-muted-foreground/40'>→</span>
@@ -428,7 +432,7 @@ function ModelBackendQuickStats(props: { model: PricingModel }) {
   if (stats.length === 0) return null
 
   return (
-    <div className='bg-muted/20 grid grid-cols-2 gap-px overflow-hidden rounded-lg border @md/details:grid-cols-3 @2xl/details:grid-cols-5'>
+    <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-px overflow-hidden rounded-2xl border bg-slate-200'>
       {stats.map((stat) => {
         const Icon = stat.icon
         return (
@@ -436,15 +440,15 @@ function ModelBackendQuickStats(props: { model: PricingModel }) {
             key={stat.key}
             className='bg-background flex min-w-0 flex-col gap-0.5 px-3 py-2.5'
           >
-            <span className='text-muted-foreground inline-flex min-w-0 items-center gap-1 text-[10px] font-medium tracking-wider uppercase'>
+            <span className='inline-flex min-w-0 items-center gap-1 text-xs font-medium text-slate-500'>
               <Icon className='size-3 shrink-0' />
               <span className='truncate'>{stat.label}</span>
             </span>
-            <span className='text-foreground truncate text-sm font-semibold tabular-nums'>
+            <span className='text-foreground text-base font-semibold tabular-nums'>
               {stat.value}
             </span>
             {stat.hint && (
-              <span className='text-muted-foreground/60 truncate text-[10px]'>
+              <span className='text-muted-foreground text-xs'>
                 {stat.hint}
               </span>
             )}
@@ -524,32 +528,11 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   const tags = parseTags(model.tags)
   const cells: React.ReactNode[] = []
 
-  if (model.vendor_name) {
-    cells.push(
-      <CatalogInfoCell key='provider' label={t('Provider')}>
-        <CatalogTextValue>{model.vendor_name}</CatalogTextValue>
-      </CatalogInfoCell>
-    )
-  }
-
-  cells.push(
-    <CatalogInfoCell key='type' label={t('Type')}>
-      <ModelBillingModeBadge model={model} showPortalBillingMode />
-    </CatalogInfoCell>
-  )
-
-  if (groups.length > 0) {
+  // Portal quotes already display each available group with its price.
+  if (!model.portal && groups.length > 0) {
     cells.push(
       <CatalogInfoCell key='groups' label={t('Groups')}>
-        {model.portal ? (
-          <div className='flex flex-wrap gap-2'>
-            {groups.map((group) => (
-              <BillingGroupLabel key={group} name={plazaGroupLabel(model, group)} description={model.portal?.tiers.find((tier) => tier.key === group)?.description} className='break-words text-xs' />
-            ))}
-          </div>
-        ) : (
-          <CatalogPillList items={groups} />
-        )}
+        <CatalogPillList items={groups} />
       </CatalogInfoCell>
     )
   }
@@ -582,8 +565,11 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
 
   return (
     <section>
-      <SectionTitle>{t('Model')}</SectionTitle>
-      <div className='border-border/60 bg-border/60 grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2'>
+      <SectionTitle>
+        <Box className='size-4.5 text-blue-600' aria-hidden />
+        {t('Model information')}
+      </SectionTitle>
+      <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-px overflow-hidden rounded-2xl border bg-slate-200'>
         {cells}
       </div>
     </section>
@@ -604,49 +590,80 @@ function ModelBackendDetailsSection(props: { model: PricingModel }) {
 // Model header (always visible above the detail sections)
 // ----------------------------------------------------------------------------
 
-function ModelHeader(props: { model: PricingModel }) {
+// A decorative bundle of routes. Its geometry is unrelated to performance data.
+function RouteArtwork() {
+  return (
+    <svg
+      className='plaza-route-art'
+      viewBox='0 0 480 210'
+      aria-hidden
+      fill='none'
+      focusable='false'
+    >
+      <g stroke='currentColor' strokeWidth='0.85'>
+        {Array.from({ length: 24 }, (_, i) => (
+          <path
+            key={i}
+            opacity={0.22 + (i % 6 === 0 ? 0.45 : 0)}
+            d={`M -8 ${126 + i * 4} C 166 ${-130 + i * 12} 238 ${337 - i * 15} 498 ${16 + i * 6}`}
+          />
+        ))}
+      </g>
+      <path className='plaza-route-trace' d='M -8 126 C 166 -130 238 337 498 16' stroke='white' strokeWidth='1.5' pathLength='1' />
+    </svg>
+  )
+}
+
+function ModelHeader(props: { model: PricingModel; titleRef?: Ref<HTMLHeadingElement> }) {
   const { t } = useTranslation()
   const model = props.model
-  const modelIconKey = model.icon || model.vendor_icon
-  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 20) : null
-  const description = model.description || model.vendor_description || null
+  const icon = model.icon || model.vendor_icon || model.vendor_name
+  const description = model.description?.trim()
 
   return (
-    <header className='rounded-xl border bg-card p-4 shadow-sm sm:p-5'>
-      <div className='flex items-start gap-3'>
+    <header className='plaza-detail-hero'>
+      <RouteArtwork />
+      <div className='relative flex items-start gap-3 pr-8 sm:gap-4 sm:pr-10'>
         <div
-          className='bg-muted/60 grid size-10 shrink-0 place-items-center rounded-lg'
+          className='grid size-11 shrink-0 place-items-center rounded-2xl bg-white text-navy shadow-sm ring-4 ring-white/10 sm:size-14'
           aria-hidden
         >
-          {modelIcon || (
-            <span className='text-sm font-semibold'>
-              {model.model_name?.charAt(0).toUpperCase() || '?'}
-            </span>
-          )}
+          {icon ? getLobeIcon(icon, 30) : <Box className='size-7' />}
         </div>
-        <h1 className='m-0 min-w-0 flex-1 break-all font-sans text-xl font-bold tracking-tight sm:text-2xl'>
-          {model.model_name}
-        </h1>
-        <CopyButton
-          value={model.model_name || ''}
-          className='size-6'
-          iconClassName='size-3'
-          tooltip={t('Copy model name')}
-          successTooltip={t('Copied!')}
-          aria-label={t('Copy model name')}
-        />
-      </div>
-      <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
-        {model.vendor_name && (
-          <span className='text-muted-foreground'>{model.vendor_name}</span>
-        )}
-        <span className='text-muted-foreground/30'>·</span>
-        <ModelBillingModeBadge model={model} showPortalBillingMode />
+        <div className='min-w-0'>
+          <div className='flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-sky-100'>
+            {model.vendor_name && <span className='[overflow-wrap:anywhere]'>{model.vendor_name}</span>}
+            <ModelBillingModeBadge
+              model={model}
+              showPortalBillingMode
+              className='rounded-md border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] text-sky-50'
+            />
+          </div>
+          <div className='mt-1 flex items-start gap-1 sm:gap-2'>
+            <h1
+              ref={props.titleRef}
+              tabIndex={-1}
+              className='m-0 min-w-0 text-[22px] leading-tight font-bold text-white outline-none [overflow-wrap:anywhere] sm:text-3xl'
+            >
+              {model.model_name}
+            </h1>
+            <CopyButton
+              value={model.model_name || ''}
+              className='-my-1.5 size-10 text-sky-100 hover:bg-white/15 hover:text-white sm:my-0 sm:size-9'
+              iconClassName='size-4'
+              tooltip={t('Copy model name')}
+              successTooltip={t('Copied!')}
+            />
+          </div>
+        </div>
       </div>
       {description && (
-        <p className='text-muted-foreground mt-2 text-sm leading-relaxed whitespace-pre-line'>
-          {description}
-        </p>
+        <div className='relative mt-4 max-w-[46rem] space-y-1.5'>
+          <h2 className='m-0 text-xs font-semibold text-sky-200'>{t('Model description')}</h2>
+          <p className='m-0 text-sm leading-6 whitespace-pre-line text-slate-100 [overflow-wrap:anywhere]'>
+            {description}
+          </p>
+        </div>
       )}
     </header>
   )
@@ -1470,7 +1487,7 @@ const TAB_META: Record<
   TabValue,
   { icon: React.ComponentType<{ className?: string }>; labelKey: string }
 > = {
-  overview: { icon: Info, labelKey: 'Overview' },
+  overview: { icon: LayoutGrid, labelKey: 'Overview' },
   performance: { icon: HeartPulse, labelKey: 'Performance' },
   api: { icon: Code2, labelKey: 'API' },
 }
@@ -1488,9 +1505,18 @@ export interface ModelDetailsContentProps {
   showRechargePrice?: boolean
 }
 
-export function ModelDetailsContent(props: ModelDetailsContentProps) {
+export function ModelDetailsContent(
+  props: ModelDetailsContentProps & { titleRef?: Ref<HTMLHeadingElement> }
+) {
   const { t } = useTranslation()
   const showRechargePrice = props.showRechargePrice ?? false
+
+  const tabsRef = useRef<HTMLDivElement>(null)
+  function showTabStart() {
+    // Once the tab bar sticks, start the next panel just below it.
+    const tabs = tabsRef.current
+    if (tabs && tabs.getBoundingClientRect().top < 0) tabs.scrollIntoView({ block: 'start' })
+  }
 
   const isDynamic =
     props.model.billing_mode === 'tiered_expr' &&
@@ -1507,73 +1533,78 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
     taskTiers.length === 0
 
   return (
-    <div className='@container/details space-y-4'>
-      <ModelHeader model={props.model} />
+    <div className='plaza-details @container/details min-h-full'>
+      <ModelHeader model={props.model} titleRef={props.titleRef} />
 
-      <Tabs defaultValue='overview' className='gap-4'>
-        <TabsList className='bg-muted/60 grid w-full grid-cols-3 gap-1 rounded-lg p-1 group-data-horizontal/tabs:h-auto'>
+      <Tabs ref={tabsRef} defaultValue='overview' onValueChange={showTabStart} className='gap-0'>
+        <TabsList
+          variant='line'
+          className='sticky top-0 z-10 w-full justify-start gap-2 border-b border-slate-200 bg-white px-3 py-1 pr-13 group-data-horizontal/tabs:h-auto sm:gap-6 sm:px-7 sm:pr-16'
+        >
           {TAB_VALUES.map((value) => {
             const Icon = TAB_META[value].icon
             return (
               <TabsTrigger
                 key={value}
                 value={value}
-                className='h-8 min-w-0 gap-1.5 rounded-md px-3 text-xs sm:text-sm'
+                className='h-11 min-w-0 flex-auto gap-1.5 px-1 text-[13px] text-slate-600 after:bg-blue-600 data-active:font-semibold data-active:text-blue-700 sm:flex-none sm:px-3 sm:text-sm'
               >
-                <Icon className='size-3.5' />
+                <Icon className='size-3.5 max-sm:[&:lang(en)]:hidden' />
                 <span className='truncate'>{t(TAB_META[value].labelKey)}</span>
               </TabsTrigger>
             )
           })}
         </TabsList>
 
-        <TabsContent value='overview' className='space-y-6 outline-none'>
+        <TabsContent value='overview' className='plaza-detail-panel space-y-6'>
           <OverviewSummaryGrid model={props.model} />
 
-          <section className='space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-5'>
-            <SectionTitle>{t('Pricing')}</SectionTitle>
-            {props.model.portal ? <PlazaPriceDetails model={props.model} selectedGroup={props.selectedGroup} /> : <>
-            {showBasePrices && (
-              <PriceSection
+          {props.model.portal ? (
+            <PlazaPriceDetails model={props.model} selectedGroup={props.selectedGroup} />
+          ) : (
+            <section className='space-y-5 rounded-xl border bg-card p-4 sm:p-5'>
+              <SectionTitle>{t('Pricing')}</SectionTitle>
+              {showBasePrices && (
+                <PriceSection
+                  model={props.model}
+                  priceRate={props.priceRate}
+                  usdExchangeRate={props.usdExchangeRate}
+                  tokenUnit={props.tokenUnit}
+                  showRechargePrice={showRechargePrice}
+                />
+              )}
+              {isDynamic && !simpleTaskPricing && (
+                <DynamicPricingBreakdown
+                  billingExpr={props.model.billing_expr}
+                  usageSchema={props.model.billing_usage_schema}
+                  taskPriceOptions={{
+                    showRechargePrice,
+                    priceRate: props.priceRate,
+                    usdExchangeRate: props.usdExchangeRate,
+                  }}
+                />
+              )}
+              <GroupPricingSection
                 model={props.model}
+                groupRatio={props.groupRatio}
+                usableGroup={props.usableGroup}
+                autoGroups={props.autoGroups}
                 priceRate={props.priceRate}
                 usdExchangeRate={props.usdExchangeRate}
                 tokenUnit={props.tokenUnit}
                 showRechargePrice={showRechargePrice}
               />
-            )}
-            {isDynamic && !simpleTaskPricing && (
-              <DynamicPricingBreakdown
-                billingExpr={props.model.billing_expr}
-                usageSchema={props.model.billing_usage_schema}
-                taskPriceOptions={{
-                  showRechargePrice,
-                  priceRate: props.priceRate,
-                  usdExchangeRate: props.usdExchangeRate,
-                }}
-              />
-            )}
-            <GroupPricingSection
-              model={props.model}
-              groupRatio={props.groupRatio}
-              usableGroup={props.usableGroup}
-              autoGroups={props.autoGroups}
-              priceRate={props.priceRate}
-              usdExchangeRate={props.usdExchangeRate}
-              tokenUnit={props.tokenUnit}
-              showRechargePrice={showRechargePrice}
-            />
-            </>}
-          </section>
+            </section>
+          )}
 
           <ModelBackendDetailsSection model={props.model} />
         </TabsContent>
 
-        <TabsContent value='performance' className='outline-none'>
+        <TabsContent value='performance' className='plaza-detail-panel bg-white'>
           <ModelDetailsPerformance model={props.model} />
         </TabsContent>
 
-        <TabsContent value='api' className='outline-none'>
+        <TabsContent value='api' className='plaza-detail-panel bg-white'>
           <ModelDetailsApi
             model={props.model}
             endpointMap={props.endpointMap}
@@ -1596,23 +1627,25 @@ export interface ModelDetailsDrawerProps extends ModelDetailsContentProps {
 export function ModelDetailsDrawer(props: ModelDetailsDrawerProps) {
   const { t } = useTranslation()
   const container = usePortalContainer()
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const { open, onOpenChange, ...contentProps } = props
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side='right'
+        initialFocus={titleRef}
         portalContainer={container}
         className={sideDrawerContentClassName(
-          'sm:max-w-2xl lg:max-w-3xl xl:max-w-4xl 2xl:max-w-5xl'
+          'plaza-detail-drawer border-0 sm:max-w-2xl lg:max-w-3xl xl:max-w-4xl 2xl:max-w-5xl'
         )}
       >
         <SheetHeader className='sr-only'>
           <SheetTitle>{props.model.model_name}</SheetTitle>
           <SheetDescription>{t('Model details')}</SheetDescription>
         </SheetHeader>
-        <div className='flex-1 overflow-y-auto px-4 pt-11 pb-5 sm:px-6 sm:pt-12 sm:pb-6'>
-          <ModelDetailsContent {...contentProps} />
+        <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain'>
+          <ModelDetailsContent {...contentProps} titleRef={titleRef} />
         </div>
       </SheetContent>
     </Sheet>

@@ -6,6 +6,8 @@ export interface BrowserTier {
     label: string;
     description?: string;
     isDefault: boolean;
+    /** Configured new-api GroupRatio for the platform's public billing group. */
+    multiplier?: number;
 }
 
 export interface BrowserModelPricing {

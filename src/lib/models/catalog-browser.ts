@@ -245,8 +245,8 @@ export async function loadBrowserCatalog(
             },
         }),
         userId && !partner ? listUserTierMultipliers(userId) : Promise.resolve([]),
-        includePriceBreakdown ? getPricingPublishOptions(2500).catch(() => null) : Promise.resolve(null),
-        includePriceBreakdown
+        includePriceBreakdown && !partner ? getPricingPublishOptions(2500).catch(() => null) : Promise.resolve(null),
+        includePriceBreakdown && !partner
             ? prisma.customerOfficialReference
                   .findMany({
                       where: { tenant_id: PLATFORM_TENANT_ID },
@@ -263,9 +263,11 @@ export async function loadBrowserCatalog(
     );
     const scales = partner ? new Map<string, number>() : await customerScales(topology, overrides);
 
-    // Cost rules and GroupRatio are only needed for video-token provenance. Keep ordinary
-    // catalog reads on their existing query/mocking path and hide the provenance marker when
-    // this independent evidence is unavailable or stale.
+    // Only expose configured group metadata from the plaza snapshot. It is separate from
+    // the verified official-price comparison, and never applied to the stored quotes.
+    const publicGroupRatios = parsePublicGroupRatios(
+        typeof displayOptions?.GroupRatio === 'string' ? displayOptions.GroupRatio : null,
+    );
     const videoSlugs = [
         ...new Set(
             models
@@ -278,10 +280,10 @@ export async function loadBrowserCatalog(
         ),
     ];
     let videoRules: VideoRuleRow[] = [];
-    let publicGroupRatios = new Map<string, number>();
-    if (videoSlugs.length) {
+    let videoGroupRatios = publicGroupRatios;
+    if (!partner && videoSlugs.length) {
         try {
-            [videoRules, publicGroupRatios] = await Promise.all([
+            [videoRules, videoGroupRatios] = await Promise.all([
                 prisma.pricingCostRule.findMany({
                     where: {
                         model: {
@@ -299,13 +301,13 @@ export async function loadBrowserCatalog(
                     },
                 }),
                 displayOptions && typeof displayOptions.GroupRatio === 'string'
-                    ? Promise.resolve(parsePublicGroupRatios(displayOptions.GroupRatio))
+                    ? Promise.resolve(publicGroupRatios)
                     : getOption('GroupRatio').then(parsePublicGroupRatios),
             ]);
         } catch {
             // Evidence is optional; if it cannot be read, preserve the catalog and omit the note.
             videoRules = [];
-            publicGroupRatios = new Map();
+            videoGroupRatios = new Map();
         }
     }
     const videoRulesByKey = new Map(videoRules.map((rule) => [`${rule.model.slug}\u0000${rule.tier}`, rule] as const));
@@ -399,7 +401,7 @@ export async function loadBrowserCatalog(
                                   config: rule.config,
                               }
                             : null,
-                        groupRatio: group ? (publicGroupRatios.get(group.newapi_group) ?? null) : null,
+                        groupRatio: group ? (videoGroupRatios.get(group.newapi_group) ?? null) : null,
                     };
                     const evidence = resolveVideoPriceEvidence(model.slug, publicPricing, verification);
                     if (evidence) {
@@ -466,13 +468,18 @@ export async function loadBrowserCatalog(
     return {
         tiers: groups
             .filter((group) => !visibleTiers || visibleTiers.has(group.key))
-            .map((group) => ({
-                key: group.key,
-                label: useNewApiGroupNames ? group.newapi_group : group.display_name,
-                ...(useNewApiGroupNames &&
-                    group.display_name !== group.newapi_group && { description: group.display_name }),
-                isDefault: group.is_default,
-            })),
+            .map((group) => {
+                const description = useNewApiGroupNames ? group.display_name.trim() : '';
+                return {
+                    key: group.key,
+                    label: useNewApiGroupNames ? group.newapi_group : group.display_name,
+                    ...(description && description !== group.newapi_group.trim() && { description }),
+                    isDefault: group.is_default,
+                    ...(publicGroupRatios.has(group.newapi_group) && {
+                        multiplier: publicGroupRatios.get(group.newapi_group),
+                    }),
+                };
+            }),
         models: publicModels,
     };
 }

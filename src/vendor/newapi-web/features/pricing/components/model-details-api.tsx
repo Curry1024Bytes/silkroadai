@@ -544,9 +544,10 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  const apiKeyEnv = props.model.portal ? 'LLMROUTE_API_KEY' : 'NEW_API_KEY'
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
-    apiKeyEnv: props.model.portal ? 'LLMROUTE_API_KEY' : 'NEW_API_KEY',
+    apiKeyEnv,
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
@@ -559,13 +560,13 @@ function CodeSamplesSection(props: {
 
       <div className='flex flex-wrap items-center gap-2'>
         {endpoints.length > 1 && (
-          <Tabs value={endpointType} onValueChange={setEndpointType}>
-            <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <Tabs value={endpointType} onValueChange={setEndpointType} className='min-w-0 max-w-full'>
+            <TabsList className='max-w-full flex-wrap bg-slate-100 p-0.5 group-data-horizontal/tabs:h-auto'>
               {endpoints.map((ep) => (
                 <TabsTrigger
                   key={ep.type}
                   value={ep.type}
-                  className='h-7 px-2.5 text-xs'
+                  className='h-9 max-w-full px-2.5 text-xs whitespace-normal [overflow-wrap:anywhere]'
                 >
                   {ep.type}
                 </TabsTrigger>
@@ -577,11 +578,11 @@ function CodeSamplesSection(props: {
         <Tabs
           value={lang}
           onValueChange={(v) => setLang(v as Lang)}
-          className='ml-auto'
+          className='ml-auto min-w-0 max-w-full max-sm:w-full'
         >
-          <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <TabsList className='h-auto w-full bg-slate-100 p-0.5 group-data-horizontal/tabs:h-auto'>
             {(Object.keys(LANG_LABELS) as Lang[]).map((l) => (
-              <TabsTrigger key={l} value={l} className='h-7 px-2.5 text-xs'>
+              <TabsTrigger key={l} value={l} className='h-9 flex-auto px-1 text-xs sm:px-2.5'>
                 {LANG_LABELS[l]}
               </TabsTrigger>
             ))}
@@ -590,17 +591,22 @@ function CodeSamplesSection(props: {
       </div>
 
       <div className='mt-3'>
-        <CodeBlock code={code} language={LANG_HIGHLIGHT[lang]}>
-          <CodeBlockCopyButton />
+        <CodeBlock
+          code={code}
+          language={LANG_HIGHLIGHT[lang]}
+          className='rounded-xl border-slate-800 bg-[#0d1e34] text-slate-100 [&_pre]:leading-6 [&_pre]:pt-12'
+        >
+          <span aria-hidden className='absolute top-3 left-4 text-xs font-semibold text-sky-200'>
+            {LANG_LABELS[lang]}
+          </span>
+          <CodeBlockCopyButton className='top-1 [&_button]:text-sky-100 [&_button:hover]:bg-white/15' />
         </CodeBlock>
       </div>
 
       <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
+        {code.includes('<YOUR_API_KEY>')
+          ? t('Replace <YOUR_API_KEY> with your API key.')
+          : t('Set the {{name}} environment variable to your API key.', { name: apiKeyEnv })}
       </p>
     </section>
   )

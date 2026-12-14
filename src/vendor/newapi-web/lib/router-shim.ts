@@ -29,6 +29,7 @@ export interface PricingSearch {
   sort?: string
   vendor?: string
   group?: string
+  multiplier?: string
   quotaType?: string
   endpointType?: string
   tag?: string
@@ -48,6 +49,7 @@ export function useSearch(_opts?: { from?: string }): PricingSearch {
       sort: str('sort'),
       vendor: str('vendor'),
       group: str('group'),
+      multiplier: str('multiplier'),
       quotaType: str('quotaType'),
       endpointType: str('endpointType'),
       tag: str('tag'),

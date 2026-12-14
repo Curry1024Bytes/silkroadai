@@ -13,7 +13,8 @@ import {
 } from '@/lib/models/tiered-pricing-details';
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
 import { catalogRequestMultiplierLines } from '@/lib/models/catalog-pricing-details';
-import { useLocale } from '@/lib/i18n/client';
+import { useLocale, useMessages } from '@/lib/i18n/client';
+import { modelsMessages } from '@/lib/i18n/messages/models';
 
 export function PriceProvenanceNote({ price }: { price: TierPricing | null }) {
     const locale = useLocale();
@@ -153,14 +154,16 @@ export function ModelPriceDialog({
 }
 
 export function ModelTierPrices({ price, type }: { price: TierPricing | null; type: TypeName }) {
-    if (!price) return <p className="m-0 text-sm text-muted-ink">未定价</p>;
+    const { prices } = useMessages(modelsMessages);
+    const en = useLocale() === 'en';
+    if (!price) return <p className="m-0 text-sm text-muted-ink">{prices.unpriced}</p>;
     const details = price.billing_details;
     const customerNote = price.customer_pricing ? <PriceProvenanceNote price={price} /> : null;
     if (details && details.mode !== 'tiered_token')
         return (
             <>
                 {customerNote}
-                <CatalogMediaPriceDetails details={details} />
+                <CatalogMediaPriceDetails details={details} en={en} />
                 {!price.customer_pricing && <PriceProvenanceNote price={price} />}
             </>
         );
@@ -168,10 +171,8 @@ export function ModelTierPrices({ price, type }: { price: TierPricing | null; ty
         return (
             <>
                 {customerNote}
-                <p className="m-0 mb-3 text-xs leading-relaxed text-muted-ink">
-                    单位：元 / 百万 token。按完整输入长度选档，整次请求使用该档价格。
-                </p>
-                {catalogRequestMultiplierLines(details).map((line) => (
+                <p className="m-0 mb-3 text-xs leading-relaxed text-muted-ink">{prices.tieredIntro}</p>
+                {catalogRequestMultiplierLines(details, en).map((line) => (
                     <p key={line} className="m-0 mb-3 text-xs leading-relaxed text-amber-700">
                         {line}
                     </p>
@@ -180,7 +181,7 @@ export function ModelTierPrices({ price, type }: { price: TierPricing | null; ty
                     {details.tiers.map((row) => (
                         <section key={row.name} className="rounded-lg bg-paper-muted p-4">
                             <h4 className="m-0 mb-3 text-xs font-medium text-navy">
-                                {tieredPricingConditionLabel(row)}
+                                {tieredPricingConditionLabel(row, en)}
                             </h4>
                             <TokenPriceRows rates={row.rates} />
                         </section>
@@ -199,12 +200,13 @@ export function ModelTierPrices({ price, type }: { price: TierPricing | null; ty
         cache_write_12h: null,
     };
     const hasTokenRates = Object.values(rates).some((rate) => rate !== null);
-    if (price.per_image_cny === null && !hasTokenRates) return <p className="m-0 text-sm text-muted-ink">未定价</p>;
+    if (price.per_image_cny === null && !hasTokenRates)
+        return <p className="m-0 text-sm text-muted-ink">{prices.unpriced}</p>;
     return (
         <>
             {customerNote}
             {details?.mode === 'tiered_token' &&
-                catalogRequestMultiplierLines(details).map((line) => (
+                catalogRequestMultiplierLines(details, en).map((line) => (
                     <p key={line} className="m-0 mb-2 text-xs text-amber-700">
                         {line}
                     </p>
@@ -212,12 +214,15 @@ export function ModelTierPrices({ price, type }: { price: TierPricing | null; ty
             {price.per_image_cny !== null && (
                 <p className="m-0 mb-2 text-base font-semibold">
                     {`¥${formatTieredPrice(price.per_image_cny)}`}
-                    <span className="text-xs font-normal text-muted-ink"> / {type === 'image-gen' ? '张' : '次'}</span>
+                    <span className="text-xs font-normal text-muted-ink">
+                        {' '}
+                        / {type === 'image-gen' ? prices.perImage : prices.perRequest}
+                    </span>
                 </p>
             )}
             {hasTokenRates && (
                 <>
-                    <p className="m-0 mb-2 text-xs text-muted-ink">元 / 百万 token</p>
+                    <p className="m-0 mb-2 text-xs text-muted-ink">{prices.perMillionTokens}</p>
                     <TokenPriceRows rates={rates} />
                 </>
             )}
@@ -239,14 +244,15 @@ function TokenPriceRows({
         audio_input?: number | null;
     };
 }) {
+    const { prices } = useMessages(modelsMessages);
     const labels = [
-        ['input', '输入'],
-        ['output', '输出'],
-        ['cache_read', '缓存读取'],
-        ['cache_write', rates.cache_write_1h !== null ? '缓存写入 / 5 分钟' : '缓存写入'],
-        ['cache_write_1h', '缓存写入 / 1 小时'],
-        ['cache_write_12h', '缓存写入 / 12 小时'],
-        ['audio_input', '音频输入'],
+        ['input', prices.input],
+        ['output', prices.output],
+        ['cache_read', prices.cacheRead],
+        ['cache_write', rates.cache_write_1h !== null ? prices.cacheWrite5m : prices.cacheWrite],
+        ['cache_write_1h', prices.cacheWrite1h],
+        ['cache_write_12h', prices.cacheWrite12h],
+        ['audio_input', prices.audioInput],
     ] as const;
     return (
         <dl className="m-0 space-y-2 text-sm">
