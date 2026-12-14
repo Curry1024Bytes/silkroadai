@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserCatalog } from '../catalog-browser-types';
 import { filterAndSortModels } from '@newapi/features/pricing/lib/filters';
 const loadCatalog = vi.fn();
+const editions = vi.fn();
+vi.mock('@/lib/price-library/store', () => ({ publicEditions: (...args: unknown[]) => editions(...args) }));
 const fetchMock = vi.fn();
 vi.mock('../catalog-browser', () => ({ loadBrowserCatalog: (...args: unknown[]) => loadCatalog(...args) }));
 import { adaptPlazaCatalog, loadPlazaData } from '../plaza-data';
@@ -15,6 +17,7 @@ const catalog: BrowserCatalog = {
     ],
 };
 beforeEach(() => {
+    editions.mockResolvedValue(null);
     vi.clearAllMocks();
     vi.stubGlobal('fetch', fetchMock);
     loadCatalog.mockResolvedValue(catalog);
@@ -194,6 +197,50 @@ describe('Portal plaza data boundary', () => {
         } finally {
             vi.unstubAllEnvs();
         }
+    });
+    it('projects only applicable published prices and fills absent metadata without overriding native fields', async () => {
+        editions.mockResolvedValue({
+            usdCny: null,
+            editions: new Map([
+                [
+                    'gpt-5.5',
+                    {
+                        currency: 'USD',
+                        rates: { 'token::input': 3, 'cny_per_image::1K': 29 },
+                        sources: { 'token::input': 'both', 'cny_per_image::1K': 'manual' },
+                        metadata: { context_length: 8000, max_output_tokens: 4000, capabilities: ['reasoning'] },
+                        actor: 'hidden-actor',
+                        reviewedAt: '2026-12-14T00:00:00.000Z',
+                    },
+                ],
+            ]),
+        });
+        fetchMock.mockResolvedValueOnce(
+            Response.json({
+                success: true,
+                data: [{ model_name: 'gpt-5.5', context_length: 16000, capabilities: ['tools'] }],
+            }),
+        );
+        const result = await loadPlazaData(null);
+        expect(result.data[0]).toMatchObject({
+            context_length: 16000,
+            max_output_tokens: 4000,
+            capabilities: ['tools'],
+            portal: { reference: { rates: { 'token::input': 3 } } },
+        });
+        expect(JSON.stringify(result)).not.toMatch(/hidden-actor|cny_per_image/);
+        editions.mockClear();
+        const partner = await loadPlazaData(null, { tenantId: 'partner' } as NonNullable<
+            Parameters<typeof loadPlazaData>[1]
+        >);
+        expect(partner.data[0].portal?.reference).toBeUndefined();
+        expect(editions).not.toHaveBeenCalled();
+    });
+    it('retains the public price when the optional display library fails', async () => {
+        editions.mockRejectedValueOnce(new Error('offline'));
+        const result = await loadPlazaData(null);
+        expect(result.data[0].portal?.pricesByTier).toEqual(catalog.models[0].pricesByTier);
+        expect(result.data[0].portal?.reference).toBeUndefined();
     });
     it('uses the customer for catalog pricing and forwards identity only to optional descriptive metadata', async () => {
         const customer = { id: 'a', newapi_user_id: 12, newapi_access_token: 'test-token' };

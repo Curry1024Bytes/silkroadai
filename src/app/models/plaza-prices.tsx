@@ -18,6 +18,7 @@ import {
 import { useLocale } from '@/lib/i18n/client';
 import { pickMessages } from '@/lib/i18n';
 import { modelsMessages, translateSummaryLabel, type ModelsMessages } from '@/lib/i18n/messages/models';
+import { PlazaReference } from './plaza-reference';
 import { ModelTierPrices, PriceProvenanceNote } from './model-prices';
 
 /** Shared by cards and table cells so the selected tariff never changes between views. */
@@ -480,17 +481,21 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                                         )}
                                     </div>
                                 )}
+                                {price && tariff.reference && !groupBreakdown?.base && (
+                                    <PlazaReference
+                                        price={price}
+                                        reference={tariff.reference}
+                                        image={tariff.type === 'image-gen'}
+                                        en={en}
+                                        current={current}
+                                        dynamic={!!groupBreakdown?.dynamic}
+                                    />
+                                )}
                             </section>
                         );
                     })}
                 </div>
             </section>
-            {tiers.length > 0 && !base && (
-                <p className="m-0 flex items-center gap-2 text-xs text-slate-500">
-                    <Building2 size={15} aria-hidden />
-                    {m.prices.officialPriceUnavailable}
-                </p>
-            )}
             {base && (
                 <section className="flex min-w-0 flex-col gap-3" aria-label={m.prices.basePrice}>
                     <h3 className="m-0 flex items-center gap-2 text-sm font-semibold text-slate-700">

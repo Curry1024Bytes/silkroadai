@@ -1,4 +1,6 @@
 import 'server-only';
+import { publicEditions } from '@/lib/price-library/store';
+import { saleCells } from '@/lib/price-library/specs';
 import type {
     Modality,
     ModelCapability,
@@ -215,8 +217,42 @@ export async function loadPlazaData(
         useNewApiGroupNames: true,
         partner,
     });
+    const [raw, library] = await Promise.all([
+        catalog.models.length ? readMetadata(viewer) : null,
+        !partner && catalog.models.length ? publicEditions(catalog.models.map((m) => m.slug)).catch(() => null) : null,
+    ]);
+    const data = adaptPlazaCatalog(catalog, raw);
+    if (library)
+        for (const model of data.data) {
+            const portal = model.portal;
+            const content = library.editions.get(model.model_name);
+            if (!content || !portal) continue;
+            const { metadata, currency, reviewedAt } = content;
+            model.context_length ??= metadata.context_length;
+            model.max_output_tokens ??= metadata.max_output_tokens;
+            model.release_date ??= metadata.release_date;
+            if (!model.capabilities?.length) model.capabilities = metadata.capabilities;
+            if (!model.input_modalities?.length) model.input_modalities = metadata.input_modalities;
+            if (!model.output_modalities?.length) model.output_modalities = metadata.output_modalities;
+            const allowed = new Set(
+                Object.entries(portal.pricesByTier).flatMap(([key, p]) =>
+                    !p || portal.breakdownByTier?.[key]?.base
+                        ? []
+                        : saleCells(p, portal.type === 'image-gen').map((c) => c.key),
+                ),
+            );
+            const rates = Object.fromEntries(Object.entries(content.rates).filter(([key]) => allowed.has(key)));
+            if (Object.keys(rates).length)
+                portal.reference = {
+                    currency,
+                    reviewedAt,
+                    usdCny: library.usdCny,
+                    rates,
+                    sources: Object.fromEntries(Object.keys(rates).map((key) => [key, content.sources[key]])),
+                };
+        }
     return {
-        ...adaptPlazaCatalog(catalog, catalog.models.length ? await readMetadata(viewer) : null),
+        ...data,
         portal_viewer_key: partner ? `${partner.tenantId}:${viewer?.id ?? 'anonymous'}` : (viewer?.id ?? 'anonymous'),
         portal_snapshot: Date.now(),
     };

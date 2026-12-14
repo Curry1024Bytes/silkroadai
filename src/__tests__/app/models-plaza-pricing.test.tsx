@@ -144,9 +144,30 @@ describe('model plaza exact Portal tariffs', () => {
         const selected = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
         expect(selected).toMatch(/aria-label="优惠档价格"[^>]*aria-current="true"/);
         expect(selected).not.toMatch(/>当前报价<|标准档|¥20/);
-        expect(selected).toContain('暂无已确认的官方价');
+        expect(selected).not.toMatch(/暂无已确认的官方价|基础价格（官方价）|厂商官方参考价/);
     });
 
+    it('compares every group independently and only shows a shared saving for identical ratios', () => {
+        const value = model();
+        const reference = {
+            currency: 'USD' as const,
+            reviewedAt: '2026-12-14T00:00:00.000Z',
+            rates: { 'token::input': 3, 'token::output': 8 },
+            sources: { 'token::input': 'both' as const, 'token::output': 'both' as const },
+            usdCny: 2,
+        };
+        value.portal!.reference = reference;
+        const html = renderToString(<PlazaPriceDetails model={value} />);
+        expect(html.match(/厂商官方参考价/g)).toHaveLength(2);
+        expect(html.match(/省 50%/g)).toHaveLength(2);
+        expect(html.match(/逐项对比/g)).toHaveLength(1);
+        expect(html).toContain('省 100%');
+        expect(html).toContain('BaseLLM + models.dev');
+        value.portal!.reference = { ...reference, usdCny: null };
+        const withoutFx = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
+        expect(withoutFx).toContain('厂商官方参考价');
+        expect(withoutFx).not.toMatch(/展示汇率|省 |逐项对比|标准档/);
+    });
     it('hides unavailable overview metrics and retains a measured zero success rate', () => {
         const value = model();
         expect(renderModelViews(value).details).not.toMatch(/模型表现 · 最近 24 小时|吞吐量|平均延迟|成功率/);

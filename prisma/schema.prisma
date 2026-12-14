@@ -2669,3 +2669,32 @@ model ModelQualityRoundKey {
   @@index([deleted_at, last_cleanup_at])
   @@map("model_quality_round_keys")
 }
+
+/// Display only. Neither this feed nor its editions participate in publishing billing rules.
+model DisplayPriceFeed {
+  tenant_id   String    @id @db.Uuid
+  version     Int       @default(0)
+  usd_cny     Decimal?  @db.Decimal(14, 8)
+  automatic   Boolean   @default(true)
+  checked_at  DateTime?
+  fetched_at  DateTime?
+  error       String?
+  snapshot    Json      @default("[]")
+
+  @@map("display_price_feeds")
+}
+
+/// Append-only. Restoring a previous edition always produces a new revision.
+model DisplayPriceEdition {
+  tenant_id   String   @db.Uuid
+  slug        String
+  revision    Int
+  active      Boolean
+  content     Json
+  action      String
+  actor       String
+  created_at  DateTime @default(now())
+
+  @@id([tenant_id, slug, revision])
+  @@map("display_price_editions")
+}

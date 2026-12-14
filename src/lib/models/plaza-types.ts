@@ -12,6 +12,7 @@ export interface PlazaPriceBreakdown {
 
 /** Explicit Portal tariffs; never reverse-engineered into new-api ratio fields. */
 export interface PlazaTariffs {
+    reference?: import('@/lib/price-library/specs').Reference;
     type: TypeName;
     tiers: BrowserTier[];
     pricesByTier: Record<string, TierPricing | null>;

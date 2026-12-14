@@ -78,6 +78,9 @@ export async function register() {
     const { startSaleRuleScheduler } = await import('@/lib/scheduler/sale-rules');
     startSaleRuleScheduler();
 
+    const { startDisplayPriceScheduler } = await import('@/lib/scheduler/display-prices');
+    startDisplayPriceScheduler();
+
     const { startTimeoutScheduler } = await import('@/lib/order/timeout');
     startTimeoutScheduler();
 
