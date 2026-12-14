@@ -1,5 +1,6 @@
 'use client';
 
+import { EmptyGroupDialog } from '@/components/admin/EmptyGroupDialog';
 import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
@@ -189,6 +190,7 @@ function ChannelGroupsContent() {
     const [error, setError] = useState('');
     const [errorModels, setErrorModels] = useState<NonNullable<ChannelGroupFailure['models']>>([]);
     const [replacementGroup, setReplacementGroup] = useState<ChannelGroup | null>(null);
+    const [emptyGroup, setEmptyGroup] = useState<string | null>(null);
     const [retirementTarget, setRetirementTarget] = useState<ChannelRetirementTarget | null>(null);
     const [retirementTasksOpen, setRetirementTasksOpen] = useState(false);
     const [success, setSuccess] = useState('');
@@ -460,7 +462,7 @@ function ChannelGroupsContent() {
                 mirrored
                     ? locale === 'en'
                         ? 'Groups follow new-api. Change groups in new-api; choose the default here.'
-                        : '分组与 new-api 同步。在 new-api 修改分组，在这里选择默认分组。'
+                        : '分组与 new-api 同步。删除前请先解除渠道关联，再核对 Key 和账号去向。'
                     : t.subtitle
             }
             locale={locale}
@@ -689,6 +691,18 @@ function ChannelGroupsContent() {
                                                             {locale === 'en' ? 'Set as default' : '设为默认'}
                                                         </button>
                                                     )}
+                                                    <button
+                                                        type="button"
+                                                        disabled={saving}
+                                                        onClick={() => {
+                                                            setError('');
+                                                            setSuccess('');
+                                                            setEmptyGroup(group.id);
+                                                        }}
+                                                        className="min-h-11 whitespace-nowrap rounded-lg px-3 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
+                                                    >
+                                                        {t.delete}
+                                                    </button>
                                                 </div>
                                             ) : (
                                                 <div className="inline-flex gap-1">
@@ -1043,6 +1057,18 @@ function ChannelGroupsContent() {
                                 : `已将渠道 #${preview.source_channel_id} 替换为 #${preview.target.id}，同步更新 ${preview.models.length} 个模型。已有价格和客户 Key 保持不变。`,
                         );
                         void fetchGroups();
+                    }}
+                />
+            )}
+            {emptyGroup && (
+                <EmptyGroupDialog
+                    groupId={emptyGroup}
+                    en={locale === 'en'}
+                    isDark={isDark}
+                    onClose={() => setEmptyGroup(null)}
+                    onJob={(jobId) => {
+                        setEmptyGroup(null);
+                        setRetirementTarget({ kind: 'job', jobId });
                     }}
                 />
             )}

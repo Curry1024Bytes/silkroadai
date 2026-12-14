@@ -53,6 +53,7 @@ export interface ChannelGroupRetirementResult {
     replacement_default_name: string | null;
     replacement_default_newapi_group?: string;
     revoked_keys?: number;
+    migrated_keys?: number;
     already_absent_keys?: number;
 }
 
@@ -68,6 +69,7 @@ export interface ChannelGroupRetirementKeyPreview {
 export type ChannelGroupRetirementJobStatus = 'queued' | 'running' | 'needs_attention' | 'succeeded' | 'cancelled';
 
 export interface ChannelGroupRetirementJobView {
+    empty?: { mode: 'migrate' | 'revoke'; target: string | null; account: string | null };
     id: string;
     tenant_id: string | null;
     group_key: string;

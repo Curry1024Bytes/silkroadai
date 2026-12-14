@@ -87,11 +87,15 @@ const resultSchema = z.object({
     existing_keys: keyCounts,
     replacement_default_name: z.string().nullable(),
     replacement_default_newapi_group: z.string().optional(),
+    migrated_keys: z.number().int().nonnegative().optional(),
     revoked_keys: z.number().int().nonnegative(),
     already_absent_keys: z.number().int().nonnegative(),
 });
 
 const jobSchema = z.object({
+    empty: z
+        .object({ mode: z.enum(['migrate', 'revoke']), target: z.string().nullable(), account: z.string().nullable() })
+        .optional(),
     id: z.string(),
     tenant_id: z.string().nullable(),
     group_key: z.string(),
@@ -474,6 +478,10 @@ export function createChannelRetirementSession(targetOrId: ChannelRetirementTarg
 
 export function channelRetirementSuccessText(result: ChannelGroupRetirementResult, en: boolean): string {
     const groupName = result.newapi_group ?? result.group_name;
+    if (result.migrated_keys != null)
+        return en
+            ? `Deleted ${groupName}. Migrated ${result.migrated_keys} keys and revoked ${result.revoked_keys}.`
+            : `已删除「${groupName}」，迁移 ${result.migrated_keys} 个 Key，撤销 ${result.revoked_keys} 个 Key。余额和历史记录保留。`;
     const replacementName = result.replacement_default_newapi_group ?? result.replacement_default_name;
     if (result.archive_only)
         return en
@@ -773,6 +781,8 @@ export function ChannelRetirementPreviewDetails({
 }
 
 export function channelRetirementJobStatus(job: ChannelGroupRetirementJobView, en: boolean): string {
+    if (job.empty && ['queued', 'running'].includes(job.status))
+        return en ? 'Checking group cleanup' : '正在核对分组清理进度';
     return {
         queued: job.archive_only
             ? en
@@ -815,6 +825,32 @@ export function ChannelRetirementJobProgress({
     en: boolean;
 }) {
     const muted = isDark ? 'text-slate-300' : 'text-slate-600';
+    if (job.empty)
+        return (
+            <section className="space-y-2 text-sm" role="status">
+                <h3 className="font-semibold">{job.group_name}</h3>
+                <p>
+                    {job.empty.target
+                        ? `${en ? 'Key destination' : 'Key 迁入'} · ${job.empty.target}`
+                        : en
+                          ? 'Revoke customer keys'
+                          : '作废客户 Key'}
+                </p>
+                {job.empty.account && (
+                    <p>
+                        {en ? 'Account destination' : '账号迁入'} · {job.empty.account}
+                    </p>
+                )}
+                <progress
+                    className="w-full accent-teal-600"
+                    value={job.summary.confirmed}
+                    max={job.summary.total || 1}
+                />
+                <p>
+                    {job.summary.confirmed} / {job.summary.total} · {job.message}
+                </p>
+            </section>
+        );
     const finished = job.status === 'succeeded';
     const stopped = job.status === 'cancelled';
     return (
@@ -1052,17 +1088,21 @@ export default function ChannelRetirementDialog({
                         id="retirement-description"
                         className={`mt-2 text-sm leading-6 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}
                     >
-                        {archiveOnly
+                        {state.job?.empty
                             ? en
-                                ? 'Confirm once to verify and archive keys already inactive or absent. No key deletion requests will be sent to new-api; history and balances are retained.'
-                                : '确认后再次核对并归档已失效或不存在的 Key，不会向 new-api 发送 Key 删除请求；历史记录和余额保留。'
-                            : target.kind === 'orphan'
+                                ? 'Each step is saved. Reopen the task to continue if interrupted.'
+                                : '每一步都会保存。中途关闭后，请从删除任务继续处理。'
+                            : archiveOnly
                               ? en
-                                  ? 'The original group will be identified automatically. Review the result and key list before confirming cleanup.'
-                                  : '系统会自动识别原分组。请核对识别结果及 Key 清单，再确认清理。'
-                              : en
-                                ? 'Confirm once to revoke the keys belonging to this group in new-api, then clean up Portal. The saved task records each step.'
-                                : '确认一次后，先在 new-api 撤销本档所属 Key，再清理 Portal 分组及模型关联。每一步都会记录在删除任务中。'}
+                                  ? 'Confirm once to verify and archive keys already inactive or absent. No key deletion requests will be sent to new-api; history and balances are retained.'
+                                  : '确认后再次核对并归档已失效或不存在的 Key，不会向 new-api 发送 Key 删除请求；历史记录和余额保留。'
+                              : target.kind === 'orphan'
+                                ? en
+                                    ? 'The original group will be identified automatically. Review the result and key list before confirming cleanup.'
+                                    : '系统会自动识别原分组。请核对识别结果及 Key 清单，再确认清理。'
+                                : en
+                                  ? 'Confirm once to revoke the keys belonging to this group in new-api, then clean up Portal. The saved task records each step.'
+                                  : '确认一次后，先在 new-api 撤销本档所属 Key，再清理 Portal 分组及模型关联。每一步都会记录在删除任务中。'}
                     </p>
                 </header>
                 {state.error && (
@@ -1152,8 +1192,8 @@ export default function ChannelRetirementDialog({
                                 : '正在核对并归档已失效 Key…'
                             : state.job
                               ? en
-                                  ? 'Revoking and verifying the next keys…'
-                                  : '正在撤销并核对下一批 Key…'
+                                  ? 'Processing the next step…'
+                                  : '正在核对下一步…'
                               : en
                                 ? 'Saving the deletion task…'
                                 : '正在保存删除任务…'}
@@ -1345,7 +1385,13 @@ export function ChannelRetirementTasksDialog({
                                             />
                                             <p>{channelRetirementJobStatus(job, en)}</p>
                                             <p className={`mt-1 ${muted}`}>
-                                                {en ? 'Keys confirmed: ' : 'Key 已确认：'}
+                                                {job.empty
+                                                    ? en
+                                                        ? 'Verified steps '
+                                                        : '已核对步骤 '
+                                                    : en
+                                                      ? 'Keys confirmed: '
+                                                      : 'Key 已确认：'}
                                                 {job.summary.confirmed} / {job.summary.total} ·{' '}
                                                 {en ? 'Needs attention: ' : '需处理：'}
                                                 {job.summary.failed}

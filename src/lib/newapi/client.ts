@@ -1533,6 +1533,32 @@ export const SALE_RULE_READ_OPTIONS = [
 ] as const;
 
 export async function getSaleRuleOptions(): Promise<Record<string, unknown>> {
+    return readStrictOptions(SALE_RULE_READ_OPTIONS);
+}
+const retirementOptions = [
+    'GroupRatio',
+    'GroupGroupRatio',
+    'UserUsableGroups',
+    'TopupGroupRatio',
+    'AutoGroups',
+    'group_ratio_setting.group_special_usable_group',
+] as const;
+export async function getRetirementOptions() {
+    return readStrictOptions([
+        ...retirementOptions,
+        'group_ratio_setting.group_ratio',
+        'group_ratio_setting.group_group_ratio',
+    ]);
+}
+export async function writeRetirementOption(key: (typeof retirementOptions)[number], value: string) {
+    if (!retirementOptions.includes(key)) throw new Error('Unsupported group setting');
+    await call('PUT', '/api/option/', { key, value }, undefined, {
+        requireSuccess: true,
+        timeoutMs: 10000,
+        redirect: 'error',
+    });
+}
+async function readStrictOptions(keys: readonly string[]): Promise<Record<string, unknown>> {
     const data = await call<Array<{ key: string; value: unknown }> | Record<string, unknown>>(
         'GET',
         '/api/option/',
@@ -1542,7 +1568,7 @@ export async function getSaleRuleOptions(): Promise<Record<string, unknown>> {
     );
     if (!data || typeof data !== 'object') throw new Error('Invalid options response');
     return Object.fromEntries(
-        SALE_RULE_READ_OPTIONS.flatMap((key): Array<[string, unknown]> => {
+        keys.flatMap((key): Array<[string, unknown]> => {
             if (Array.isArray(data)) {
                 const row = data.find((item) => item && item.key === key);
                 return row ? [[key, row.value]] : [];

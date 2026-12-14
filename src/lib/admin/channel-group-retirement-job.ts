@@ -353,13 +353,13 @@ function previewState(
         },
     });
 }
-function issuePreview(state: string, admin: AdminPrincipal) {
+export function issuePreview(state: string, admin: AdminPrincipal) {
     const encoded = Buffer.from(
         JSON.stringify({ state, actor: digest(actor(admin)), issuedAt: Date.now(), nonce: randomUUID() }),
     ).toString('base64url');
     return `${encoded}.${sign(encoded)}`;
 }
-function verifiedPreviewState(token: string, admin: AdminPrincipal): string {
+export function verifiedPreviewState(token: string, admin: AdminPrincipal): string {
     const parts = token.split('.');
     const invalid = () => new ChannelGroupRetirementError('preview_invalid', '请重新查看撤销 Key 的影响并确认。', 400);
     if (token.length > 4096 || parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part)))
@@ -664,7 +664,44 @@ export async function startRetirementJob(selection: RetirementJobSelection, admi
     return jobView(created);
 }
 
+function emptyPlan(job: ChannelGroupRetirementJob) {
+    const plan = job.plan as unknown as import('./empty-group-plan').Plan;
+    return plan?.version === 2 ? plan : null;
+}
 async function jobView(job: ChannelGroupRetirementJob): Promise<ChannelGroupRetirementJobView> {
+    const plan = emptyPlan(job);
+    if (plan) {
+        const total = plan.keys.length + plan.accounts.length + plan.changes.length;
+        const canResume =
+            !['succeeded', 'cancelled'].includes(job.status) &&
+            (!job.lease_until || job.lease_until.getTime() <= Date.now());
+        return {
+            id: job.id,
+            tenant_id: job.tenant_id,
+            group_key: job.tier_key,
+            group_name: job.group_name,
+            newapi_group: job.newapi_group,
+            orphaned: false,
+            status: job.status as ChannelGroupRetirementJobView['status'],
+            message: job.message,
+            empty: { mode: plan.choice.mode, target: plan.target?.name ?? null, account: plan.account?.name ?? null },
+            summary: {
+                total,
+                confirmed: plan.cursor,
+                pending: total - plan.cursor,
+                failed: job.status === 'needs_attention' ? 1 : 0,
+                revoked: plan.keys.slice(0, plan.cursor).filter((k) => k.kind === 'system' || !plan.target).length,
+                already_absent: 0,
+            },
+            keys: [],
+            canResume,
+            canStop: canResume && !plan.started && plan.cursor <= plan.keys.length + plan.accounts.length,
+            created_at: job.created_at.toISOString(),
+            updated_at: job.updated_at.toISOString(),
+            result: job.result as unknown as ChannelGroupRetirementResult | null,
+        };
+    }
+
     const items = await prisma.channelGroupRetirementKey.findMany({
         where: { job_id: job.id },
         orderBy: { portal_key_id: 'asc' },
@@ -893,6 +930,20 @@ export async function resumeRetirementJob(id: string, admin: AdminPrincipal): Pr
             )
                 return { job, item: null, skip: true };
             await assertPricingCatalogWritable(tx, { retirementJobId: id });
+            if (emptyPlan(job)) {
+                const { checkAdmin } = await import('./empty-group-job');
+                checkAdmin(admin);
+                await tx.channelGroupRetirementJob.update({
+                    where: { id },
+                    data: {
+                        status: 'running',
+                        runner_token: runner,
+                        lease_until: new Date(Date.now() + LEASE_MS),
+                        message: '正在核对分组清理进度。',
+                    },
+                });
+                return { job, item: null, skip: false, empty: true as const };
+            }
             const plan = storedPlan(job);
             const items = await tx.channelGroupRetirementKey.findMany({
                 where: { job_id: id, status: { notIn: ['confirmed', 'already_absent'] } },
@@ -926,6 +977,11 @@ export async function resumeRetirementJob(id: string, admin: AdminPrincipal): Pr
         },
         { isolationLevel: 'Serializable', timeout: 15000 },
     );
+    if ('empty' in claim && claim.empty) {
+        const { runEmptyGroupStep } = await import('./empty-group-job');
+        await runEmptyGroupStep(claim.job, runner, admin);
+        return getRetirementJob(id, admin);
+    }
     if (claim.skip || !claim.item) return getRetirementJob(id, admin);
     const item = claim.item;
     try {
@@ -1102,6 +1158,16 @@ export async function stopRetirementJob(id: string, admin: AdminPrincipal) {
                     'worker_active',
                     '当前 Key 仍在处理中，请等待本项核验完成后停止。',
                 );
+            const plan = emptyPlan(job);
+            if (plan) {
+                const { checkAdmin } = await import('./empty-group-job');
+                checkAdmin(admin);
+                if (plan.started || plan.cursor > plan.keys.length + plan.accounts.length)
+                    throw new ChannelGroupRetirementError(
+                        'group_update_unconfirmed',
+                        '远端写入未确认或已开始清理分组配置，请完成核验。',
+                    );
+            }
             const uncertain = await tx.channelGroupRetirementKey.findFirst({
                 where: {
                     job_id: id,
@@ -1122,7 +1188,9 @@ export async function stopRetirementJob(id: string, admin: AdminPrincipal) {
                     runner_token: null,
                     lease_until: null,
                     completed_at: new Date(),
-                    message: '任务已停止，分组与模型映射保留；已撤销的 Key 不会恢复。处理配置后可重新预览。',
+                    message: plan
+                        ? '任务已停止，已完成的撤销和迁移不会恢复。'
+                        : '任务已停止，分组与模型映射保留；已撤销的 Key 不会恢复。处理配置后可重新预览。',
                 },
             });
         },

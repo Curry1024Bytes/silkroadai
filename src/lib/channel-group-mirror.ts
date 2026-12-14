@@ -222,7 +222,38 @@ async function runMirror() {
     if (!initial.updates.length && !initial.creates.length && !source.staleInternalSources?.length) return;
     await prisma.$transaction(
         async (tx) => {
-            await assertPricingCatalogWritable(tx);
+            try {
+                await assertPricingCatalogWritable(tx);
+            } catch (error) {
+                // The last remote write removes the now empty group moments before the
+                // local archive commits. Only defer this exact mirror change during recovery.
+                const only = initial.updates[0];
+                if (
+                    !error ||
+                    typeof error !== 'object' ||
+                    !('code' in error) ||
+                    error.code !== 'channel_group_retirement_busy' ||
+                    initial.creates.length ||
+                    initial.updates.length !== 1 ||
+                    source.staleInternalSources?.length ||
+                    only.data.upstream_present ||
+                    only.row.is_default ||
+                    only.row.newapi_channel_ids.length
+                )
+                    throw error;
+                const job = await tx.channelGroupRetirementJob.findFirst({
+                    where: {
+                        tenant_id: PLATFORM_TENANT_ID,
+                        group_id: only.row.id,
+                        newapi_group: only.row.newapi_group,
+                        status: { notIn: ['succeeded', 'cancelled'] },
+                        plan: { path: ['version'], equals: 2 },
+                    },
+                    select: { id: true },
+                });
+                if (job) return;
+                throw error;
+            }
             // A customer-pricing publication may have created channel replicas
             // while this mirror waited for the shared lock. Do not persist its
             // pre-lock, partially prepared membership snapshot.
