@@ -119,13 +119,13 @@ export async function requireUser(req: NextRequest): Promise<User> {
  * Throws if the user doesn't exist (callers should never sign a session for
  * a phantom user; if you need a no-op, branch before calling).
  */
-export async function signSession(userId: string): Promise<string> {
+export async function signSession(userId: string, oauth?: 'google' | 'github'): Promise<string> {
     const user = await prisma.user.findUnique({
         where: { id: userId },
         select: { session_token_version: true },
     });
     if (!user) throw new Error(`signSession: user ${userId} not found`);
-    return signSessionRaw(userId, user.session_token_version);
+    return signSessionRaw(userId, user.session_token_version, oauth);
 }
 
 /**

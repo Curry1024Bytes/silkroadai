@@ -53,7 +53,7 @@ vi.mock('@/lib/channel-group', () => ({
     getDefaultChannelGroup: (...args: unknown[]) => mockGetDefaultChannelGroup(...args),
 }));
 
-import { linkOrCreateOAuthUser } from '../account-link';
+import { createOAuthUserWithPassword, linkOrCreateOAuthUser } from '../account-link';
 
 const PROVIDER = 'github';
 const ACCOUNT_ID = '12345678';
@@ -179,22 +179,25 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
         const NEW_USER_ID = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
         mockOAuthFindUnique.mockResolvedValue(null);
         mockUserFindUnique.mockResolvedValue(null);
-        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID });
+        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID, session_token_version: 1 });
 
-        const result = await linkOrCreateOAuthUser({
-            provider: PROVIDER,
-            providerAccountId: ACCOUNT_ID,
-            email: 'newbie@example.com',
-            nameHint: 'Newbie User',
-        });
+        const result = await createOAuthUserWithPassword(
+            {
+                provider: PROVIDER,
+                providerAccountId: ACCOUNT_ID,
+                email: 'newbie@example.com',
+                nameHint: 'Newbie User',
+            },
+            'test-hash',
+        );
 
-        expect(result).toEqual({ ok: true, userId: NEW_USER_ID, branch: 4 });
-        // user.create with password_hash=null + email_verified=true + nested oauth link
+        expect(result).toEqual({ ok: true, userId: NEW_USER_ID, tokenVersion: 1 });
+        // user.create with password_hash set + email_verified=true + nested oauth link
         expect(mockUserCreate).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({
                     email: 'newbie@example.com',
-                    password_hash: null,
+                    password_hash: 'test-hash',
                     nickname: 'Newbie User',
                     email_verified: true,
                     oauth_accounts: {
@@ -224,11 +227,14 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
         mockGetDefaultChannelGroup.mockRejectedValue(new Error('duplicate defaults'));
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        const result = await linkOrCreateOAuthUser({
-            provider: PROVIDER,
-            providerAccountId: ACCOUNT_ID,
-            email: 'no-tier@example.com',
-        });
+        const result = await createOAuthUserWithPassword(
+            {
+                provider: PROVIDER,
+                providerAccountId: ACCOUNT_ID,
+                email: 'no-tier@example.com',
+            },
+            'test-hash',
+        );
 
         expect(result).toEqual({ ok: false, error: 'provisioning_failed' });
         expect(mockUserCreate).not.toHaveBeenCalled();
@@ -242,12 +248,15 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
         mockUserCreate.mockResolvedValue({ id: 'newid' });
 
         const longName = 'x'.repeat(80);
-        await linkOrCreateOAuthUser({
-            provider: PROVIDER,
-            providerAccountId: ACCOUNT_ID,
-            email: 'newbie@example.com',
-            nameHint: longName,
-        });
+        await createOAuthUserWithPassword(
+            {
+                provider: PROVIDER,
+                providerAccountId: ACCOUNT_ID,
+                email: 'newbie@example.com',
+                nameHint: longName,
+            },
+            'test-hash',
+        );
         expect(mockUserCreate).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({ nickname: 'x'.repeat(64) }),
@@ -258,15 +267,18 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
     it('Branch 4 Google signup uses the same resolved default group and tier', async () => {
         mockOAuthFindUnique.mockResolvedValue(null);
         mockUserFindUnique.mockResolvedValue(null);
-        mockUserCreate.mockResolvedValue({ id: 'google-new-id' });
+        mockUserCreate.mockResolvedValue({ id: 'google-new-id', session_token_version: 1 });
 
-        const result = await linkOrCreateOAuthUser({
-            provider: 'google',
-            providerAccountId: 'google-sub-1',
-            email: 'google-new@example.com',
-        });
+        const result = await createOAuthUserWithPassword(
+            {
+                provider: 'google',
+                providerAccountId: 'google-sub-1',
+                email: 'google-new@example.com',
+            },
+            'test-hash',
+        );
 
-        expect(result).toEqual({ ok: true, userId: 'google-new-id', branch: 4 });
+        expect(result).toEqual({ ok: true, userId: 'google-new-id', tokenVersion: 1 });
         expect(mockProvision).not.toHaveBeenCalled();
         expect(mockEnqueueCustomerProvisioningJob).toHaveBeenCalledWith(
             mockTransactionClient,
@@ -278,15 +290,18 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
         const NEW_USER_ID = 'cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa';
         mockOAuthFindUnique.mockResolvedValue(null);
         mockUserFindUnique.mockResolvedValue(null);
-        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID });
+        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID, session_token_version: 1 });
         mockEnqueueCustomerProvisioningJob.mockRejectedValue(new Error('DB transient'));
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        const result = await linkOrCreateOAuthUser({
-            provider: PROVIDER,
-            providerAccountId: ACCOUNT_ID,
-            email: 'unlucky@example.com',
-        });
+        const result = await createOAuthUserWithPassword(
+            {
+                provider: PROVIDER,
+                providerAccountId: ACCOUNT_ID,
+                email: 'unlucky@example.com',
+            },
+            'test-hash',
+        );
 
         expect(result).toEqual({ ok: false, error: 'provisioning_failed' });
         expect(mockUserDelete).not.toHaveBeenCalled();
@@ -298,20 +313,35 @@ describe('linkOrCreateOAuthUser (5-branch policy)', () => {
         const NEW_USER_ID = 'dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb';
         mockOAuthFindUnique.mockResolvedValue(null);
         mockUserFindUnique.mockResolvedValue(null);
-        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID });
+        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID, session_token_version: 1 });
         mockEnqueueCustomerProvisioningJob.mockRejectedValueOnce(new Error('DB transient'));
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        const result = await linkOrCreateOAuthUser({
-            provider: PROVIDER,
-            providerAccountId: ACCOUNT_ID,
-            email: 'cascade@example.com',
-        });
+        const result = await createOAuthUserWithPassword(
+            {
+                provider: PROVIDER,
+                providerAccountId: ACCOUNT_ID,
+                email: 'cascade@example.com',
+            },
+            'test-hash',
+        );
 
         expect(result).toEqual({ ok: false, error: 'provisioning_failed' });
         expect(mockDeleteUser).not.toHaveBeenCalled();
         expect(mockProvision).not.toHaveBeenCalled();
         errSpy.mockRestore();
+    });
+
+    it('a replay after registration cannot change the existing user or create a second job', async () => {
+        mockUserCreate.mockRejectedValueOnce({ code: 'P2002' });
+        const result = await createOAuthUserWithPassword(
+            { provider: PROVIDER, providerAccountId: ACCOUNT_ID, email: EMAIL },
+            'other-hash',
+        );
+        expect(result).toEqual({ ok: false, error: 'link_conflict' });
+        expect(mockUserUpdate).not.toHaveBeenCalled();
+        expect(mockOAuthCreate).not.toHaveBeenCalled();
+        expect(mockEnqueueCustomerProvisioningJob).not.toHaveBeenCalled();
     });
 
     it('Branch 5 (link conflict): oauth_account.create throws → link_conflict', async () => {
@@ -411,6 +441,8 @@ describe('linkOrCreateOAuthUser — signup_disabled gate (P6b-2 §3.2)', () => {
             email: 'newbie@example.com',
         });
 
-        expect(result).toEqual({ ok: true, userId: 'new-id', branch: 4 });
+        expect(result).toEqual({ ok: true, branch: 4 });
+        expect(mockUserCreate).not.toHaveBeenCalled();
+        expect(mockEnqueueCustomerProvisioningJob).not.toHaveBeenCalled();
     });
 });

@@ -23,8 +23,8 @@ const HOST_ONLY_AUDIENCE = 'llmroute-portal-host-only';
  * password reset) invalidates every existing session for that user without us
  * having to maintain a server-side blacklist.
  */
-export async function signSession(userId: string, tokenVersion: number): Promise<string> {
-    const jwt = new SignJWT({ sub: userId, tv: tokenVersion })
+export async function signSession(userId: string, tokenVersion: number, oauth?: 'google' | 'github'): Promise<string> {
+    const jwt = new SignJWT({ sub: userId, tv: tokenVersion, oauth })
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuer(ISSUER)
         .setJti(randomUUID())
@@ -61,7 +61,13 @@ async function verifiedClaims(token: string) {
         }
         if (typeof payload.sub !== 'string') return null;
         if (typeof payload.tv !== 'number') return null;
-        return { userId: payload.sub, tokenVersion: payload.tv, exp: payload.exp };
+        return {
+            userId: payload.sub,
+            tokenVersion: payload.tv,
+            exp: payload.exp,
+            iat: payload.iat,
+            oauth: payload.oauth,
+        };
     } catch {
         return null;
     }
@@ -76,4 +82,13 @@ export async function verifySessionWithExpiry(token: string): Promise<(SessionPa
     const session = await verifiedClaims(token);
     if (!session || session.exp === undefined) return null;
     return { userId: session.userId, tokenVersion: session.tokenVersion, expiresAt: new Date(session.exp * 1000) };
+}
+
+// The proof is scoped to the actual OAuth session, never the user's global last_login_at.
+export async function recentOAuthProvider(token?: string) {
+    const claims = token && (await verifiedClaims(token));
+    if (!claims || typeof claims.iat !== 'number') return null;
+    const age = Math.floor(Date.now() / 1000) - claims.iat;
+    if (age < 0 || age >= 600) return null;
+    return claims.oauth === 'google' || claims.oauth === 'github' ? claims.oauth : null;
 }

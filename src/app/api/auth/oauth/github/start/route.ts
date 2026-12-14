@@ -7,7 +7,7 @@ import { buildGitHubAuthorizeUrl, generateState } from '@/lib/auth/oauth/github'
 export const runtime = 'nodejs';
 
 const STATE_COOKIE = 'oauth_github_state';
-export async function GET() {
+export async function GET(req?: Request) {
     const clientId = process.env.GITHUB_OAUTH_CLIENT_ID;
     const redirectUri = process.env.GITHUB_OAUTH_REDIRECT_URI;
 
@@ -18,7 +18,8 @@ export async function GET() {
         return NextResponse.json({ error: 'oauth_not_configured' }, { status: 503 });
     }
 
-    const state = generateState();
+    const reauth = req && new URL(req.url).searchParams.get('reauth') === '1';
+    const state = (reauth ? 'security.' : '') + generateState();
     const authorizeUrl = buildGitHubAuthorizeUrl({ clientId, redirectUri, state });
 
     const res = NextResponse.redirect(authorizeUrl, { status: 302 });

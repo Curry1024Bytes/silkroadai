@@ -3,7 +3,8 @@ import * as Sentry from '@sentry/nextjs';
 import { z } from 'zod';
 import { compare } from 'bcryptjs';
 import { prisma } from '@/lib/db';
-import { signSession, setSessionCookie } from '@/lib/auth/session';
+import { signSession } from '@/lib/auth/jwt';
+import { setSessionCookie } from '@/lib/auth/session';
 import { extractClientIP } from '@/lib/auth/extract-ip';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
@@ -75,7 +76,7 @@ async function handleLogin(req: NextRequest) {
     const hashToCheck = user?.password_hash ?? TIMING_DEFENSE_HASH;
     const ok = await compare(password, hashToCheck);
 
-    if (!user || !ok) {
+    if (!user?.password_hash || !ok) {
         return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
     }
 
@@ -105,7 +106,8 @@ async function handleLogin(req: NextRequest) {
             console.warn(`[login] last_login_at/ip update failed for ${user.id}:`, err);
         });
 
-    const sessionToken = await signSession(user.id);
+    // A concurrent password change must invalidate this login too.
+    const sessionToken = await signSession(user.id, user.session_token_version);
     const apiKey = user.keys[0]?.newapi_token_value ?? null;
 
     const res = NextResponse.json({

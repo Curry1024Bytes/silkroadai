@@ -54,6 +54,7 @@ vi.mock('@/lib/db', () => ({
 }));
 
 import { GET } from '../route';
+import { readSignup, SIGNUP_COOKIE } from '@/lib/auth/oauth/pending-signup';
 import { GitHubOAuthError } from '@/lib/auth/oauth/github';
 
 const ORIG_ENV = { ...process.env };
@@ -241,15 +242,26 @@ describe('GET /api/auth/oauth/github/callback', () => {
         mockExchange.mockResolvedValue({ access_token: 'gho', token_type: 'bearer', scope: '' });
         mockFetchUser.mockResolvedValue({ id: 7, login: 'noname', name: null, avatar_url: null });
         mockFetchEmail.mockResolvedValue('noname@example.com');
-        mockLinkOrCreate.mockResolvedValue({ ok: true, userId: PORTAL_USER_ID, branch: 4 });
+        mockLinkOrCreate.mockResolvedValue({ ok: true, branch: 4 });
 
-        await GET(
+        const res = await GET(
             makeReq({
                 query: { code: 'c', state: 'good' },
                 cookies: { oauth_github_state: 'good' },
             }),
         );
 
+        expect(res.headers.get('location')).toBe('http://localhost/portal/register/password');
+        expect(res.cookies.get('silkroad_session')).toBeUndefined();
+        expect(res.cookies.get('oauth_github_state')?.maxAge).toBe(0);
+        expect(await readSignup(res.cookies.get(SIGNUP_COOKIE)?.value)).toMatchObject({
+            provider: 'github',
+            providerAccountId: '7',
+            email: 'noname@example.com',
+            nameHint: 'noname',
+            tenantId: 'tenant-platform',
+        });
+        expect(mockUserUpdate).not.toHaveBeenCalled();
         expect(mockLinkOrCreate).toHaveBeenCalledWith(
             expect.objectContaining({ nameHint: 'noname' }),
             'tenant-platform',

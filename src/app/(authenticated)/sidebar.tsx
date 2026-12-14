@@ -14,6 +14,7 @@ import {
     KeyRound,
     LayoutDashboard,
     Settings,
+    ShieldCheck,
     ScrollText,
     Store,
     UsersRound,
@@ -57,6 +58,7 @@ function workspaceNav(m: CommonMessages, toonflowMenuVisible: boolean): NavItem[
 
 function resourceNav(m: CommonMessages): NavItem[] {
     return [
+        { href: '/settings/security', label: m.nav.security, icon: ShieldCheck },
         { href: '/settings/storage', label: m.nav.storage, icon: HardDrive },
         // The full-page public catalog (same Portal data and the viewer's own prices), in its own tab.
         { href: '/models', label: m.nav.models, icon: Boxes, newTab: true },

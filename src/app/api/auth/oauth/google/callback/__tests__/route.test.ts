@@ -15,6 +15,7 @@ let mockTransactionClient: unknown;
 
 vi.mock('@/lib/db', () => ({
     prisma: {
+        tenant: { findMany: async () => [] },
         pricingPublishCoordinator: { upsert: async () => ({ active_job_id: null }) },
         channelGroupRetirementJob: { findFirst: async () => null },
         channelGroup: { findFirst: async () => ({ id: 'available-tier' }) },
@@ -84,6 +85,41 @@ vi.mock('@/lib/channel-group', () => ({
 // with `where: { id }` (signSession's shape).
 
 import { GET } from '../route';
+import { POST as completeSignup } from '@/app/api/auth/oauth/complete/route';
+import { readSignup, SIGNUP_COOKIE } from '@/lib/auth/oauth/pending-signup';
+import { verifySession, signSession, recentOAuthProvider } from '@/lib/auth/jwt';
+import { compare } from 'bcryptjs';
+
+async function submitPassword(res: Awaited<ReturnType<typeof GET>>) {
+    expect(res.headers.get('location')).toBe('http://localhost/portal/register/password');
+    expect(res.cookies.get('silkroad_session')).toBeUndefined();
+    expect(res.cookies.get('oauth_google_state')?.maxAge).toBe(0);
+    expect(res.cookies.get('oauth_google_pkce')?.maxAge).toBe(0);
+    const cookie = res.cookies.get(SIGNUP_COOKIE)!;
+    expect(cookie).toMatchObject({ httpOnly: true, maxAge: 600 });
+    expect(await verifySession(cookie.value)).toBeNull();
+    const signup = await readSignup(cookie.value);
+    expect(signup).toMatchObject({ provider: 'google', providerAccountId: GOOGLE_SUB });
+    expect(mockUserCreate).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+    return completeSignup(
+        new NextRequest('https://localhost/api/auth/oauth/complete', {
+            method: 'POST',
+            headers: {
+                origin: 'https://localhost',
+                host: 'localhost',
+                'content-type': 'application/json',
+                cookie: `${SIGNUP_COOKIE}=${cookie.value}`,
+            },
+            body: JSON.stringify({
+                signupId: signup!.jti,
+                newPassword: 'signup-test-123',
+                confirmPassword: 'signup-test-123',
+            }),
+        }),
+    );
+}
+
 import { GoogleOAuthError } from '@/lib/auth/oauth/google';
 
 const ORIG_ENV = { ...process.env };
@@ -370,6 +406,36 @@ describe('GET /api/auth/oauth/google/callback', () => {
         );
     });
 
+    it.each([true, false])(
+        'reauth returns to security and only accepts the current linked identity (matches=%s)',
+        async (matches) => {
+            mockExchange.mockResolvedValue({ id_token: 'idtoken' });
+            mockVerify.mockResolvedValue(happyClaims());
+            mockUserFindUnique.mockResolvedValue({ id: PORTAL_USER_ID, status: 'active', session_token_version: 3 });
+            mockOAuthFindUnique.mockResolvedValue({ user_id: matches ? PORTAL_USER_ID : 'someone-else' });
+            const res = await GET(
+                makeReq({
+                    query: { code: 'code', state: 'security.random' },
+                    cookies: {
+                        oauth_google_state: 'security.random',
+                        oauth_google_pkce: 'verifier',
+                        silkroad_session: await signSession(PORTAL_USER_ID, 3),
+                    },
+                }),
+            );
+            const session = res.cookies.get('silkroad_session');
+            if (matches) {
+                expect(res.headers.get('location')).toBe('http://localhost/settings/security');
+                expect(await recentOAuthProvider(session?.value)).toBe('google');
+            } else {
+                expect(res.headers.get('location')).toBe('http://localhost/settings/security?reauth=failed');
+                expect(session).toBeUndefined();
+            }
+            expect(mockOAuthCreate).not.toHaveBeenCalled();
+            expect(mockUserCreate).not.toHaveBeenCalled();
+        },
+    );
+
     it('Branch 4 (fresh signup): creates user, OAuth link, and queued provisioning job atomically', async () => {
         const NEW_USER_ID = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
         mockExchange.mockResolvedValue({
@@ -386,7 +452,7 @@ describe('GET /api/auth/oauth/google/callback', () => {
             // signSession id-lookup
             return Promise.resolve({ session_token_version: 1 });
         });
-        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID });
+        mockUserCreate.mockResolvedValue({ id: NEW_USER_ID, session_token_version: 1 });
         const res = await GET(
             makeReq({
                 query: { code: 'authcode', state: 'good' },
@@ -395,12 +461,14 @@ describe('GET /api/auth/oauth/google/callback', () => {
         );
 
         expect(res.status).toBe(302);
-        // user created with password_hash=null + email_verified=true + nested oauth link
+        const complete = await submitPassword(res);
+        expect(complete.status).toBe(200);
+        expect(await compare('signup-test-123', mockUserCreate.mock.calls[0][0].data.password_hash)).toBe(true);
         expect(mockUserCreate).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({
                     email: 'newbie@example.com',
-                    password_hash: null,
+                    password_hash: expect.any(String),
                     email_verified: true,
                     oauth_accounts: {
                         create: expect.objectContaining({
@@ -423,8 +491,11 @@ describe('GET /api/auth/oauth/google/callback', () => {
             }),
         );
         expect(mockProvision).not.toHaveBeenCalled();
-        // session cookie set
-        expect(res.headers.getSetCookie().some((c) => c.startsWith('silkroad_session='))).toBe(true);
+        expect(complete.cookies.get(SIGNUP_COOKIE)?.maxAge).toBe(0);
+        expect(await verifySession(complete.cookies.get('silkroad_session')!.value)).toEqual({
+            userId: NEW_USER_ID,
+            tokenVersion: 1,
+        });
     });
 
     it('Branch 4 rollback: provisioning job write failure fails atomically without calling new-api', async () => {
@@ -449,7 +520,10 @@ describe('GET /api/auth/oauth/google/callback', () => {
         );
 
         expect(res.status).toBe(302);
-        expect(res.headers.get('location')).toContain('oauth_error=provisioning_failed');
+        const complete = await submitPassword(res);
+        expect(complete.status).toBe(503);
+        expect(await complete.json()).toEqual({ error: 'provisioning_failed' });
+        expect(complete.cookies.get('silkroad_session')).toBeUndefined();
         expect(mockEnqueueCustomerProvisioningJob).toHaveBeenCalledTimes(1);
         expect(mockProvision).not.toHaveBeenCalled();
         expect(mockSearchUser).not.toHaveBeenCalled();

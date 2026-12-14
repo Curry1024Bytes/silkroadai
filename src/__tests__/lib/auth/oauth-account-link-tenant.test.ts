@@ -50,7 +50,7 @@ vi.mock('@/lib/newapi/system-token', () => ({
     getOrCreateSystemToken: (...a: unknown[]) => mockGetOrCreateSystemToken(...a),
 }));
 
-import { linkOrCreateOAuthUser } from '@/lib/auth/oauth/account-link';
+import { createOAuthUserWithPassword, linkOrCreateOAuthUser } from '@/lib/auth/oauth/account-link';
 
 const IDENTITY = { provider: 'github', providerAccountId: 'gh-1', email: 'new@example.com', nameHint: 'New' };
 
@@ -59,7 +59,7 @@ beforeEach(() => {
     process.env.PORTAL_CUSTOMER_PROVISIONING_ENC_KEY = '11'.repeat(32);
     mockOAuthFindUnique.mockResolvedValue(null); // no existing link
     mockUserFindUnique.mockResolvedValue(null); // brand new email → branch 4
-    mockUserCreate.mockResolvedValue({ id: 'u1' });
+    mockUserCreate.mockResolvedValue({ id: 'u1', session_token_version: 1 });
     mockProvisioningJobUpsert.mockResolvedValue({ id: 'job-1', status: 'queued' });
     mockProvision.mockResolvedValue({
         newapi_user_id: 42,
@@ -85,8 +85,8 @@ beforeEach(() => {
 
 describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
     it('stamps tenant_id from the passed tenantId on the new user', async () => {
-        const out = await linkOrCreateOAuthUser(IDENTITY, 'tenant-7');
-        expect(out).toEqual({ ok: true, userId: 'u1', branch: 4 });
+        const out = await createOAuthUserWithPassword(IDENTITY, 'test-hash', 'tenant-7');
+        expect(out).toEqual({ ok: true, userId: 'u1', tokenVersion: 1 });
         expect(mockUserCreate.mock.calls[0][0].data.tenant_id).toBe('tenant-7');
         expect(mockPartnerQuotes).toHaveBeenCalledWith('tenant-7', { forOwner: false });
         expect(mockProvisioningJobUpsert).toHaveBeenCalledWith(
@@ -102,14 +102,14 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
 
     it('partner tenant with no published retail prices refuses signup', async () => {
         mockPartnerQuotes.mockResolvedValue({ openTiers: new Set() });
-        const out = await linkOrCreateOAuthUser(IDENTITY, 'tenant-7');
+        const out = await createOAuthUserWithPassword(IDENTITY, 'test-hash', 'tenant-7');
         expect(out).toEqual({ ok: false, error: 'provisioning_failed' });
         expect(mockPartnerQuotes).toHaveBeenCalledWith('tenant-7', { forOwner: false });
         expect(mockUserCreate).not.toHaveBeenCalled();
     });
 
     it('no tenantId → tenant_id null (back-compat)', async () => {
-        await linkOrCreateOAuthUser(IDENTITY);
+        await createOAuthUserWithPassword(IDENTITY, 'test-hash');
         expect(mockUserCreate.mock.calls[0][0].data.tenant_id).toBeNull();
     });
 

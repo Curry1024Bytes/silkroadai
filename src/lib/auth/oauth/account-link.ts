@@ -1,19 +1,11 @@
 /**
  * Shared OAuth identity → portal user resolver.
  *
- * Implements the 5-branch email conflict policy used by every OAuth provider
- * we add. Behavior is intentionally identical to the inline logic in
- * `src/app/api/auth/oauth/google/callback/route.ts` (W3 D6) — that route
- * predates this helper and is left untouched per the W3 D7 brief, but a
- * future PR can refactor it to call this. New providers (GitHub W3 D7
- * onward) should use this helper.
- *
  * Branches:
  *   1. existing (provider, providerAccountId) → return that user
  *   2. no link, email matches a verified portal user → silent link
  *   3. no link, email matches an UNverified portal user → bootstrap-verify + link
- *   4. no link, email is brand new → create user (verified, no password),
- *      persist linkage, and queue durable new-api provisioning atomically
+ *   4. no link, email is brand new → defer creation until password submission
  *   5. (caught implicitly) the providerAccountId is already linked to a
  *      DIFFERENT portal user — link create throws unique violation, we
  *      surface 'link_conflict' rather than silently moving the link.
@@ -40,31 +32,24 @@ export interface OAuthIdentity {
 }
 
 export type LinkOrCreateOutcome =
-    | { ok: true; userId: string; branch: 1 | 2 | 3 | 4 }
-    | { ok: false; error: 'account_disabled' | 'link_conflict' | 'provisioning_failed' | 'signup_disabled' };
+    | { ok: true; userId: string; branch: 1 | 2 | 3 }
+    | { ok: true; branch: 4; tenantId?: string }
+    | { ok: false; error: 'account_disabled' | 'link_conflict' | 'signup_disabled' };
 
-/**
- *
- * Returns the new userId on success, null on failure (caller maps to
- * 'provisioning_failed'). The new-api setup itself runs asynchronously.
- */
-async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string): Promise<string | null> {
-    let defaultGroup;
+// Create only. A replay or a parallel signup must never link to or overwrite an
+// account that appeared between the OAuth callback and password submission.
+export async function createOAuthUserWithPassword(
+    identity: OAuthIdentity,
+    passwordHash: string,
+    tenantId?: string,
+    ip: string | null = null,
+): Promise<
+    { ok: true; userId: string; tokenVersion: number } | { ok: false; error: 'link_conflict' | 'provisioning_failed' }
+> {
     try {
-        defaultGroup = await getDefaultCustomerTierGroup(tenantId ?? null);
-    } catch (err) {
-        console.error(
-            `[oauth/account-link] default channel group unavailable for tenant ${tenantId ?? 'platform'} ` +
-                `(provider=${identity.provider}):`,
-            err,
-        );
-        return null;
-    }
-
-    if (!defaultGroup) return null;
-
-    try {
-        return await withCustomerKeyMutation(
+        const defaultGroup = await getDefaultCustomerTierGroup(tenantId ?? null);
+        if (!defaultGroup) return { ok: false, error: 'provisioning_failed' };
+        const user = await withCustomerKeyMutation(
             {
                 tenantId: defaultGroup.tenant_id ?? tenantId ?? null,
                 tierKey: defaultGroup.key,
@@ -75,7 +60,9 @@ async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string
                 const user = await tx.user.create({
                     data: {
                         email: identity.email,
-                        password_hash: null,
+                        password_hash: passwordHash,
+                        last_login_at: new Date(),
+                        last_login_ip: ip,
                         nickname: identity.nameHint?.slice(0, 64) || null,
                         email_verified: true,
                         email_verified_at: new Date(),
@@ -87,7 +74,7 @@ async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string
                             },
                         },
                     },
-                    select: { id: true },
+                    select: { id: true, session_token_version: true },
                 });
                 await enqueueCustomerProvisioningJob(tx, {
                     userId: user.id,
@@ -96,15 +83,17 @@ async function createUserFromIdentity(identity: OAuthIdentity, tenantId?: string
                     newapiGroup: defaultGroup.newapi_group,
                     initialQuota: 0,
                 });
-                return user.id;
+                return user;
             },
         );
+        return { ok: true, userId: user.id, tokenVersion: user.session_token_version };
     } catch (err) {
-        console.error(
-            `[oauth/account-link] portal user + provisioning job create failed for ${identity.email} (provider=${identity.provider}):`,
-            err,
-        );
-        return null;
+        if (err && typeof err === 'object' && 'code' in err && err.code === 'P2002') {
+            return { ok: false, error: 'link_conflict' };
+        }
+        // Prisma errors can include the input record, including the hash.
+        console.error('[oauth/account-link] customer registration transaction failed');
+        return { ok: false, error: 'provisioning_failed' };
     }
 }
 
@@ -205,10 +194,5 @@ export async function linkOrCreateOAuthUser(
         return { ok: false, error: 'signup_disabled' };
     }
 
-    // Brand new email. Create user + link + durable provisioning job.
-    const createdId = await createUserFromIdentity(identity, tenantId);
-    if (!createdId) {
-        return { ok: false, error: 'provisioning_failed' };
-    }
-    return { ok: true, userId: createdId, branch: 4 };
+    return { ok: true, branch: 4, tenantId };
 }

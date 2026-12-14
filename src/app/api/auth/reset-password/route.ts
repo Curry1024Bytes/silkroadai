@@ -53,19 +53,28 @@ export async function POST(req: NextRequest) {
 
     // Atomic: rehash, bump session_token_version (kicks all existing JWTs),
     // mark token used. If any step fails, none commit.
-    await prisma.$transaction([
-        prisma.user.update({
-            where: { id: tokenRow.user_id },
-            data: {
-                password_hash: newHash,
-                session_token_version: { increment: 1 },
-            },
-        }),
-        prisma.passwordResetToken.update({
-            where: { id: tokenRow.id },
-            data: { used_at: new Date() },
-        }),
-    ]);
+    try {
+        await prisma.$transaction([
+            prisma.user.update({
+                where: { id: tokenRow.user_id },
+                data: {
+                    password_hash: newHash,
+                    session_token_version: { increment: 1 },
+                },
+            }),
+            prisma.passwordResetToken.update({
+                where: { id: tokenRow.id, used_at: null, expires_at: { gt: new Date() } },
+                data: { used_at: new Date() },
+            }),
+        ]);
+    } catch (error) {
+        // A concurrent password change may have consumed this link while hashing.
+        // The conditional update rolls back the entire transaction in that case.
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+            return NextResponse.json({ error: 'invalid_or_expired_token' }, { status: 400 });
+        }
+        return NextResponse.json({ error: 'save_failed' }, { status: 500 });
+    }
 
     // Don't auto-login; the UI flow is "reset → redirect to /login".
     return NextResponse.json({ ok: true });

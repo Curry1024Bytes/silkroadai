@@ -94,15 +94,8 @@ describe('POST /api/auth/login', () => {
     });
 
     it('200 + cookie + apiKey when credentials match', async () => {
-        // findUnique gets called twice in this flow: once by the route
-        // (where: { email }, include: { keys }) → user with keys, and once by
-        // session.ts:signSession (where: { id }, select: { session_token_version })
-        // → just the version field. Branch the mock so both callers get a
-        // shape that matches their query.
-        mockUserFindUnique.mockImplementation((args: { where: { email?: string; id?: string } }) => {
-            if (args.where.id === PORTAL_USER_ID) {
-                return Promise.resolve({ session_token_version: 1 });
-            }
+        // Capture the version together with the hash, before comparing the password.
+        mockUserFindUnique.mockImplementation(() => {
             return Promise.resolve({
                 id: PORTAL_USER_ID,
                 email: 'happy@llmroute.club',
@@ -129,6 +122,7 @@ describe('POST /api/auth/login', () => {
         const body = await res.json();
 
         expect(res.status).toBe(200);
+        expect(mockUserFindUnique).toHaveBeenCalledOnce();
         // findUnique called with normalized (lowercased + trimmed) email
         expect(mockUserFindUnique).toHaveBeenCalledWith(
             expect.objectContaining({ where: { email: 'happy@llmroute.club' } }),

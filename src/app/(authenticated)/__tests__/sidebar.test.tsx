@@ -4,6 +4,12 @@ import { Sidebar } from '../sidebar';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard' }));
 
+it('offers account security in both desktop and mobile navigation', () => {
+    const html = renderToStaticMarkup(<Sidebar mobileOpen />);
+    expect(html.match(/href="\/settings\/security"/g)).toHaveLength(2);
+    expect(html).toContain('账户安全');
+});
+
 describe('Studio sidebar entry', () => {
     it('launches the workbench through a direct POST in the current tab', () => {
         const html = renderToStaticMarkup(<Sidebar toonflowMenuVisible mobileOpen />);

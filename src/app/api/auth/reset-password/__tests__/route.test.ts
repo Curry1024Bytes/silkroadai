@@ -80,10 +80,23 @@ describe('POST /api/auth/reset-password', () => {
         );
         expect(mockTokenUpdate).toHaveBeenCalledWith(
             expect.objectContaining({
-                where: { id: 'tok-1' },
+                where: { id: 'tok-1', used_at: null, expires_at: { gt: expect.any(Date) } },
                 data: expect.objectContaining({ used_at: expect.any(Date) }),
             }),
         );
+    });
+
+    it('rejects a link invalidated by a concurrent password change while hashing', async () => {
+        mockTokenFindUnique.mockResolvedValue({
+            id: 'tok-1',
+            user_id: PORTAL_USER_ID,
+            used_at: null,
+            expires_at: new Date(Date.now() + 60000),
+        });
+        mockTransaction.mockRejectedValueOnce({ code: 'P2025' });
+        const res = await POST(makeReq({ token: VALID_TOKEN, newPassword: 'newgoodpass123' }));
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({ error: 'invalid_or_expired_token' });
     });
 
     it('400 when token does not exist', async () => {
