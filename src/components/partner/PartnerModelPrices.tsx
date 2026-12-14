@@ -304,6 +304,7 @@ export function PartnerModelPrices({
     dark = false,
     allowWholesalePriceEdit = true,
     allowOwnerPriceEdit = true,
+    onSaved,
 }: {
     endpoint: string;
     side: Side;
@@ -311,6 +312,7 @@ export function PartnerModelPrices({
     dark?: boolean;
     allowWholesalePriceEdit?: boolean;
     allowOwnerPriceEdit?: boolean;
+    onSaved?: () => void;
 }) {
     const en = locale === 'en';
     const adminEdit = side === 'wholesale';
@@ -641,6 +643,7 @@ export function PartnerModelPrices({
             setGroupOwnerDrafts({});
             setMarkupDrafts({});
             setSaved(true);
+            onSaved?.();
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : en ? 'Unable to save prices.' : '价格保存失败。');
         } finally {

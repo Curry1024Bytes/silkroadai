@@ -10,7 +10,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { loadChannelGroupTopology } from '@/lib/channel-group-topology';
 import { assignNewPartnerCustomer } from '@/lib/partner/assign-group';
 import { isPartnerTenant } from '@/lib/partner/group';
-import { getDefaultCustomerTierGroup } from '@/lib/partner/tiers';
+import { listCustomerTierGroups } from '@/lib/partner/tiers';
 import { NewApiError, provisionNewCustomerResumable, type ProvisionedCustomer } from '@/lib/newapi/client';
 import { resolveCustomerTokenBinding } from '@/lib/customer-pricing/token-binding';
 
@@ -507,19 +507,22 @@ async function persistProvisioningFailure(
 }
 
 async function assertProvisioningTopology(job: ClaimedCustomerProvisioningJob): Promise<void> {
-    const partnerGroup = isPartnerTenant(job.tenantId) ? await getDefaultCustomerTierGroup(job.tenantId) : null;
-    const group = isPartnerTenant(job.tenantId)
-        ? partnerGroup
+    const partner = isPartnerTenant(job.tenantId);
+    // Partner signup records the selected tier in the durable job. A later
+    // change to that partner's default must not invalidate an already queued
+    // customer; only verify that the originally selected tier remains open.
+    const group = partner
+        ? (await listCustomerTierGroups(job.tenantId)).find((candidate) => candidate.key === job.tierKey)
         : (await loadChannelGroupTopology(job.tenantId)).defaultGroup;
     if (group?.key !== job.tierKey || group.newapi_group !== job.newapiGroup) {
         throw new NewApiError(
             409,
             'Portal channel-group topology',
             null,
-            'Provisioning tier is no longer the active default',
+            partner ? 'Provisioning tier is no longer sellable' : 'Provisioning tier is no longer the active default',
         );
     }
-    const tenantId = (partnerGroup ? partnerGroup.tenant_id : job.tenantId) ?? PLATFORM_TENANT_ID;
+    const tenantId = partner ? PLATFORM_TENANT_ID : (job.tenantId ?? PLATFORM_TENANT_ID);
     const retirement = await prisma.channelGroupRetirementJob.findFirst({
         where: {
             OR: [{ tenant_id: tenantId }, ...(tenantId === PLATFORM_TENANT_ID ? [{ tenant_id: null }] : [])],

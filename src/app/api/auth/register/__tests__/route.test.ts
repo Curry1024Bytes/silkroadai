@@ -5,6 +5,10 @@ import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
 const mockUserCreate = vi.fn();
+const { mockTenantFindMany, mockTenantFindUnique } = vi.hoisted(() => ({
+    mockTenantFindMany: vi.fn(),
+    mockTenantFindUnique: vi.fn(),
+}));
 const mockUserUpdate = vi.fn();
 const mockUserDelete = vi.fn();
 const mockTokenCreate = vi.fn();
@@ -26,6 +30,7 @@ vi.mock('@/lib/partner-programs', () => ({
 
 vi.mock('@/lib/db', () => ({
     prisma: {
+        tenant: { findMany: mockTenantFindMany, findUnique: mockTenantFindUnique },
         pricingPublishCoordinator: { upsert: async () => ({ active_job_id: null }) },
         channelGroupRetirementJob: { findFirst: async () => null },
         channelGroup: { findFirst: async () => ({ id: 'available-tier' }) },
@@ -66,7 +71,14 @@ vi.mock('@/lib/auth/customer-provisioning-queue', () => ({
 }));
 
 const mockGetDefaultChannelGroup = vi.fn();
+vi.mock('@/lib/partner/model-pricing', () => ({
+    loadPartnerModelQuotes: async () => ({ openTiers: new Set(['premium', 'economy']) }),
+}));
 vi.mock('@/lib/channel-group', () => ({
+    listEnabledChannelGroups: async () => [
+        { key: 'premium', newapi_group: 'premium-group', is_default: true },
+        { key: 'economy', newapi_group: 'economy-group', is_default: false },
+    ],
     getDefaultChannelGroup: (...args: unknown[]) => mockGetDefaultChannelGroup(...args),
 }));
 
@@ -93,6 +105,8 @@ const NEWAPI_USER_ID = 42;
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockTenantFindMany.mockResolvedValue([]);
+    mockTenantFindUnique.mockResolvedValue(null);
     process.env.PORTAL_CUSTOMER_PROVISIONING_ENC_KEY = '11'.repeat(32);
     mockUserDelete.mockResolvedValue({ id: PORTAL_USER_ID });
     mockDeleteNewApiUser.mockResolvedValue(undefined);
@@ -159,6 +173,31 @@ describe('POST /api/auth/register (new-api)', () => {
                 newapiGroup: 'GPT-特惠反代',
             }),
         );
+    });
+
+    it('uses the registering site’s own default when queuing a partner customer’s first key', async () => {
+        mockTenantFindMany.mockResolvedValue([{ id: 'partner-a', signup_enabled: true, status: 'active' }]);
+        mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'economy' });
+        mockUserFindUnique.mockImplementation(({ where }) => (where.email ? null : { session_token_version: 1 }));
+        mockUserCreate.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'signup@example.com',
+            nickname: null,
+            email_verified: false,
+            locale: 'zh-CN',
+            status: 'active',
+            created_at: new Date(),
+        });
+        const request = makeReq({ email: 'signup@example.com', password: 'goodpass123' });
+        request.headers.set('host', 'partner-a.example.com');
+        const response = await POST(request);
+        expect(response.status).toBe(200);
+        expect(mockUserCreate.mock.calls[0][0].data.tenant_id).toBe('partner-a');
+        expect(mockEnqueueCustomerProvisioningJob.mock.calls[0][1]).toMatchObject({
+            tierKey: 'economy',
+            newapiGroup: 'economy-group',
+        });
+        expect(mockGetDefaultChannelGroup).not.toHaveBeenCalled();
     });
 
     it('happy path: creates user, queues provisioning, and returns a session', async () => {

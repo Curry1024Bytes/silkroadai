@@ -20,7 +20,7 @@ import { restrictGroupsForUser } from '@/lib/channel-group';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { customerApiOrigin } from '@/lib/partner/api-domain';
 import { isPartnerTenant } from '@/lib/partner/group';
-import { listCustomerTierGroups } from '@/lib/partner/tiers';
+import { loadCustomerTierOptions } from '@/lib/partner/tiers';
 import { getVerifiedEffectiveGroupRatios } from '@/lib/newapi/effective-group-ratios';
 import { getTokenMetaForCustomer, expiredTimeToIso } from '@/lib/newapi/token-meta';
 import { keyQuotaLimitsEnabled } from '@/lib/keys/quota-policy';
@@ -91,7 +91,7 @@ export default async function KeysPage() {
         user.newapi_user_id != null && user.newapi_access_token
             ? { accessToken: user.newapi_access_token, userId: user.newapi_user_id }
             : null;
-    const [usageSnaps, tierGroupsRaw, effective, meta, officialPricing] = await Promise.all([
+    const [usageSnaps, tierOptions, effective, meta, officialPricing] = await Promise.all([
         Promise.all(
             tokens.map(async (t) => {
                 if (user.newapi_user_id == null) return null;
@@ -108,9 +108,9 @@ export default async function KeysPage() {
                 }
             }),
         ),
-        listCustomerTierGroups(user.tenant_id, user.id).catch((err) => {
+        loadCustomerTierOptions(user.tenant_id, user.id).catch((err) => {
             console.error('[keys] invalid channel-group topology; disabling key creation', err);
-            return [];
+            return { groups: [], configuredKey: null };
         }),
         getVerifiedEffectiveGroupRatios(user).catch(() => {
             console.warn('[keys] customer ratios unavailable; hiding native multiplier badges');
@@ -123,6 +123,7 @@ export default async function KeysPage() {
         }),
     ]);
 
+    const { groups: tierGroupsRaw, configuredKey } = tierOptions;
     const newApiGroupByTier = new Map(tierGroupsRaw.map((group) => [group.key, group.newapi_group]));
     const groupLabels = new Map(
         tierGroupsRaw.map((group) => [
@@ -191,11 +192,14 @@ export default async function KeysPage() {
     // new-api 不可达时降级为 null(下拉不显示徽章,不阻塞建 key)。
     // 两者的 fetch 已并进上面的 Promise.all,这里只做纯内存的收窄/拼装。
     const tierGroups = restrictGroupsForUser(tierGroupsRaw, user.allowed_tier_keys);
+    // Never expose a disallowed or unavailable partner preference to the browser.
+    const defaultTierKey =
+        configuredKey == null ? undefined : (tierGroups.find((g) => g.key === configuredKey)?.key ?? null);
     const tiers = tierGroups.map((g) => ({
         key: g.key,
         display_name: g.display_name,
         description: g.description,
-        is_default: g.is_default,
+        is_default: configuredKey == null ? g.is_default : g.key === configuredKey,
         newapi_group: g.newapi_group,
         ratio:
             officialPricing === null || officialPricing.has(g.key) ? null : (effective?.ratios[g.newapi_group] ?? null),
@@ -224,6 +228,7 @@ export default async function KeysPage() {
                 key={provisioning.ready ? 'ready' : 'provisioning'}
                 initialRows={rows}
                 tiers={tiers}
+                defaultTierKey={defaultTierKey}
                 quotaLimitsEnabled={keyQuotaLimitsEnabled()}
                 provisioning={provisioning}
                 officialPricingUnavailable={officialPricing === null}

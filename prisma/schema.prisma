@@ -222,6 +222,8 @@ model Tenant {
   partner_owner_id    String? @unique @db.Uuid
   partner_owner       User?   @relation("PartnerOwner", fields: [partner_owner_id], references: [id], onDelete: Restrict)
   partner_wholesale_tier PartnerWholesaleTier @default(A)
+  // 新注册客户与未指定档次的新 Key 使用的代理级默认档次；不影响平台全局默认。
+  partner_default_tier_key String? @db.VarChar(50)
 
   // ── 品牌/域名配置(P6a)──
   // 客户侧按请求 Host 解析到 tenant 后,用这些字段渲染 header/logo/品牌色/客服联系。

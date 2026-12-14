@@ -4,6 +4,8 @@ import { renderToString } from 'react-dom/server';
 const mocks = vi.hoisted(() => ({
     summary: vi.fn(),
     props: vi.fn(),
+    options: vi.fn(),
+    restrict: vi.fn(),
 }));
 
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
@@ -40,17 +42,8 @@ vi.mock('@/lib/newapi/token-usage', () => ({
 }));
 vi.mock('@/lib/newapi/quota-units', () => ({ quotaToCny: (quota: number) => quota / 500000 }));
 vi.mock('@/lib/newapi/token-format', () => ({ formatTokenForDisplay: (key: string) => `sk-${key}` }));
-vi.mock('@/lib/channel-group', () => ({
-    listEnabledChannelGroups: async () => [
-        { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
-    ],
-    restrictGroupsForUser: (groups: unknown) => groups,
-}));
-vi.mock('@/lib/partner/tiers', () => ({
-    listCustomerTierGroups: async () => [
-        { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
-    ],
-}));
+vi.mock('@/lib/channel-group', () => ({ restrictGroupsForUser: mocks.restrict }));
+vi.mock('@/lib/partner/tiers', () => ({ loadCustomerTierOptions: mocks.options }));
 vi.mock('@/lib/newapi/effective-group-ratios', () => ({
     getVerifiedEffectiveGroupRatios: async () => ({
         ratios: { SD官转: 0.277777777778 },
@@ -80,6 +73,13 @@ import KeysPage from '@/app/(authenticated)/keys/page';
 describe('keys page official-price presentation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.restrict.mockImplementation((groups) => groups);
+        mocks.options.mockResolvedValue({
+            groups: [
+                { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            ],
+            configuredKey: null,
+        });
         mocks.summary.mockResolvedValue(new Map([['sd', { multiplier: 0.2, model_overrides: 1 }]]));
         vi.spyOn(console, 'warn').mockImplementation(() => {});
     });
@@ -100,6 +100,24 @@ describe('keys page official-price presentation', () => {
             official_pricing: { multiplier: 0.2, model_overrides: 1 },
         });
         expect(JSON.stringify(props)).not.toContain('secret-token-value-that-must-stay-masked');
+    });
+
+    it('preselects the partner default only if it is visible to this customer', async () => {
+        const groups = [
+            { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            { key: 'pro', display_name: '专业', newapi_group: '专业', description: null, is_default: false },
+        ];
+        mocks.options.mockResolvedValue({ groups, configuredKey: 'pro' });
+        renderToString(await KeysPage());
+        expect(mocks.props.mock.calls[0][0].defaultTierKey).toBe('pro');
+        expect(mocks.props.mock.calls[0][0].tiers.map((tier: { is_default: boolean }) => tier.is_default)).toEqual([
+            false,
+            true,
+        ]);
+        mocks.restrict.mockReturnValue([groups[0]]);
+        renderToString(await KeysPage());
+        expect(mocks.props.mock.calls[1][0].defaultTierKey).toBeNull();
+        expect(mocks.props.mock.calls[1][0].tiers).toMatchObject([{ key: 'sd', is_default: false }]);
     });
 
     it('preserves existing ratio badges when the customer has no official-price rules', async () => {

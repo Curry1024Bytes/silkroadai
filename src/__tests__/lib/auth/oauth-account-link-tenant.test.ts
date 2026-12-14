@@ -15,9 +15,11 @@ const mockProvision = vi.fn();
 const mockGetOrCreateSystemToken = vi.fn();
 const mockListEnabledChannelGroups = vi.fn();
 const mockPartnerQuotes = vi.fn();
+const mockTenantFindUnique = vi.fn();
 
 vi.mock('@/lib/db', () => ({
     prisma: {
+        tenant: { findUnique: (...args: unknown[]) => mockTenantFindUnique(...args) },
         pricingPublishCoordinator: { upsert: async () => ({ active_job_id: null }) },
         channelGroupRetirementJob: { findFirst: async () => null },
         channelGroup: { findFirst: async () => ({ id: 'available-tier' }) },
@@ -57,6 +59,7 @@ const IDENTITY = { provider: 'github', providerAccountId: 'gh-1', email: 'new@ex
 beforeEach(() => {
     vi.clearAllMocks();
     process.env.PORTAL_CUSTOMER_PROVISIONING_ENC_KEY = '11'.repeat(32);
+    mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: null });
     mockOAuthFindUnique.mockResolvedValue(null); // no existing link
     mockUserFindUnique.mockResolvedValue(null); // brand new email → branch 4
     mockUserCreate.mockResolvedValue({ id: 'u1', session_token_version: 1 });
@@ -98,6 +101,21 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
                 }),
             }),
         );
+    });
+
+    it('queues the partner-selected group rather than the platform default on signup', async () => {
+        mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'economy' });
+        mockListEnabledChannelGroups.mockResolvedValue([
+            { key: 'premium', newapi_group: 'premium-group', is_default: true },
+            { key: 'economy', newapi_group: 'economy-group', is_default: false },
+        ]);
+        mockPartnerQuotes.mockResolvedValue({ openTiers: new Set(['premium', 'economy']) });
+        const result = await createOAuthUserWithPassword(IDENTITY, 'test-hash', 'tenant-7');
+        expect(result.ok).toBe(true);
+        expect(mockProvisioningJobUpsert.mock.calls[0][0].create).toMatchObject({
+            tier_key: 'economy',
+            newapi_group: 'economy-group',
+        });
     });
 
     it('partner tenant with no published retail prices refuses signup', async () => {

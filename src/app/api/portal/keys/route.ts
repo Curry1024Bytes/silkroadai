@@ -36,8 +36,8 @@ import { withCustomerKeyMutation, customerKeyMutationTimeout } from '@/lib/newap
 import { PricingPublishError } from '@/lib/admin/pricing-publish-lock';
 import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { PORTAL_INTERNAL_TOKEN_NAME } from '@/lib/newapi/system-token';
-import { restrictGroupsForUser, type listEnabledChannelGroups } from '@/lib/channel-group';
-import { listCustomerTierGroups } from '@/lib/partner/tiers';
+import { restrictGroupsForUser } from '@/lib/channel-group';
+import { loadCustomerTierOptions, resolveCustomerDefaultTierGroup } from '@/lib/partner/tiers';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { ChannelGroupTopologyError, topologyErrorPayload } from '@/lib/channel-group-topology';
 
@@ -156,9 +156,9 @@ export async function POST(req: NextRequest) {
     // 不会退回 pool/default 等历史字面量。
     // per-customer 白名单收窄(allowed_tier_keys 非空 → 只允许这些档)。与 /keys
     // 页用同一个 restrictGroupsForUser,展示与校验一致。
-    let enabled: Awaited<ReturnType<typeof listEnabledChannelGroups>>;
+    let options: Awaited<ReturnType<typeof loadCustomerTierOptions>>;
     try {
-        enabled = await listCustomerTierGroups(user.tenant_id, user.id);
+        options = await loadCustomerTierOptions(user.tenant_id, user.id);
     } catch (error) {
         if (error instanceof ChannelGroupTopologyError) {
             console.error('[portal/keys POST] invalid channel-group topology', error);
@@ -166,6 +166,7 @@ export async function POST(req: NextRequest) {
         }
         throw error;
     }
+    const { groups: enabled, configuredKey } = options;
     const groups = restrictGroupsForUser(enabled, user.allowed_tier_keys);
     const restricted = user.allowed_tier_keys.length > 0;
     if (groups.length === 0) {
@@ -178,9 +179,14 @@ export async function POST(req: NextRequest) {
     }
     const chosen = requestedTier
         ? groups.find((g) => g.key === requestedTier)
-        : (groups.find((g) => g.is_default) ?? (restricted || isPartnerTenant(user.tenant_id) ? groups[0] : undefined));
+        : isPartnerTenant(user.tenant_id)
+          ? resolveCustomerDefaultTierGroup(groups, configuredKey)
+          : (groups.find((g) => g.is_default) ?? (restricted ? groups[0] : undefined));
     if (!chosen) {
         if (!requestedTier) {
+            if (configuredKey != null && enabled.some((group) => group.key === configuredKey)) {
+                return NextResponse.json({ error: 'default_tier_not_allowed' }, { status: 403 });
+            }
             console.error(`[portal/keys POST] tenant ${user.tenant_id ?? 'platform'} has no enabled default tier`);
             return NextResponse.json({ error: 'default_tier_unavailable' }, { status: 503 });
         }

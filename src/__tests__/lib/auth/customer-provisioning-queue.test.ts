@@ -1,40 +1,53 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockDb, mockProvisionNewCustomerResumable, mockPool, mockPoolClients, mockLoadChannelGroupTopology } =
-    vi.hoisted(() => ({
-        mockDb: {
-            $transaction: vi.fn(),
-            $queryRaw: vi.fn(),
-            customerProvisioningJob: {
-                upsert: vi.fn(),
-                findUnique: vi.fn(),
-                findMany: vi.fn(),
-                updateMany: vi.fn(),
-            },
-            user: {
-                findUnique: vi.fn(),
-                update: vi.fn(),
-            },
-            newApiToken: {
-                findUnique: vi.fn(),
-                create: vi.fn(),
-                update: vi.fn(),
-            },
-            channelGroupRetirementJob: { findFirst: vi.fn() },
-            customerPricingBinding: { findUnique: vi.fn() },
+const {
+    mockDb,
+    mockProvisionNewCustomerResumable,
+    mockPool,
+    mockPoolClients,
+    mockLoadChannelGroupTopology,
+    mockListCustomerTierGroups,
+    mockAssignPartnerCustomer,
+} = vi.hoisted(() => ({
+    mockDb: {
+        $transaction: vi.fn(),
+        $queryRaw: vi.fn(),
+        customerProvisioningJob: {
+            upsert: vi.fn(),
+            findUnique: vi.fn(),
+            findMany: vi.fn(),
+            updateMany: vi.fn(),
         },
-        mockPool: { connect: vi.fn() },
-        mockPoolClients: [
-            { query: vi.fn(), release: vi.fn() },
-            { query: vi.fn(), release: vi.fn() },
-        ],
-        mockProvisionNewCustomerResumable: vi.fn(),
-        mockLoadChannelGroupTopology: vi.fn(),
-    }));
+        user: {
+            findUnique: vi.fn(),
+            update: vi.fn(),
+        },
+        newApiToken: {
+            findUnique: vi.fn(),
+            create: vi.fn(),
+            update: vi.fn(),
+        },
+        channelGroupRetirementJob: { findFirst: vi.fn() },
+        customerPricingBinding: { findUnique: vi.fn() },
+    },
+    mockPool: { connect: vi.fn() },
+    mockPoolClients: [
+        { query: vi.fn(), release: vi.fn() },
+        { query: vi.fn(), release: vi.fn() },
+    ],
+    mockProvisionNewCustomerResumable: vi.fn(),
+    mockLoadChannelGroupTopology: vi.fn(),
+    mockListCustomerTierGroups: vi.fn(),
+    mockAssignPartnerCustomer: vi.fn(),
+}));
 
 vi.mock('@/lib/db', () => ({ prisma: mockDb }));
 vi.mock('@/lib/config', () => ({ getEnv: () => ({ DATABASE_URL: 'postgres://test' }) }));
 vi.mock('@/lib/channel-group-topology', () => ({ loadChannelGroupTopology: mockLoadChannelGroupTopology }));
+vi.mock('@/lib/partner/assign-group', () => ({ assignNewPartnerCustomer: mockAssignPartnerCustomer }));
+vi.mock('@/lib/partner/tiers', () => ({
+    listCustomerTierGroups: (...args: unknown[]) => mockListCustomerTierGroups(...args),
+}));
 vi.mock('pg', () => ({
     Pool: class MockPool {
         constructor() {
@@ -98,6 +111,7 @@ beforeEach(() => {
     mockLoadChannelGroupTopology.mockResolvedValue({
         defaultGroup: { key: 'standard', newapi_group: 'standard-group' },
     });
+    mockListCustomerTierGroups.mockResolvedValue([]);
 });
 
 describe('customer provisioning queue', () => {
@@ -453,6 +467,67 @@ describe('customer provisioning queue', () => {
         const failureCall = mockDb.customerProvisioningJob.updateMany.mock.calls.at(-1)?.[0];
         expect(failureCall.data).toMatchObject({ status: 'failed', last_error_code: 'newapi_409' });
     });
+
+    it('keeps a queued partner signup on its recorded tier if the partner default later changes', async () => {
+        const partnerId = '11111111-2222-4333-8444-555555555555';
+        const partnerJob = candidate({
+            tier_key: 'economy',
+            newapi_group: 'economy-group',
+            user: { tenant_id: partnerId },
+        });
+        mockDb.customerProvisioningJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([partnerJob]);
+        mockDb.customerProvisioningJob.updateMany.mockResolvedValue({ count: 1 });
+        mockListCustomerTierGroups.mockResolvedValue([
+            { key: 'economy', newapi_group: 'economy-group', is_default: false },
+        ]);
+        mockDb.customerProvisioningJob.findUnique.mockImplementation(async () => ({
+            ...partnerJob,
+            status: 'running',
+            runner_token: mockDb.customerProvisioningJob.updateMany.mock.calls[0][0].data.runner_token,
+        }));
+        mockDb.user.findUnique.mockResolvedValue({
+            newapi_user_id: null,
+            newapi_username: null,
+            newapi_access_token: null,
+        });
+        mockDb.newApiToken.findUnique.mockResolvedValue(null);
+        mockProvisionNewCustomerResumable.mockResolvedValue({
+            newapi_user_id: 77,
+            newapi_username: 'c-aaaaaaaa',
+            newapi_access_token: 'opaque-access-token',
+            newapi_token_id: 88,
+            newapi_token_value: 'sk-provisioned',
+        });
+
+        await expect(processNextCustomerProvisioningJob({ now: NOW, leaseMs: 30_000 })).resolves.toBe('processed');
+
+        expect(mockListCustomerTierGroups).toHaveBeenCalledWith(partnerId);
+        expect(mockProvisionNewCustomerResumable).toHaveBeenCalledWith(
+            expect.objectContaining({
+                newapi_group: 'economy-group',
+                token_binding: expect.objectContaining({ group: 'economy-group' }),
+            }),
+        );
+        expect(mockAssignPartnerCustomer).toHaveBeenCalledWith({ tenantId: partnerId, newapiUserId: 77 });
+        expect(mockDb.newApiToken.create.mock.calls[0][0].data).toMatchObject({ tier: 'economy', user_id: USER_ID });
+        expect(mockDb.customerProvisioningJob.updateMany.mock.calls.at(-1)?.[0].data.status).toBe('completed');
+    });
+
+    it.each([{ groups: [] }, { groups: [{ key: 'standard', newapi_group: 'replacement' }] }])(
+        'rejects an unavailable or remapped queued partner tier (%j)',
+        async ({ groups }) => {
+            const job = candidate({ user: { tenant_id: 'partner-a' } });
+            mockDb.customerProvisioningJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([job]);
+            mockDb.customerProvisioningJob.updateMany.mockResolvedValue({ count: 1 });
+            mockListCustomerTierGroups.mockResolvedValue(groups);
+            await expect(processNextCustomerProvisioningJob({ now: NOW, leaseMs: 30_000 })).resolves.toBe('processed');
+            expect(mockProvisionNewCustomerResumable).not.toHaveBeenCalled();
+            expect(mockDb.customerProvisioningJob.updateMany.mock.calls.at(-1)?.[0].data).toMatchObject({
+                status: 'failed',
+                last_error_code: 'newapi_409',
+            });
+        },
+    );
 
     it('does not start new-api work while the queued tier has an active retirement job', async () => {
         mockDb.customerProvisioningJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([candidate()]);

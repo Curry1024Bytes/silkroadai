@@ -7,9 +7,12 @@ vi.mock('@/lib/auth/session', () => ({ getCurrentUser: (...a: unknown[]) => mock
 const mockTokenCount = vi.fn();
 const mockTokenCreate = vi.fn();
 const mockPricingBinding = vi.fn();
+const mockTenantFindUnique = vi.fn();
+const mockPartnerQuotes = vi.fn();
 vi.mock('@/lib/db', () => ({
     prisma: {
         $transaction: async (work: (tx: unknown) => Promise<unknown>) => work((await import('@/lib/db')).prisma),
+        tenant: { findUnique: (...args: unknown[]) => mockTenantFindUnique(...args) },
         pricingPublishCoordinator: { upsert: async () => ({ active_job_id: null }) },
         channelGroupRetirementJob: { findFirst: async () => null },
         channelGroup: { findFirst: async () => ({ id: 'available-tier' }) },
@@ -44,6 +47,10 @@ vi.mock('@/lib/channel-group', async () => {
     };
 });
 
+vi.mock('@/lib/partner/model-pricing', () => ({
+    loadPartnerModelQuotes: (...args: unknown[]) => mockPartnerQuotes(...args),
+}));
+
 import { POST } from '@/app/api/portal/keys/route';
 
 const SESSION_USER = {
@@ -73,6 +80,8 @@ beforeEach(() => {
     mockGetCurrentUser.mockResolvedValue(SESSION_USER);
     mockTokenCount.mockResolvedValue(0);
     mockListEnabledChannelGroups.mockResolvedValue(GROUPS);
+    mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'official' });
+    mockPartnerQuotes.mockResolvedValue({ openTiers: new Set(GROUPS.map((g) => g.key)) });
     mockCreateTokenForCustomer.mockResolvedValue(undefined);
     mockNewapiDeleteToken.mockResolvedValue(undefined);
     mockListTokensForCustomer.mockResolvedValue({ items: [{ id: 99, name: 'k' }], total: 1 });
@@ -161,6 +170,71 @@ describe('POST /api/portal/keys — P3 档次 → new-api group (decoupled)', ()
         await POST(req({ alias: 'k' }));
         expect(mockCreateTokenForCustomer.mock.calls[0][1].group).toBe('default');
         expect(mockTokenCreate.mock.calls[0][0].data.tier).toBe('pool');
+    });
+
+    it('partner no-tier key uses its own configured default instead of the platform default', async () => {
+        const partner = { ...SESSION_USER, tenant_id: '11111111-2222-4333-8444-555555555555' };
+        mockGetCurrentUser.mockResolvedValue(partner);
+
+        const res = await POST(req({ alias: 'k' }));
+        expect(res.status).toBe(200);
+        expect(mockCreateTokenForCustomer.mock.calls[0][1].group).toBe('official');
+        expect(mockTokenCreate.mock.calls[0][0].data.tier).toBe('official');
+    });
+
+    it('partner configured default unavailable to this customer is not silently replaced', async () => {
+        const partner = {
+            ...SESSION_USER,
+            tenant_id: '11111111-2222-4333-8444-555555555555',
+            allowed_tier_keys: ['pool'],
+        };
+        mockGetCurrentUser.mockResolvedValue(partner);
+
+        const res = await POST(req({ alias: 'k' }));
+        expect(res.status).toBe(403);
+        expect((await res.json()).error).toBe('default_tier_not_allowed');
+        expect(mockCreateTokenForCustomer).not.toHaveBeenCalled();
+    });
+
+    it('allows an explicit permitted tier instead of the partner default', async () => {
+        mockGetCurrentUser.mockResolvedValue({ ...SESSION_USER, tenant_id: 'partner-a', allowed_tier_keys: ['pool'] });
+        const res = await POST(req({ alias: 'k', tier: 'pool' }));
+        expect(res.status).toBe(200);
+        expect(mockCreateTokenForCustomer.mock.calls[0][1].group).toBe('default');
+    });
+
+    it('the automatic partner default still respects the customer allowlist', async () => {
+        mockGetCurrentUser.mockResolvedValue({
+            ...SESSION_USER,
+            tenant_id: 'partner-a',
+            allowed_tier_keys: ['official'],
+        });
+        mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: null });
+        const res = await POST(req({ alias: 'k' }));
+        expect(res.status).toBe(200);
+        expect(mockCreateTokenForCustomer.mock.calls[0][1].group).toBe('official');
+    });
+
+    it('keeps partner owner key creation independent of the retail default', async () => {
+        mockGetCurrentUser.mockResolvedValue({ ...SESSION_USER, tenant_id: 'partner-a' });
+        mockTenantFindUnique.mockResolvedValue({
+            partner_owner_id: SESSION_USER.id,
+            partner_default_tier_key: 'official',
+        });
+        const res = await POST(req({ alias: 'k' }));
+        expect(res.status).toBe(200);
+        expect(mockPartnerQuotes).toHaveBeenCalledWith('partner-a', { forOwner: true });
+        expect(mockCreateTokenForCustomer.mock.calls[0][1].group).toBe('default');
+    });
+
+    it('partner stale default fails closed', async () => {
+        mockGetCurrentUser.mockResolvedValue({ ...SESSION_USER, tenant_id: '11111111-2222-4333-8444-555555555555' });
+        mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'retired' });
+
+        const res = await POST(req({ alias: 'k' }));
+        expect(res.status).toBe(503);
+        expect((await res.json()).error).toBe('default_tier_unavailable');
+        expect(mockCreateTokenForCustomer).not.toHaveBeenCalled();
     });
 
     it('invalid tier → 400 invalid_tier, never touches new-api', async () => {

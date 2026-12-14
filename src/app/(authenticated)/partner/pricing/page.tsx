@@ -1,12 +1,15 @@
 'use client';
 
+import { useState } from 'react';
 import { useLocale, useMessages } from '@/lib/i18n/client';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { PartnerModelPrices } from '@/components/partner/PartnerModelPrices';
+import { PartnerDefaultTierSetting } from '@/components/partner/PartnerDefaultTierSetting';
 
 export default function PartnerPricingPage() {
     const m = useMessages(partnerMessages);
     const locale = useLocale();
+    const [priceRevision, setPriceRevision] = useState(0);
 
     return (
         <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
@@ -18,7 +21,13 @@ export default function PartnerPricingPage() {
                         : '按模型计费单位设置客户售价。分组价格作为默认值，单模型或具体规格可以单独覆盖。'}
                 </p>
             </header>
-            <PartnerModelPrices endpoint="/api/partner/model-prices" side="retail" locale={locale} />
+            <PartnerDefaultTierSetting key={priceRevision} locale={locale} />
+            <PartnerModelPrices
+                endpoint="/api/partner/model-prices"
+                side="retail"
+                locale={locale}
+                onSaved={() => setPriceRevision((revision) => revision + 1)}
+            />
         </div>
     );
 }

@@ -345,7 +345,7 @@ export function KeyPricingBadge({
     ) : null;
 }
 
-/** Searchable group selector. Multiple groups intentionally start unselected. */
+/** Searchable group selector. */
 export function TierSelect({
     tiers,
     value,
@@ -602,20 +602,22 @@ function AliasEditor({
 export function KeysList({
     initialRows,
     tiers = [],
+    defaultTierKey,
     quotaLimitsEnabled = false,
     provisioning = { status: null, nextAttemptAt: null, ready: true },
     officialPricingUnavailable = false,
 }: {
     initialRows: KeyRow[];
     tiers?: TierOption[];
+    defaultTierKey?: string | null;
     quotaLimitsEnabled?: boolean;
     provisioning?: KeyProvisioningState;
     officialPricingUnavailable?: boolean;
 }) {
-    // Multi-tier accounts must deliberately select a group. Missing topology
-    // is an operator error; never invent a legacy `pool` tier in the browser.
-    const initialTier: string | null = tiers.length === 1 ? tiers[0].key : null;
-    const showTierChoice = tiers.length > 1;
+    // Undefined preserves the original single-option behavior. Null means the
+    // configured partner tier is unavailable; require an explicit choice even for one option.
+    const initialTier = defaultTierKey === undefined && tiers.length === 1 ? tiers[0].key : (defaultTierKey ?? null);
+    const showTierChoice = tiers.length > 1 || (tiers.length === 1 && initialTier === null);
     const tierLabel = (row: KeyRow) => {
         const tier = tiers.find((t) => t.key === row.tier);
         return (
