@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { LogIn } from 'lucide-react';
+import { OAuthButtons } from '@/components/auth/OAuthButtons';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
@@ -95,23 +96,7 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
                 </Button>
             </form>
 
-            {allowOAuth && (
-                <>
-                    <div className="my-6 flex items-center gap-3">
-                        <hr className="flex-1 border-0 border-t border-brand-border" />
-                        <span className="text-xs text-minor-ink">{m.orThirdParty}</span>
-                        <hr className="flex-1 border-0 border-t border-brand-border" />
-                    </div>
-                    <div className="flex flex-col gap-2">
-                        <Button href="/api/auth/oauth/google/start" variant="secondary" block>
-                            {m.withGoogle}
-                        </Button>
-                        <Button href="/api/auth/oauth/github/start" variant="secondary" block>
-                            {m.withGithub}
-                        </Button>
-                    </div>
-                </>
-            )}
+            {allowOAuth && <OAuthButtons />}
 
             <p className="m-0 mt-7 text-center text-sm text-minor-ink">
                 {m.noAccount}{' '}

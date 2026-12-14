@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { prepareOAuthStart, privateRedirect, setPartnerContext } from '@/lib/auth/oauth/partner';
 import { setOAuthCookie } from '@/lib/auth/oauth/cookies';
 import {
     buildGoogleAuthorizeUrl,
@@ -13,7 +14,7 @@ export const runtime = 'nodejs';
 
 const STATE_COOKIE = 'oauth_google_state';
 const PKCE_COOKIE = 'oauth_google_pkce';
-export async function GET(req?: Request) {
+export async function GET(req?: NextRequest) {
     const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
     const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI;
 
@@ -24,8 +25,9 @@ export async function GET(req?: Request) {
         return NextResponse.json({ error: 'oauth_not_configured' }, { status: 503 });
     }
 
-    const reauth = req && new URL(req.url).searchParams.get('reauth') === '1';
-    const state = (reauth ? 'security.' : '') + generateState();
+    const start = await prepareOAuthStart(req, 'google', redirectUri, generateState());
+    if (start instanceof NextResponse) return start;
+    const { state } = start;
     const codeVerifier = generatePkceVerifier();
     const codeChallenge = pkceChallengeFromVerifier(codeVerifier);
 
@@ -36,7 +38,8 @@ export async function GET(req?: Request) {
         codeChallenge,
     });
 
-    const res = NextResponse.redirect(authorizeUrl, { status: 302 });
+    const res = privateRedirect(new URL(authorizeUrl));
+    setPartnerContext(res, 'google', state, start.relay);
     setOAuthCookie(res, STATE_COOKIE, state);
     setOAuthCookie(res, PKCE_COOKIE, codeVerifier);
     return res;

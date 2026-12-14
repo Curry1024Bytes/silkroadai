@@ -33,7 +33,7 @@ export function brandCookieDomain(): string | undefined {
     return v && v.length > 0 ? v : undefined;
 }
 
-function sessionCookieDomain(req?: NextRequest): string | undefined {
+export function sessionCookieDomain(req?: NextRequest): string | undefined {
     const domain = brandCookieDomain();
     const hostHeader = req?.headers.get('host');
     if (!domain || !hostHeader) return domain;

@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { prepareOAuthStart, privateRedirect, setPartnerContext } from '@/lib/auth/oauth/partner';
 import { setOAuthCookie } from '@/lib/auth/oauth/cookies';
 import { buildGitHubAuthorizeUrl, generateState } from '@/lib/auth/oauth/github';
 
@@ -7,7 +8,7 @@ import { buildGitHubAuthorizeUrl, generateState } from '@/lib/auth/oauth/github'
 export const runtime = 'nodejs';
 
 const STATE_COOKIE = 'oauth_github_state';
-export async function GET(req?: Request) {
+export async function GET(req?: NextRequest) {
     const clientId = process.env.GITHUB_OAUTH_CLIENT_ID;
     const redirectUri = process.env.GITHUB_OAUTH_REDIRECT_URI;
 
@@ -18,11 +19,13 @@ export async function GET(req?: Request) {
         return NextResponse.json({ error: 'oauth_not_configured' }, { status: 503 });
     }
 
-    const reauth = req && new URL(req.url).searchParams.get('reauth') === '1';
-    const state = (reauth ? 'security.' : '') + generateState();
+    const start = await prepareOAuthStart(req, 'github', redirectUri, generateState());
+    if (start instanceof NextResponse) return start;
+    const { state } = start;
     const authorizeUrl = buildGitHubAuthorizeUrl({ clientId, redirectUri, state });
 
-    const res = NextResponse.redirect(authorizeUrl, { status: 302 });
+    const res = privateRedirect(new URL(authorizeUrl));
+    setPartnerContext(res, 'github', state, start.relay);
     setOAuthCookie(res, STATE_COOKIE, state);
     return res;
 }

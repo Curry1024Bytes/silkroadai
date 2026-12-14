@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import * as Sentry from '@sentry/nextjs';
 import {
     exchangeCodeForTokens,
@@ -6,6 +6,7 @@ import {
     GoogleOAuthError,
     type GoogleIdTokenClaims,
 } from '@/lib/auth/oauth/google';
+import { isCallbackHost } from '@/lib/auth/oauth/partner';
 import { finishOAuth, oauthFailure } from '@/lib/auth/oauth/finish';
 import { getOAuthCookie } from '@/lib/auth/oauth/cookies';
 
@@ -18,6 +19,10 @@ const PKCE_COOKIE = 'oauth_google_pkce';
 const PROVIDER = 'google';
 
 export async function GET(req: NextRequest) {
+    const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI;
+    if (!isCallbackHost(req, redirectUri)) {
+        return NextResponse.json({ error: 'invalid_oauth_site' }, { status: 403 });
+    }
     const url = new URL(req.url);
     const code = url.searchParams.get('code');
     const stateFromQuery = url.searchParams.get('state');
@@ -46,7 +51,6 @@ export async function GET(req: NextRequest) {
 
     const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
     const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
-    const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI;
     if (!clientId || !clientSecret || !redirectUri) {
         console.error(
             '[oauth/google/callback] missing env: GOOGLE_OAUTH_CLIENT_ID/SECRET/REDIRECT_URI must all be set',

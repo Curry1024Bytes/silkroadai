@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: outcome.error }, { status: outcome.error === 'link_conflict' ? 409 : 503 });
     }
     const res = NextResponse.json({ ok: true });
-    clearOAuthCookie(res, SIGNUP_COOKIE);
+    clearOAuthCookie(res, SIGNUP_COOKIE, req);
     setSessionCookie(res, await signSession(outcome.userId, outcome.tokenVersion), req);
     return res;
 }

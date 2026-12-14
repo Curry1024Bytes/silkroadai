@@ -132,7 +132,7 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
     });
 
     it('existing link (branch 1) → does NOT create a user (no re-attribution)', async () => {
-        mockOAuthFindUnique.mockResolvedValue({ user: { id: 'existing', status: 'active' } });
+        mockOAuthFindUnique.mockResolvedValue({ user: { id: 'existing', status: 'active', tenant_id: 'tenant-7' } });
         const out = await linkOrCreateOAuthUser(IDENTITY, 'tenant-7');
         expect(out).toEqual({ ok: true, userId: 'existing', branch: 1 });
         expect(mockUserCreate).not.toHaveBeenCalled();

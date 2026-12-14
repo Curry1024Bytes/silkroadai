@@ -14,6 +14,7 @@ import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/session';
+import { OAuthButtons } from '@/components/auth/OAuthButtons';
 import { BrandLogo } from '@/components/brand/BrandLogo';
 import { Card } from '@/components/ui/Card';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
@@ -69,6 +70,7 @@ export default async function RegisterPage() {
                 <Suspense fallback={<p className="text-sm text-muted-ink">{all.loading}</p>}>
                     <RegisterForm />
                 </Suspense>
+                {!isPlatform && tenant.status === 'active' && tenant.signup_enabled && <OAuthButtons signup />}
             </Card>
         </main>
     );

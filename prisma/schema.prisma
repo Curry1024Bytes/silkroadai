@@ -798,6 +798,16 @@ model EmailVerificationToken {
   @@map("email_verification_tokens")
 }
 
+/// 代理 OAuth 短时交接。仅存浏览器绑定的票据摘要与加密身份证明，兑换时原子删除。
+model OAuthHandoff {
+  digest     String   @id @db.VarChar(64)
+  proof      String
+  expires_at DateTime
+
+  @@index([expires_at])
+  @@map("oauth_handoffs")
+}
+
 // ── OAuth 账户绑定(W3 D6 起)──
 // 一个 portal user 可有多个 oauth_account(google + github + 未来),通过
 // (provider, provider_account_id) 唯一标识上游账号。OAuth-only user 的

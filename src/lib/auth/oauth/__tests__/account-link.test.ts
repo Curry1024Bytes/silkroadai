@@ -398,7 +398,9 @@ describe('linkOrCreateOAuthUser — signup_disabled gate (P6b-2 §3.2)', () => {
     });
 
     it('existing user (branch 1) still logs in even when signupEnabled=false', async () => {
-        mockOAuthFindUnique.mockResolvedValue({ user: { id: PORTAL_USER_ID, status: 'active' } });
+        mockOAuthFindUnique.mockResolvedValue({
+            user: { id: PORTAL_USER_ID, status: 'active', tenant_id: 'tenant-7' },
+        });
 
         const result = await linkOrCreateOAuthUser(
             { provider: PROVIDER, providerAccountId: ACCOUNT_ID, email: EMAIL },
@@ -411,7 +413,12 @@ describe('linkOrCreateOAuthUser — signup_disabled gate (P6b-2 §3.2)', () => {
 
     it('existing verified user (branch 2) still links even when signupEnabled=false', async () => {
         mockOAuthFindUnique.mockResolvedValue(null);
-        mockUserFindUnique.mockResolvedValue({ id: PORTAL_USER_ID, status: 'active', email_verified: true });
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            status: 'active',
+            tenant_id: 'tenant-7',
+            email_verified: true,
+        });
         mockOAuthCreate.mockResolvedValue({ id: 'oauth-row-1' });
 
         const result = await linkOrCreateOAuthUser(

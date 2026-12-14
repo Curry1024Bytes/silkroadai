@@ -127,6 +127,21 @@ describe('auth client islands in English', () => {
 });
 
 describe('auth server pages in English (getLocale → en)', () => {
+    it.each([
+        ['active', true, true, true],
+        ['active', false, true, false],
+        ['suspended', true, false, false],
+    ] as const)('partner OAuth buttons: %s / signup=%s', async (status, signup_enabled, login, register) => {
+        mockFindTenant.mockResolvedValue({ id: 'partner-a', brand_name: 'Partner', status, signup_enabled });
+        const loginPage = en(await LoginPage({}));
+        const signupPage = en(await RegisterPage());
+        for (const provider of ['google', 'github']) {
+            const href = `href="/api/auth/oauth/${provider}/start"`;
+            expect(loginPage.includes(href)).toBe(login);
+            expect(signupPage.includes(href)).toBe(register);
+        }
+    });
+
     it('/login — heading + locale switcher in the card header', async () => {
         const html = renderToString(await LoginPage({ searchParams: Promise.resolve({}) }));
         expect(html).toMatch(/>Welcome back<\/h1>/);

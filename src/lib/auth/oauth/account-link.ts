@@ -34,7 +34,7 @@ export interface OAuthIdentity {
 export type LinkOrCreateOutcome =
     | { ok: true; userId: string; branch: 1 | 2 | 3 }
     | { ok: true; branch: 4; tenantId?: string }
-    | { ok: false; error: 'account_disabled' | 'link_conflict' | 'signup_disabled' };
+    | { ok: false; error: 'account_disabled' | 'link_conflict' | 'signup_disabled' | 'wrong_site' };
 
 // Create only. A replay or a parallel signup must never link to or overwrite an
 // account that appeared between the OAuth callback and password submission.
@@ -119,10 +119,13 @@ export async function linkOrCreateOAuthUser(
                 provider_account_id: identity.providerAccountId,
             },
         },
-        select: { user: { select: { id: true, status: true } } },
+        select: { user: { select: { id: true, status: true, tenant_id: true } } },
     });
 
     if (existingLink) {
+        if (isPartnerTenant(tenantId) && existingLink.user.tenant_id !== tenantId) {
+            return { ok: false, error: 'wrong_site' };
+        }
         if (existingLink.user.status !== 'active') {
             return { ok: false, error: 'account_disabled' };
         }
@@ -132,10 +135,14 @@ export async function linkOrCreateOAuthUser(
     // No link yet. Look up by email for branches 2/3 vs branch 4.
     const userByEmail = await prisma.user.findUnique({
         where: { email: identity.email },
-        select: { id: true, status: true, email_verified: true },
+        select: { id: true, status: true, email_verified: true, tenant_id: true },
     });
 
     if (userByEmail) {
+        // Global email uniqueness must not silently link or verify another site's account.
+        if (isPartnerTenant(tenantId) && userByEmail.tenant_id !== tenantId) {
+            return { ok: false, error: 'wrong_site' };
+        }
         if (userByEmail.status !== 'active') {
             return { ok: false, error: 'account_disabled' };
         }

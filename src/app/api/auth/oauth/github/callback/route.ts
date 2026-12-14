@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import * as Sentry from '@sentry/nextjs';
 import {
     exchangeCodeForToken,
@@ -6,6 +6,7 @@ import {
     fetchGitHubVerifiedPrimaryEmail,
     GitHubOAuthError,
 } from '@/lib/auth/oauth/github';
+import { isCallbackHost } from '@/lib/auth/oauth/partner';
 import { finishOAuth, oauthFailure } from '@/lib/auth/oauth/finish';
 import { getOAuthCookie } from '@/lib/auth/oauth/cookies';
 
@@ -17,6 +18,10 @@ const STATE_COOKIE = 'oauth_github_state';
 const PROVIDER = 'github';
 
 export async function GET(req: NextRequest) {
+    const redirectUri = process.env.GITHUB_OAUTH_REDIRECT_URI;
+    if (!isCallbackHost(req, redirectUri)) {
+        return NextResponse.json({ error: 'invalid_oauth_site' }, { status: 403 });
+    }
     const url = new URL(req.url);
     const code = url.searchParams.get('code');
     const stateFromQuery = url.searchParams.get('state');
@@ -39,7 +44,6 @@ export async function GET(req: NextRequest) {
 
     const clientId = process.env.GITHUB_OAUTH_CLIENT_ID;
     const clientSecret = process.env.GITHUB_OAUTH_CLIENT_SECRET;
-    const redirectUri = process.env.GITHUB_OAUTH_REDIRECT_URI;
     if (!clientId || !clientSecret || !redirectUri) {
         console.error(
             '[oauth/github/callback] missing env: GITHUB_OAUTH_CLIENT_ID/SECRET/REDIRECT_URI must all be set',
