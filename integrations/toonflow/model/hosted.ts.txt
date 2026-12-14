@@ -1,4 +1,5 @@
 // Managed provider settings for the LLmRoute web workbench.
+import { catalogKey } from "./shared";
 import { z } from "zod";
 import { hostedMediaIds, hostedMediaSource } from "./mediaSource";
 
@@ -12,17 +13,28 @@ const catalogSchema = z.object({ data: z.array(z.object({
   inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
 })).max(2000) });
 type CatalogItem = z.infer<typeof catalogSchema>["data"][number];
-let catalog: CatalogItem[] = [];
-let expiresAt = 0;
-let pending: Promise<void> | undefined;
+type Catalog = { items: CatalogItem[]; expiresAt: number; pending?: Promise<void> };
+const catalogs = new Map<string, Catalog>();
+function scopedCatalog() {
+  const key = catalogKey();
+  let entry = catalogs.get(key);
+  if (!entry) {
+    for (const [id, value] of catalogs) if (!value.pending && value.expiresAt <= Date.now()) catalogs.delete(id);
+    entry = {items: [], expiresAt: 0};
+    catalogs.set(key, entry);
+  }
+  return entry;
+}
 
 export function hostedEnabled() {
   return process.env.TOONFLOW_LLMROUTE_HOSTED === "true";
 }
 
 export async function refreshHostedCatalog() {
-  if (!hostedEnabled() || Date.now() < expiresAt) return;
-  pending ??= (async () => {
+  if (!hostedEnabled()) return;
+  const cache = scopedCatalog();
+  if (Date.now() < cache.expiresAt) return;
+  cache.pending ??= (async () => {
     try {
       const response = await fetch(`${apiUrl}/models`, {
         redirect: "error", headers: { Authorization: `Bearer ${marker}`, Accept: "application/json" },
@@ -30,20 +42,20 @@ export async function refreshHostedCatalog() {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const parsed = catalogSchema.parse(await response.json());
-      catalog = [...new Map(parsed.data.filter(item => item.modality === "text" || (mediaIds.has(item.id) && item.modality === (item.id === "sd-2-mini" ? "video" : "image"))).map(item => [item.id, item])).values()];
-      expiresAt = Date.now() + 60000;
+      cache.items = [...new Map(parsed.data.filter(item => item.modality === "text" || (mediaIds.has(item.id) && item.modality === (item.id === "sd-2-mini" ? "video" : "image"))).map(item => [item.id, item])).values()];
+      cache.expiresAt = Date.now() + 60000;
     } catch {
       // A failed refresh never invents availability for models absent from the catalog.
-      catalog = [];
-      expiresAt = Date.now() + 5000;
+      cache.items = [];
+      cache.expiresAt = Date.now() + 5000;
     }
-  })().finally(() => { pending = undefined; });
-  await pending;
+  })().finally(() => { cache.pending = undefined; });
+  await cache.pending;
 }
 
 export function hostedProviders() {
   return [{ id: "llmRoute", label: "LLmRoute", apiUrl, apiKey: marker, protocol: "openai-completions" as const,
-    models: catalog.filter(item => item.modality === "text").map(item => ({
+    models: scopedCatalog().items.filter(item => item.modality === "text").map(item => ({
       id: item.id, label: item.display_name || item.displayName || item.label || item.id,
       contextWindow: item.context_window ?? item.inputTokenLimit ?? 262144,
       maxOutputTokens: item.max_output_tokens ?? item.outputTokenLimit ?? 32768,
@@ -54,7 +66,7 @@ export function hostedProviders() {
 export async function hostedSettings(settings: Record<string, unknown>) {
   if (!hostedEnabled()) return settings;
   await refreshHostedCatalog();
-  return { ...settings, llmrouteHosted: true, llmrouteCatalog: catalog, helloCompleted: true, customProviders: hostedProviders(),
+  return { ...settings, llmrouteHosted: true, llmrouteCatalog: scopedCatalog().items, helloCompleted: true, customProviders: hostedProviders(),
     mediaProviderConfigs: {}, toonflowAccount: null, toonflowProvider: null };
 }
 
@@ -71,11 +83,11 @@ export function preserveUnmanagedSettings(settings: Record<string, unknown>, pre
 
 export function hostedMediaAvailable(model: string) {
   const modality = model === "sd-2-mini" ? "video" : "image";
-  return catalog.some(item => item.id === model && item.modality === modality);
+  return scopedCatalog().items.some(item => item.id === model && item.modality === modality);
 }
 
 export function hostedMediaLabel(model: string) {
-  const item = catalog.find(item => item.id === model);
+  const item = scopedCatalog().items.find(item => item.id === model);
   return item?.display_name || item?.displayName || item?.label;
 }
 

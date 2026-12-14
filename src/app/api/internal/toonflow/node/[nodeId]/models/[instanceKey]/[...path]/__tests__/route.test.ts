@@ -92,6 +92,23 @@ describe('dynamic node model route', () => {
         expect(beginWorkspaceActivity).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
     });
+    it('binds shared model calls to the active workspace and rejects mixed node modes', async () => {
+        workspaceFind.mockResolvedValue({ ...row, shared_revision: 0 });
+        expect((await request()).status).toBe(403);
+        vi.mocked(authenticateWorkerNode).mockResolvedValue({ id: nodeId, shared_runtime: true } as NonNullable<
+            Awaited<ReturnType<typeof authenticateWorkerNode>>
+        >);
+        workspaceFind.mockResolvedValueOnce(row);
+        expect((await request()).status).toBe(403);
+        vi.mocked(resolveActiveStudioAccount).mockResolvedValueOnce({ ...account, tenant_id: 'another-partner' });
+        expect((await request()).status).toBe(403);
+        expect((await request()).status).toBe(200);
+        expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id);
+        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(beginWorkspaceActivity).not.toHaveBeenCalled();
+        expect(endWorkspaceActivity).not.toHaveBeenCalled();
+    });
     it('rejects an inactive grant or current tenant that differs from the stored workspace', async () => {
         vi.mocked(resolveActiveStudioAccount).mockResolvedValueOnce(null);
         expect((await request()).status).toBe(401);

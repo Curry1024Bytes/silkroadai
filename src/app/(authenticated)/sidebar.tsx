@@ -158,7 +158,7 @@ function NavigationPanel({
                                     return (
                                         <li key={item.href}>
                                             {item.method === 'post' ? (
-                                                <form action={item.href} method="post">
+                                                <form action={item.href} method="post" target="_blank" rel="noopener">
                                                     <button
                                                         type="submit"
                                                         className={`${rowClass} w-full cursor-pointer text-left`}

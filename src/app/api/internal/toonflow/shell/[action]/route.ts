@@ -25,6 +25,7 @@ export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{ action: string }> };
 const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
 const deny = (status: number) => new NextResponse(null, { status, headers });
+const verifiedHosts = new Map<string, number>();
 const checkpointId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function shellOrigin(request: NextRequest) {
@@ -45,7 +46,11 @@ export async function GET(request: NextRequest, context: Context) {
             status: 303,
             headers,
         });
-    const workspace = await getWorkspace(account.tenant.id, account.user.id);
+    const existing = await getWorkspace(account.tenant.id, account.user.id);
+    const workspace =
+        !existing && process.env.TOONFLOW_SHARED_NODE_ID
+            ? await ensureWorkspace(account.tenant.id, account.user.id)
+            : existing;
     const configuredSuffix = getToonflowConfig()!.baseDomain.slice('studio.'.length);
     const workspaceHost = workspace?.host;
     const workspaceLabel = workspaceHost?.endsWith('.' + configuredSuffix)
@@ -79,7 +84,8 @@ iframe{display:none;flex:1;min-height:0;width:100%;border:0}
 <main id="waiting"><h1>正在准备创作台</h1><p id="state" aria-live="polite">连接工作台…</p><button id="retry" type="button" hidden>重试</button></main>
 <iframe id="studio" name="studio" title="创作台" allow="fullscreen" allowfullscreen></iframe><script nonce="${nonce}">
 const origin = ${JSON.stringify(frameOrigin)};
-const cloudEnabled = ${process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true'};
+let shared = ${workspace?.shared_revision != null};
+let cloudEnabled = ${workspace?.shared_revision == null && process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true'};
 const waiting = document.getElementById('waiting');
 const state = document.getElementById('state');
 const retry = document.getElementById('retry');
@@ -140,7 +146,7 @@ function finishOperation(ok, localSaved = false) {
   frame.inert = false;
   updateUnloadPrompt();
   if (ok && kind === 'exit') { goToPortal(); return; }
-  operationState.textContent = ok ? (cloudEnabled ? '本地已保存。' : '已保存到工作台本地。') : localSaved ? '本地已保存，云端副本尚未确认，请重试。' : '未能确认保存，最近的更改可能尚未保存。';
+  operationState.textContent = ok ? (shared ? '已保存到云端。' : cloudEnabled ? '本地已保存。' : '已保存到工作台本地。') : localSaved ? '本地已保存，云端副本尚未确认，请重试。' : '未能确认保存，最近的更改可能尚未保存。';
   if (!ok && kind === 'exit') {
     exit.textContent = '重试保存并返回';
     leave.hidden = false;
@@ -320,6 +326,11 @@ async function refresh() {
     if (res.status === 401 || res.status === 403) { if (!needsUnloadPrompt()) location.reload(); return; }
     if (!res.ok) throw new Error('unavailable');
     const value = await res.json();
+    if (value.shared && !shared) {
+      shared = true;
+      cloudEnabled = false;
+      cloudState.textContent = '';
+    }
     if (cloudEnabled && !operation && !innerCheckpoint && sequence === syncSequence && value.checkpoint)
       showCloud(value.checkpoint);
     if (value.state === 'dns_failed' || value.state === 'gateway_failed' || value.state === 'migration_required') {
@@ -371,7 +382,9 @@ retry.addEventListener('click', () => {
   if (needsUnloadPrompt() && !confirm('工作台连接中断，最近的修改可能尚未保存。仍要重新加载吗？')) return;
   resetFrame(); loadFailed = false; activate = true; refresh();
 });
-refresh(); setInterval(refresh, 10000);
+refresh();
+setInterval(() => { if (activate && !started && retry.hidden) refresh(); }, 1000);
+setInterval(refresh, 10000);
 </script></html>`;
     const response = new NextResponse(html, {
         headers: {
@@ -445,19 +458,22 @@ export async function POST(request: NextRequest, context: Context) {
             );
             return NextResponse.json(status, { headers });
         }
+        const existingWorkspace = await getWorkspace(account.tenant.id, account.user.id);
         const checkpoint =
-            process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true'
+            existingWorkspace?.shared_revision == null && process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true'
                 ? await getLatestWorkspaceCheckpoint(account.tenant.id, account.user.id)
                 : null;
         const checkpointPayload = checkpoint ? { checkpoint } : {};
         const frameNeeded = request.headers.get('x-toonflow-frame-needed') === '1';
         // Status polls must not refresh the workspace's activity or reallocate
         // a stopped workspace. A frame launch is an explicit activation.
-        const existingWorkspace = await getWorkspace(account.tenant.id, account.user.id);
         if (existingWorkspace?.instance_key.startsWith('u')) {
             return NextResponse.json({ state: 'migration_required' }, { headers });
         }
-        const workspace = frameNeeded ? await ensureWorkspace(account.tenant.id, account.user.id) : existingWorkspace;
+        const workspace =
+            frameNeeded && existingWorkspace?.shared_revision == null
+                ? await ensureWorkspace(account.tenant.id, account.user.id)
+                : existingWorkspace;
         if (!workspace) return NextResponse.json({ state: 'stopped', ...checkpointPayload }, { headers });
         const workspaceOrigin = 'https://' + workspace.host;
         if (workspace.state !== 'ready')
@@ -470,8 +486,9 @@ export async function POST(request: NextRequest, context: Context) {
         if (!frameNeeded)
             return NextResponse.json({ state: 'ready', origin: workspaceOrigin, ...checkpointPayload }, { headers });
         const launchDeadline = AbortSignal.timeout(14_000);
+        const shouldProbe = workspace.shared_revision == null || (verifiedHosts.get(workspace.host) ?? 0) <= Date.now();
         try {
-            await ensureWorkspaceDns(workspace.host, launchDeadline);
+            if (shouldProbe) await ensureWorkspaceDns(workspace.host, launchDeadline);
         } catch (error) {
             if (error instanceof WorkspaceDnsError) {
                 return NextResponse.json(
@@ -482,7 +499,13 @@ export async function POST(request: NextRequest, context: Context) {
             throw error;
         }
         try {
-            await verifyWorkspaceGateway(workspace.host, launchDeadline);
+            if (shouldProbe) {
+                await verifyWorkspaceGateway(workspace.host, launchDeadline);
+                if (workspace.shared_revision != null) {
+                    if (verifiedHosts.size >= 1024) verifiedHosts.clear();
+                    verifiedHosts.set(workspace.host, Date.now() + 30_000);
+                }
+            }
         } catch (error) {
             if (error instanceof WorkspaceGatewayError) {
                 return NextResponse.json({ state: 'gateway_failed' }, { headers });
@@ -494,7 +517,12 @@ export async function POST(request: NextRequest, context: Context) {
         const ticket = await issueWorkspaceTicket(session);
         if (!ticket) return deny(401);
         return NextResponse.json(
-            { state: 'ready', origin: workspaceOrigin, ticket, ...checkpointPayload },
+            {
+                state: 'ready',
+                origin: workspaceOrigin,
+                ticket,
+                ...(workspace.shared_revision != null ? { shared: true } : checkpointPayload),
+            },
             { headers },
         );
     } catch {

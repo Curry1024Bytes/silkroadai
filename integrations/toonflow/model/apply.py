@@ -241,6 +241,98 @@ def apply(root):
         + "export const hostedMediaIds = " + json.dumps([*IMAGE_SPECS, "sd-2-mini"]) + ";\n"
         + "export const hostedMediaSource = " + json.dumps(managed_media_source(), ensure_ascii=False) + ";\n"
     )
+    changes[hosted_dir / "shared.ts"] = (HERE / "shared.ts.txt").read_text()
+    edit("apps/server/src/app.ts", [
+        ('  app.use(cors());', '''  const { sharedAccess, shared } = await import("@/utils/llmroute/shared");
+  if (shared) app.use(sharedAccess);
+  else app.use(cors());'''),
+    ])
+    edit("apps/server/src/index.ts", [
+        ('await startMultiTenantRuntime(app);', '''const shared = process.env.TOONFLOW_SHARED_RUNTIME === "true";
+if (shared) {
+  const fs = await import("node:fs");
+  process.umask(0o007);
+  fs.rmSync(resolve(dataDirectory, "shared"), { recursive: true, force: true });
+  fs.rmSync("/run/toonflow/studio.sock", { force: true });
+} else await startMultiTenantRuntime(app);'''),
+        ('const server = app.listen(realPort,', 'const server = app.listen(shared ? "/run/toonflow/studio.sock" : realPort,'),
+        ('  if (error) throw error;', '  if (error) throw error;\n  if (shared) return;'),
+    ])
+    edit("packages/file/src/access.ts", [
+        ('    controller.signal.throwIfAborted();\n    return release;',
+         '    controller.signal.throwIfAborted();\n    await (globalThis as any).llmrouteFileAccess?.(paths, kind);\n    return release;'),
+    ])
+    for component in ['workspace/index', 'assets/index', 'media/tasks', 'personalization']:
+        path = root / ('apps/server/src/utils/' + component + '.ts')
+        imported = 'dataRoot, withWorkspaceTask, sharedWrite' if component == 'media/tasks' else 'dataRoot'
+        changes[path] = 'import { ' + imported + ' } from "@/utils/llmroute/shared";\n' + changes.get(path, path.read_text()).replace('dirname(conf.path)', 'dataRoot(dirname(conf.path))')
+    edit('apps/server/src/utils/media/tasks.ts', [
+        ('async function persist(task: MediaTask, exclusive = false) {',
+         'async function persist(task: MediaTask, exclusive = false) {\n  return sharedWrite(() => persistRecord(task, exclusive));\n}\n\nasync function persistRecord(task: MediaTask, exclusive: boolean) {'),
+        ('task.completion = execute(task, resume);', 'task.completion = withWorkspaceTask(() => execute(task, resume));'),
+    ])
+    edit('apps/server/src/agent/tools/index.ts', [
+        ('import { hostedEnabled }', 'import { shared } from "@/utils/llmroute/shared";\nimport { hostedEnabled }'),
+        ('  const tools = createPluginMarketTools(question);', '  const tools: ToolDefinition[] = shared ? [] : createPluginMarketTools(question);'),
+        ('  for (const item of await listTools()) {', '  for (const item of await listTools()) {\n    if (shared && !["askUser", "assetOperator", "workspace", "canvas"].includes(item.name)) continue;'),
+        ('  if (includeMcp) appendTools', '  if (includeMcp && !shared) appendTools'),
+    ])
+    edit('apps/server/src/agent/runtime/index.ts', [
+        ('if (!scheduled && !isMultiTenantEnabled())', 'if (!scheduled && process.env.TOONFLOW_SHARED_RUNTIME !== "true" && !isMultiTenantEnabled())'),
+    ])
+    edit('apps/server/src/routes/agent.ts', [
+        ('import u from "@/utils";', 'import u from "@/utils";\nimport { sharedWrite, withWorkspaceTask } from "@/utils/llmroute/shared";'),
+        ('    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context, question: questions.context, signal: controller.signal, onCancel: stop }, send);',
+         '    const publish = send;\n    await withWorkspaceTask(async () => {\n      try { await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context, question: questions?.context, signal: controller.signal, onCancel: stop }, publish); }\n      finally { await sharedWrite(); }\n    });'),
+    ])
+    edit('apps/server/src/routes/workspaces/files/stream.ts', [
+        ('  const file = await u.workspaceFile.resolveWorkspacePath(directory, path);', '''  if (process.env.TOONFLOW_SHARED_RUNTIME === "true") await u.workspace.resolveWorkspace(req, directory);
+  const file = await u.workspaceFile.resolveWorkspacePath(directory, path);'''),
+    ])
+    edit('apps/server/src/routes/settings/get.ts', [
+        ('import u from "@/utils";', 'import u from "@/utils";\nimport { shared, readSettings, personalSettings } from "@/utils/llmroute/shared";'),
+        ('  const user = u.multiTenant.requestIdentity(req);', '''  if (shared) {
+    const { settings, revision } = await readSettings();
+    res.set("X-Toonflow-Settings-Revision", String(revision));
+    const saved = { ...u.multiTenant.userSettings(settings), personalization: personalSettings(settings) };
+    return res.json(success(await hostedSettings({ ...saved, multiTenantEnabled: false })));
+  }
+  const user = u.multiTenant.requestIdentity(req);'''),
+    ])
+    edit('apps/server/src/routes/settings/save.ts', [
+        ('import u from "@/utils";', 'import u from "@/utils";\nimport { shared, writeSettings, personalSettings } from "@/utils/llmroute/shared";'),
+        ('  const user = u.multiTenant.requestIdentity(req);', '''  if (shared) {
+    const saved = { ...u.multiTenant.userSettings(settings), personalization: personalSettings(settings) };
+    const revision = await writeSettings(saved, req.body.expectedRevision);
+    res.set("X-Toonflow-Settings-Revision", String(revision));
+    return res.json(success(await hostedSettings({ ...saved, multiTenantEnabled: false, aiModels: await u.ai.listAiModels() }), "设置已保存"));
+  }
+  const user = u.multiTenant.requestIdentity(req);'''),
+    ])
+    edit('apps/server/src/utils/personalization.ts', [
+        ('import { dataRoot }', 'import { dataRoot, shared, current }'),
+        ('export function isMemoryEnabled() {', 'export function isMemoryEnabled() {\n  if (shared) return current().memoryEnabled;'),
+    ])
+    edit('apps/server/src/agent/runtime/sessions.ts', [
+        ('const activeRuns = new Map<string, ActiveAgentRun>();',
+         'import { catalogKey } from "@/utils/llmroute/shared";\nconst activeRuns = new Map<string, ActiveAgentRun>();'),
+        ('if (activeRuns.has(run.runId))', 'const key = `${catalogKey()}:${run.runId}`;\n  if (activeRuns.has(key))'),
+        ('activeRuns.set(run.runId, run)', 'activeRuns.set(key, run)'),
+        ('activeRuns.delete(run.runId)', 'activeRuns.delete(key)'),
+        ('const run = activeRuns.get(runId);', 'const key = `${catalogKey()}:${runId}`;\n    const run = activeRuns.get(key);'),
+        ('activeRuns.get(runId) !== run', 'activeRuns.get(key) !== run'),
+    ])
+    # Run persistence after the last handler resolves, independent of HTTP disconnects.
+    for route in ('settings/save', 'settings/personalization/save', 'agent/create', 'agent/branch',
+                  'agent/rename', 'agent/message', 'agent/command', 'assets/mkdir', 'assets/remove',
+                  'assets/rename', 'assets/save', 'workspaces/files/copy', 'workspaces/files/mkdir',
+                  'workspaces/files/remove', 'workspaces/files/rename', 'workspaces/files/write'):
+        path = root / 'apps/server/src/routes' / (route + '.ts')
+        handler = changes.get(path, path.read_text()).rstrip()
+        if not handler.endswith('});') or 'res.json' not in handler and '.json(' not in handler:
+            raise RuntimeError('Unexpected JSON handler: ' + route)
+        handler = replace_once(handler, 'async (req, res) => {', 'sharedMutation(async (req, res) => {')
+        changes[path] = 'import { sharedMutation } from "@/utils/llmroute/shared";\n' + handler[:-3] + '}));\n'
     # Validate every anchor before modifying the checkout.
     for path, content in changes.items():
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -251,6 +251,18 @@ def persisted_tasks(data):
     return count
 
 
+def verified_image_revision(config):
+    tag = config["image"]
+    require(IMAGE.fullmatch(tag), "invalid_image")
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", config["imageId"]), "invalid_image_id")
+    revision = tag.rsplit("-", 1)[1]
+    image = json.loads(run(*DOCKER, "image", "inspect", tag))[0]
+    require(image["Id"] == config["imageId"], "image_mismatch")
+    require(image["Os"] == "linux" and image["Architecture"] == "amd64", "image_architecture")
+    require(image["Config"]["Labels"].get("org.llmroute.integration.revision") == revision, "image_revision")
+    return revision
+
+
 class Runtime:
     def __init__(self, config, token, records):
         self.config = config
@@ -259,13 +271,7 @@ class Runtime:
         self.root = Path(config["dataRoot"])
         self.group = grp.getgrnam(config["gatewayGroup"]).gr_gid
         self.image = config["image"]
-        require(IMAGE.fullmatch(self.image), "invalid_image")
-        require(re.fullmatch(r"sha256:[a-f0-9]{64}", config["imageId"]), "invalid_image_id")
-        self.revision = self.image.rsplit("-", 1)[1]
-        image = json.loads(run(*DOCKER, "image", "inspect", self.image))[0]
-        require(image["Id"] == config["imageId"], "image_mismatch")
-        require(image["Os"] == "linux" and image["Architecture"] == "amd64", "image_architecture")
-        require(image["Config"]["Labels"].get("org.llmroute.integration.revision") == self.revision, "image_revision")
+        self.revision = verified_image_revision(config)
         self.storage = WorkspaceStorage.from_config(config)
         self.persist = None
         self.checkpoint_captured = None

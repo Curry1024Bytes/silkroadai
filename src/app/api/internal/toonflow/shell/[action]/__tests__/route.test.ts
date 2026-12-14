@@ -217,6 +217,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 describe('studio shell route', () => {
+    it('reuses shared gateway probes but checks routing and issues a fresh ticket on each open', async () => {
+        vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
+        vi.mocked(getWorkspace).mockResolvedValue({ ...workspace, shared_revision: 0 });
+        const open = () => POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
+        for (let i = 0; i < 2; i++)
+            expect(await (await open()).json()).toMatchObject({ state: 'ready', shared: true, ticket });
+        expect(ensureWorkspaceDns).toHaveBeenCalledTimes(1);
+        expect(verifyWorkspaceGateway).toHaveBeenCalledTimes(1);
+        expect(getLatestWorkspaceCheckpoint).not.toHaveBeenCalled();
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(issueWorkspaceTicket).toHaveBeenCalledTimes(2);
+        vi.mocked(getRoutableWorkspace).mockResolvedValueOnce(null);
+        expect(await (await open()).json()).toMatchObject({ state: 'offline' });
+        expect(issueWorkspaceTicket).toHaveBeenCalledTimes(2);
+    });
     it('sets a pending host-only session after a successful one-time bootstrap', async () => {
         const res = await POST(
             request(

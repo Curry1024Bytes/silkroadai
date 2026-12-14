@@ -92,6 +92,7 @@ export async function requestWorkspaceCheckpoint(
             where: { tenant_id_user_id: { tenant_id: tenantId, user_id: userId } },
             include: { node: true },
         });
+        if (workspace?.shared_revision != null) return { state: 'disabled' };
         const prior = await tx.toonflowWorkspaceOperation.findUnique({ where: { id: requestId } });
         if (prior) {
             return prior.kind === 'checkpoint' && prior.workspace_id === workspace?.id
@@ -281,12 +282,13 @@ async function availableNode(
     policy: ToonflowResourcePolicy,
     now: Date,
 ) {
-    const allocated = await tx.toonflowWorkspace.findMany({ where: { node_id: { not: null } } });
+    const allocated = await tx.toonflowWorkspace.findMany({ where: { node_id: { not: null }, shared_revision: null } });
     const running = allocated.filter((row) => row.id !== workspace.id && RUNNING.includes(row.state));
     if (policy.max_running > 0 && running.length >= policy.max_running) return null;
     const nodes = await tx.toonflowWorkerNode.findMany({
         where: {
             state: 'active',
+            shared_runtime: false,
             ...(workspace.node_id ? { id: workspace.node_id } : {}),
             ...(workspace.storage_mode === 'object' ? { storage_mode: 'object' } : {}),
         },
@@ -324,13 +326,41 @@ async function schedule(
     policy: ToonflowResourcePolicy,
     now: Date,
 ) {
-    if (!policy.enabled || (await pendingOperation(tx, workspace.id))) return workspace;
+    if (workspace.shared_revision != null || !policy.enabled || (await pendingOperation(tx, workspace.id)))
+        return workspace;
     if (!(await confirmEntitlement(tx, workspace.tenant_id, workspace.user_id))) return workspace;
     if (!['pending', 'waiting', 'stopped', 'failed'].includes(workspace.state)) return workspace;
     const admissible =
         workspace.storage_mode !== 'object' ||
         workspace.node_id ||
         (await objectBudgetFits(tx, policy, workspace.storage_quota_bytes));
+    const sharedNode = process.env.TOONFLOW_SHARED_NODE_ID;
+    // Existing volumes only switch via the verified, offline import. No fallback to
+    // an empty shared directory when there was ever a legacy writer.
+    if (sharedNode && !workspace.node_id && workspace.generation === 0 && !workspace.legacy_imported_at) {
+        const node =
+            UUID.test(sharedNode) && admissible && workspace.storage_mode === 'object'
+                ? await tx.toonflowWorkerNode.findUnique({ where: { id: sharedNode } })
+                : null;
+        if (
+            node?.shared_runtime &&
+            node.state === 'active' &&
+            node.storage_mode === 'object' &&
+            latestHeartbeat(node, policy, now)
+        ) {
+            return tx.toonflowWorkspace.update({
+                where: { id: workspace.id },
+                data: {
+                    node_id: node.id,
+                    state: 'ready',
+                    shared_revision: 0,
+                    cache_present: true,
+                    cache_used_bytes: 0n,
+                },
+            });
+        }
+        return tx.toonflowWorkspace.update({ where: { id: workspace.id }, data: { state: 'waiting' } });
+    }
     const node = admissible ? await availableNode(tx, workspace, policy, now) : null;
     if (!node) {
         if (workspace.node_id && workspace.state === 'failed') return workspace;
@@ -601,6 +631,7 @@ async function queueIdleStop(
 export async function pollWorkerNode(nodeId: string, bearer: string | null, report: NodeReport) {
     return coordinated(async (tx, policy) => {
         const node = await authenticateNode(tx, nodeId, bearer);
+        if (node.shared_runtime) throw new StudioSchedulerError('shared_node', 403);
         if (report.imageRevision !== node.image_revision)
             throw new StudioSchedulerError('image_revision_mismatch', 403);
         if (node.storage_mode !== (report.storageMode ?? 'local'))
@@ -1006,6 +1037,7 @@ export async function requestWorkspaceMigration(workspaceId: string, backupId: s
         const target = await tx.toonflowWorkerNode.findUnique({ where: { id: destinationNodeId } });
         if (
             !target ||
+            target.shared_runtime ||
             target.state !== 'active' ||
             !latestHeartbeat(target, policy, new Date()) ||
             (workspace.storage_mode === 'object' && target.storage_mode !== 'object')
@@ -1025,6 +1057,20 @@ export async function requestWorkspaceMigration(workspaceId: string, backupId: s
 export async function requestWorkspaceResize(workspaceId: string, quotaBytes: bigint) {
     return coordinated(async (tx, policy) => {
         if (!policy?.enabled || quotaBytes <= 0n) throw new StudioSchedulerError('invalid_storage_quota', 400);
+        const shared = await tx.toonflowWorkspace.findFirst({
+            where: { id: workspaceId, shared_revision: { not: null } },
+        });
+        if (shared) {
+            const additional = quotaBytes - shared.storage_quota_bytes;
+            if (additional < 0n) throw new StudioSchedulerError('quota_shrink_unsupported', 400);
+            if (additional === 0n) return shared;
+            if (!(await objectBudgetFits(tx, policy, additional)))
+                throw new StudioSchedulerError('object_storage_capacity');
+            return tx.toonflowWorkspace.update({
+                where: { id: workspaceId },
+                data: { storage_quota_bytes: quotaBytes },
+            });
+        }
         const { workspace, node } = await stoppedWorkspace(tx, workspaceId);
         if (quotaBytes < workspace.storage_quota_bytes) throw new StudioSchedulerError('quota_shrink_unsupported', 400);
         if (quotaBytes === workspace.storage_quota_bytes) return workspace;
@@ -1102,6 +1148,7 @@ export async function registerWorkerNode(input: {
     diskBytes: bigint;
     maxRunning: number;
     storageMode?: 'local' | 'object';
+    sharedRuntime?: boolean;
 }) {
     const origin = new URL(input.privateOrigin);
     if (
@@ -1115,6 +1162,7 @@ export async function registerWorkerNode(input: {
         input.diskBytes <= 0n ||
         !Number.isSafeInteger(input.maxRunning) ||
         input.maxRunning < 0 ||
+        (input.sharedRuntime && input.storageMode !== 'object') ||
         !['local', 'object'].includes(input.storageMode ?? 'local')
     )
         throw new StudioSchedulerError('invalid_node_configuration', 400);
@@ -1129,6 +1177,7 @@ export async function registerWorkerNode(input: {
             disk_bytes: input.diskBytes,
             max_running: input.maxRunning,
             storage_mode: input.storageMode ?? 'local',
+            shared_runtime: input.sharedRuntime === true,
             credential_hash: hash(bearer),
             state: 'active',
         },
@@ -1138,16 +1187,23 @@ export async function registerWorkerNode(input: {
 }
 
 /** Maintenance changes share the allocation lock. A disabled node must have no
- * unsettled operation or potentially live workspace. */
+ * unsettled operation or potentially live dedicated workspace. Shared workspaces
+ * stay ready on disk. Disable only after draining and stopping the shared service. */
 export async function setWorkerNodeState(nodeId: string, state: 'active' | 'draining' | 'disabled') {
     if (!UUID.test(nodeId) || !['active', 'draining', 'disabled'].includes(state))
         throw new StudioSchedulerError('invalid_node_configuration', 400);
-    return coordinated(async (tx) => {
+    return coordinated(async (tx, policy) => {
         const node = await tx.toonflowWorkerNode.findUnique({ where: { id: nodeId } });
         if (!node) throw new StudioSchedulerError('node_not_found', 404);
         if (state === 'disabled') {
+            if (
+                node.shared_runtime &&
+                node.state !== 'disabled' &&
+                (node.state !== 'draining' || (policy && latestHeartbeat(node, policy, new Date())))
+            )
+                throw new StudioSchedulerError('node_has_active_workspaces');
             const running = await tx.toonflowWorkspace.findFirst({
-                where: { node_id: nodeId, state: { in: RUNNING } },
+                where: { node_id: nodeId, shared_revision: null, state: { in: RUNNING } },
             });
             const pending = await tx.toonflowWorkspaceOperation.findFirst({
                 where: { node_id: nodeId, state: { in: OPEN_OPERATION } },

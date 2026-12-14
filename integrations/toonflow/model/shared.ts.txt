@@ -1,0 +1,344 @@
+// The private gateway supplies the workspace key after Portal authorization.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, writeFile, rename, rm, lstat, truncate, utimes } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { extname, join, relative, resolve, sep } from "node:path";
+import type { Request, Response, NextFunction } from "express";
+
+export const shared = process.env.TOONFLOW_SHARED_RUNTIME === "true";
+const sockets = "/run/toonflow";
+const nativeFetch = globalThis.fetch;
+const context = new AsyncLocalStorage<Workspace>();
+const sessions = new Map<string, Workspace>();
+const cacheRoot = join(process.env.TOONFLOW_DATA_DIR ?? "/app/data", "shared");
+const maxSessions = 64;
+const checksum = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+const routes = new Set([
+  "multiTenant/user/session", "settings/get", "settings/save", "settings/personalization/get", "settings/personalization/save", "ai/models", "ai/generate", "ai/media/models",
+  "ai/media/price", "ai/media/generate", "ai/media/tasks/status", "ai/media/tasks/cancel", "nodes/get", "nodes/files",
+  "agent", "agent/list", "agent/create", "agent/get", "agent/branch", "agent/rename", "agent/message",
+  "agent/command", "agent/queue", "agent/queue/steer", "agent/answer", "agent/stop", "agent/canvasResult",
+  "agent/mentionSource", "agent/skills", "providers/media/list",
+  "ext/list", "ext/read", "tools/get", "tools/renderers", "workspaces/list", "workspaces/check", "workspaces/selectDirectory",
+  ...["copy", "link", "list", "mkdir", "read", "remove", "rename", "stream", "write", "export"].map(name => `workspaces/files/${name}`),
+  ...["list", "mkdir", "read", "remove", "rename", "save"].map(name => `assets/${name}`),
+].map(name => `/api/${name}`));
+
+type Entry = {path: string; kind: "directory" | "document" | "media"; sha256: string; size: number; mtime_ms: number; content: string};
+function unavailable(status = 503) {
+  return Object.assign(new Error(status === 413 ? "创作台存储空间不足" : "工作区同步失败，请重新加载"), { status });
+}
+async function storage(key: string, action: string, body: object) {
+  const response = await nativeFetch(`http://localhost/${key}/${action}`, {
+    unix: `${sockets}/storage.sock`, method: "POST", body: JSON.stringify(body), redirect: "error",
+    signal: AbortSignal.timeout(120000),
+  });
+  if (!response.ok) throw unavailable(response.status);
+  return response;
+}
+
+async function stamp(path: string) {
+  const stat = await lstat(path, { bigint: true });
+  if (stat.isDirectory()) return "dir";
+  if (!stat.isFile() || stat.nlink !== 1n) throw unavailable();
+  return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+class Workspace {
+  readonly root: string;
+  readonly pending = new Map<string, Entry>();
+  readonly downloads = new Map<string, Promise<void>>();
+  readonly known = new Map<string, string>();
+  readonly media = new Map<string, string>();
+  revision = 0;
+  memoryEnabled = true;
+  failed = false;
+  active = 0;
+  lastUsed = Date.now();
+  readonly ready: Promise<void>;
+  private writes = Promise.resolve();
+
+  constructor(readonly key: string) {
+    this.root = join(cacheRoot, key);
+    this.ready = this.open();
+  }
+
+  async open() {
+    const data = await (await storage(this.key, "open", {})).json() as {revision: number; entries: Entry[]};
+    this.revision = data.revision;
+    await rm(this.root, { recursive: true, force: true });
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    for (const entry of data.entries) {
+      const path = resolve(this.root, entry.path);
+      if (!path.startsWith(this.root + sep)) throw unavailable();
+      if (entry.kind === "directory") await mkdir(path, { mode: 0o700 });
+      else {
+        if (entry.kind === "media") {
+          // Sparse placeholders preserve listing sizes. Only actual reads fetch a blob.
+          await writeFile(path, "", { flag: "wx" });
+          await truncate(path, entry.size);
+          this.pending.set(path, entry);
+          this.media.set(entry.path, entry.sha256);
+        } else {
+          const body = Buffer.from(entry.content, "base64");
+          if (checksum(body) !== entry.sha256) throw unavailable();
+          if (entry.path === "settings.json") this.memoryEnabled = JSON.parse(body.toString()).personalization?.memoryEnabled !== false;
+          await writeFile(path, body, { flag: "wx" });
+        }
+        await utimes(path, entry.mtime_ms / 1000, entry.mtime_ms / 1000);
+      }
+      this.known.set(entry.path, await stamp(path));
+    }
+  }
+
+  async hydrate(path: string) {
+    const entry = this.pending.get(path);
+    if (!entry) return;
+    const loading = this.downloads.get(path);
+    if (loading) return loading;
+    const work = (async () => {
+      const response = await storage(this.key, "read", { sha256: entry.sha256 });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length !== entry.size || checksum(bytes) !== entry.sha256) throw unavailable();
+      const temporary = join(cacheRoot, randomUUID());
+      try {
+        await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
+        await utimes(temporary, entry.mtime_ms / 1000, entry.mtime_ms / 1000);
+        if (await stamp(path) !== this.known.get(entry.path)) throw unavailable(409);
+        await rename(temporary, path);
+        this.known.set(entry.path, await stamp(path));
+        this.pending.delete(path);
+      } finally { await rm(temporary, { force: true }); }
+    })();
+    this.downloads.set(path, work);
+    try { await work; } finally { this.downloads.delete(path); }
+  }
+
+  async save() {
+    try { await this.flush(); }
+    catch (error) { this.failed = true; throw error; }
+  }
+
+  private async flush() {
+    if (this.failed) throw unavailable();
+    const changes: object[] = [];
+    const existingMedia = new Map<string, Set<string>>();
+    for (const [path, sha] of this.media) {
+      const types = existingMedia.get(sha) ?? new Set<string>();
+      types.add(extname(path).toLowerCase());
+      existingMedia.set(sha, types);
+    }
+    const current = new Map<string, string>();
+    const visit = async (dir: string) => {
+      for (const name of await readdir(dir)) {
+        if (/^\.write-[0-9a-f-]{36}\.tmp$/.test(name)) continue;
+        const path = join(dir, name);
+        const pending = this.downloads.get(path);
+        if (pending) await pending;
+        const key = relative(this.root, path);
+        const before = await stamp(path);
+        current.set(key, before);
+        if (before === "dir") {
+          if (this.known.get(key) !== "dir") changes.push({path: key, kind: "directory", mtime_ms: Date.now()});
+          await visit(path);
+        } else if (this.known.get(key) !== before) {
+          const download = this.downloads.get(path);
+          if (download) { await download; current.set(key, await stamp(path)); continue; }
+          const content = await readFile(path);
+          if (await stamp(path) !== before) throw unavailable(409);
+          const sha256 = checksum(content);
+          const mtime_ms = Math.floor((await lstat(path)).mtimeMs);
+          if (existingMedia.get(sha256)?.has(extname(key).toLowerCase())) {
+            changes.push({path: key, kind: "media", sha256, mtime_ms});
+          } else {
+            changes.push({path: key, content: content.toString("base64"), mtime_ms});
+          }
+          this.pending.delete(path);
+        }
+      }
+    };
+    await visit(this.root);
+    const removed = [...this.known.keys()].filter(path => !current.has(path));
+    if (!changes.length && !removed.length) return;
+    const response = await storage(this.key, "commit", { revision: this.revision, changes, removed });
+    const result = await response.json() as {revision: number; media: [string, string][]};
+    if (result.revision !== this.revision + 1) throw unavailable();
+    this.revision = result.revision;
+    for (const path of removed) { this.known.delete(path); this.pending.delete(join(this.root, path)); }
+    this.media.clear();
+    for (const [path, sha256] of result.media) this.media.set(path, sha256);
+    for (const [path, value] of current) this.known.set(path, value);
+  }
+
+  async lock() {
+    const previous = this.writes;
+    let release!: () => void;
+    this.writes = new Promise<void>(done => { release = done; });
+    await previous;
+    return release;
+  }
+}
+
+export function current() {
+  const workspace = context.getStore();
+  if (!workspace || workspace.failed) throw unavailable();
+  return workspace;
+}
+export function dataRoot(fallback: string) { return shared ? current().root : fallback; }
+export function catalogKey() { return shared ? current().key : "legacy"; }
+export async function sharedWrite(action?: () => Promise<void>) {
+  if (!shared) return action?.();
+  const space = current();
+  const release = await space.lock();
+  try {
+    if (space.failed) throw unavailable();
+    await action?.();
+    await space.save();
+  } finally { release(); }
+}
+
+// Detach the directory atomically before deleting it so a new open can run immediately.
+function evict(space: Workspace) {
+  if (space.active || sessions.get(space.key) !== space) return;
+  sessions.delete(space.key);
+  const retired = join(cacheRoot, randomUUID());
+  try { renameSync(space.root, retired); }
+  catch { return; }
+  void rm(retired, { force: true, recursive: true }).catch(() => console.warn("工作区缓存清理失败"));
+}
+function releaseSpace(space: Workspace) {
+  space.lastUsed = Date.now();
+  space.active--;
+  if (space.failed) evict(space);
+}
+export async function withWorkspaceTask<T>(action: () => Promise<T>) {
+  if (!shared) return action();
+  const space = current();
+  space.active++;
+  try { return await action(); } finally { releaseSpace(space); }
+}
+
+export async function readSettings() {
+  try {
+    const { sharedSettingsRevision = 0, ...settings } = JSON.parse(await readFile(join(current().root, "settings.json"), "utf8"));
+    return { revision: sharedSettingsRevision, settings };
+  }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { revision: 0, settings: {} }; throw error; }
+}
+export function personalSettings(settings: Record<string, unknown>) {
+  const options = settings.personalization as { memoryEnabled?: boolean } | undefined;
+  return { memoryEnabled: options?.memoryEnabled !== false };
+}
+export async function writeSettings(settings: Record<string, unknown>, expectedRevision?: number) {
+  const { revision } = await readSettings();
+  if (expectedRevision !== undefined && expectedRevision !== revision) throw unavailable(409);
+  const target = join(current().root, "settings.json");
+  await writeFile(target + ".tmp", JSON.stringify({ ...settings, sharedSettingsRevision: revision + 1 }));
+  await rename(target + ".tmp", target);
+  current().memoryEnabled = personalSettings(settings).memoryEnabled;
+  return revision + 1;
+}
+
+// Only wrap JSON mutation handlers. A disconnected client must never release the
+// writer lock early. Agent stop/answer handlers must be free to wait for a writer.
+export function sharedMutation(handler: (req: Request, res: Response) => Promise<unknown>) {
+  return async (req: Request, res: Response) => {
+    if (!shared) return handler(req, res);
+    return withWorkspaceTask(async () => {
+      const space = current();
+      const unlock = await space.lock();
+      const json = res.json;
+      let result: unknown;
+      let captured = false;
+      try {
+        if (res.destroyed) return;
+        if (space.failed) throw unavailable();
+        res.json = body => { result = body; captured = true; return res; };
+        await handler(req, res);
+        if (!captured) throw unavailable();
+        if (res.statusCode < 400) await space.save();
+        else if (res.statusCode >= 500) space.failed = true;
+      } catch (error) {
+        if (((error as {status?: number}).status ?? 500) >= 500) space.failed = true;
+        throw error;
+      } finally {
+        res.json = json;
+        unlock();
+      }
+      if (!res.destroyed) res.json(result);
+    });
+  };
+}
+
+export async function sharedAccess(req: Request, res: Response, next: NextFunction) {
+  if (!shared) return next();
+  if (req.path === "/" || (/^\/(assets|static|fonts|icons)\//.test(req.path) || /^\/[\w.-]+\.[\w]+$/.test(req.path)) && !req.path.includes("..")) {
+    if (req.method === "GET" || req.method === "HEAD") return next();
+  }
+  const key = req.get("x-llmroute-workspace") ?? "";
+  if (!/^(w[0-9a-f]{32}|t[0-9a-f]{40})$/.test(key)) return res.sendStatus(403);
+  if (req.method !== "GET" && req.get("origin") !== `https://${req.get("host")}`) return res.sendStatus(403);
+  if (req.path === "/api/connection/connection") return res.sendStatus(404);
+  if (req.path === "/api/ffmpeg/events") return res.status(204).end();
+  if (req.path === "/api/agent/automations/list") return res.json({code: 200, data: []});
+  if (req.path === "/api/channel/community/getExploreProjects") {
+    return res.json({ code: 200, data: { list: [], categories: [], nextCursor: null } });
+  }
+  if (!routes.has(req.path)) return res.sendStatus(403);
+  let space = sessions.get(key);
+  if (!space) {
+    if (sessions.size >= maxSessions) {
+      const idle = [...sessions.values()].filter(item => !item.active).sort((a, b) => a.lastUsed - b.lastUsed);
+      if (!idle.length) return res.sendStatus(503);
+      evict(idle[0]!);
+    }
+    space = new Workspace(key);
+    sessions.set(key, space);
+  }
+  space.active++;
+  try { await space.ready; }
+  catch (error) { space.failed = true; releaseSpace(space); throw error; }
+  let released = false;
+  const finish = () => {
+    if (released) return;
+    released = true;
+    releaseSpace(space);
+  };
+  res.once("close", finish);
+  res.once("finish", finish);
+  if (res.destroyed) { finish(); return; }
+  if (space.failed) return res.sendStatus(503);
+  context.run(space, next);
+}
+
+if (shared) {
+  if (process.env.TOONFLOW_LLMROUTE_HOSTED !== "true") throw unavailable();
+  setInterval(() => {
+    for (const space of sessions.values()) if (Date.now() - space.lastUsed > 300000) evict(space);
+  }, 30000).unref();
+  // Both the AI SDK and the hosted provider VM use fetch. Resolve ownership at
+  // dispatch, never from a model, path argument, browser header or process default.
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== "http://127.0.0.1:39101" || !url.pathname.startsWith("/v1/")) throw unavailable(403);
+    const request = new Request(input, init);
+    const target = `http://localhost/${current().key}${url.pathname}${url.search}`;
+    return nativeFetch(target, { unix: `${sockets}/model-api.sock`, method: request.method, headers: request.headers,
+      signal: request.signal, body: request.body ? await request.arrayBuffer() : undefined, redirect: "error" });
+  }, {preconnect: nativeFetch.preconnect}) as typeof fetch;
+  (globalThis as any).llmrouteFileAccess = async (paths: unknown[], kind: string) => {
+    const space = context.getStore();
+    if (!space) return;
+    for (const path of paths) {
+      const full = resolve(path instanceof URL ? fileURLToPath(path) : String(path));
+      if (!full.startsWith(cacheRoot + sep)) continue;
+      if (full !== space.root && !full.startsWith(space.root + sep)) throw unavailable(403);
+      if (kind === "read") await space.hydrate(full);
+      else if (paths.length > 1) {
+        for (const media of space.pending.keys()) if (media === full || media.startsWith(full + sep)) await space.hydrate(media);
+      }
+    }
+  };
+}

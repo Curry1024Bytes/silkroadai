@@ -23,6 +23,7 @@ export async function getRoutableWorkspace(host: string) {
     const policy = await prisma.toonflowResourcePolicy.findUnique({ where: { id: 'global' } });
     if (!workspace || workspace.state !== 'ready' || !workspace.node || !policy?.enabled) return null;
     if (
+        (workspace.shared_revision != null) !== Boolean(workspace.node.shared_runtime) ||
         !['active', 'draining'].includes(workspace.node.state) ||
         !workspace.node.heartbeat_at ||
         Date.now() - workspace.node.heartbeat_at.getTime() > policy.heartbeat_timeout_seconds * 1000

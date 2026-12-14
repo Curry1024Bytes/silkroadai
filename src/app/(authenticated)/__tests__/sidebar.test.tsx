@@ -11,15 +11,17 @@ it('offers account security in both desktop and mobile navigation', () => {
 });
 
 describe('Studio sidebar entry', () => {
-    it('launches the workbench through a direct POST in the current tab', () => {
+    it('launches the workbench through a direct POST in a new tab', () => {
         const html = renderToStaticMarkup(<Sidebar toonflowMenuVisible mobileOpen />);
-        const forms = html.match(/<form action="\/api\/toonflow\/launch" method="post">.*?<\/form>/g);
+        const forms = html.match(/<form [^>]*action="\/api\/toonflow\/launch"[^>]*>.*?<\/form>/g);
 
         expect(forms).toHaveLength(2);
         for (const form of forms ?? []) {
+            expect(form).toContain('method="post"');
             expect(form).toContain('type="submit"');
             expect(form).toContain('创作台');
-            expect(form).not.toContain('target=');
+            expect(form).toContain('target="_blank"');
+            expect(form).toContain('rel="noopener"');
         }
         expect(html).not.toContain('href="/studio"');
     });

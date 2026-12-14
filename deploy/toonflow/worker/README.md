@@ -1,4 +1,31 @@
-# 独立创作台运行节点
+# 创作台运行节点
+
+## 共享 Web 服务
+
+一台共享节点常驻运行一个 `llmroute-studio-shared` 容器。Portal 按租户和账号分配工作区，每个工作区拥有独立的浏览器来源。网关完成授权后传递工作区标识，模型从当前账号的托管目录选择，调用由 Portal 和 new-api 计费。工作区文档和文件索引保存在 Portal PostgreSQL，媒体按工作区和摘要写入私有 COS。容器只挂载缓存和本机 Unix 套接字。每个进程缓存至多 64 个工作区，空闲 5 分钟后回收，运行中的异步任务保留引用。
+
+### 部署和检查
+
+1. 按运维手册用同一候选 SHA 构建 Portal 和 hosted 镜像，校验工件清单、镜像 config digest、Linux/amd64、上游 SHA 和 `org.llmroute.integration.revision`。执行 `20261215003000_shared_studio` 迁移。新节点在管理后台选用共享运行模式及对象存储，填写独立私网 HTTPS 地址和镜像集成 SHA。保留登记时返回的节点 ID 和单次显示的令牌。
+2. 以 `config.example.json` 为基础单独保存 `/etc/toonflow-worker/shared.json`，设置 `sharedRuntime=true`、独立的 `nodeId`、`nodeTokenFile`、`gatewayPort`、`dataRoot`、`nginxGeneratedConfig` 和 `sharedDatabaseFile`。`image` 为完整标签，`imageId` 取本机 `docker image inspect` 的 ID。`sharedDatabaseFile` 是仅含 `dsn` 的 JSON。配置、令牌、证书私钥和数据库连接文件由 root 持有，权限 0600。运行环境 `/opt/llmroute/studio-venv` 安装 `requirements-cos.txt` 和 `requirements-retention.txt`。
+3. 数据库运行角色需要 `toonflow_shared_entries` 的读写权限、`toonflow_workspaces` 的读取以及 `shared_revision`、`storage_used_bytes`、`last_activity_at`、`updated_at` 的更新权限。`toonflow_worker_nodes` 需要读取和更新 `heartbeat_at`、`updated_at`、`object_budget`。离线导入另需读取 `toonflow_workspace_operations`，锁定全局资源策略行，以及更新工作区节点、状态、缓存、运行报告和错误字段。使用单独的临时导入角色，完成后收回导入权限。
+4. 同机沿用旧节点的 `objectStorage` 配置、受限工作凭据和容量账本，顶层 `budgetOwnerNodeId` 填原账本所有者 UUID。共享对象位于 `<prefix>/shared/<工作区 UUID 去连字符>/<sha256>`。盘点统计整个前缀，历史快照清理仅处理旧快照。删除文件或事务失败后，未引用媒体继续占用实际 COS 预算。
+5. 在专用挂载上创建独立 `dataRoot`，父目录允许 Nginx 穿越。`cache` 属于 1000:1000，权限 0700。`shared` 属于 root 和 `gatewayGroup`，权限 3770。为 Compose 设置 `TOONFLOW_SHARED_ROOT`、`TOONFLOW_SHARED_IMAGE_ID` 和 `TOONFLOW_GATEWAY_GID`。使用 `docker compose -p toonflow-shared -f compose.shared.yaml up -d --no-build` 启动。检查容器使用无网络模式、只读根目录及两处预期挂载。
+6. 安装 `toonflow-shared.service`，按实际挂载调整 `RequiresMountsFor`。Nginx 的 http 块需包含生成配置，推荐使用持久路径 `/etc/nginx/conf.d/toonflow-shared.conf`。服务启动时渲染配置、校验并重载 Nginx，随后监听 `storage.sock`。网关创建 `model-api.sock`，应用创建 `studio.sock`。检查节点心跳每 5 秒刷新，数据库可读，容量盘点正常。将私网 HTTPS 地址追加到 Portal 的 `TOONFLOW_WORKER_DATA_ORIGINS`，将 `TOONFLOW_SHARED_NODE_ID` 设为新节点 UUID。新用户首次打开时应分配 `shared_revision=0`，启动任务数为零。
+
+### 历史工作区和恢复
+
+迁移前核验数据库备份和已固定的 COS 快照。等旧工作区空闲停止，确认 `state=stopped`、`cache_present=false`，所有任务、操作计数归零且队列无待处理操作。使用导入角色逐个执行以下命令。
+
+```bash
+/opt/llmroute/studio-venv/bin/python shared_service.py --config /etc/toonflow-worker/shared-import.json --import-workspace "$WORKSPACE_KEY"
+```
+
+导入程序逐文件校验摘要，转换项目路径、媒体任务目录和个人设置，再加锁复核来源版本及共享节点心跳。事务成功后检查节点、版本、项目列表、画布、媒体和历史任务。重复导入同一节点的已迁移工作区会直接返回。旧源发生变化时先核对最新快照，保留用户最新写入。
+
+维护时先设为 `draining`，等用户操作与生成任务结束，停止服务和容器，心跳过期后再停用节点。恢复时以数据库中最后一次提交的索引和对应的 COS 对象为准，缓存可重建。关闭 `TOONFLOW_SHARED_NODE_ID` 只影响新分配。已经产生共享写入的工作区需要支持共享版本的应用读取，恢复旧容器前须先导出并验证最新数据。
+
+## 独立容器节点
 
 工作负载节点可部署在独立服务器或现有 Portal 所在主机，使用专用数据文件系统及明确的运行资源预算。节点管理进程主动轮询 Portal 私有 HTTPS 控制面，通过 mTLS 以及该节点的 Bearer 令牌完成身份验证。服务仅处理固定的工作台启动、停止、检查、扩容、备份和恢复动作。工作台镜像、数据路径和证书均使用节点本地固定配置。
 

@@ -26,6 +26,10 @@ async function handle(request: NextRequest, context: Context) {
     if (!node) return denied(401);
     const workspace = await prisma.toonflowWorkspace.findUnique({ where: { instance_key: instanceKey } });
     if (!workspace || workspace.node_id !== node.id || workspace.state !== 'ready') return denied(403);
+    if ((workspace.shared_revision != null) !== Boolean(node.shared_runtime)) return denied(403);
+    if (node.shared_runtime) {
+        return handleManagedModelsForUser(request, path, workspace.user_id, workspace.tenant_id, workspace.id);
+    }
     const activity = await beginWorkspaceActivity(workspace.tenant_id, workspace.user_id);
     if (!activity) return denied(503);
     try {

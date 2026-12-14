@@ -24,6 +24,7 @@ type WorkerNode = {
     name: string;
     state: string;
     image_revision: string;
+    shared_runtime: boolean;
     cpu_millis: number;
     memory_bytes: string;
     disk_bytes: string;
@@ -54,6 +55,7 @@ type Workspace = {
     storage_used_bytes: string;
     storage_mode: 'local' | 'object';
     cache_present: boolean;
+    shared_revision: number | null;
     object_stored_bytes: string | null;
     last_activity_at: string | null;
 };
@@ -181,7 +183,13 @@ function StudioAdminContent() {
                 type === 'integer' ? Number(form.get(field)) : String(form.get(field)),
             ]),
         );
-        void update({ action: 'register', storage_mode: form.get('storage_mode'), ...values });
+        const shared = form.get('storage_mode') === 'shared';
+        void update({
+            action: 'register',
+            storage_mode: shared ? 'object' : form.get('storage_mode'),
+            shared_runtime: shared,
+            ...values,
+        });
     }
 
     const card = `rounded-xl border p-5 ${isDark ? 'border-slate-700 bg-slate-900 text-slate-100' : 'border-slate-200 bg-white text-slate-900'}`;
@@ -326,7 +334,7 @@ function StudioAdminContent() {
                                         />
                                         <span className={`block text-xs ${muted}`}>
                                             {en ? 'Allocated' : '已分配'} {gibibytes(data.objectStorage.reservedBytes)}{' '}
-                                            ·{en ? 'Last synchronized data' : '最近同步数据'}{' '}
+                                            ·{en ? 'Legacy snapshots' : '独立实例快照'}{' '}
                                             {gibibytes(data.objectStorage.committedBytes)}
                                         </span>
                                     </label>
@@ -382,6 +390,11 @@ function StudioAdminContent() {
                                                 <option value="local">{en ? 'Local disk' : '本地磁盘'}</option>
                                                 <option value="object">
                                                     {en ? 'Object storage enabled' : '已配置对象存储'}
+                                                </option>
+                                                <option value="shared">
+                                                    {en
+                                                        ? 'Shared studio · PostgreSQL + COS'
+                                                        : '共享创作台 · PostgreSQL + COS'}
                                                 </option>
                                             </select>
                                         </label>
@@ -485,13 +498,17 @@ function StudioAdminContent() {
                                                         <p className={`text-xs ${muted}`}>
                                                             {node.image_revision.slice(0, 8)}
                                                             {' · '}
-                                                            {node.storage_mode === 'object'
+                                                            {node.shared_runtime
                                                                 ? en
-                                                                    ? 'Object storage'
-                                                                    : '对象存储'
-                                                                : en
-                                                                  ? 'Local disk'
-                                                                  : '本地磁盘'}
+                                                                    ? 'Shared studio'
+                                                                    : '共享创作台'
+                                                                : node.storage_mode === 'object'
+                                                                  ? en
+                                                                      ? 'Object storage'
+                                                                      : '对象存储'
+                                                                  : en
+                                                                    ? 'Local disk'
+                                                                    : '本地磁盘'}
                                                         </p>
                                                     </td>
                                                     <td className="px-2 py-3">
@@ -505,15 +522,20 @@ function StudioAdminContent() {
                                                         </p>
                                                     </td>
                                                     <td className="px-2 py-3">
-                                                        {node.available_cpu_millis / 1000} / {node.cpu_millis / 1000}
+                                                        {node.shared_runtime ? '—' : node.available_cpu_millis / 1000} /{' '}
+                                                        {node.cpu_millis / 1000}
                                                     </td>
                                                     <td className="px-2 py-3">
-                                                        {gibibytes(node.available_memory_bytes)} /{' '}
-                                                        {gibibytes(node.memory_bytes)}
+                                                        {node.shared_runtime
+                                                            ? '—'
+                                                            : gibibytes(node.available_memory_bytes)}{' '}
+                                                        / {gibibytes(node.memory_bytes)}
                                                     </td>
                                                     <td className="px-2 py-3">
-                                                        {gibibytes(node.available_disk_bytes)} /{' '}
-                                                        {gibibytes(node.disk_bytes)}
+                                                        {node.shared_runtime
+                                                            ? '—'
+                                                            : gibibytes(node.available_disk_bytes)}{' '}
+                                                        / {gibibytes(node.disk_bytes)}
                                                         {node.storage_mode === 'object' && (
                                                             <div className={`mt-2 space-y-1 text-xs ${muted}`}>
                                                                 {node.object_budget ? (
@@ -566,15 +588,19 @@ function StudioAdminContent() {
                                                     </td>
                                                     <td className="px-2 py-3">
                                                         {node._count.workspaces}{' '}
-                                                        {node.max_running > 0
-                                                            ? `/ ${node.max_running} ${en ? 'running limit' : '运行上限'}`
-                                                            : data.policy?.max_running === 0
-                                                              ? en
-                                                                  ? '· Dynamic'
-                                                                  : '· 动态'
-                                                              : en
-                                                                ? '· Global limit applies'
-                                                                : '· 受全局上限约束'}
+                                                        {node.shared_runtime
+                                                            ? en
+                                                                ? 'workspaces'
+                                                                : '个工作区'
+                                                            : node.max_running > 0
+                                                              ? `/ ${node.max_running} ${en ? 'running limit' : '运行上限'}`
+                                                              : data.policy?.max_running === 0
+                                                                ? en
+                                                                    ? '· Dynamic'
+                                                                    : '· 动态'
+                                                                : en
+                                                                  ? '· Global limit applies'
+                                                                  : '· 受全局上限约束'}
                                                     </td>
                                                     <td className="px-2 py-3">
                                                         <form
@@ -720,23 +746,27 @@ function StudioAdminContent() {
                                                             : '—'}
                                                         {workspace && (
                                                             <p className={`text-xs ${muted}`}>
-                                                                {workspace.storage_mode === 'object'
-                                                                    ? workspace.cache_present
-                                                                        ? en
-                                                                            ? 'Object storage · cache reserved'
-                                                                            : '对象存储 · 已预留缓存'
-                                                                        : en
-                                                                          ? 'Object storage · cache released'
-                                                                          : '对象存储 · 已释放缓存'
-                                                                    : en
-                                                                      ? 'Local persistent disk'
-                                                                      : '本地持久磁盘'}
+                                                                {workspace.shared_revision != null
+                                                                    ? en
+                                                                        ? 'Shared · PostgreSQL + COS'
+                                                                        : '共享 · PostgreSQL + COS'
+                                                                    : workspace.storage_mode === 'object'
+                                                                      ? workspace.cache_present
+                                                                          ? en
+                                                                              ? 'Object storage · cache reserved'
+                                                                              : '对象存储 · 已预留缓存'
+                                                                          : en
+                                                                            ? 'Object storage · cache released'
+                                                                            : '对象存储 · 已释放缓存'
+                                                                      : en
+                                                                        ? 'Local persistent disk'
+                                                                        : '本地持久磁盘'}
                                                             </p>
                                                         )}
                                                         {workspace?.object_stored_bytes !== null &&
                                                             workspace?.object_stored_bytes !== undefined && (
                                                                 <p className={`text-xs ${muted}`}>
-                                                                    {en ? 'Last synchronized' : '最近同步'}{' '}
+                                                                    {en ? 'Snapshot' : '独立实例快照'}{' '}
                                                                     {gibibytes(workspace.object_stored_bytes)}
                                                                 </p>
                                                             )}
@@ -783,7 +813,9 @@ function StudioAdminContent() {
                                                         </button>
                                                     </td>
                                                     <td className="px-2 py-3">
-                                                        {workspace?.state === 'stopped' ? (
+                                                        {workspace &&
+                                                        (workspace.state === 'stopped' ||
+                                                            workspace.shared_revision != null) ? (
                                                             <form
                                                                 key={workspace.storage_quota_bytes}
                                                                 className="flex gap-2"

@@ -291,6 +291,7 @@ def main():
     os.umask(0o077)
     require(os.geteuid() == 0, "root_worker_required")
     config, token = load_config(args.config)
+    require(not config.get("sharedRuntime"), "dedicated_worker_required")
     state_root = Path(config["stateRoot"])
     private_directory(state_root)
     with (state_root / "worker.lock").open("a") as lock:

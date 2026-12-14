@@ -1,0 +1,38 @@
+services:
+    studio:
+        container_name: llmroute-studio-shared
+        image: ${TOONFLOW_SHARED_IMAGE_ID:?set the verified image digest}
+        pull_policy: never
+        network_mode: none
+        init: true
+        restart: unless-stopped
+        user: '1000:1000'
+        group_add: ['${TOONFLOW_GATEWAY_GID:?set the nginx worker gid}']
+        environment:
+            TOONFLOW_DATA_DIR: /app/data
+            TOONFLOW_LLMROUTE_HOSTED: 'true'
+            TOONFLOW_SHARED_RUNTIME: 'true'
+        volumes:
+            - type: bind
+              source: ${TOONFLOW_SHARED_ROOT:?set dataRoot}/shared
+              target: /run/toonflow
+              bind:
+                  create_host_path: false
+            - type: bind
+              source: ${TOONFLOW_SHARED_ROOT:?set dataRoot}/cache
+              target: /app/data
+              bind:
+                  create_host_path: false
+        read_only: true
+        tmpfs:
+            - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+        cap_drop: [ALL]
+        security_opt: [no-new-privileges:true]
+        cpus: '${TOONFLOW_SHARED_CPUS:-2}'
+        mem_limit: '${TOONFLOW_SHARED_MEMORY:-4g}'
+        pids_limit: 256
+        logging:
+            driver: json-file
+            options:
+                max-size: 10m
+                max-file: '3'

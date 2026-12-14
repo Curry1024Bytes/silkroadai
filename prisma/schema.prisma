@@ -593,6 +593,8 @@ model ToonflowWorkspace {
   storage_mode        String   @default("local")
   cache_present       Boolean  @default(true)
   cache_used_bytes    BigInt   @default(0)
+  shared_revision     Int?
+  shared_entries      ToonflowSharedEntry[]
   object_snapshot     String?
   object_stored_bytes BigInt?
   cpu_millis          Int
@@ -619,8 +621,26 @@ model ToonflowWorkspace {
   @@map("toonflow_workspaces")
 }
 
+model ToonflowSharedEntry {
+  workspace_id String @db.Uuid
+  tenant_id    String @db.Uuid
+  user_id      String @db.Uuid
+  workspace    ToonflowWorkspace @relation(fields: [workspace_id, tenant_id, user_id], references: [id, tenant_id, user_id], onDelete: Restrict)
+  path_hash    String
+  path         String
+  kind         String
+  size         BigInt
+  sha256       String?
+  content      Bytes?
+  mtime_ms     BigInt
+
+  @@id([workspace_id, path_hash])
+  @@map("toonflow_shared_entries")
+}
+
 // Data-plane origin is registry-controlled. Control-plane credentials are hashed.
 model ToonflowWorkerNode {
+  shared_runtime          Boolean @default(false)
   id                      String   @id @default(uuid()) @db.Uuid
   name                    String   @unique
   state                   String   @default("disabled")

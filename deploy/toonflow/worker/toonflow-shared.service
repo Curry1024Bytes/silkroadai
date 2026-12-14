@@ -1,0 +1,21 @@
+[Unit]
+Description=LLmRoute shared Studio storage and heartbeat
+After=network-online.target docker.service nginx.service
+Wants=network-online.target
+RequiresMountsFor=/data/toonflow-managed
+
+[Service]
+Type=simple
+ExecStartPre=/opt/llmroute/studio-venv/bin/python /opt/llmroute/deploy/toonflow/worker/shared_service.py --config /etc/toonflow-worker/shared.json --render
+ExecStartPre=/usr/sbin/nginx -t
+ExecStartPre=/usr/sbin/nginx -s reload
+ExecStart=/opt/llmroute/studio-venv/bin/python /opt/llmroute/deploy/toonflow/worker/shared_service.py --config /etc/toonflow-worker/shared.json
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

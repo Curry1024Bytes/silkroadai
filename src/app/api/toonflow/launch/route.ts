@@ -58,14 +58,14 @@ export async function POST(request: NextRequest) {
     // The destination, ticket, and nonce are server-generated and limited to
     // URL-safe hosts and token characters. The ticket stays out of URLs.
     return new NextResponse(
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>打开创作工作台</title>' +
-            '<form method="post" action="' +
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>创作台</title>' +
+            '<form hidden method="post" action="' +
             studioOrigin +
             '/_llmroute/bootstrap">' +
             '<input type="hidden" name="ticket" value="' +
             ticket +
             '">' +
-            '<button type="submit">继续打开创作工作台</button></form>' +
+            '</form><noscript>请启用 JavaScript 后重新打开创作台。</noscript>' +
             '<script nonce="' +
             nonce +
             '">document.forms[0].submit()</script></html>',

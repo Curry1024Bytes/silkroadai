@@ -187,7 +187,10 @@ class WorkspaceStorage:
         require(required <= set(value) <= required | {"warningPercent"},
                 "storage_invalid_config")
         from storage_budget import StorageBudget
-        budget = StorageBudget(value["budgetFile"], value["bucket"], value["prefix"], config["nodeId"],
+        owner = config["nodeId"]
+        if config.get("sharedRuntime") is True:
+            owner = uuid(config.get("budgetOwnerNodeId", owner))
+        budget = StorageBudget(value["budgetFile"], value["bucket"], value["prefix"], owner,
                                value["budgetBytes"], value.get("warningPercent", 80))
         return cls(CosBackend(value), value.get("prefix"), config.get("nodeId"), budget=budget)
 

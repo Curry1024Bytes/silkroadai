@@ -470,4 +470,77 @@ describe.skipIf(!db)('studio scheduler against an isolated PostgreSQL schema', (
         expect(waiting).toHaveLength(1);
         expect(waiting[0].node_id).toBeNull();
     }, 30_000);
+
+    it('assigns independent shared workspaces without container jobs and respects node health', async () => {
+        const node = await service.registerWorkerNode({
+            name: 'shared',
+            privateOrigin: 'https://10.1.0.5',
+            imageRevision: revision,
+            cpuMillis: 2000,
+            memoryBytes: 4n * gib,
+            diskBytes: 16n * gib,
+            maxRunning: 0,
+            storageMode: 'object',
+            sharedRuntime: true,
+        });
+        await db!.toonflowResourcePolicy.update({
+            where: { id: 'global' },
+            data: { storage_mode: 'object', object_storage_budget_bytes: 100n * gib },
+        });
+        const partner = await db!.tenant.create({
+            data: {
+                slug: `partner-${randomUUID()}`,
+                brand_name: 'Partner',
+                primary_domain: 'partner.test',
+                domains: ['partner.test'],
+                toonflow_enabled: true,
+                toonflow_customer_enabled: true,
+            },
+        });
+        const users = await Promise.all(
+            [tenant, tenant, partner.id].map((tenant_id) =>
+                db!.user.create({ data: { tenant_id, email: randomUUID() + '@example.test' } }),
+            ),
+        );
+        vi.stubEnv('TOONFLOW_SHARED_NODE_ID', node.id);
+        vi.stubEnv('TOONFLOW_WORKER_DATA_ORIGINS', 'https://10.1.0.5');
+        try {
+            const { getRoutableWorkspace } = await import('./workspace-access');
+            const assign = (user: (typeof users)[number]) => service.ensureWorkspace(user.tenant_id!, user.id);
+            expect((await assign(users[0])).state).toBe('waiting');
+            await db!.toonflowWorkerNode.update({ where: { id: node.id }, data: { heartbeat_at: new Date() } });
+            const workspaces = await Promise.all([...users, ...users].map(assign));
+            expect(new Set(workspaces.map((row) => row.id)).size).toBe(3);
+            for (const [i, workspace] of workspaces.entries()) {
+                expect(workspace).toMatchObject({
+                    state: 'ready',
+                    shared_revision: 0,
+                    node_id: node.id,
+                    user_id: users[i % 3].id,
+                    tenant_id: users[i % 3].tenant_id,
+                    storage_quota_bytes: gib,
+                });
+            }
+            const first = workspaces[0];
+            expect(await getRoutableWorkspace(first.host)).toMatchObject({ id: first.id });
+            await expect(service.ensureWorkspace(partner.id, users[0].id)).rejects.toThrow('invalid_identity');
+            await expect(service.pollWorkerNode(...auth(node), fakeReport)).rejects.toThrow('shared_node');
+            expect(await service.requestWorkspaceResize(first.id, 4n * gib)).toMatchObject({
+                storage_quota_bytes: 4n * gib,
+            });
+            expect(await db!.toonflowWorkspaceOperation.count({ where: { node_id: node.id } })).toBe(0);
+            await db!.toonflowWorkerNode.update({ where: { id: node.id }, data: { heartbeat_at: new Date(0) } });
+            expect(await getRoutableWorkspace(first.host)).toBeNull();
+            expect(await assign(users[0])).toMatchObject({ id: first.id, node_id: node.id, shared_revision: 0 });
+            await service.setWorkerNodeState(node.id, 'draining');
+            await db!.toonflowWorkerNode.update({ where: { id: node.id }, data: { heartbeat_at: new Date() } });
+            await expect(service.setWorkerNodeState(node.id, 'disabled')).rejects.toThrow('node_has_active_workspaces');
+            expect(await getRoutableWorkspace(first.host)).toMatchObject({ id: first.id });
+            await db!.toonflowWorkerNode.update({ where: { id: node.id }, data: { heartbeat_at: new Date(0) } });
+            await service.setWorkerNodeState(node.id, 'disabled');
+            expect(await getRoutableWorkspace(first.host)).toBeNull();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 });

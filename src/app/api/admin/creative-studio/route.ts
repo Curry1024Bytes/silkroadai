@@ -50,6 +50,7 @@ const updateSchema = z.discriminatedUnion('action', [
         memory_bytes: positiveBytes,
         disk_bytes: positiveBytes,
         storage_mode: z.enum(['local', 'object']).optional(),
+        shared_runtime: z.boolean().optional(),
         max_running: runningLimit,
     }),
 ]);
@@ -86,6 +87,7 @@ export async function GET(request: NextRequest) {
                 name: true,
                 state: true,
                 image_revision: true,
+                shared_runtime: true,
                 cpu_millis: true,
                 memory_bytes: true,
                 disk_bytes: true,
@@ -129,6 +131,7 @@ export async function GET(request: NextRequest) {
                         storage_used_bytes: true,
                         storage_mode: true,
                         cache_present: true,
+                        shared_revision: true,
                         object_stored_bytes: true,
                         last_activity_at: true,
                     },
@@ -231,6 +234,7 @@ export async function PATCH(request: NextRequest) {
                     diskBytes: data.disk_bytes,
                     maxRunning: data.max_running,
                     storageMode: data.storage_mode,
+                    sharedRuntime: data.shared_runtime,
                 });
                 return json({ registeredNode: node }, 201);
             }

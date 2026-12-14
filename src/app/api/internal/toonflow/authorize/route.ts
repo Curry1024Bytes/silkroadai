@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
     const workspace = binding.workspace;
     if (workspace) {
         if (workspace.tenant_id !== account.tenant.id) return new NextResponse(null, { status: 403, headers });
-        await touchWorkspace(workspace.tenant_id, workspace.user_id);
+        if (workspace.shared_revision == null) await touchWorkspace(workspace.tenant_id, workspace.user_id);
         return new NextResponse(null, {
             status: 204,
             headers: {
