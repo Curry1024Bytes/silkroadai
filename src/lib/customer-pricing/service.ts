@@ -5,6 +5,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { assertPricingCatalogWritable, lockPricingPublisherReadOnly } from '@/lib/admin/pricing-publish-lock';
 import { listTokensForCustomer, setChannelStatusStrict } from '@/lib/newapi/client';
 import { invalidateSystemTokenCache } from '@/lib/newapi/system-token';
+import { PORTAL_INTERNAL_TOKEN_NAME, systemTokenName } from '@/lib/newapi/system-token-name';
 import { invalidateEffectiveRatioCache } from '@/lib/newapi/effective-group-ratios';
 import { loadOfficialContext } from './context';
 import { assertTierOutsideSaleRules } from './guards';
@@ -51,11 +52,16 @@ async function tierTokenIds(
     portalIds: number[],
 ) {
     const ids = new Set(portalIds);
+    const internalNames = new Set([
+        PORTAL_INTERNAL_TOKEN_NAME,
+        `${PORTAL_INTERNAL_TOKEN_NAME}-${publicGroup}`, // Legacy literal names, including portal-internal-default.
+        systemTokenName(publicGroup),
+    ]);
     for (let page = 1; page <= 100; page += 1) {
         const result = await listTokensForCustomer(auth, page, 100);
         for (const token of result.items) {
             if (token.user_id !== auth.userId) throw new CustomerPricingError('token_owner', 'Key 所属用户核验失败。');
-            const internal = token.name === 'portal-internal' || token.name === `portal-internal-${publicGroup}`;
+            const internal = internalNames.has(token.name);
             const sameAuto =
                 token.group === 'auto' &&
                 currentGroups.length > 0 &&

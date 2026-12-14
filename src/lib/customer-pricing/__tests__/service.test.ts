@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { systemTokenName } from '@/lib/newapi/system-token-name';
 import type { LLmRoutePricingScopePatch, NewApiToken, NewApiUser } from '@/lib/newapi/client';
 import type { OfficialContext } from '../context';
 import type { NativeModelPrice } from '../types';
@@ -627,6 +628,19 @@ describe('official customer price publication failure contracts', () => {
         expect(m.ratioCache).toHaveBeenCalledWith(7);
         expect(JSON.stringify(journals)).not.toContain('CUSTOMER_PAT_SECRET');
         expect(JSON.stringify(journals)).not.toContain('KEY_SECRET_');
+    });
+
+    it('includes shortened group token names when migrating a long billing group', async () => {
+        const group = '中文分组'.repeat(4);
+        plan.tier.public_group = group;
+        tokens.set(11, token(11, group));
+        tokens.set(13, token(13, group, systemTokenName(group)));
+        tokens.set(14, token(14, group, systemTokenName(group + '甲')));
+        await saveCustomerOfficialPricing(args());
+        expect(m.publish).toHaveBeenCalledWith(
+            expect.objectContaining({ publicGroup: group, portalTokenIds: [11, 13] }),
+            expect.any(Function),
+        );
     });
 
     it('keeps native customer pricing when removing the last new-style rule from a legacy-priced tier', async () => {

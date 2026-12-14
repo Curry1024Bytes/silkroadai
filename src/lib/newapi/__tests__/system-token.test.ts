@@ -12,6 +12,7 @@
  * No real network; prisma + new-api client are mocked.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { systemTokenName } from '@/lib/newapi/system-token-name';
 
 const mockUserFindUnique = vi.fn();
 const mockUserUpdateMany = vi.fn();
@@ -350,6 +351,37 @@ describe('getOrCreateSystemToken — per-group token (Path B)', () => {
         id: USER_ID,
         newapi_user_id: 99,
         newapi_access_token: 'access-stub-32chars-padding-padding',
+    });
+
+    it('keeps 50-byte names and shortens longer UTF-8 group names deterministically', () => {
+        const boundary = '中'.repeat(11) + 'a';
+        expect(Buffer.byteLength(`portal-internal-${boundary}`)).toBe(50);
+        expect(systemTokenName(boundary)).toBe(`portal-internal-${boundary}`);
+        const longName = systemTokenName(boundary + 'b');
+        expect(Buffer.byteLength(longName)).toBeLessThanOrEqual(50);
+        expect(longName).toMatch(/^portal-internal:[a-f0-9]{32}$/);
+        expect(systemTokenName(boundary + 'b', null)).toBe(longName);
+        expect(systemTokenName(boundary + 'c')).not.toBe(longName);
+        expect(systemTokenName('default')).toBe('portal-internal');
+        expect(systemTokenName(boundary + 'b', 'partner')).toMatch(/^portal-internal-p-[a-f0-9]{24}$/);
+    });
+
+    it('creates and rediscovers a Studio token with a short name and the complete billing group', async () => {
+        const group = 'GPT-测Key试组(99缓存 长名称组)';
+        const name = systemTokenName(group);
+        mockUserFindUnique.mockResolvedValue(userBase({ tenant_id: null }));
+        mockListCustomerTierGroups.mockResolvedValue([{ key: 'gpt-tier', newapi_group: group }]);
+        const stored = { id: 42, user_id: 99, name, group, status: 1, unlimited_quota: true, expired_time: -1 };
+        mockListTokens.mockResolvedValueOnce({ items: [], total: 0 }).mockResolvedValue({ items: [stored], total: 1 });
+        mockGetTokenKey.mockResolvedValue('g'.repeat(48));
+        mockCreateToken.mockImplementationOnce(async (_auth, token) => {
+            if (Buffer.byteLength(token.name) > 50) throw new Error('name too long');
+        });
+        await expect(getOrCreateSystemToken(USER_ID, group, null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
+        _resetGroupTokenCacheForTest();
+        await expect(getOrCreateSystemToken(USER_ID, group, null, true)).resolves.toBe('sk-' + 'g'.repeat(48));
+        expect(mockCreateToken).toHaveBeenCalledTimes(1);
+        expect(mockCreateToken).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name, group }));
     });
 
     it("'default' group delegates to the primary (User-row cached) path", async () => {

@@ -158,12 +158,14 @@ async function readCatalog(key: string, signal: AbortSignal) {
 async function listModels(account: Account, signal: AbortSignal) {
     const routes = routesFor(await getModelGroupMap(account.tenant_id, account.id));
     const groups = [...new Set(routes.values())];
-    const catalogs = await Promise.all(
+    const catalogs = await Promise.allSettled(
         groups.map(async (group) => {
             return [group, await readCatalog(await token(account, group), signal)] as const;
         }),
     );
-    const byGroup = new Map(catalogs);
+    // Only the catalog authenticated for the selected group can authorize its models.
+    const byGroup = new Map(catalogs.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])));
+    if (groups.length && !byGroup.size) throw new Error('catalog unavailable');
     const data = [...routes].flatMap(([id, group]) => {
         const match = byGroup.get(group)?.find((item) => item.id === id);
         if (!match) return [];

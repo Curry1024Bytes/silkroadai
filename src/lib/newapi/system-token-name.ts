@@ -13,5 +13,11 @@ export function systemTokenName(group: string, tenantId?: string | null) {
             .slice(0, 24);
         return `${PORTAL_INTERNAL_TOKEN_NAME}-p-${suffix}`;
     }
-    return group === 'default' ? PORTAL_INTERNAL_TOKEN_NAME : `${PORTAL_INTERNAL_TOKEN_NAME}-${group}`;
+    if (group === 'default') return PORTAL_INTERNAL_TOKEN_NAME;
+    const name = `${PORTAL_INTERNAL_TOKEN_NAME}-${group}`;
+    // new-api checks the UTF-8 byte length. A colon keeps shortened names
+    // distinct from every literal group and partner name (both use '-').
+    if (Buffer.byteLength(name, 'utf8') <= 50) return name;
+    const digest = createHash('sha256').update(group).digest('hex').slice(0, 32);
+    return `${PORTAL_INTERNAL_TOKEN_NAME}:${digest}`;
 }

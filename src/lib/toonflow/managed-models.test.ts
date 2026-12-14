@@ -104,6 +104,41 @@ describe('managed Studio model relay', () => {
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(JSON.stringify(data)).not.toContain('sk-test');
     });
+    it('keeps only models authenticated by their own group if other groups fail', async () => {
+        vi.mocked(getOrCreateSystemToken).mockImplementation(async (_user, group) => {
+            if (group === 'image') throw new Error('token unavailable');
+            return 'sk-test-' + (group === 'text' ? 'text' : 'video');
+        });
+        fetchMock.mockImplementation(async (_url, options) => {
+            const key = new Headers(options?.headers).get('authorization');
+            if (key?.endsWith('video')) return new Response(null, { status: 503 });
+            return Response.json({
+                data: [
+                    { id: 'gpt-6.1-sol' },
+                    { id: 'sd-2-mini' },
+                    { id: 'gpt-image-2-1k', silkroadai: { pricing: { per_image_cny: 1.25 } } },
+                ],
+            });
+        });
+        const result = await callWorkspace('models');
+        expect(result.status).toBe(200);
+        expect((await result.json()).data).toEqual([expect.objectContaining({ id: 'gpt-6.1-sol' })]);
+        const generation = await callWorkspace('images/generations?async=true', {
+            model: 'gpt-image-2-1k',
+            studio_submission_id: submissionId,
+        });
+        expect(generation.status).toBe(502);
+        expect(submissions.createMany).not.toHaveBeenCalled();
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    });
+    it('distinguishes complete catalog failure from an account with no routes', async () => {
+        fetchMock.mockImplementation(async () => new Response(null, { status: 502 }));
+        expect((await call('models')).status).toBe(502);
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map());
+        const result = await call('models');
+        expect(result.status).toBe(200);
+        expect(await result.json()).toEqual({ object: 'list', data: [] });
+    });
     it('rejects unsupported models/endpoints with zero relay calls', async () => {
         expect((await call('chat/completions', { model: 'unapproved' })).status).toBe(403);
         expect((await call('files', { model: 'gpt-6.1-sol' })).status).toBe(404);
