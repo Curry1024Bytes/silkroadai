@@ -93,10 +93,12 @@ export function tokenKey(range: string, item: string) {
     return `token:${range}:${item}`;
 }
 /** Sale cells are the allowlist. No inheritance across units, time windows or context boundaries. */
-export function saleCells(p: TierPricing, image: boolean): Cell[] {
+export function saleCells(p: TierPricing, image: boolean, dynamicExpression = false): Cell[] {
     const d = p.billing_details;
     const cells: Cell[] = [];
+    // A fixed context tier is also a tiered expression. Only suppress it if the actual rules are conditional.
     const dynamic = !!(
+        (dynamicExpression && d?.mode !== 'tiered_token') ||
         p.customer_pricing?.condition_overrides ||
         d?.scheduled_discount ||
         (d?.mode === 'tiered_token' && d.request_multipliers?.length)

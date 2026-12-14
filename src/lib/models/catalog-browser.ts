@@ -198,9 +198,15 @@ export async function loadBrowserCatalog(
     userId?: string,
     {
         includePriceBreakdown = false,
+        forPriceReview = false,
         useNewApiGroupNames = false,
         partner = null,
-    }: { includePriceBreakdown?: boolean; useNewApiGroupNames?: boolean; partner?: PartnerPriceDisplay | null } = {},
+    }: {
+        includePriceBreakdown?: boolean;
+        forPriceReview?: boolean;
+        useNewApiGroupNames?: boolean;
+        partner?: PartnerPriceDisplay | null;
+    } = {},
 ): Promise<BrowserCatalog> {
     if (partner && partner.models.prices.size === 0) return { tiers: [], models: [] };
     // 代理站点按代理零售率显示，不套平台客户专属价。
@@ -246,13 +252,16 @@ export async function loadBrowserCatalog(
         }),
         userId && !partner ? listUserTierMultipliers(userId) : Promise.resolve([]),
         includePriceBreakdown && !partner ? getPricingPublishOptions(2500).catch(() => null) : Promise.resolve(null),
-        includePriceBreakdown && !partner
+        (includePriceBreakdown || forPriceReview) && !partner
             ? prisma.customerOfficialReference
                   .findMany({
                       where: { tenant_id: PLATFORM_TENANT_ID },
                       select: { model_id: true, tier_key: true, shape: true, cells: true },
                   })
-                  .catch(() => [])
+                  .catch((error) => {
+                      if (forPriceReview) throw error;
+                      return [];
+                  })
             : Promise.resolve([]),
     ]);
 
@@ -443,6 +452,10 @@ export async function loadBrowserCatalog(
             slug: model.slug,
             ...descriptionFields(model),
             pricesByTier,
+            ...(forPriceReview &&
+                memberships.some((tier) => referenceByModelTier.has(`${model.id}\u0000${tier}`)) && {
+                    hasLocalReference: true,
+                }),
             ...(Object.keys(breakdownByTier).length ? { breakdownByTier } : {}),
         });
     }

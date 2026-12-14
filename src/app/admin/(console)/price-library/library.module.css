@@ -128,6 +128,36 @@
     gap: 6px 18px;
     font-size: 12px;
 }
+.settings,
+.policy {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+}
+.policy {
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--wash);
+    border: 1px solid var(--line);
+    margin-block: 6px;
+}
+.policy label,
+.policy summary {
+    color: var(--ink);
+    cursor: pointer;
+}
+.policy summary {
+    color: var(--accent);
+    font-size: 13px;
+}
+.policy details[open] {
+    max-height: 320px;
+    overflow: auto;
+}
+.policy .batchRow {
+    font-size: 12px;
+    padding-block: 9px;
+}
 .selectors {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);

@@ -34,20 +34,36 @@ export function reviewRows(
             .flatMap((t) => {
                 const p = model.pricesByTier[t.key];
                 if (!p) return [];
-                const base = model.breakdownByTier?.[t.key]?.base;
+                const { base, dynamic } = model.breakdownByTier?.[t.key] ?? {};
                 const local = base ? Object.fromEntries(saleCells(base, image).map((c) => [c.key, c.sale])) : undefined;
-                return [{ label: t.label, multiplier: t.multiplier, cells: saleCells(p, image), local }];
+                return [{ label: t.label, multiplier: t.multiplier, cells: saleCells(p, image, dynamic), local }];
             })
             .filter((g) => g.cells.length);
         if (!groups.length) return [];
         const specs = [...new Map(groups.flatMap((g) => g.cells).map((c) => [c.key, c])).values()];
-        const existing = Object.values(model.breakdownByTier ?? {}).some((b) => !!b.base);
+        const existing = !!model.hasLocalReference || Object.values(model.breakdownByTier ?? {}).some((b) => !!b.base);
         const current = latest.get(slug) ?? null;
         const content = current?.active ? current.content : null;
         const candidate = candidates.get(slug) ?? { slug, base: {}, dev: {}, unsupported: false, metadata: {} };
         const { base, dev } = candidate;
         const matched = specs.some(({ key }) => base[key] != null || dev[key] != null);
-        const conflict = specs.some(({ key }) => base[key] != null && dev[key] != null && base[key] !== dev[key]);
+        // A disagreement anywhere in the model blocks automatic publication, even on a non-sale item.
+        const conflict = Object.keys(base).some((key) => dev[key] != null && base[key] !== dev[key]);
+        // A fixed context tier also uses tiered_expr. Only saleCells knows about actual request/time overrides.
+        const first =
+            fresh &&
+            !existing &&
+            !current &&
+            !candidate.unsupported &&
+            !conflict &&
+            !groups.some((g) => g.cells.some((c) => c.dynamic));
+        // Never reuse the manual draft here: it also contains single-source prices.
+        const autoRates: Rates = {};
+        if (first) {
+            for (const { key } of specs) {
+                if (base[key] != null && base[key] === dev[key]) autoRates[key] = base[key];
+            }
+        }
         const same =
             matched &&
             !candidate.unsupported &&
@@ -58,6 +74,8 @@ export function reviewRows(
             content.currency === 'USD' &&
             specs.some(({ key }) => {
                 const old = content.rates[key];
+                if (old == null && current?.action === 'auto-partial')
+                    return base[key] != null && base[key] === dev[key];
                 return (
                     old != null && ((base[key] != null && base[key] !== old) || (dev[key] != null && dev[key] !== old))
                 );
@@ -84,7 +102,8 @@ export function reviewRows(
                 candidate,
                 status,
                 changed,
-                batch: fresh && same && !existing && !current && !groups.some((g) => g.cells.some((c) => c.dynamic)),
+                batch: first && same,
+                autoRates,
             },
         ];
     });

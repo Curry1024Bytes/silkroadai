@@ -16,8 +16,8 @@ async function handle(req: NextRequest) {
                 return json({ error: '请求格式错误' }, 415);
             const parsed = command.safeParse(await req.json().catch(() => null));
             if (!parsed.success) return json({ error: '请检查各项金额、汇率和确认状态。' }, 400);
-            await execute(parsed.data, admin.user?.id ?? 'break-glass');
-            return json({ ok: true });
+            const result = await execute(parsed.data, admin.user?.id ?? 'break-glass');
+            return json({ ok: true, ...result });
         }
         const slug = req.nextUrl.searchParams.get('history');
         if (slug) return json(await history(slug));

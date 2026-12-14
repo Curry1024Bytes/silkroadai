@@ -19,6 +19,8 @@ export interface BrowserModelPricing {
     /** Keys are current, validated memberships. A null value means that tier has no published price. */
     pricesByTier: Record<string, TierPricing | null>;
     breakdownByTier?: Record<string, PlazaPriceBreakdown>;
+    /** Review-only guard, including local references whose shape cannot currently be verified. */
+    hasLocalReference?: boolean;
 }
 
 export interface BrowserCatalog {

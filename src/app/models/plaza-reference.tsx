@@ -26,10 +26,10 @@ export function PlazaReference({
     current: boolean;
     dynamic: boolean;
 }) {
-    const cells = saleCells(price, image);
+    const cells = saleCells(price, image, dynamic);
     const items = cells.flatMap((cell) => {
         const match = compareCell(cell, reference);
-        return match ? [{ cell, ...match, saving: dynamic ? null : match.saving }] : [];
+        return match ? [{ cell, ...match }] : [];
     });
     if (!items.length) return null;
     const first = items[0].saving;
@@ -56,6 +56,11 @@ export function PlazaReference({
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 font-semibold text-blue-800 sm:px-5 [&::-webkit-details-marker]:hidden">
                 <Landmark size={15} aria-hidden />
                 {en ? 'Official reference' : '厂商官方参考价'}
+                {items.length < cells.length && (
+                    <span className="font-normal text-slate-500">
+                        {en ? 'Partial coverage' : '部分规格'} · {items.length}/{cells.length}
+                    </span>
+                )}
                 {uniform ? (
                     <span className={first < 0 ? 'text-amber-700' : 'text-emerald-700'}>{savingsLabel(first, en)}</span>
                 ) : (
@@ -100,7 +105,7 @@ export function PlazaReference({
                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] leading-5 text-slate-500">
                     {sources.length === 1 && <span>{sourceName(sources[0], en)}</span>}
                     <span>
-                        {en ? 'Reviewed' : '核对时间'} {reviewed} (UTC+8)
+                        {en ? 'Checked' : '核对时间'} {reviewed} (UTC+8)
                     </span>
                     {usd && reference.usdCny != null && (
                         <span>

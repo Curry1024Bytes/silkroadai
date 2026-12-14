@@ -219,7 +219,8 @@ export async function loadPlazaData(
     });
     const [raw, library] = await Promise.all([
         catalog.models.length ? readMetadata(viewer) : null,
-        !partner && catalog.models.length ? publicEditions(catalog.models.map((m) => m.slug)).catch(() => null) : null,
+        // Only platform-published references are shared. The visible models and sale tiers stay tenant-specific.
+        catalog.models.length ? publicEditions(catalog.models.map((m) => m.slug)).catch(() => null) : null,
     ]);
     const data = adaptPlazaCatalog(catalog, raw);
     if (library)
@@ -228,12 +229,14 @@ export async function loadPlazaData(
             const content = library.editions.get(model.model_name);
             if (!content || !portal) continue;
             const { metadata, currency, reviewedAt } = content;
-            model.context_length ??= metadata.context_length;
-            model.max_output_tokens ??= metadata.max_output_tokens;
-            model.release_date ??= metadata.release_date;
-            if (!model.capabilities?.length) model.capabilities = metadata.capabilities;
-            if (!model.input_modalities?.length) model.input_modalities = metadata.input_modalities;
-            if (!model.output_modalities?.length) model.output_modalities = metadata.output_modalities;
+            if (!partner) {
+                model.context_length ??= metadata.context_length;
+                model.max_output_tokens ??= metadata.max_output_tokens;
+                model.release_date ??= metadata.release_date;
+                if (!model.capabilities?.length) model.capabilities = metadata.capabilities;
+                if (!model.input_modalities?.length) model.input_modalities = metadata.input_modalities;
+                if (!model.output_modalities?.length) model.output_modalities = metadata.output_modalities;
+            }
             const allowed = new Set(
                 Object.entries(portal.pricesByTier).flatMap(([key, p]) =>
                     !p || portal.breakdownByTier?.[key]?.base

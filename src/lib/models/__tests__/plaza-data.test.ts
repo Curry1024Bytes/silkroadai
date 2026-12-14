@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserCatalog } from '../catalog-browser-types';
+import { compareCell, saleCells } from '@/lib/price-library/specs';
 import { filterAndSortModels } from '@newapi/features/pricing/lib/filters';
 const loadCatalog = vi.fn();
 const editions = vi.fn();
@@ -229,11 +230,55 @@ describe('Portal plaza data boundary', () => {
             portal: { reference: { rates: { 'token::input': 3 } } },
         });
         expect(JSON.stringify(result)).not.toMatch(/hidden-actor|cny_per_image/);
-        editions.mockClear();
-        const partner = await loadPlazaData(null, { tenantId: 'partner' } as NonNullable<
+    });
+    it('shares only matching public reference items and computes savings against each partner’s retail quote', async () => {
+        editions.mockResolvedValue({
+            usdCny: 2,
+            editions: new Map([
+                [
+                    'gpt-5.5',
+                    {
+                        currency: 'USD',
+                        rates: { 'token::input': 5, 'token::output': 30, 'token:> 200,000:input': 10 },
+                        sources: { 'token::input': 'both', 'token::output': 'base', 'token:> 200,000:input': 'manual' },
+                        metadata: { context_length: 77777 },
+                        actor: 'internal-actor',
+                        reviewedAt: '2026-12-14T00:00:00.000Z',
+                    },
+                ],
+            ]),
+        });
+        for (const [tenantId, sale, saving] of [
+            ['partner-a', 2, 80],
+            ['partner-b', 5, 50],
+        ] as const) {
+            const quote = { input_cny_per_1m: sale, output_cny_per_1m: null, per_image_cny: null };
+            loadCatalog.mockResolvedValueOnce({
+                ...catalog,
+                models: [{ slug: 'gpt-5.5', pricesByTier: { retail: quote } }],
+            });
+            const site = { tenantId } as NonNullable<Parameters<typeof loadPlazaData>[1]>;
+            const data = await loadPlazaData({ id: 'viewer' }, site);
+            expect(loadCatalog).toHaveBeenLastCalledWith('viewer', expect.objectContaining({ partner: site }));
+            expect(editions).toHaveBeenLastCalledWith(['gpt-5.5']);
+            expect(data.portal_viewer_key).toBe(`${tenantId}:viewer`);
+            const portal = data.data[0].portal!;
+            expect(portal.pricesByTier).toEqual({ retail: quote });
+            expect(portal.reference?.rates).toEqual({ 'token::input': 5 });
+            expect(portal.reference?.sources).toEqual({ 'token::input': 'both' });
+            expect(compareCell(saleCells(portal.pricesByTier.retail!, false)[0], portal.reference!)).toMatchObject({
+                cny: 10,
+                saving,
+            });
+            expect(JSON.stringify(data)).not.toMatch(/internal-actor|77777|token::output|200,000/);
+        }
+    });
+    it('does not load the library for a partner with no visible models', async () => {
+        loadCatalog.mockResolvedValueOnce({ tiers: [], models: [] });
+        const data = await loadPlazaData(null, { tenantId: 'empty' } as NonNullable<
             Parameters<typeof loadPlazaData>[1]
         >);
-        expect(partner.data[0].portal?.reference).toBeUndefined();
+        expect(data.data).toEqual([]);
         expect(editions).not.toHaveBeenCalled();
     });
     it('retains the public price when the optional display library fails', async () => {

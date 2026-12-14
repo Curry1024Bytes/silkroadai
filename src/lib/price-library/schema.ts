@@ -55,10 +55,12 @@ export type ReviewRow = {
     status: 'full' | 'partial' | 'conflict' | 'missing' | 'local' | 'published';
     changed: boolean;
     batch: boolean;
+    autoRates: Rates;
 };
 export type Overview = {
     version: number;
     automatic: boolean;
+    autoPublish: boolean;
     usdCny: number | null;
     checkedAt: string | null;
     fetchedAt: string | null;
@@ -73,6 +75,7 @@ export const command = z.discriminatedUnion('action', [
             action: z.literal('settings'),
             version,
             automatic: z.boolean(),
+            autoPublish: z.boolean().optional(),
             usdCny: z
                 .number()
                 .min(0.00000001)

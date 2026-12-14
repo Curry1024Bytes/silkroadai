@@ -187,6 +187,20 @@ describe('loadBrowserCatalog partner quotes', () => {
 });
 
 describe('loadBrowserCatalog memberships and retail prices', () => {
+    it('keeps unverified local bases out of price-library publication and fails closed on a failed lookup', async () => {
+        catalogFixture([model('gpt-5.5', { sale: route(1) })]);
+        mockReferences.mockResolvedValue([{ model_id: 'gpt-5.5', tier_key: 'sale', shape: 'legacy', cells: [] }]);
+        const options = { includePriceBreakdown: true, forPriceReview: true };
+        const review = await loadBrowserCatalog(undefined, options);
+        expect(review.models[0].hasLocalReference).toBe(true);
+        expect(review.models[0].breakdownByTier?.sale?.base).toBeUndefined();
+        mockReferences.mockRejectedValue(new Error('unavailable'));
+        await expect(loadBrowserCatalog(undefined, options)).rejects.toThrow('unavailable');
+        const publicData = await loadBrowserCatalog(undefined, { includePriceBreakdown: true });
+        expect(publicData.models[0]).not.toHaveProperty('hasLocalReference');
+        expect(publicData.models[0].pricesByTier.sale?.input_cny_per_1m).toBe(1);
+    });
+
     it('exposes a verified dynamic price breakdown without revealing the source mapping or billing expression', async () => {
         const name = 'claude-fable-5';
         const publicPrice = {

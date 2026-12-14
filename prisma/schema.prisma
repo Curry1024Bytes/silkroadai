@@ -2690,6 +2690,7 @@ model DisplayPriceFeed {
   version     Int       @default(0)
   usd_cny     Decimal?  @db.Decimal(14, 8)
   automatic   Boolean   @default(true)
+  auto_publish Boolean  @default(false)
   checked_at  DateTime?
   fetched_at  DateTime?
   error       String?

@@ -8,7 +8,8 @@ import { origin, reviewRows } from './review';
 import { fetchCandidates } from './sources';
 
 const DAY = 86400000;
-const catalog = () => loadBrowserCatalog(undefined, { includePriceBreakdown: true, useNewApiGroupNames: true });
+const catalog = () =>
+    loadBrowserCatalog(undefined, { includePriceBreakdown: true, useNewApiGroupNames: true, forPriceReview: true });
 const feed = () => prisma.displayPriceFeed.upsert({ where: { tenant_id }, create: { tenant_id }, update: {} });
 export class ReviewError extends Error {}
 function check(valid: unknown, message = '数据已更新，请重新加载后核对。'): asserts valid {
@@ -56,6 +57,7 @@ export async function overview(): Promise<Overview> {
     return {
         version: state.version,
         automatic: state.automatic,
+        autoPublish: state.auto_publish,
         usdCny: state.usd_cny?.toNumber() ?? null,
         checkedAt: state.checked_at?.toISOString() ?? null,
         fetchedAt: state.fetched_at?.toISOString() ?? null,
@@ -77,7 +79,7 @@ async function write(
         if (editions.length) await tx.displayPriceEdition.createMany({ data: editions });
     });
 }
-export async function refresh(version?: number) {
+export async function refresh(version?: number, actor = 'system:display-prices') {
     const state = await feed();
     if (version === undefined) {
         if (
@@ -86,21 +88,57 @@ export async function refresh(version?: number) {
         )
             return;
     } else check(state.version === version);
-    let data: Prisma.DisplayPriceFeedUpdateManyMutationInput;
+    let models: Awaited<ReturnType<typeof catalog>>;
+    let snapshot: Awaited<ReturnType<typeof fetchCandidates>>;
     try {
-        const { models } = await catalog();
-        if (!models.length) throw Error();
-        const snapshot = await fetchCandidates(models.map((m) => m.slug));
+        models = await catalog();
+        if (!models.models.length) throw Error();
+        snapshot = await fetchCandidates(models.models.map((m) => m.slug));
         if (!snapshot.length && Array.isArray(state.snapshot) && state.snapshot.length) throw Error();
-        data = { snapshot, fetched_at: new Date(), error: null };
     } catch {
-        data = { error: '同步失败，已保留上次成功的数据。请检查两处数据源后重试。' };
+        await write(state.version, {
+            checked_at: new Date(),
+            error: '同步失败，已保留上次成功的数据。请检查两处数据源后重试。',
+        });
+        return { published: 0, failed: true };
     }
-    await write(state.version, { ...data, checked_at: new Date() });
+    const now = new Date();
+    const editions: Prisma.DisplayPriceEditionCreateManyInput[] = [];
+    if (state.auto_publish && snapshot.length) {
+        const publications = await latest(snapshot.map((c) => c.slug));
+        for (const row of reviewRows(models, snapshot, publications, true)) {
+            const keys = Object.keys(row.autoRates);
+            if (!keys.length) continue;
+            editions.push({
+                tenant_id,
+                slug: row.slug,
+                revision: 1,
+                active: true,
+                actor,
+                action: row.batch ? 'auto' : 'auto-partial',
+                content: editionContent.parse({
+                    currency: 'USD',
+                    rates: row.autoRates,
+                    sources: Object.fromEntries(keys.map((key) => [key, 'both'])),
+                    // Metadata comes from models.dev alone and is not part of the two-source agreement.
+                    metadata: {},
+                    reviewedAt: now.toISOString(),
+                    fetchedAt: now.toISOString(),
+                }),
+            });
+        }
+    }
+    await write(state.version, { snapshot, fetched_at: now, checked_at: now, error: null }, editions);
+    return { published: editions.length, failed: false };
 }
 export async function execute(cmd: Command, actor: string) {
-    if (cmd.action === 'refresh') return refresh(cmd.version);
-    if (cmd.action === 'settings') return write(cmd.version, { usd_cny: cmd.usdCny, automatic: cmd.automatic });
+    if (cmd.action === 'refresh') return refresh(cmd.version, actor);
+    if (cmd.action === 'settings')
+        return write(cmd.version, {
+            usd_cny: cmd.usdCny,
+            automatic: cmd.automatic,
+            ...(cmd.autoPublish !== undefined && { auto_publish: cmd.autoPublish }),
+        });
     const { version, fetchedAt, rows } = await overview();
     check(version === cmd.version);
     const slugs = cmd.action === 'batch' ? cmd.slugs : [cmd.slug];

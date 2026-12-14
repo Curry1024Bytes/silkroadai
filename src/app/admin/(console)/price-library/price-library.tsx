@@ -24,6 +24,13 @@ const date = (value: string | null) =>
     value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) : '—';
 const money = (v: number | undefined, c = 'USD') =>
     v == null ? '—' : `${c === 'USD' ? '$' : '¥'}${v.toLocaleString('en-US', { maximumFractionDigits: 10 })}`;
+function editionLabel(e: Edition, en: boolean) {
+    if (!e.active) return en ? 'Withdrawn' : '已撤回';
+    if (e.action.startsWith('restore:')) return `${en ? 'Restored from' : '恢复自'} v${e.action.split(':')[1]}`;
+    if (e.action === 'auto') return en ? 'Auto-published' : '自动发布';
+    if (e.action === 'auto-partial') return en ? 'Auto-published · matched items' : '自动发布 · 仅一致项';
+    return en ? 'Manually approved' : '人工审核发布';
+}
 function SourceChange({ price, previous }: { price?: number; previous?: number }) {
     if (price == null || previous == null || price === previous) return null;
     const sign = price > previous ? '+' : '−';
@@ -79,16 +86,25 @@ export function PriceLibrary({ locale }: { locale: string }) {
         setFailure('');
         setNotice('');
         try {
-            await request(endpoint, cmd);
+            const result = await request<{ published?: number; failed?: boolean }>(endpoint, cmd);
             await mutate();
             setMode('review');
-            setNotice(
-                cmd.action === 'refresh'
-                    ? t('检查结束，公开价格未变。', 'Check finished. No public changes.')
-                    : cmd.action === 'settings'
-                      ? t('展示设置已保存。', 'Settings saved.')
-                      : t('官方价格库已更新。', 'Price library updated.'),
-            );
+            if (cmd.action === 'refresh') {
+                if (!result.failed)
+                    setNotice(
+                        result.published
+                            ? t(
+                                  `已首次发布 ${result.published} 个模型的参考价。`,
+                                  `Published initial references for ${result.published} models.`,
+                              )
+                            : t('检查结束，公开价格未变。', 'Check finished. No public changes.'),
+                    );
+            } else
+                setNotice(
+                    cmd.action === 'settings'
+                        ? t('展示设置已保存。', 'Settings saved.')
+                        : t('官方价格库已更新。', 'Price library updated.'),
+                );
         } catch (e) {
             setFailure(e instanceof Error ? e.message : t('操作失败', 'Action failed'));
         } finally {
@@ -102,8 +118,8 @@ export function PriceLibrary({ locale }: { locale: string }) {
                     <h1>{t('官方价格库', 'Official price library')}</h1>
                     <p>
                         {t(
-                            '仅用于模型广场展示。自动检查不会发布价格或改变扣费。',
-                            'For the model plaza only. Checks never publish or change billing.',
+                            '主站和代理站共享已发布的参考价。各站独立展示售价，不影响实际扣费。',
+                            'Published references are shared across sites. Each site keeps its own sale prices and billing.',
                         )}
                     </p>
                 </div>
@@ -114,7 +130,7 @@ export function PriceLibrary({ locale }: { locale: string }) {
                     </button>
                     <button disabled={busy} onClick={() => void save({ action: 'refresh', version })}>
                         <RefreshCw size={15} className={busy ? 'animate-spin' : ''} />
-                        {t('检查更新', 'Check now')}
+                        {data.autoPublish ? t('检查并自动发布', 'Check & auto-publish') : t('检查更新', 'Check now')}
                     </button>
                     <button
                         disabled={busy || !batch.length}
@@ -128,6 +144,11 @@ export function PriceLibrary({ locale }: { locale: string }) {
             </div>
             <div className={styles.meta}>
                 <span>{data.automatic ? t('每日自动检查', 'Daily checks') : t('仅手动检查', 'Manual checks')}</span>
+                <span>
+                    {data.autoPublish
+                        ? t('自动首次发布已开启', 'Auto-publish on')
+                        : t('仅人工发布', 'Manual approval only')}
+                </span>
                 <span>
                     {t('上次成功同步', 'Last successful sync')} {date(data.fetchedAt)} UTC+8
                 </span>
@@ -203,46 +224,112 @@ export function PriceLibrary({ locale }: { locale: string }) {
 function Settings({ data, save, en, close }: { data: Overview; save: Save; en: boolean; close: () => void }) {
     const [fx, setFx] = useState(data.usdCny?.toString() ?? '');
     const [automatic, setAutomatic] = useState(data.automatic);
+    const [autoPublish, setAutoPublish] = useState(data.autoPublish);
+    const eligible = data.rows.filter((r) => Object.keys(r.autoRates).length);
+    const complete = eligible.filter((r) => r.batch).length;
     return (
         <section>
             <h2>{en ? 'Display settings' : '展示设置'}</h2>
-            <p>
-                {en
-                    ? 'Leave blank to hide USD conversions and savings. This rate is independent of billing.'
-                    : '每 1 美元折合的人民币。留空时隐藏美元折算与节省比例。此设置与实际计费汇率相互独立。'}
-            </p>
             <form
-                className={styles.actions}
+                className={styles.settings}
                 onSubmit={(e) => {
                     e.preventDefault();
+                    if (
+                        autoPublish &&
+                        !data.autoPublish &&
+                        !confirm(
+                            en
+                                ? 'Allow future manual and scheduled checks to publish matching rates on all sites? Saving alone will not publish.'
+                                : '允许后续手动和定时检查将两源一致项首次发布到主站及代理站？本次保存不会立即发布。',
+                        )
+                    )
+                        return;
                     save({
                         action: 'settings',
                         version: data.version,
                         usdCny: fx === '' ? null : Number(fx),
                         automatic,
+                        autoPublish,
                     });
                 }}
             >
-                <label>
-                    USD → CNY{' '}
-                    <input
-                        type="number"
-                        step="0.00000001"
-                        min="0.00000001"
-                        max="1000"
-                        value={fx}
-                        placeholder="—"
-                        onChange={(e) => setFx(e.target.value)}
-                    />
-                </label>
-                <label>
-                    <input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} />{' '}
-                    {en ? 'Check daily' : '每日自动检查'}
-                </label>
-                <button type="button" onClick={close}>
-                    {en ? 'Cancel' : '取消'}
-                </button>
-                <button className={styles.primary}>{en ? 'Save settings' : '保存设置'}</button>
+                <div className={styles.actions}>
+                    <label>
+                        USD → CNY{' '}
+                        <input
+                            type="number"
+                            step="0.00000001"
+                            min="0.00000001"
+                            max="1000"
+                            value={fx}
+                            placeholder="—"
+                            onChange={(e) => setFx(e.target.value)}
+                        />
+                    </label>
+                    <label>
+                        <input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} />{' '}
+                        {en ? 'Check daily' : '每日自动检查'}
+                    </label>
+                </div>
+                <p>
+                    {en
+                        ? 'Leave blank to hide USD conversions and savings. This rate is independent of billing.'
+                        : '汇率只用于展示。留空仍显示美元参考价，但不显示人民币折算和节省比例。'}
+                </p>
+                <div className={styles.policy}>
+                    <label>
+                        <input
+                            type="checkbox"
+                            checked={autoPublish}
+                            onChange={(e) => setAutoPublish(e.target.checked)}
+                        />{' '}
+                        <strong>
+                            {en
+                                ? 'Auto-publish matching items on first publication'
+                                : '首次发布时，自动发布两源一致的计费项'}
+                        </strong>
+                    </label>
+                    <p>
+                        {en
+                            ? 'Applies to the next successful manual or daily check. Missing items stay hidden. Conflicts, conditional pricing, previous editions and withdrawals require manual review. The feeds may share data.'
+                            : '从下次手动或每日检查成功时生效。缺项留空；价格冲突、条件定价、已有版本或已撤回的模型均需人工处理。两个来源可能共用数据。'}
+                    </p>
+                    <details>
+                        <summary>
+                            {en
+                                ? `Latest eligible matches: ${complete} complete · ${eligible.length - complete} partial`
+                                : `最近同步预览：完整 ${complete} 个 · 部分 ${eligible.length - complete} 个`}
+                        </summary>
+                        {eligible.length ? (
+                            eligible.map((row) => (
+                                <div className={styles.batchRow} key={row.slug}>
+                                    <strong>{row.slug}</strong>
+                                    <span>
+                                        {row.specs
+                                            .filter((c) => row.autoRates[c.key] != null)
+                                            .map(
+                                                (c) =>
+                                                    `${cellName(c, en)} ${money(row.autoRates[c.key])}/${unitName(c.unit, en)}`,
+                                            )
+                                            .join(' · ')}
+                                    </span>
+                                </div>
+                            ))
+                        ) : (
+                            <p>
+                                {en
+                                    ? 'No eligible items in the latest valid snapshot.'
+                                    : '当前没有符合条件的计费项，请检查同步状态。'}
+                            </p>
+                        )}
+                    </details>
+                </div>
+                <div className={styles.actions}>
+                    <button type="button" onClick={close}>
+                        {en ? 'Cancel' : '取消'}
+                    </button>
+                    <button className={styles.primary}>{en ? 'Save settings' : '保存设置'}</button>
+                </div>
             </form>
         </section>
     );
@@ -352,9 +439,7 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                     <h2>{slug}</h2>
                     <p>
                         {filters[row.status][+en]} · {groups.length} {t('个分组', 'groups')} · {specs.length}{' '}
-                        {t('项规格', 'items')}{' '}
-                        {current &&
-                            `· v${current.revision} ${current.active ? t('已发布', 'live') : t('已撤回', 'withdrawn')}`}
+                        {t('项规格', 'items')} {current && `· v${current.revision} ${editionLabel(current, en)}`}
                     </p>
                 </div>
                 <div className={styles.actions}>
@@ -621,17 +706,7 @@ function Revisions({ row, version, save, en }: { row: ReviewRow; version: number
                 <div key={e.revision} className={styles.revision}>
                     <div className={styles.bar}>
                         <strong>
-                            v{e.revision} ·{' '}
-                            {e.action.startsWith('restore:')
-                                ? `${en ? 'Restored from' : '恢复自'} v${e.action.split(':')[1]}`
-                                : e.active
-                                  ? en
-                                      ? 'Published'
-                                      : '已发布'
-                                  : en
-                                    ? 'Withdrawn'
-                                    : '已撤回'}{' '}
-                            · {date(e.createdAt)}
+                            v{e.revision} · {editionLabel(e, en)} · {date(e.createdAt)}
                         </strong>
                         {e.active && e.revision === current?.revision ? (
                             <button
