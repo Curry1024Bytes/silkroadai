@@ -481,6 +481,23 @@ describe('partner fixed image resolution relay', () => {
         expect(mocks.fetch).toHaveBeenCalledOnce();
     });
 
+    it('accepts a multipart edit when the group supplied a default 1K quote', async () => {
+        mocks.quote.mockResolvedValue({
+            model,
+            basis: 'image_resolution',
+            wholesaleRatio: 0.7,
+            nativeBaseRateCny: 0.05,
+            basePrices: [],
+            condition: '1k',
+        });
+        const form = new FormData();
+        form.set('model', model);
+        await relay('/v1/images/edits', form);
+        expect(mocks.quote).toHaveBeenCalledWith(expect.objectContaining({ resolution: undefined }));
+        expect(mocks.reserve).toHaveBeenCalledWith(expect.objectContaining({ estimateCny: expect.closeTo(0.035, 8) }));
+        expect(mocks.fetch).toHaveBeenCalledOnce();
+    });
+
     it('rejects duplicate multipart sizing before funding or upstream submission', async () => {
         const form = new FormData();
         form.set('model', model);

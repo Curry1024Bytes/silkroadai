@@ -449,7 +449,7 @@ function buildView(
                 }
                 const group = groupByKey.get(tier)!;
                 if (
-                    entry.base?.mode === 'tiered' &&
+                    (entry.base?.mode === 'tiered' || entry.read_only_kind === 'media') &&
                     groupTieredExpression(groupExpressions, upstream_model, group.newapi_group)
                 ) {
                     const effective = readBasePrice(options, upstream_model, group.newapi_group);

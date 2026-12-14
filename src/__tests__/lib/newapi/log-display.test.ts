@@ -21,6 +21,17 @@ import {
 
 // 线上实测样本(见诊断):gpt-image-2 model_price=-1 / model_ratio=0.9286;gemini 生图 model_price 设值 / ratio=0
 const GPT_IMAGE_OTHER = '{"model_price":-1,"model_ratio":0.9285714285714286,"completion_ratio":6}';
+
+it('uses the settled unit for the same image model on different billing groups', () => {
+    for (const [unit, fixed] of [
+        ['request', true],
+        ['token', false],
+    ] as const) {
+        const other = JSON.stringify({ model_price: 0, billing_unit: unit });
+        expect(isPerImageBilled(other, 'gpt-image-2')).toBe(fixed);
+        expect(isModelPriceBilled(other)).toBe(fixed);
+    }
+});
 const GEMINI_IMAGE_OTHER = '{"model_price":0.014286,"model_ratio":0}';
 const LLM_OTHER = '{"model_price":-1,"model_ratio":2,"completion_ratio":4}';
 

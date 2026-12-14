@@ -6,7 +6,11 @@ import {
 } from '@/lib/admin/pricing-tiered-expression';
 import { isTaskUsageExpression, parseVideoTokenExpression } from '@/lib/admin/pricing-video-token-expression';
 import { isTimeOfDayExpression, parseTimeTokenExpression } from '@/lib/admin/pricing-time-token-expression';
-import { isImageResolutionExpression, parseImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
+import {
+    groupImagePrice,
+    isImageResolutionExpression,
+    parseImageResolutionExpression,
+} from '@/lib/admin/pricing-image-expression';
 import { IMAGE_FX } from './pricing-sync';
 import {
     parseCatalogBillingDetails,
@@ -166,11 +170,24 @@ export function advancedSyncPrice(
             })!;
             basis = 'second';
         } else if (mode === 'tiered_expr') {
-            const expression =
-                groupTieredExpression(syncDictionary(raw.groupBillingExpr, 'group_billing_expr'), model, group) ??
-                own(syncDictionary(raw.billingExpr, 'billing_expr'), model);
+            const override = groupTieredExpression(
+                syncDictionary(raw.groupBillingExpr, 'group_billing_expr'),
+                model,
+                group,
+            );
+            const expression = override ?? own(syncDictionary(raw.billingExpr, 'billing_expr'), model);
             if (typeof expression !== 'string' || !expression.trim()) throw new Error('阶梯计费表达式缺失');
-            if (isImageResolutionExpression(expression)) {
+            const imagePrice = groupImagePrice(override);
+            if (imagePrice !== null) {
+                details = parseCatalogBillingDetails({
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_image',
+                    default_price: imagePrice,
+                    resolution_prices: {},
+                })!;
+                basis = 'request';
+            } else if (isImageResolutionExpression(expression)) {
                 const { cells } = parseImageResolutionExpression(expression, model);
                 details = parseCatalogBillingDetails({
                     version: 1,
@@ -271,7 +288,8 @@ export function advancedSyncPrice(
             price: {
                 input_cny_per_1m: input,
                 output_cny_per_1m: output,
-                per_image_cny: null,
+                per_image_cny:
+                    details.mode === 'media' && details.unit === 'cny_per_image' ? details.default_price : null,
                 billing_details: details,
             },
         };

@@ -25,6 +25,7 @@ import type {
 import {
     cnyMatches,
     estimateBill,
+    imageBillBase,
     margin,
     purchaseRateFromQuote,
     quotaMatches,
@@ -769,6 +770,7 @@ function baseFrom(draft: ModelDraft, imageFactor = 1): EditableBasePrice {
 
 function baseSummary(base: BasePrice | null, en: boolean, model?: string): string {
     if (!base) return en ? 'Unpriced' : '未定价';
+    if (base.mode === 'per_call' && base.unit === 'image') return `$${base.price}${en ? '/image' : '/张'}`;
     if (base.mode === 'per_call') return `$${base.price}${en ? '/call' : '/次'}`;
     if (base.mode === 'image_resolution')
         return base.cells.map((cell) => `${cell.resolution} $${cell.price}`).join(' · ');
@@ -1945,6 +1947,8 @@ const LINE_LABEL: Record<BillLine['key'], [string, string]> = {
 };
 
 interface UsageDraft {
+    image_resolution: string;
+    image_count: string;
     prompt: string;
     completion: string;
     cache_read: string;
@@ -1955,6 +1959,8 @@ interface UsageDraft {
 }
 
 const EMPTY_USAGE: UsageDraft = {
+    image_resolution: '',
+    image_count: '1',
     prompt: '',
     completion: '',
     cache_read: '',
@@ -2012,6 +2018,8 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                 view.upstream_models.find((row) => row.used_by.some((use) => use.slug === log.model));
             setModelName(match?.name ?? '');
             setUsage({
+                image_resolution: log.usage.image_resolution ?? '',
+                image_count: log.usage.image_count === undefined ? '' : String(log.usage.image_count),
                 prompt: String(log.usage.prompt),
                 completion: String(log.usage.completion),
                 cache_read: String(log.usage.cache_read),
@@ -2033,12 +2041,22 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
     // Video-token models are billed from task usage (resolution, reference video), not token
     // counts, so this token-usage estimator cannot reproduce their charge.
     const base = model?.base_by_tier?.[tierKey] ?? model?.base;
-    const billBase = base && base.mode !== 'video_token' && base.mode !== 'image_resolution' ? base : null;
+    const perCall = base?.mode === 'per_call' || base?.mode === 'image_resolution';
+    const perImage = base?.mode === 'image_resolution' || (base?.mode === 'per_call' && base.unit === 'image');
+    const quantityLabel = perImage ? ['张数', 'Images'] : perCall ? ['次数', 'Calls'] : ['tokens', 'tokens'];
+    const priceLabel = perImage ? ['$/张', '$ per image'] : perCall ? ['$/次', '$ per call'] : ['$/百万', '$ per 1M'];
+    const billBase =
+        base?.mode === 'image_resolution'
+            ? imageBillBase(base, usage.image_resolution)
+            : base?.mode === 'video_token'
+              ? null
+              : base;
     const estimate =
-        billBase && tier?.ratio
+        billBase && tier?.ratio && (!perImage || count(usage.image_count) > 0)
             ? estimateBill(
                   billBase,
                   {
+                      image_count: count(usage.image_count),
                       prompt: count(usage.prompt),
                       completion: count(usage.completion),
                       cache_read: count(usage.cache_read),
@@ -2049,7 +2067,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                       anthropic,
                   },
                   tier.ratio,
-                  tier.purchase_rate,
+                  perImage ? null : tier.purchase_rate,
                   { base_fx: units.base_fx, quota_per_usd: units.quota_per_usd },
               )
             : null;
@@ -2108,7 +2126,6 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
         );
 
     const selectCls = `rounded border px-2 py-1 text-sm ${isDark ? 'border-slate-600 bg-slate-900 text-slate-100' : 'border-slate-300 bg-white'}`;
-    const perCall = model?.base?.mode === 'per_call';
 
     return (
         <div className="space-y-4 text-sm">
@@ -2186,6 +2203,31 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                     </span>
                 )}
             </div>
+            {base?.mode === 'image_resolution' && (
+                <label className="flex flex-col gap-1 text-xs">
+                    <span>{en ? 'Billed resolution' : '计费分辨率'}</span>
+                    <select
+                        className={selectCls}
+                        value={usage.image_resolution}
+                        onChange={(event) => setField('image_resolution', event.target.value)}
+                    >
+                        <option value="">{en ? 'Select…' : '请选择…'}</option>
+                        {base.cells.map(({ resolution }) => (
+                            <option key={resolution} value={resolution}>
+                                {resolution}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
+            {perImage && (
+                <Field
+                    label={en ? 'Images returned' : '实际出图张数'}
+                    value={usage.image_count}
+                    onChange={(value) => setField('image_count', value)}
+                    isDark={isDark}
+                />
+            )}
             {!perCall && (
                 <div className="flex flex-wrap items-end gap-3">
                     <Field
@@ -2261,7 +2303,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                     isDark={isDark}
                 />
             </div>
-            {!model ? null : !model.base ? (
+            {!model ? null : !base ? (
                 <p className="text-amber-600">
                     {en ? 'This model is unpriced in new-api.' : '该模型在 new-api 未定价。'}
                 </p>
@@ -2276,17 +2318,17 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                             <thead className={muted}>
                                 <tr>
                                     <th className="py-1 text-left">{en ? 'Item' : '项目'}</th>
-                                    <th className="py-1 text-right">{perCall ? (en ? 'Calls' : '次数') : 'tokens'}</th>
-                                    <th className="py-1 text-right">
-                                        {perCall ? (en ? '$ per call' : '$/次') : en ? '$ per 1M' : '$/百万'}
-                                    </th>
+                                    <th className="py-1 text-right">{quantityLabel[en ? 1 : 0]}</th>
+                                    <th className="py-1 text-right">{priceLabel[en ? 1 : 0]}</th>
                                     <th className="py-1 text-right">{en ? 'Official $' : '官方价 $'}</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {estimate.lines.map((row) => (
                                     <tr key={row.key}>
-                                        <td className="py-1">{LINE_LABEL[row.key][en ? 1 : 0]}</td>
+                                        <td className="py-1">
+                                            {perImage ? (en ? 'Per image' : '按张') : LINE_LABEL[row.key][en ? 1 : 0]}
+                                        </td>
                                         <td className="py-1 text-right">{row.tokens.toLocaleString('en-US')}</td>
                                         <td className="py-1 text-right">{Number(row.price.toFixed(6))}</td>
                                         <td className="py-1 text-right">{Number(row.usd.toFixed(8))}</td>
@@ -2333,11 +2375,21 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                             <div>
                                 <p className="font-medium">
                                     {en ? 'Upstream' : '上游侧'}
-                                    <span className={`ml-1 text-xs font-normal ${muted}`}>
-                                        × {en ? 'buy rate' : '进货率'} {tier.purchase_rate ?? '?'}
-                                    </span>
+                                    {!perImage && (
+                                        <span className={`ml-1 text-xs font-normal ${muted}`}>
+                                            × {en ? 'buy rate' : '进货率'} {tier.purchase_rate ?? '?'}
+                                        </span>
+                                    )}
                                 </p>
-                                {estimate.upstream_cny === null ? (
+                                {perImage ? (
+                                    <p>
+                                        {upstreamTyped === null
+                                            ? en
+                                                ? 'Enter the upstream charge to calculate profit.'
+                                                : '填入上游实扣可计算毛利。'
+                                            : `${en ? 'Gross profit' : '毛利'} ¥${Number((estimate.customer_cny - upstreamTyped).toFixed(6))}`}
+                                    </p>
+                                ) : estimate.upstream_cny === null ? (
                                     <p className="text-amber-600">
                                         {en
                                             ? 'Set the buy rate on the tiers tab first.'

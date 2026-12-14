@@ -92,8 +92,15 @@ export function flattenBase(base: BasePrice, fx: number): { shape: string; cells
     }
     if (base.mode === 'per_call')
         return {
-            shape: 'per_call',
-            cells: [{ key: 'call', label: '每次', unit: 'call', amount: roundPrice(base.price * fx) }],
+            shape: base.unit === 'image' ? 'per_image' : 'per_call',
+            cells: [
+                {
+                    key: 'call',
+                    label: base.unit === 'image' ? '每张' : '每次',
+                    unit: 'call',
+                    amount: roundPrice(base.price * fx),
+                },
+            ],
         };
     const tiers =
         base.mode === 'tiered'

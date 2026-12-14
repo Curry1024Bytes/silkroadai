@@ -5,6 +5,14 @@ export interface ImageResolutionCell {
     price: number;
 }
 
+// Only the exact per-group formula emitted by new-api is a flat image tariff.
+export function groupImagePrice(expression: string | undefined): number | null {
+    if (!expression) return null;
+    const match = /^tier\("image", fixed\((\d+(?:\.\d{1,4})?)\)\) \* image_count$/.exec(expression);
+    const price = Number(match?.[1]);
+    return price > 0 && price <= 1_000_000 ? price : null;
+}
+
 const SIZE_ALIASES: Record<ImageResolution, readonly string[]> = {
     '1K': ['1K', '1k', '1024x1024'],
     '2K': ['2K', '2k', '2048x2048'],
@@ -14,6 +22,32 @@ const SIZE_ALIASES: Record<ImageResolution, readonly string[]> = {
 export function normalizeImageResolution(raw: unknown): ImageResolution | null {
     if (typeof raw !== 'string') return null;
     return IMAGE_RESOLUTIONS.find((resolution) => SIZE_ALIASES[resolution].includes(raw)) ?? null;
+}
+
+/** Match new-api's GroupImageResolution for group-specific GPT image prices. */
+export function groupImageResolution(raw: unknown): ImageResolution | null {
+    if (raw === undefined || raw === '') return '1K';
+    if (typeof raw !== 'string') return null;
+    if (raw.trim().toLowerCase() === 'auto') return '1K';
+    const alias = normalizeImageResolution(raw);
+    if (alias) return alias;
+    const match = /^(\d+)x(\d+)$/.exec(raw);
+    if (!match) return null;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    const long = Math.max(width, height);
+    const pixels = width * height;
+    if (
+        width % 16 ||
+        height % 16 ||
+        long > 3840 ||
+        long > 3 * Math.min(width, height) ||
+        pixels < 655_360 ||
+        pixels > 8_294_400
+    )
+        return null;
+    if (long <= 1536) return '1K';
+    return long <= 2048 ? '2K' : '4K';
 }
 
 function condition(resolution: ImageResolution): string {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NewApiSyncSource } from '@/lib/admin/newapi-sync-source';
+import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 
 vi.mock('server-only', () => ({}));
@@ -601,6 +602,69 @@ describe('saveModel publishes pending catalog images', () => {
 });
 
 describe('loadSimplePricing', () => {
+    it('shows a read-only image quote for the exact tier of a shared token model', async () => {
+        const name = 'gpt-image-2';
+        state.models = [
+            {
+                id: 'img',
+                slug: name,
+                display_name: 'GPT Image 2',
+                modality: 'image',
+                vendor: 'openai',
+                prices: [],
+                upstream_map: {
+                    pool: { upstream_model: name, channel_id: 13 },
+                    official: { upstream_model: name, channel_id: 9 },
+                },
+            },
+        ];
+        state.options['billing_setting.billing_mode'] = JSON.stringify({ [name]: 'tiered_expr' });
+        state.options['billing_setting.billing_expr'] = JSON.stringify({
+            [name]: 'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)',
+        });
+        state.options['llmroute_pricing.group_billing_expr'] = JSON.stringify({
+            [name]: { default: 'tier("image", fixed(0.05)) * image_count' },
+        });
+        const view = await loadSimplePricing(admin);
+        expect(view.upstream_models[0]).toMatchObject({
+            base: null,
+            read_only: true,
+            base_by_tier: { pool: { mode: 'per_call', price: 0.05, unit: 'image' } },
+        });
+        expect(view.models[0].cells).toMatchObject([
+            { tier: 'pool', expected: { per_image_cny: 0.06, billing_details: { unit: 'cny_per_image' } } },
+            { tier: 'official', expected: { per_image_cny: null, billing_details: { mode: 'component_token' } } },
+        ]);
+        const cells = [
+            { resolution: '1K' as const, price: 0.05 },
+            { resolution: '2K' as const, price: 0.06 },
+            { resolution: '4K' as const, price: 0.08 },
+        ];
+        state.options['llmroute_pricing.group_billing_expr'] = JSON.stringify({
+            [name]: { default: buildImageResolutionExpression(cells) },
+        });
+        const tiered = await loadSimplePricing(admin);
+        expect(tiered.upstream_models[0]).toMatchObject({
+            base: null,
+            read_only: true,
+            base_by_tier: { pool: { mode: 'image_resolution', cells } },
+        });
+        expect(tiered.models[0].cells).toMatchObject([
+            {
+                tier: 'pool',
+                expected: {
+                    per_image_cny: null,
+                    billing_details: {
+                        unit: 'cny_per_image',
+                        default_price: null,
+                        resolution_prices: { '1K': 0.06, '2K': 0.072, '4K': 0.096 },
+                    },
+                },
+            },
+            { tier: 'official', expected: { billing_details: { mode: 'component_token' } } },
+        ]);
+    });
+
     it('builds tiers, cells and one upstream entry per model', async () => {
         const view = await loadSimplePricing(admin);
         expect(

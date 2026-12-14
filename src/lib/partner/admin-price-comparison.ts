@@ -169,9 +169,13 @@ function platformAmounts(row: PartnerModelPricingRow, options: Record<string, un
         }
         const base = readBasePrice(options, row.model, row.billing_group);
         if (!base) return [];
-        return flattenBase(base, BASE_FX * ratio).cells;
+        const cells = flattenBase(base, BASE_FX * ratio).cells;
+        return base.mode === 'per_call' && base.unit === 'image'
+            ? cells.map((cell) => ({ ...cell, unit: 'image' as const }))
+            : cells;
     } catch {
-        const details = advancedSyncPrice(syncPricesFromOptions(options), row.model, 1)?.price?.billing_details;
+        const details = advancedSyncPrice(syncPricesFromOptions(options), row.model, 1, undefined, row.billing_group)
+            ?.price?.billing_details;
         if (details?.mode === 'component_token' && !details.scheduled_discount)
             return priceWithGroupRate(row.base_prices, ratio);
         return [];

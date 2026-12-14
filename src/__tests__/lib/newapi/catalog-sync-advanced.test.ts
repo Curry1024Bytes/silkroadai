@@ -1,4 +1,5 @@
-import { readBasePrice } from '@/lib/admin/pricing-simple-core';
+import { canConvertImageComponentPrice, customerPrice, readBasePrice } from '@/lib/admin/pricing-simple-core';
+import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 import { describe, expect, it } from 'vitest';
 import { readSyncPrice, syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 import { CHAT_FX, IMAGE_FX } from '@/lib/newapi/pricing-sync';
@@ -606,6 +607,83 @@ describe('catalog synchronization of new-api billing rules', () => {
                 resolution_prices: {},
             }),
         ).toBeNull();
+    });
+});
+
+describe('per-image group on a shared token model', () => {
+    const model = 'gpt-image-2';
+    const group = 'gpt-img通用分组';
+    const source = options({
+        GroupRatio: { [group]: 1.5, other: 1 },
+        'billing_setting.billing_mode': { [model]: 'tiered_expr' },
+        'billing_setting.billing_expr': {
+            [model]: 'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)',
+        },
+        'llmroute_pricing.group_billing_expr': JSON.stringify({
+            [model]: { [group]: 'tier("image", fixed(0.05)) * image_count' },
+        }),
+    });
+    it('uses the group multiplier once and requires the configured image unit', () => {
+        const prices = syncPricesFromOptions(source);
+        const quote = readSyncPrice(prices, model, group, undefined, 'image');
+        const base = readBasePrice(source, model, group)!;
+        expect(base).toEqual({ mode: 'per_call', unit: 'image', price: 0.05 });
+        expect(quote.price).toEqual(customerPrice(base, 1.5));
+        expect(quote.price?.billing_details).toMatchObject({
+            mode: 'media',
+            unit: 'cny_per_image',
+            default_price: Number((0.075 * IMAGE_FX).toFixed(12)),
+            resolution_prices: {},
+        });
+        expect(readSyncPrice(prices, model, group, undefined, 'token').price).toBeNull();
+        expect(readSyncPrice(prices, model, 'other', undefined, 'token').price?.billing_details).toMatchObject({
+            mode: 'component_token',
+            rates: { input: 5 * IMAGE_FX, output: 30 * IMAGE_FX },
+        });
+        expect(canConvertImageComponentPrice(source, model)).toBe(false);
+    });
+    it('projects all three group prices once and preserves the other group token rates', () => {
+        const cells = [
+            { resolution: '1K' as const, price: 0.05 },
+            { resolution: '2K' as const, price: 0.06 },
+            { resolution: '4K' as const, price: 0.08 },
+        ];
+        const configured = {
+            ...source,
+            'llmroute_pricing.group_billing_expr': { [model]: { [group]: buildImageResolutionExpression(cells) } },
+        };
+        const prices = syncPricesFromOptions(configured);
+        const base = readBasePrice(configured, model, group)!;
+        expect(base).toMatchObject({ mode: 'image_resolution', cells });
+        const quote = readSyncPrice(prices, model, group, undefined, 'image').price;
+        expect(quote).toEqual(customerPrice(base, 1.5));
+        expect(quote).toMatchObject({
+            per_image_cny: null,
+            billing_details: {
+                unit: 'cny_per_image',
+                default_price: null,
+                resolution_prices: {
+                    '1K': Number((0.075 * IMAGE_FX).toFixed(12)),
+                    '2K': Number((0.09 * IMAGE_FX).toFixed(12)),
+                    '4K': Number((0.12 * IMAGE_FX).toFixed(12)),
+                },
+            },
+        });
+        expect(readSyncPrice(prices, model, group, undefined, 'token').price).toBeNull();
+        expect(readSyncPrice(prices, model, 'other', undefined, 'token')).toEqual(
+            readSyncPrice(syncPricesFromOptions(source), model, 'other', undefined, 'token'),
+        );
+        expect(canConvertImageComponentPrice(configured, model)).toBe(false);
+    });
+    it('rejects unrecognized multipliers instead of showing a flat price', () => {
+        const bad = {
+            ...source,
+            'llmroute_pricing.group_billing_expr': {
+                [model]: { [group]: 'tier("image", fixed(0.05)) * image_count * 2' },
+            },
+        };
+        expect(readSyncPrice(syncPricesFromOptions(bad), model, group, undefined, 'image').price).toBeNull();
+        expect(() => readBasePrice(bad, model, group)).toThrow();
     });
 });
 

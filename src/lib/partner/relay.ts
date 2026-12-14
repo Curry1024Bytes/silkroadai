@@ -550,11 +550,9 @@ export async function partnerRelayFetch(
     if (quote.basis === 'image_resolution') {
         if (!/^\/v1\/images\/(?:generations|edits)\/?$/.test(path))
             throw new PartnerPricingError('请使用图片生成或编辑接口。', 400);
-        if (
-            init.body instanceof FormData &&
-            (init.body.getAll('size').length !== 1 || init.body.getAll('n').length > 1)
-        )
-            throw new PartnerPricingError('图片请求必须提供唯一的尺寸和数量。', 400);
+        // The pricing resolver already requires a size for tariffs without a default.
+        if (init.body instanceof FormData && (init.body.getAll('size').length > 1 || init.body.getAll('n').length > 1))
+            throw new PartnerPricingError('图片请求的尺寸和数量各限一个值。', 400);
     }
     if (hasPricedImageInput(quote) && hasUnpriceableImageInput(path, init.body))
         throw new PartnerPricingError('当前代理暂不能安全核验图片输入的预留费用。', 503);

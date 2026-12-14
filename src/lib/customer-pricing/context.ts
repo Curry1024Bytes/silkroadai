@@ -228,7 +228,8 @@ export async function loadOfficialContext(
                     : null;
                 const advanced =
                     conditionPricing && coefficient == null
-                        ? advancedSyncPrice(syncPricesFromOptions(options), name, 1)?.price?.billing_details
+                        ? advancedSyncPrice(syncPricesFromOptions(options), name, 1, undefined, group.newapi_group)
+                              ?.price?.billing_details
                         : null;
                 const components =
                     advanced?.mode === 'component_token' && !advanced.scheduled_discount ? advanced.rates : null;

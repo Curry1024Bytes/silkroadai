@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     cnyMatches,
     estimateBill,
+    imageBillBase,
     margin,
     parseLoggedBill,
     pickTier,
@@ -286,6 +287,40 @@ describe('parseLoggedBill', () => {
         prompt_tokens: 10,
         completion_tokens: 20,
     };
+
+    it('uses the settled number of images only for per-image group billing', () => {
+        const parsed = parseLoggedBill({ ...log, other: JSON.stringify({ image_count: 3, billing_unit: 'request' }) });
+        const base = { mode: 'per_call' as const, price: 0.05 };
+        expect(estimateBill({ ...base, unit: 'image' }, parsed.usage, 1, null, units).quota).toBe(75_000);
+        expect(estimateBill(base, parsed.usage, 1, null, units).quota).toBe(25_000);
+    });
+
+    it('reconciles returned images at their logged resolution and never guesses a tier on token logs', () => {
+        const base = {
+            mode: 'image_resolution' as const,
+            fallbackResolution: '4K' as const,
+            cells: [
+                { resolution: '1K' as const, price: 0.05 },
+                { resolution: '2K' as const, price: 0.06 },
+                { resolution: '4K' as const, price: 0.08 },
+            ],
+        };
+        for (const [matched_tier, quota] of [
+            ['1K', 50000],
+            ['2K', 60000],
+            ['4K', 80000],
+        ] as const) {
+            const parsed = parseLoggedBill({
+                ...log,
+                other: JSON.stringify({ image_count: 2, billing_unit: 'request', matched_tier }),
+            });
+            const selected = imageBillBase(base, parsed.usage.image_resolution);
+            expect(estimateBill(selected!, parsed.usage, 1, null, units).quota).toBe(quota);
+        }
+        const old = parseLoggedBill({ ...log, other: JSON.stringify({ billing_unit: 'token', matched_tier: '2K' }) });
+        expect(imageBillBase(base, old.usage.image_resolution)).toBeNull();
+        expect(imageBillBase(base, 'unknown')).toBeNull();
+    });
 
     it('reads Anthropic cache splits and recorded ratios', () => {
         const parsed = parseLoggedBill({

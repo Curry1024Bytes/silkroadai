@@ -9,7 +9,8 @@
  * (quota-units falls back to 7.2 there), so nothing here imports those constants.
  */
 import { divide, multiply, parseDecimal, type Rational } from '@/lib/pricing-rules/decimal';
-import type { EditableBasePrice } from './pricing-simple-core';
+import type { EditableBasePrice, ImageResolutionBasePrice, PerCallBasePrice } from './pricing-simple-core';
+import { normalizeImageResolution, type ImageResolution } from './pricing-image-expression';
 import type { TieredPricingBuildTier } from './pricing-tiered-expression';
 
 export interface BillUnits {
@@ -20,6 +21,8 @@ export interface BillUnits {
 }
 
 export interface BillUsage {
+    image_count?: number;
+    image_resolution?: ImageResolution;
     /** prompt_tokens as new-api logs it. */
     prompt: number;
     completion: number;
@@ -172,6 +175,11 @@ function tokenQuota(lines: BillLine[], quotaPerUsd: number, ratio: number): numb
     return Number((n + d / BigInt(2)) / d);
 }
 
+export function imageBillBase(base: ImageResolutionBasePrice, resolution?: string): PerCallBasePrice | null {
+    const cell = base.cells.find((candidate) => candidate.resolution === resolution);
+    return cell ? { mode: 'per_call', price: cell.price, unit: 'image' } : null;
+}
+
 export function estimateBill(
     base: Exclude<EditableBasePrice, { mode: 'image_resolution' }>,
     usage: BillUsage,
@@ -181,8 +189,10 @@ export function estimateBill(
 ): BillEstimate {
     let lines: BillLine[];
     let tier: number | null = null;
-    if (base.mode === 'per_call') lines = [{ key: 'per_call', tokens: 1, price: base.price, usd: base.price }];
-    else if (base.mode === 'token') lines = tokenLines(base, usage);
+    if (base.mode === 'per_call') {
+        const count = base.unit === 'image' ? (usage.image_count ?? 1) : 1;
+        lines = [{ key: 'per_call', tokens: count, price: base.price, usd: base.price * count }];
+    } else if (base.mode === 'token') lines = tokenLines(base, usage);
     else ({ tier, lines } = tieredLines(base.tiers, usage));
     const officialUsd = lines.reduce((sum, row) => sum + row.usd, 0);
     const raw = officialUsd * units.quota_per_usd * groupRatio;
@@ -282,6 +292,8 @@ export function parseLoggedBill(log: {
     const total = field('cache_creation_tokens');
     const split = split5m > 0 || split1h > 0 || split12h > 0;
     const price = numberField(other, 'model_price');
+    const images = field('image_count');
+    const resolution = other.billing_unit === 'request' ? normalizeImageResolution(other.matched_tier) : null;
     const userRatio = numberField(other, 'user_group_ratio');
     return {
         request_id: log.request_id,
@@ -291,6 +303,8 @@ export function parseLoggedBill(log: {
         channel: log.channel,
         quota: log.quota,
         usage: {
+            ...(Number.isSafeInteger(images) && images > 0 && { image_count: images }),
+            ...(resolution && { image_resolution: resolution }),
             prompt: log.prompt_tokens,
             completion: log.completion_tokens,
             cache_read: field('cache_tokens'),

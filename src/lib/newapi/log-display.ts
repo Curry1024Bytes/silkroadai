@@ -84,21 +84,31 @@ export function isImageModel(model: string): boolean {
     return m.includes('image') || m.includes('dall-e') || m.includes('imagen');
 }
 
-/** 从日志行 `other`(new-api 回的 JSON 串)取 `model_price`;取不到 → null。 */
-export function parseModelPrice(other: string | null | undefined): number | null {
+function logPricing(other: string | null | undefined) {
     if (!other) return null;
     try {
-        const o = JSON.parse(other) as { model_price?: unknown };
-        return typeof o.model_price === 'number' ? o.model_price : null;
+        return JSON.parse(other) as { model_price?: unknown; billing_unit?: unknown } | null;
     } catch {
         return null;
     }
 }
 
-/** new-api 这条日志是否采用非负 ModelPrice 固定价口径。 */
+export function parseModelPrice(other: string | null | undefined): number | null {
+    const price = logPricing(other)?.model_price;
+    return typeof price === 'number' ? price : null;
+}
+
+// Tiered expressions can report model_price=0 for either unit. Prefer the
+// settled unit, falling back to ModelPrice only on legacy logs.
+function fixedBilling(other: string | null | undefined): boolean | null {
+    const row = logPricing(other);
+    if (row?.billing_unit === 'request') return true;
+    if (row?.billing_unit === 'token') return false;
+    return typeof row?.model_price === 'number' ? row.model_price >= 0 : null;
+}
+
 export function isModelPriceBilled(other: string | null | undefined): boolean {
-    const modelPrice = parseModelPrice(other);
-    return modelPrice !== null && modelPrice >= 0;
+    return fixedBilling(other) ?? false;
 }
 
 /** 从日志行 `other` 取缓存 token 数:`cache_tokens` = 缓存读(命中),`cache_creation_tokens` =
@@ -213,19 +223,11 @@ export function settlementRefundContent(
     return m.settlementNote(refund);
 }
 
-/** 这次调用是否「按张计费」(生图 ModelPrice 定价)。
- *   - `true`  → token 数是噪声(上游回报极不一致)→ 展示层显示 "—"(如 Gemini 生图)。
- *   - `false` → 按 token 计费(ModelRatio,含 gpt-image-2 / az-gpt-image-2 / 所有 LLM)→ token 就是
- *     计费依据,要如实显示。
- *  对图片模型，判据优先用【每条请求真实计费口径】`other.model_price`(≥0 按张、-1/缺省按 token);`other` 解析不出
- *  才回退模型名 —— gpt-image-2-{1,2,4}k 是明确的 ModelPrice 固定价 SKU;
- *  canonical gpt-image-2 / az-gpt-image 族仍按 token 展示。 */
+/** 图片日志按实际结算单位展示，仅在旧日志缺少计费信息时根据模型名判断。 */
 export function isPerImageBilled(other: string | null | undefined, model: string): boolean {
     const m = (model || '').toLowerCase();
-    const mp = parseModelPrice(other);
-    // `model_price` is also present on fixed-price text/video models. Only
-    // image models use it to distinguish per-image billing from token billing.
-    if (mp != null) return isImageModel(m) && mp >= 0;
+    const fixed = fixedBilling(other);
+    if (fixed !== null) return isImageModel(m) && fixed;
     if (/^gpt-image-2-[124]k$/.test(m)) return true;
     if (m.includes('gpt-image')) return false; // gpt-image 族按 token 计费,即使缺 other 也要显示 token
     return isImageModel(m);

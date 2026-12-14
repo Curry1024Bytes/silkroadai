@@ -9,7 +9,7 @@ import { BASE_FX, customerPrice, groupRatioOf, readBasePrice, type BasePrice } f
 import { pricingCostConfigSchema } from '@/lib/admin/pricing-cost';
 import { videoQuoteFromCostConfig } from '@/lib/admin/pricing-video-quote';
 import { videoTokenKey } from '@/lib/admin/pricing-video-token-expression';
-import { normalizeImageResolution } from '@/lib/admin/pricing-image-expression';
+import { groupImageResolution, normalizeImageResolution } from '@/lib/admin/pricing-image-expression';
 import { flattenBase, roundPrice } from '@/lib/customer-pricing/math';
 import { prisma } from '@/lib/db';
 import { getPricingPublishOptions, getSaleRuleOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
@@ -357,7 +357,8 @@ async function loadEligibleModels(
                 // The native component-token expression bills text and image tokens independently.
                 // A single group multiplier scales all verified components.
                 if (policy) {
-                    const advanced = advancedSyncPrice(prices, model.slug, 1)?.price?.billing_details;
+                    const advanced = advancedSyncPrice(prices, model.slug, 1, undefined, group.newapi_group)?.price
+                        ?.billing_details;
                     if (advanced?.mode === 'component_token' && !advanced.scheduled_discount) {
                         const labels: Record<string, string> = {
                             input: '输入',
@@ -480,7 +481,10 @@ async function loadEligibleModels(
                     displayName: model.display_name,
                     channelIds: group.newapi_channel_ids,
                     base,
-                    basePrices: flat.cells,
+                    basePrices:
+                        base.mode === 'per_call' && base.unit === 'image'
+                            ? flat.cells.map((cell) => ({ ...cell, unit: 'image' as const }))
+                            : flat.cells,
                     conditionCells,
                     referenceSource,
                     supportsGroupDefault:
@@ -2137,9 +2141,11 @@ export async function resolvePartnerModelPrice(args: {
             !loadProvisionedPartnerRoutes().has(partnerRouteKey(model.groupKey, model.model, '')))
     )
         return null;
-    const image = model.base.mode === 'image_resolution';
+    const { base } = model;
+    const image = base.mode === 'image_resolution';
+    const resolveSize = image && base.groupOverride ? groupImageResolution : normalizeImageResolution;
     const condition = image
-        ? (normalizeImageResolution(args.resolution)?.toLowerCase() ?? '')
+        ? (resolveSize(args.resolution)?.toLowerCase() ?? '')
         : model.conditionCells.length
           ? `${args.resolution}·${args.hasVideo ? 'video' : 'none'}`
           : '';

@@ -30,12 +30,14 @@ import {
 import { isTimeOfDayExpression } from './pricing-time-token-expression';
 import {
     buildImageResolutionExpression,
+    groupImagePrice,
     isImageResolutionExpression,
     parseImageResolutionExpression,
     type ImageResolutionCell,
     type ImageResolution,
 } from './pricing-image-expression';
 import type { TieredPricingDetails } from './pricing-publish-types';
+import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
 import {
     parseCatalogBillingDetails,
     scaleCatalogBillingDetails,
@@ -76,9 +78,11 @@ export interface TieredBasePrice {
 export interface PerCallBasePrice {
     mode: 'per_call';
     price: number;
+    unit?: 'image';
 }
 export interface ImageResolutionBasePrice {
     mode: 'image_resolution';
+    groupOverride?: true;
     cells: ImageResolutionCell[];
     fallbackResolution: ImageResolution;
 }
@@ -218,6 +222,15 @@ function completionMeta(options: Record<string, unknown>, name: string): { ratio
 
 /** The base price new-api actually bills for `name`, or null when unpriced. */
 export function readBasePrice(options: Record<string, unknown>, name: string, group?: string): BasePrice | null {
+    const modes = readOptionDict(options, MODE_KEY, true);
+    const override =
+        modes[name] === 'tiered_expr' && group
+            ? groupTieredExpression(readOptionDict(options, 'llmroute_pricing.group_billing_expr', true), name, group)
+            : undefined;
+    const imagePrice = groupImagePrice(override);
+    if (imagePrice !== null) return { mode: 'per_call', price: imagePrice, unit: 'image' };
+    if (override && isImageResolutionExpression(override))
+        return { mode: 'image_resolution', groupOverride: true, ...parseImageResolutionExpression(override, name) };
     if (hasStructuredMediaPrice(options, name))
         throw new SimplePricingError(
             'pricing_media_readonly',
@@ -225,11 +238,8 @@ export function readBasePrice(options: Record<string, unknown>, name: string, gr
         );
     if (hasTimeOfDayPrice(options, name)) throw timeOfDayReadonly();
     if (hasRequestRulePrice(options, name)) throw requestRuleReadonly();
-    const modes = readOptionDict(options, MODE_KEY, true);
     if (modes[name] === 'tiered_expr') {
-        const expression =
-            groupTieredExpression(readOptionDict(options, 'llmroute_pricing.group_billing_expr', true), name, group) ??
-            readOptionDict(options, EXPR_KEY, true)[name];
+        const expression = override ?? readOptionDict(options, EXPR_KEY, true)[name];
         if (typeof expression !== 'string') return null;
         if (isImageResolutionExpression(expression))
             return { mode: 'image_resolution', ...parseImageResolutionExpression(expression, name) };
@@ -392,6 +402,7 @@ function setEntry(
  */
 export function canConvertImageComponentPrice(options: Record<string, unknown>, name: string): boolean {
     const expression = readOptionDict(options, EXPR_KEY, true)[name];
+    if (Object.hasOwn(readOptionDict(options, 'llmroute_pricing.group_billing_expr', true), name)) return false;
     if (!(
         readOptionDict(options, MODE_KEY, true)[name] === 'tiered_expr' &&
         typeof expression === 'string' &&
@@ -578,7 +589,7 @@ function cny(value: number, groupRatio: number): number {
 }
 
 export function customerPrice(
-    base: Exclude<EditableBasePrice, ImageResolutionBasePrice>,
+    base: TokenBasePrice | TieredBasePrice | (PerCallBasePrice & { unit?: never }),
     groupRatio: number,
 ): CatalogAmounts & { billing_details: TieredPricingDetails | null };
 export function customerPrice(base: BasePrice, groupRatio: number): CatalogAmounts;
@@ -615,6 +626,21 @@ export function customerPrice(base: BasePrice, groupRatio: number): CatalogAmoun
                 groupRatio * BASE_FX,
             ),
         };
+    if (base.mode === 'per_call' && base.unit === 'image') {
+        const price = scalePricingAmount(base.price, groupRatio * BASE_FX);
+        return {
+            input_cny_per_1m: null,
+            output_cny_per_1m: null,
+            per_image_cny: price,
+            billing_details: {
+                version: 1,
+                mode: 'media',
+                unit: 'cny_per_image',
+                default_price: price,
+                resolution_prices: {},
+            },
+        };
+    }
     if (base.mode === 'per_call')
         return {
             input_cny_per_1m: null,

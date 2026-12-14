@@ -197,7 +197,7 @@ async function loadState(admin: AdminPrincipal) {
                               retail: sdPrice?.retail ?? second?.price_cny_per_second ?? null,
                           },
                       ]
-                    : sourceCells(source.base, tier.ratio, model.modality);
+                    : sourceCells(source.base_by_tier?.[tier.key] ?? source.base, tier.ratio, model.modality);
             if (source.read_only_kind === 'plugin' && model.modality === 'audio') {
                 const live = liveModels
                     .get(model.id)

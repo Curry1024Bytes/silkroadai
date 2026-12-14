@@ -1817,6 +1817,62 @@ describe('partner text group defaults', () => {
         });
     });
 
+    it('uses the per-image group quote ahead of the shared component token price', async () => {
+        vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
+        vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');
+        mocks.models.mockResolvedValue([makeModel(imageModel, 'image')]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { [source]: 1.5 },
+            'billing_setting.billing_mode': { [imageModel]: 'tiered_expr' },
+            'billing_setting.billing_expr': {
+                [imageModel]: 'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)',
+            },
+            'llmroute_pricing.group_billing_expr': {
+                [imageModel]: { [source]: 'tier("image", fixed(0.05)) * image_count' },
+            },
+        });
+        mocks.channels.mockResolvedValue([{ id: 42, status: 1, group: source, models: imageModel }]);
+        mocks.live.mockResolvedValue({
+            ...(await mocks.live()),
+            'llmroute_pricing.rules': { version: 1, users: {}, groups: {} },
+        });
+        const rows = await listPartnerModelPrices(tenantId, 'wholesale');
+        expect(rows).toMatchObject([
+            {
+                model: imageModel,
+                wholesale_amount_unit: 'image',
+                base_prices: [{ unit: 'image', amount: 0.05 }],
+            },
+        ]);
+        const expression = buildImageResolutionExpression([
+            { resolution: '1K', price: 0.05 },
+            { resolution: '2K', price: 0.06 },
+            { resolution: '4K', price: 0.08 },
+        ]);
+        mocks.options.mockResolvedValue({
+            ...(await mocks.options()),
+            'llmroute_pricing.group_billing_expr': { [imageModel]: { [source]: expression } },
+        });
+        const args = { tenantId, groupKey: textGroup, model: imageModel };
+        for (const [resolution, condition, nativeBaseRateCny] of [
+            [undefined, '1k', 0.05],
+            ['auto', '1k', 0.05],
+            ['1536x1024', '1k', 0.05],
+            ['1152x2048', '2k', 0.06],
+            ['2880x2880', '4k', 0.08],
+            ['3840x2160', '4k', 0.08],
+        ] as const) {
+            expect(await resolvePartnerModelPrice({ ...args, resolution })).toMatchObject({
+                basis: 'image_resolution',
+                condition,
+                nativeBaseRateCny,
+            });
+        }
+        for (const resolution of ['unknown', '1025x1024', '512x512', '3840x1024', '3840x3840', '4096x2048']) {
+            expect(await resolvePartnerModelPrice({ ...args, resolution })).toBeNull();
+        }
+    });
+
     it('publishes independent exact image resolution prices on the native public group', async () => {
         vi.stubEnv('NEWAPI_LLMROUTE_PRICING_ENABLED', 'true');
         vi.stubEnv('PARTNER_NATIVE_BILLING_ROUTES', '[]');

@@ -33,7 +33,28 @@ function withExactAmounts(actual: Amounts, exact: Map<string, number>): Amounts 
                 })),
             },
         };
-    if (actual.per_image_cny !== null) return { ...actual, per_image_cny: pick('call') };
+    if (details?.mode === 'media' && details.unit === 'cny_per_image' && details.default_price === null) {
+        return {
+            ...actual,
+            billing_details: {
+                ...details,
+                resolution_prices: Object.fromEntries(
+                    Object.keys(details.resolution_prices).map((size) => [size, pick(size.toLowerCase())]),
+                ),
+            },
+        };
+    }
+    if (actual.per_image_cny !== null) {
+        const price = pick('call');
+        return {
+            ...actual,
+            per_image_cny: price,
+            billing_details:
+                details?.mode === 'media' && details.unit === 'cny_per_image'
+                    ? { ...details, default_price: price }
+                    : details,
+        };
+    }
     const result = { ...actual };
     if (actual.input_cny_per_1m !== null) result.input_cny_per_1m = pick('0:input');
     if (actual.output_cny_per_1m !== null) result.output_cny_per_1m = pick('0:output');
