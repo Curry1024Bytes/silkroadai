@@ -6,7 +6,7 @@
  * 配置(货币 / API 地址)+ `.newapi-plaza` 主题作用域。整个岛 `ssr:false`
  * 由 page.tsx 动态加载 —— 上游代码依赖 window / localStorage,不做 SSR。
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { PricingData } from '@newapi/features/pricing/types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import i18n from '@newapi/i18n/config';
@@ -39,7 +39,7 @@ export default function PlazaIsland({ runtime, initialData, embedded }: PlazaIsl
     const containerRef = useRef<HTMLDivElement | null>(null);
     const setRuntime = usePlazaRuntime((s) => s.setConfig);
     const setSystemConfig = useSystemConfigStore((s) => s.setConfig);
-    useEffect(() => {
+    useLayoutEffect(() => {
         setRuntime(runtime);
         setSystemConfig({
             systemName: runtime.system_name,

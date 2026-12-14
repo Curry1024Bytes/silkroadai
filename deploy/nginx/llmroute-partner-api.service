@@ -1,0 +1,11 @@
+[Unit]
+Description=Synchronize verified partner API hostnames and HTTPS certificates
+After=network-online.target nginx.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=llmroute-partner-api
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /opt/llmroute-partner-api/partner-api.py --sync
+TimeoutStartSec=15min

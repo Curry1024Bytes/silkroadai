@@ -15,6 +15,7 @@ import {
     SD_SPECIAL_GROUP,
     sdSpecialPublicModelForSku,
 } from '@/lib/sd-special-video';
+import { isSharedApiHost, permitsApiHost, apiOrigin } from './api-domain';
 import { PartnerPricingError } from './errors';
 import { isPartnerTenant, partnerOwnerUserGroup, partnerUserGroup } from './group';
 import { resolvePartnerModelPrice, type PartnerModelPriceQuote } from './model-pricing';
@@ -27,6 +28,10 @@ import { partnerSeedancePlan } from './seedance-plan';
 import { listCustomerTierGroups } from './tiers';
 
 const BASE = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
+const responseOrigins = new WeakMap<NextRequest, string>();
+export function relayResponseOrigin(req: NextRequest) {
+    return responseOrigins.get(req) ?? apiOrigin();
+}
 const cache = new WeakMap<NextRequest, ReturnType<typeof identifyPartner>>();
 
 function relayKey(req: NextRequest) {
@@ -58,10 +63,18 @@ function relayKey(req: NextRequest) {
 }
 
 async function identifyPartner(req: NextRequest) {
+    const host = (req.headers.get('host') ?? req.nextUrl.host).toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+    const shared = isSharedApiHost(host);
+    function rejectDomain(): never {
+        throw new PartnerPricingError('API Key 与调用域名不匹配，请核对控制台中的 API 地址。', 403);
+    }
     const key = relayKey(req);
-    if (!key) return null;
+    if (!key) {
+        if (!shared) throw new PartnerPricingError('请提供 API Key。', 401);
+        return null;
+    }
     const identity = await resolveCustomerPricingTokenIdentity(key.key);
-    if (!identity) return null;
+    if (!identity) return shared ? null : rejectDomain();
     const user = await prisma.user.findUnique({
         where: { id: identity.userId },
         select: {
@@ -76,6 +89,7 @@ async function identifyPartner(req: NextRequest) {
                     id: true,
                     status: true,
                     partner_owner_id: true,
+                    api_domains: { where: { state: { in: ['active', 'retiring'] } } },
                     prepaid_balance_cny: true,
                     partner_reserved_cny: true,
                     price_revision: true,
@@ -84,7 +98,19 @@ async function identifyPartner(req: NextRequest) {
             },
         },
     });
-    if (!user || !isPartnerTenant(user.tenant_id)) return null;
+    if (!user || !isPartnerTenant(user.tenant_id)) return shared ? null : rejectDomain();
+    const tenant = user.tenant;
+    const system = identity.source === 'system_hash' || identity.source === 'legacy_system';
+    if (
+        !tenant ||
+        tenant.status !== 'active' ||
+        user.status !== 'active' ||
+        !permitsApiHost(host, tenant.api_domains ?? [], tenant.partner_owner_id === user.id, system)
+    )
+        rejectDomain();
+    const active = tenant.api_domains?.find((row) => row.state === 'active');
+    // Internal creative tools only accept the platform cache URL for a known task.
+    if (active && !(system && shared)) responseOrigins.set(req, apiOrigin(active.domain));
     // Portal retains revoked keys for audit after deleting the native token.
     // Reject their known status before a native lookup can fail as unavailable.
     if (identity.source === 'customer_key' && identity.keyStatus && identity.keyStatus !== 'active')

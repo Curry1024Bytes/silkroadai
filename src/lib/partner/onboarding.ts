@@ -10,26 +10,29 @@ import { loadPartnerModelQuotes, listPartnerModelPrices } from './model-pricing'
 const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 
 /** A challenge proves that HTTPS serves this Portal and resolves to this tenant. */
-export function signPartnerSiteChallenge(domain: string, tenantId: string, challenge: string): string {
+export function signPartnerSiteChallenge(domain: string, tenantId: string, challenge: string, api = false): string {
     return createHmac('sha256', getEnv().ADMIN_TOKEN)
-        .update(JSON.stringify(['partner-site-v1', domain, tenantId, challenge]))
+        .update(JSON.stringify([api ? 'partner-api-v1' : 'partner-site-v1', domain, tenantId, challenge]))
         .digest('hex');
 }
 
-export async function checkPartnerDomain(domain: string | null, tenantId: string) {
+export async function checkPartnerDomain(domain: string | null, tenantId: string, api = false) {
     if (!domain || !DOMAIN_RE.test(domain)) return false;
     const challenge = randomBytes(16).toString('hex');
     try {
-        const result = await request(`https://${domain}/api/portal/partner/site-check?challenge=${challenge}`, {
-            dispatcher: callbackDispatcher,
-            method: 'HEAD',
-            maxRedirections: 0,
-            signal: AbortSignal.timeout(3000),
-        });
+        const result = await request(
+            `https://${domain}${api ? '/.well-known/partner-api' : '/api/portal/partner/site-check'}?challenge=${challenge}`,
+            {
+                dispatcher: callbackDispatcher,
+                method: 'HEAD',
+                maxRedirections: 0,
+                signal: AbortSignal.timeout(3000),
+            },
+        );
         await result.body.dump();
         return (
             result.statusCode === 204 &&
-            result.headers['x-llmroute-partner-site'] === signPartnerSiteChallenge(domain, tenantId, challenge)
+            result.headers['x-llmroute-partner-site'] === signPartnerSiteChallenge(domain, tenantId, challenge, api)
         );
     } catch {
         return false;

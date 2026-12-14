@@ -259,6 +259,8 @@ model Tenant {
   partner_requests           PartnerRequest[]
   partner_withdrawals        PartnerWithdrawal[]
   partner_domain_claim       PartnerDomainClaim?
+  api_domains                PartnerApiDomain[]
+  api_claim                  PartnerApiClaim?
   owner_relay_identity       PartnerOwnerRelayIdentity?
   owner_balance_transfer     PartnerOwnerBalanceTransfer?
   operating_balance_adjustments PartnerOperatingBalanceAdjustment[]
@@ -2552,6 +2554,28 @@ model PartnerWithdrawal {
   @@index([tenant_id, created_at(sort: Desc)])
   @@index([status, created_at])
   @@map("partner_withdrawals")
+}
+
+/// API 入口与站点域名分开管理，未完成 HTTPS 启用前不切换客户地址。
+model PartnerApiDomain {
+  domain      String    @id @db.VarChar(253)
+  tenant_id   String    @db.Uuid
+  state       String    @db.VarChar(16) // verified / active / retiring
+  valid_until DateTime? // verified claim expiry, first platform grace, or retiring expiry
+  tenant      Tenant    @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, state])
+  @@map("partner_api_domains")
+}
+
+model PartnerApiClaim {
+  tenant_id  String   @id @db.Uuid
+  domain     String   @db.VarChar(253)
+  token      String   @db.VarChar(64)
+  created_at DateTime @default(now())
+  tenant     Tenant   @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@map("partner_api_claims")
 }
 
 /// 代理待验证的域名。TXT 记录证明归属、CNAME 指向平台后，才写进 Tenant.domains 生效。

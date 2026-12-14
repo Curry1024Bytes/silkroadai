@@ -15,6 +15,7 @@
  * compiler; the mock returns a stub `className` so JSX still renders.
  */
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+vi.mock('@/lib/partner/display-api', () => ({ currentApiOrigin: async () => 'https://api.llmroute.club' }));
 import { renderToString } from 'react-dom/server';
 
 // Mock next/font/google before page module loads.

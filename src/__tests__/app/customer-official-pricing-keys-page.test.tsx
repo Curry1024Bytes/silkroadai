@@ -18,6 +18,7 @@ vi.mock('@/lib/auth/session', () => ({
 }));
 vi.mock('@/lib/db', () => ({
     prisma: {
+        partnerApiDomain: { findUnique: async () => null },
         newApiToken: {
             findMany: async () => [
                 {

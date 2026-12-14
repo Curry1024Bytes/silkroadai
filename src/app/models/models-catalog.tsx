@@ -30,11 +30,13 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
             {pickMessages(qualityMessages, locale).nav}
         </Link>
     ) : null;
+    let displayTenant: string | undefined;
     let catalog: Awaited<ReturnType<typeof loadPlazaData>> | null = null;
     try {
         const { user, tenantId } = await getPricingViewer(
             new NextRequest('http://internal/models', { headers: await headers() }),
         );
+        displayTenant = tenantId;
         catalog = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId));
     } catch (err) {
         console.warn('[models] loadPlazaData failed:', err);
@@ -48,7 +50,7 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
     ) : (
         <PlazaLoader
             key={`${catalog.portal_viewer_key}:${catalog.portal_snapshot}`}
-            runtime={await loadPlazaRuntime()}
+            runtime={await loadPlazaRuntime(displayTenant)}
             initialData={catalog}
             embedded={embedded}
         />

@@ -29,7 +29,6 @@ import { keysMessages } from '@/lib/i18n/messages/keys';
  * everyone (matches chat.b.ai/key's design).
  */
 
-const API_BASE = CUSTOMER_API_BASE_URL;
 const SAMPLE_MODEL = 'claude-sonnet-4-6';
 const PLACEHOLDER = 'YOUR_API_KEY';
 
@@ -41,59 +40,62 @@ interface TabDef {
     code: string;
 }
 
-const TABS: TabDef[] = [
-    {
-        id: 'curl',
-        label: 'curl',
-        code: [
-            `curl ${API_BASE}/v1/chat/completions \\`,
-            `  -H "Authorization: Bearer ${PLACEHOLDER}" \\`,
-            `  -H "Content-Type: application/json" \\`,
-            `  -d '{`,
-            `    "model": "${SAMPLE_MODEL}",`,
-            `    "messages": [{"role": "user", "content": "Hello"}]`,
-            `  }'`,
-        ].join('\n'),
-    },
-    {
-        id: 'python',
-        label: 'Python',
-        code: [
-            `from openai import OpenAI`,
-            ``,
-            `client = OpenAI(`,
-            `    base_url="${API_BASE}",`,
-            `    api_key="${PLACEHOLDER}",`,
-            `)`,
-            ``,
-            `resp = client.chat.completions.create(`,
-            `    model="${SAMPLE_MODEL}",`,
-            `    messages=[{"role": "user", "content": "Hello"}],`,
-            `)`,
-            `print(resp.choices[0].message.content)`,
-        ].join('\n'),
-    },
-    {
-        id: 'node',
-        label: 'Node SDK',
-        code: [
-            `import OpenAI from 'openai';`,
-            ``,
-            `const client = new OpenAI({`,
-            `  baseURL: '${API_BASE}',`,
-            `  apiKey: '${PLACEHOLDER}',`,
-            `});`,
-            ``,
-            `const resp = await client.chat.completions.create({`,
-            `  model: '${SAMPLE_MODEL}',`,
-            `  messages: [{ role: 'user', content: 'Hello' }],`,
-            `});`,
-            `console.log(resp.choices[0].message.content);`,
-        ].join('\n'),
-    },
-];
+function buildTabs(API_BASE: string): TabDef[] {
+    return [
+        {
+            id: 'curl',
+            label: 'curl',
+            code: [
+                `curl ${API_BASE}/v1/chat/completions \\`,
+                `  -H "Authorization: Bearer ${PLACEHOLDER}" \\`,
+                `  -H "Content-Type: application/json" \\`,
+                `  -d '{`,
+                `    "model": "${SAMPLE_MODEL}",`,
+                `    "messages": [{"role": "user", "content": "Hello"}]`,
+                `  }'`,
+            ].join('\n'),
+        },
+        {
+            id: 'python',
+            label: 'Python',
+            code: [
+                `from openai import OpenAI`,
+                ``,
+                `client = OpenAI(`,
+                `    base_url="${API_BASE}",`,
+                `    api_key="${PLACEHOLDER}",`,
+                `)`,
+                ``,
+                `resp = client.chat.completions.create(`,
+                `    model="${SAMPLE_MODEL}",`,
+                `    messages=[{"role": "user", "content": "Hello"}],`,
+                `)`,
+                `print(resp.choices[0].message.content)`,
+            ].join('\n'),
+        },
+        {
+            id: 'node',
+            label: 'Node SDK',
+            code: [
+                `import OpenAI from 'openai';`,
+                ``,
+                `const client = new OpenAI({`,
+                `  baseURL: '${API_BASE}',`,
+                `  apiKey: '${PLACEHOLDER}',`,
+                `});`,
+                ``,
+                `const resp = await client.chat.completions.create({`,
+                `  model: '${SAMPLE_MODEL}',`,
+                `  messages: [{ role: 'user', content: 'Hello' }],`,
+                `});`,
+                `console.log(resp.choices[0].message.content);`,
+            ].join('\n'),
+        },
+    ];
+}
 
-export function KeysSnippetsPanel() {
+export function KeysSnippetsPanel({ origin: API_BASE = CUSTOMER_API_BASE_URL }: { origin?: string } = {}) {
+    const TABS = buildTabs(API_BASE);
     const [active, setActive] = useState<TabId>('curl');
     const [copied, setCopied] = useState(false);
     const m = useMessages(keysMessages).snippets;

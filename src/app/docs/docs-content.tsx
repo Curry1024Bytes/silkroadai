@@ -30,12 +30,7 @@ import { Logo } from '@/components/brand/Logo';
 import { Card } from '@/components/ui/Card';
 import { pickMessages, type Locale } from '@/lib/i18n';
 import { commonMessages } from '@/lib/i18n/messages/common';
-import {
-    ANTHROPIC_API_BASE_URL,
-    CUSTOMER_API_BASE_URL,
-    OPENAI_API_BASE_URL,
-    SUPPORT_WECHAT,
-} from '@/lib/public-config';
+import { CUSTOMER_API_BASE_URL, IMAGE_CDN_BASE_URL, SUPPORT_EMAIL, SUPPORT_WECHAT } from '@/lib/public-config';
 
 /** Page metadata for /docs and /workspace/docs. Docs prose stays Chinese; title + description follow the site locale. */
 export function docsMetadata(locale: Locale = 'zh'): { title: string; description: string } {
@@ -166,12 +161,6 @@ const AGENTS: AgentSection[] = [
     },
 ];
 
-/** Prefix for full HTTP paths in the Ark cURL examples. */
-const ARK_BASE = `${CUSTOMER_API_BASE_URL}/api/v3`;
-
-/** Prefix for the canonical versioned paths in the raw HTTP examples. */
-const OPENAI_BASE = OPENAI_API_BASE_URL;
-const ANTHROPIC_BASE = ANTHROPIC_API_BASE_URL;
 const SAMPLE_OPENAI_MODEL = 'gpt-5.4';
 const SAMPLE_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
 
@@ -181,7 +170,26 @@ const SAMPLE_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
  * visitors get a notice bar. `locale` comes from the top-level page
  * (`getLocale()`), see src/lib/i18n/README.md rule 2.
  */
-export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: boolean; locale?: Locale }) {
+export function DocsContent({
+    embedded = false,
+    locale = 'zh',
+    origin = CUSTOMER_API_BASE_URL,
+    brand,
+}: {
+    embedded?: boolean;
+    locale?: Locale;
+    origin?: string;
+    brand?: { brand_name: string; support_email: string | null; support_wechat: string | null };
+}) {
+    const brandName = brand?.brand_name ?? 'LLmRoute';
+    const provider = brand ? 'custom' : 'llmroute';
+    const email = brand ? brand.support_email : SUPPORT_EMAIL;
+    const wechat = brand ? brand.support_wechat : SUPPORT_WECHAT;
+    const images = origin === CUSTOMER_API_BASE_URL ? IMAGE_CDN_BASE_URL : `${origin}/v1/assets`;
+    const imagePath = images.replace(/^https?:\/\//, '');
+    const ARK_BASE = `${origin}/api/v3`;
+    const OPENAI_BASE = `${origin}/v1`;
+    const ANTHROPIC_BASE = origin;
     const modelsHref = embedded ? '/workspace/models' : '/models';
     const Root = embedded ? 'section' : 'main';
     const m = pickMessages(commonMessages, locale);
@@ -191,7 +199,7 @@ export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: bo
             {!embedded && (
                 <header className="sticky top-0 z-30 border-b border-brand-border bg-paper">
                     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
-                        <Logo variant="primary-flat" size={28} />
+                        {brand ? <strong>{brandName}</strong> : <Logo variant="primary-flat" size={28} />}
                         <nav className="flex items-center gap-3 text-sm">
                             <Link href={modelsHref} className="text-muted-ink hover:text-navy no-underline">
                                 {m.nav.models}
@@ -248,8 +256,8 @@ export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: bo
                                 : 'm-0 mb-2 max-w-3xl text-base leading-relaxed text-muted-ink'
                         }
                     >
-                        LLmRoute 完全 OpenAI 兼容(同时提供 Anthropic 兼容协议), 所有支持自定义 base URL 的客户端 / SDK
-                        一行替换即可接入。
+                        {brandName} 完全 OpenAI 兼容(同时提供 Anthropic 兼容协议), 所有支持自定义 base URL 的客户端 /
+                        SDK 一行替换即可接入。
                     </p>
                     {embedded ? (
                         <p className="m-0 mt-2 text-sm text-portal-muted">
@@ -279,7 +287,7 @@ export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: bo
                     <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 m-0 text-sm">
                         <div>
                             <dt className="text-xs text-muted-ink mb-1">API Base URL</dt>
-                            <dd className="m-0 font-mono text-sm text-navy break-all">{CUSTOMER_API_BASE_URL}</dd>
+                            <dd className="m-0 font-mono text-sm text-navy break-all">{origin}</dd>
                         </div>
                         <div>
                             <dt className="text-xs text-muted-ink mb-1">API Key</dt>
@@ -319,7 +327,9 @@ export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: bo
                                         {String(i + 1).padStart(2, '0')}
                                     </span>
                                     <span className="font-medium text-navy">{a.label}</span>
-                                    <span className="block mt-0.5 text-xs text-muted-ink">{a.blurb}</span>
+                                    <span className="block mt-0.5 text-xs text-muted-ink">
+                                        {a.blurb.replace('LLmRoute', () => brandName)}
+                                    </span>
                                 </a>
                             </li>
                         ))}
@@ -394,7 +404,7 @@ export function DocsContent({ embedded = false, locale = 'zh' }: { embedded?: bo
                     </p>
                     <CodeBlock language="yaml">
                         {`models:
-  - name: LLmRoute · gpt-5.4
+  - name: ${brand ? 'Custom' : 'LLmRoute'} · gpt-5.4
     provider: openai
     apiBase: ${OPENAI_BASE}
     apiKey: sk-…   # portal /keys
@@ -476,7 +486,7 @@ claude`}
                             openai
                         </code>{' '}
                         provider 默认走 OpenAI Responses API(<code className="font-mono text-xs">/v1/responses</code>
-                        ),多数兼容网关不支持。要让 Codex 调 LLmRoute 的{' '}
+                        ),多数兼容网关不支持。要让 Codex 调 {brandName} 的{' '}
                         <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             {SAMPLE_OPENAI_MODEL}
                         </code>{' '}
@@ -493,12 +503,12 @@ claude`}
                         (三客户端通用)
                     </p>
                     <CodeBlock language="yaml">
-                        {`# LLmRoute provider — wire_api = "chat" 走 /v1/chat/completions
+                        {`# ${brand ? 'Custom' : 'LLmRoute'} provider — wire_api = "chat" 走 /v1/chat/completions
 model = "${SAMPLE_OPENAI_MODEL}"
-model_provider = "llmroute"
+model_provider = "${provider}"
 
-[model_providers.llmroute]
-name = "LLmRoute"
+[model_providers.${provider}]
+name = "${brand ? 'Custom' : 'LLmRoute'}"
 base_url = "${OPENAI_BASE}"
 env_key = "OPENAI_API_KEY"
 wire_api = "chat"`}
@@ -554,7 +564,7 @@ codex`}
                         <li>
                             重启 IDE / reload extension,Codex 侧边栏自动读{' '}
                             <code className="font-mono text-xs">~/.codex/config.toml</code> 里的{' '}
-                            <code className="font-mono text-xs">llmroute</code> provider 路由请求。
+                            <code className="font-mono text-xs">{provider}</code> provider 路由请求。
                         </li>
                     </ol>
                     <p className="m-0 mt-1 text-xs text-minor-ink">
@@ -617,7 +627,7 @@ codex app
                         {`from openai import OpenAI
 
 client = OpenAI(
-    base_url="${CUSTOMER_API_BASE_URL}",
+    base_url="${origin}",
     api_key="sk-…",   # portal /keys
 )
 
@@ -651,7 +661,7 @@ print(resp.choices[0].message.content)`}
                         {`import OpenAI from 'openai';
 
 const client = new OpenAI({
-  baseURL: '${CUSTOMER_API_BASE_URL}',
+  baseURL: '${origin}',
   apiKey: 'sk-…',   // portal /keys
 });
 
@@ -1037,7 +1047,7 @@ data: [DONE]`}
 
 client = OpenAI(
     api_key="sk-…",                       # portal /keys
-    base_url="${CUSTOMER_API_BASE_URL}",
+    base_url="${origin}",
 )
 
 resp = client.chat.completions.create(
@@ -1053,7 +1063,7 @@ print(resp.choices[0].message.content)`}
 
 const client = new OpenAI({
   apiKey: "sk-…",                         // portal /keys
-  baseURL: "${CUSTOMER_API_BASE_URL}",
+  baseURL: "${origin}",
 });
 
 const completion = await client.chat.completions.create({
@@ -1179,7 +1189,7 @@ console.log(completion.choices[0].message.content);`}
                         任何 OpenAI SDK / 工具改一行 base_url 即可。返回标准 chat.completion,图片是
                         <strong className="text-navy">公网 URL</strong>(不是 base64),形如{' '}
                         <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
-                            https://images.llmroute.club/gen/&lt;uuid&gt;.png
+                            {images}/gen/&lt;uuid&gt;.png
                         </code>
                         。
                     </p>
@@ -1192,7 +1202,7 @@ curl ${OPENAI_BASE}/chat/completions \\
     "model": "gemini-3.1-flash-image-preview",
     "messages": [{ "role": "user", "content": "一只戴帽子的橘猫,水彩风格" }]
   }'
-# 响应 choices[0].message.content = "![image](https://images.llmroute.club/gen/….png)"`}
+# 响应 choices[0].message.content = "![image](${images}/gen/….png)"`}
                     </CodeBlock>
                     <p className="m-0 mt-3 mb-2 text-sm text-ink leading-relaxed">
                         <strong className="text-navy">传图改图</strong>:content 用 OpenAI 多模态数组,加一个{' '}
@@ -1474,7 +1484,7 @@ curl ${OPENAI_BASE}/images/edits \\
                     <p className="m-0 mb-2 text-sm text-ink leading-relaxed">
                         默认生成图存平台图床(URL 形如{' '}
                         <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
-                            images.llmroute.club/gen/&lt;uuid&gt;.png
+                            {imagePath}/gen/&lt;uuid&gt;.png
                         </code>
                         ,不保证长期保留)。想让图片
                         <strong className="text-navy">直接进自己的 bucket、用自己的域名、数据归属自己</strong> → 在{' '}
@@ -1720,7 +1730,7 @@ curl ${OPENAI_BASE}/images/edits \\
                                     <td className="px-4 py-3 text-ink">
                                         默认 <code className="font-mono text-xs">b64_json</code>;传{' '}
                                         <code className="font-mono text-xs">url</code> 则存图床(默认
-                                        images.llmroute.club 或你配置的 OSS)返回 URL
+                                        {imagePath} 或你配置的 OSS)返回 URL
                                     </td>
                                 </tr>
                             </tbody>
@@ -1739,7 +1749,7 @@ curl ${OPENAI_BASE}/images/edits \\
                         {`from openai import OpenAI
 import base64
 
-client = OpenAI(api_key="sk-你的KEY", base_url="${CUSTOMER_API_BASE_URL}")
+client = OpenAI(api_key="sk-你的KEY", base_url="${origin}")
 
 resp = client.images.generate(
     model="gpt-image-2-2k",
@@ -1752,7 +1762,7 @@ with open("out.png", "wb") as f:
                         {`import OpenAI from "openai";
 import fs from "node:fs";
 
-const client = new OpenAI({ apiKey: "sk-你的KEY", baseURL: "${CUSTOMER_API_BASE_URL}" });
+const client = new OpenAI({ apiKey: "sk-你的KEY", baseURL: "${origin}" });
 
 const resp = await client.images.generate({
   model: "gpt-image-2-2k",
@@ -1820,7 +1830,7 @@ fs.writeFileSync("out.png", Buffer.from(resp.data[0].b64_json, "base64"));`}
                         {`from openai import OpenAI
 import base64
 
-client = OpenAI(api_key="sk-你的KEY", base_url="${CUSTOMER_API_BASE_URL}")
+client = OpenAI(api_key="sk-你的KEY", base_url="${origin}")
 
 resp = client.images.edit(
     model="gpt-image-2-2k",
@@ -1844,7 +1854,7 @@ with open("edited.png", "wb") as f:
                             data[0].b64_json
                         </code>
                         (Base64 的 PNG,自行解码保存)。默认回 b64_json;若想拿
-                        <strong className="text-navy">公网 URL</strong>(存平台图床 images.llmroute.club,或你在
+                        <strong className="text-navy">公网 URL</strong>(存平台图床 {imagePath},或你在
                         <Link href="/settings/storage" className="text-navy underline hover:text-brand-accent">
                             存储设置
                         </Link>
@@ -2075,7 +2085,7 @@ with open("edited.png", "wb") as f:
                     </CodeBlock>
                     <CodeBlock language="python">
                         {`from openai import OpenAI
-client = OpenAI(base_url="${CUSTOMER_API_BASE_URL}", api_key="sk-你的KEY")
+client = OpenAI(base_url="${origin}", api_key="sk-你的KEY")
 
 stream = client.images.generate(
     model="gpt-image-2",
@@ -2306,7 +2316,7 @@ curl "${OPENAI_BASE}/images/tasks/3dad96708a77…" \\
     "finish_time": 1758993885,
     "progress": "100%",
     "data": {                         // ← 内层 = 标准图片结果
-      "data": [ { "url": "https://images.llmroute.club/gen/xxxx.png" } ],
+      "data": [ { "url": "${images}/gen/xxxx.png" } ],
       "model": "gpt-image-2-1k",
       "created": 1758993885
     }
@@ -2318,7 +2328,7 @@ curl "${OPENAI_BASE}/images/tasks/3dad96708a77…" \\
                     <p className="m-0 mb-2 mt-4 text-sm font-medium text-navy">Python(提交 + 轮询封装)</p>
                     <CodeBlock language="python">
                         {`import time, requests
-BASE = "https://api.llmroute.club/v1"
+BASE = "${OPENAI_BASE}"
 H = {"Authorization": "Bearer sk-你的KEY"}
 
 # 提交
@@ -2503,7 +2513,7 @@ curl ${OPENAI_BASE}/dashboard/billing/usage \\
                     </p>
 
                     <p className="m-0 text-xs text-minor-ink leading-relaxed">
-                        网络:接入点 <code className="font-mono text-xs">api.llmroute.club</code> 多区域
+                        网络:接入点 <code className="font-mono text-xs">{new URL(origin).host}</code> 多区域
                         CDN,国内通常可直连。流式调用对网络稳定性敏感,丢包可能导致 502 —— 频繁出错时可尝试关闭{' '}
                         <code className="font-mono text-xs">stream</code>,或换用更稳定的线路。排查时把响应里的{' '}
                         <code className="font-mono text-xs">request_id</code> 发给客服可快速定位。
@@ -4042,7 +4052,7 @@ print(f'合计 ¥{sum(s["cny"] for s in by_model.values()):.4f}')`}
                 {/* ─── 22 · Batch API · 批量生图(#422 OpenAI Batch 兼容:/v1/files + /v1/batches)─── */}
                 <section id="api-batch" className="mt-12 mb-10 scroll-mt-20">
                     <p className="mb-4 text-sm text-ink">
-                        LLmRoute 当前暂未开放 Batch API；以下为接口参考，现阶段请使用同步图片接口。
+                        {brandName} 当前暂未开放 Batch API；以下为接口参考，现阶段请使用同步图片接口。
                     </p>
                     <div className="flex items-baseline justify-between flex-wrap gap-2 mb-4 pb-3 border-b-2 border-brand-accent">
                         <h2 className="m-0 text-2xl font-semibold text-navy">
@@ -4226,7 +4236,7 @@ print(f'合计 ¥{sum(s["cny"] for s in by_model.values()):.4f}')`}
                         {`import json, time
 from openai import OpenAI
 
-client = OpenAI(api_key="sk-你的KEY", base_url="${CUSTOMER_API_BASE_URL}")
+client = OpenAI(api_key="sk-你的KEY", base_url="${origin}")
 
 # ① 上传 JSONL
 batch_file = client.files.create(file=open("batch.jsonl", "rb"), purpose="batch")
@@ -4287,7 +4297,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
   "response": {
     "status_code": 200,
     "request_id": null,
-    "body": { "created": 1756450000, "data": [ { "url": "https://images.llmroute.club/gen/xxxx.png" } ] }
+    "body": { "created": 1756450000, "data": [ { "url": "${images}/gen/xxxx.png" } ] }
   },
   "error": null
 }
@@ -4656,7 +4666,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
 
                     <p className="m-0 mb-2 text-sm font-medium text-navy">A. 文生图(一次 2 张,2K)</p>
                     <div className="mb-4">
-                        <CodeBlock language="bash">{`curl https://api.llmroute.club/v1/images/generations \\
+                        <CodeBlock language="bash">{`curl ${OPENAI_BASE}/images/generations \\
   -H "Authorization: Bearer $SILKROAD_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -4670,7 +4680,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
 
                     <p className="m-0 mb-2 text-sm font-medium text-navy">B. 图生图 / 多图参考(URL 或 base64 都行)</p>
                     <div className="mb-4">
-                        <CodeBlock language="bash">{`curl https://api.llmroute.club/v1/images/generations \\
+                        <CodeBlock language="bash">{`curl ${OPENAI_BASE}/images/generations \\
   -H "Authorization: Bearer $SILKROAD_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -4686,7 +4696,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
 
                     <p className="m-0 mb-2 text-sm font-medium text-navy">C. 图层拆分(layer_decomposition)</p>
                     <div className="mb-2">
-                        <CodeBlock language="bash">{`curl https://api.llmroute.club/v1/images/generations \\
+                        <CodeBlock language="bash">{`curl ${OPENAI_BASE}/images/generations \\
   -H "Authorization: Bearer $SILKROAD_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -4706,7 +4716,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
                     <p className="m-0 mb-2 text-sm font-medium text-navy">D. OpenAI SDK(Python)</p>
                     <div className="mb-4">
                         <CodeBlock language="python">{`from openai import OpenAI
-client = OpenAI(api_key="sk-...", base_url="${CUSTOMER_API_BASE_URL}")
+client = OpenAI(api_key="sk-...", base_url="${origin}")
 
 # 文生图(extra_body 传 Seedream 特有参数)
 r = client.images.generate(
@@ -4734,9 +4744,9 @@ print(r.data[0].url)`}</CodeBlock>
   "created": 1788705888,
   "model": "seedream-5-0-pro",
   "data": [
-    { "url": "https://images.llmroute.club/gen/2026-09-06/….png", "size": "2048x2048", "output_format": "png", "z_index": 0 },
+    { "url": "${images}/gen/2026-09-06/….png", "size": "2048x2048", "output_format": "png", "z_index": 0 },
     {
-      "url": "https://images.llmroute.club/gen/2026-09-06/….png",
+      "url": "${images}/gen/2026-09-06/….png",
       "size": "1273x265", "output_format": "png", "z_index": 1,
       "bounding_box": { "absolute": [383, 120, 1655, 384], "normalized": [187, 59, 808, 188] },
       "name": "标题文字", "description": "黄色大号衬线标题"
@@ -4775,15 +4785,15 @@ print(r.data[0].url)`}</CodeBlock>
                         </h2>
                     </div>
                     <p className="m-0 mb-3 text-sm text-ink leading-relaxed">
-                        通过 <strong className="text-navy">LLmRoute API</strong> 调用 Seedance。使用下面的平台 Base URL
-                        和你在本站创建的 <code className="font-mono text-xs">sk-…</code> API Key,请求体使用 Ark
+                        通过 <strong className="text-navy">{`${brandName} API`}</strong> 调用 Seedance。使用下面的平台
+                        Base URL 和你在本站创建的 <code className="font-mono text-xs">sk-…</code> API Key,请求体使用 Ark
                         兼容格式。
                         <strong className="text-navy">异步</strong>:提交拿任务号,轮询到{' '}
                         <code className="font-mono text-xs">succeeded</code> 取成片。
                     </p>
                     <div className="rounded-lg border border-brand-border bg-paper-muted px-4 py-3 mb-4 text-sm text-ink leading-relaxed">
                         <p className="m-0">
-                            SDK Base URL <code className="font-mono text-xs break-all">{CUSTOMER_API_BASE_URL}</code>
+                            SDK Base URL <code className="font-mono text-xs break-all">{origin}</code>
                         </p>
                         <p className="m-0 mt-1">
                             提交 <code className="font-mono text-xs">POST /api/v3/contents/generations/tasks</code>
@@ -4901,7 +4911,7 @@ print(r.data[0].url)`}</CodeBlock>
                         {`import time
 from volcenginesdkarkruntime import Ark
 
-client = Ark(base_url="${CUSTOMER_API_BASE_URL}", api_key="你的key")
+client = Ark(base_url="${origin}", api_key="你的key")
 task = client.content_generation.tasks.create(
     model="doubao-seedance-2-5-260628",
     content=[{"type": "text", "text": "一只穿红大衣的小猫在雪地里抓雪花"}],
@@ -4937,24 +4947,35 @@ print(result.status, result.content.video_url if result.status == "succeeded" el
                     </div>
                 </section>
 
-                <SdSpecialVideoSection modelsHref={modelsHref} />
+                <SdSpecialVideoSection modelsHref={modelsHref} origin={origin} />
 
-                <section className="mt-12 mb-6 text-center">
-                    <h2 className="m-0 mb-2 text-base font-semibold text-navy">遇到问题?</h2>
-                    <p className="m-0 text-sm text-muted-ink">
-                        微信{' '}
-                        <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
-                            {SUPPORT_WECHAT}
-                        </code>{' '}
-                        · 邮箱{' '}
-                        <a
-                            href="mailto:support@llmroute.club"
-                            className="text-navy no-underline border-b border-dotted border-navy hover:text-brand-accent hover:border-brand-accent"
-                        >
-                            support@llmroute.club
-                        </a>
-                    </p>
-                </section>
+                {(wechat || email) && (
+                    <section className="mt-12 mb-6 text-center">
+                        <h2 className="m-0 mb-2 text-base font-semibold text-navy">遇到问题?</h2>
+                        <p className="m-0 text-sm text-muted-ink">
+                            {wechat && (
+                                <>
+                                    微信{' '}
+                                    <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
+                                        {wechat}
+                                    </code>
+                                </>
+                            )}
+                            {wechat && email && ' · '}
+                            {email && (
+                                <>
+                                    邮箱{' '}
+                                    <a
+                                        href={`mailto:${email}`}
+                                        className="text-navy no-underline border-b border-dotted border-navy hover:text-brand-accent hover:border-brand-accent"
+                                    >
+                                        {email}
+                                    </a>
+                                </>
+                            )}
+                        </p>
+                    </section>
+                )}
             </div>
         </Root>
     );
@@ -4962,7 +4983,8 @@ print(result.status, result.content.video_url if result.status == "succeeded" el
 
 /* ──────────────────────────────────────────────────────────────────── */
 
-function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
+function SdSpecialVideoSection({ modelsHref, origin }: { modelsHref: string; origin: string }) {
+    const OPENAI_BASE = `${origin}/v1`;
     const models = getActiveSdSpecialModels();
     return (
         <section id="sd-special-video" className="mt-12 mb-10 scroll-mt-20">
@@ -4985,7 +5007,7 @@ function SdSpecialVideoSection({ modelsHref }: { modelsHref: string }) {
             </p>
             <ConfigList
                 items={[
-                    ['API Base URL', CUSTOMER_API_BASE_URL],
+                    ['API Base URL', origin],
                     ['认证 Header', 'Authorization: Bearer <API_KEY>'],
                     ['提交', 'POST /v1/videos'],
                     ['查询', 'GET /v1/videos/{id}'],

@@ -21,8 +21,18 @@ export async function findOtherTenantUsingDomains(
     if (!hosts.length) return null;
     return tx.tenant.findFirst({
         where: {
-            ...(tenantId && { id: { not: tenantId } }),
-            OR: [{ primary_domain: { in: hosts } }, { domains: { hasSome: hosts } }],
+            OR: [
+                {
+                    ...(tenantId && { id: { not: tenantId } }),
+                    OR: [{ primary_domain: { in: hosts } }, { domains: { hasSome: hosts } }],
+                },
+                // A website must not take an API hostname, even within the same tenant.
+                {
+                    api_domains: {
+                        some: { domain: { in: hosts }, OR: [{ state: 'active' }, { valid_until: { gt: new Date() } }] },
+                    },
+                },
+            ],
         },
         select: { id: true },
     });

@@ -172,11 +172,16 @@ class ReleaseArtifactTests(unittest.TestCase):
             root = Path(temp)
             for name in server.NGINX_FILES:
                 (root / name).write_bytes(b'server { ' + server.MAIN_UPSTREAM + b'; }\n')
+            partner = root / 'partner-api-api.example.com.conf'
+            partner.write_bytes(b'# managed by partner-api.py\n' + server.MAIN_UPSTREAM + b';\n')
+            (root / 'partner-api-acme.conf').write_bytes(b'# managed by partner-api.py\nserver {}')
             with patch.object(server, 'NGINX_ROOT', root), patch.object(server, 'run'):
                 server.switch_nginx(True)
+                self.assertIn(server.CANDIDATE_UPSTREAM, partner.read_bytes())
                 for name in server.NGINX_FILES:
                     self.assertIn(server.CANDIDATE_UPSTREAM, (root / name).read_bytes())
                 server.switch_nginx(False)
+                self.assertIn(server.MAIN_UPSTREAM, partner.read_bytes())
                 for name in server.NGINX_FILES:
                     self.assertIn(server.MAIN_UPSTREAM, (root / name).read_bytes())
 

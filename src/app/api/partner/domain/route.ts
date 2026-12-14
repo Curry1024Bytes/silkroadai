@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CNAME_TARGET, DOMAIN_RE, isPlatformDomain } from '@/lib/tenant/domain-settings';
 import dns from 'dns/promises';
 import { randomBytes } from 'crypto';
 import { prisma } from '@/lib/db';
@@ -20,24 +21,7 @@ export const runtime = 'nodejs';
  * 只有 TXT 验证通过才写进租户域名列表生效；换域名时旧主域名从列表移除。
  */
 
-/** CNAME 目标：代理用户在 DNS 服务商配置 CNAME 时填写的目标 */
-const CNAME_TARGET = process.env.PARTNER_CNAME_TARGET ?? 'custom.llmroute.club';
 const TXT_PREFIX = '_llmroute-verify';
-const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
-
-function isPlatformDomain(domain: string, platform: { primary_domain: string | null; domains: string[] } | null) {
-    const reserved = [
-        ...(platform?.domains ?? []),
-        platform?.primary_domain,
-        CNAME_TARGET,
-        process.env.BRAND_COOKIE_DOMAIN,
-    ];
-    return reserved.some((value) => {
-        const host = normalizeHost(value).replace(/^\./, '');
-        return host && (domain === host || domain.endsWith(`.${host}`));
-    });
-}
-
 const setDomainSchema = z.object({
     domain: z.string().min(4).max(253),
 });

@@ -1,3 +1,4 @@
+import { docsDisplay } from '@/lib/partner/display-api';
 import { getLocale } from '@/lib/i18n/server';
 import { DocsContent, docsMetadata } from '@/app/docs/docs-content';
 
@@ -6,5 +7,5 @@ export async function generateMetadata() {
 }
 
 export default async function WorkspaceDocsPage() {
-    return <DocsContent embedded locale={await getLocale()} />;
+    return <DocsContent {...await docsDisplay()} embedded locale={await getLocale()} />;
 }

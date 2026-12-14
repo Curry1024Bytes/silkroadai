@@ -108,7 +108,19 @@ describe('POST /api/admin/tenants — create partner', () => {
         expect(mockLock).toHaveBeenCalledBefore(mockFindFirst);
         const hosts = ['brand.example.com', 'acme.com', 'www.acme.com'];
         expect(mockFindFirst).toHaveBeenCalledWith({
-            where: { OR: [{ primary_domain: { in: hosts } }, { domains: { hasSome: hosts } }] },
+            where: {
+                OR: [
+                    { OR: [{ primary_domain: { in: hosts } }, { domains: { hasSome: hosts } }] },
+                    {
+                        api_domains: {
+                            some: {
+                                domain: { in: hosts },
+                                OR: [{ state: 'active' }, { valid_until: { gt: expect.any(Date) } }],
+                            },
+                        },
+                    },
+                ],
+            },
             select: { id: true },
         });
         expect(mockCreate).not.toHaveBeenCalled();
@@ -167,10 +179,22 @@ describe('GET/PUT /api/admin/tenants/[id]', () => {
         expect(mockLock).toHaveBeenCalledBefore(mockFindFirst);
         expect(mockFindFirst).toHaveBeenCalledWith({
             where: {
-                id: { not: 't1' },
                 OR: [
-                    { primary_domain: { in: ['taken.example.com'] } },
-                    { domains: { hasSome: ['taken.example.com'] } },
+                    {
+                        id: { not: 't1' },
+                        OR: [
+                            { primary_domain: { in: ['taken.example.com'] } },
+                            { domains: { hasSome: ['taken.example.com'] } },
+                        ],
+                    },
+                    {
+                        api_domains: {
+                            some: {
+                                domain: { in: ['taken.example.com'] },
+                                OR: [{ state: 'active' }, { valid_until: { gt: expect.any(Date) } }],
+                            },
+                        },
+                    },
                 ],
             },
             select: { id: true },

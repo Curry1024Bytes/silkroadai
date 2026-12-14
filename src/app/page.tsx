@@ -18,7 +18,8 @@ import { BrandLogo } from '@/components/brand/BrandLogo';
 // W8 D1.5 (2026-05-21): 新永久定价替换 W7 promo,landing 不再走 isPromoActive()。
 // import { isPromoActive } from '@/lib/promo'; — 留作日后审计参考
 import { InviteCodeBridge } from '@/components/marketing/InviteCodeBridge';
-import { OPENAI_API_BASE_URL, SUPPORT_WECHAT } from '@/lib/public-config';
+import { currentApiOrigin } from '@/lib/partner/display-api';
+import { SUPPORT_WECHAT } from '@/lib/public-config';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { pickMessages } from '@/lib/i18n';
 import { getLocale } from '@/lib/i18n/server';
@@ -92,7 +93,7 @@ export default async function LandingPage({
                 showPartnerLink={tenant.id === PLATFORM_TENANT_ID && (await isPublicPartnerActivationEnabled())}
                 gpuMenuVisible={gpuMenuVisible}
             />
-            <Hero m={m} />
+            <Hero m={m} origin={await currentApiOrigin()} />
             {promoActive ? <PromoBanner m={m} /> : null}
             <WhyUs m={m} />
             <HowItWorks m={m} />
@@ -242,7 +243,7 @@ function Header({
 /* Hero                                                                 */
 /* ──────────────────────────────────────────────────────────────────── */
 
-function Hero({ m }: { m: LandingMessages }) {
+function Hero({ m, origin }: { m: LandingMessages; origin: string }) {
     return (
         <Section style={{ padding: '64px 0 56px' }}>
             <div
@@ -324,7 +325,7 @@ function Hero({ m }: { m: LandingMessages }) {
                         </Link>
                     </div>
                 </div>
-                <CodeExample />
+                <CodeExample origin={origin} />
             </div>
 
             {/* 2-col on desktop / 1-col on mobile, via inline media query injected globally below */}
@@ -350,7 +351,7 @@ function Hero({ m }: { m: LandingMessages }) {
     );
 }
 
-function CodeExample() {
+function CodeExample({ origin }: { origin: string }) {
     return (
         <div
             style={{
@@ -378,7 +379,7 @@ function CodeExample() {
             </div>
             <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                 <code>
-                    <span style={{ color: '#a9bbb5' }}>curl</span> {`${OPENAI_API_BASE_URL}/chat/completions`} \{'\n'}
+                    <span style={{ color: '#a9bbb5' }}>curl</span> {`${origin}/v1/chat/completions`} \{'\n'}
                     {'  '}-H <span style={{ color: '#2997ff' }}>{'"Authorization: Bearer sk-xxx"'}</span> \{'\n'}
                     {'  '}-d <span style={{ color: '#2997ff' }}>{'\'{"model": "claude-sonnet-4-6", ...}\''}</span>
                 </code>

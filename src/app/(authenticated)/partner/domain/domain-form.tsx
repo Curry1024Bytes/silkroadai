@@ -1,5 +1,6 @@
 'use client';
 
+import { ApiDomainForm } from './api-domain-form';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { useMessages } from '@/lib/i18n/client';
@@ -399,6 +400,7 @@ export function PartnerDomainForm({
                             {m.domain.note}
                         </p>
                     </form>
+                    <ApiDomainForm website={domain} />
                 </div>
             )}
         </div>

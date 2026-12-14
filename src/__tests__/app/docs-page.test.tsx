@@ -15,6 +15,7 @@
  *     for OpenAI, root for Anthropic) and the W7 sample model names
  */
 import { describe, expect, it, vi } from 'vitest';
+vi.mock('@/lib/partner/display-api', () => ({ docsDisplay: async () => ({ origin: 'https://api.llmroute.club' }) }));
 import { renderToString } from 'react-dom/server';
 import DocsPage from '@/app/docs/page';
 import { DocsContent } from '@/app/docs/docs-content';

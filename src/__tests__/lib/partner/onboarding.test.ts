@@ -10,7 +10,7 @@ const { request, findUnique, resolveTenantByHost, listPartnerModelPrices, loadPa
 }));
 vi.mock('undici', () => ({ request }));
 vi.mock('@/lib/config', () => ({ getEnv: () => ({ ADMIN_TOKEN: 'fixture-secret' }) }));
-vi.mock('@/lib/db', () => ({ prisma: { tenant: { findUnique } } }));
+vi.mock('@/lib/db', () => ({ prisma: { tenant: { findUnique }, partnerApiDomain: { findFirst: vi.fn() } } }));
 vi.mock('@/lib/enterprise/callback-network', () => ({ callbackDispatcher: {} }));
 vi.mock('@/lib/partner/model-pricing', () => ({ listPartnerModelPrices, loadPartnerModelQuotes }));
 vi.mock('@/lib/tenant/resolve', () => ({
@@ -19,7 +19,9 @@ vi.mock('@/lib/tenant/resolve', () => ({
 }));
 
 import { HEAD } from '@/app/api/portal/partner/site-check/route';
-import { getPartnerOnboarding, signPartnerSiteChallenge } from '@/lib/partner/onboarding';
+import { HEAD as apiHead } from '@/app/api/portal/partner/api-check/route';
+import { prisma } from '@/lib/db';
+import { checkPartnerDomain, getPartnerOnboarding, signPartnerSiteChallenge } from '@/lib/partner/onboarding';
 
 const domain = 'partner.example.com';
 const tenant = {
@@ -99,4 +101,32 @@ describe('partner site readiness', () => {
         resolveTenantByHost.mockResolvedValue({ ...tenant, status: 'suspended' });
         expect((await check(domain)).status).toBe(404);
     });
+});
+
+it('requires the API challenge for the same host and tenant, not a website response', async () => {
+    const host = 'api.example.org';
+    const lookup = vi.mocked(prisma.partnerApiDomain.findFirst);
+    lookup.mockResolvedValue({
+        domain: host,
+        tenant_id: tenant.id,
+        state: 'verified',
+        valid_until: new Date(Date.now() + 10000),
+    });
+    request.mockImplementation(async (url: string) => {
+        const response = await apiHead(new NextRequest(url, { method: 'HEAD', headers: { Host: host } }));
+        return {
+            statusCode: response.status,
+            headers: Object.fromEntries(response.headers),
+            body: { dump: async () => undefined },
+        };
+    });
+    expect(await checkPartnerDomain(host, tenant.id, true)).toBe(true);
+    expect(request).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/api\.example\.org\/\.well-known\/partner-api\?challenge=[0-9a-f]{32}$/),
+        expect.objectContaining({ method: 'HEAD', maxRedirections: 0 }),
+    );
+    expect(await checkPartnerDomain(host, 'other', true)).toBe(false);
+    expect(await checkPartnerDomain(host, tenant.id)).toBe(false);
+    lookup.mockResolvedValue(null);
+    expect(await checkPartnerDomain(host, tenant.id, true)).toBe(false);
 });

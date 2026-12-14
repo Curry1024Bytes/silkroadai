@@ -62,7 +62,13 @@ import {
 import { newGenerationId } from '@/lib/image/generation-id';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
-import { partnerForRequest, partnerModelResponse, partnerRelayError, partnerRelayFetch } from '@/lib/partner/relay';
+import {
+    partnerForRequest,
+    partnerModelResponse,
+    partnerRelayError,
+    partnerRelayFetch,
+    relayResponseOrigin,
+} from '@/lib/partner/relay';
 import { PartnerPricingError } from '@/lib/partner/errors';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
 import { getCustomerBalance, type CustomerBalance } from '@/lib/billing/customer-balance';
@@ -886,7 +892,12 @@ async function storeGeneratedImage(
 
     try {
         const url = await uploadImage(key, buffer, realMime);
-        return { url, ossFallback, r2Fallback: false };
+        const origin = relayResponseOrigin(req);
+        return {
+            url: origin === CUSTOMER_API_BASE_URL ? url : `${origin}/v1/assets/${key}`,
+            ossFallback,
+            r2Fallback: false,
+        };
     } catch (e) {
         console.warn('[v1-proxy] R2 upload failed, falling back to inline data URL', e);
         return { url: `data:${realMime};base64,${base64}`, ossFallback, r2Fallback: true };
@@ -3226,7 +3237,7 @@ async function handleImagesDalle(
 }
 
 /** new-api 的本机缓存地址不能交给客户;仅重写当前任务的受控缓存文件。 */
-function publicVideoCacheUrl(value: unknown, taskId: string): string | null {
+function publicVideoCacheUrl(value: unknown, taskId: string, origin: string): string | null {
     if (typeof value !== 'string' || !/^task_[A-Za-z0-9]{32}$/.test(taskId)) return null;
     try {
         const url = new URL(value);
@@ -3242,20 +3253,20 @@ function publicVideoCacheUrl(value: unknown, taskId: string): string | null {
         ) {
             return null;
         }
-        return `${CUSTOMER_API_BASE_URL}/v1/video-cache/${taskId}.mp4`;
+        return `${origin}/v1/video-cache/${taskId}.mp4`;
     } catch {
         return null;
     }
 }
 
-function rewriteLocalVideoCacheReferences(value: unknown, taskId: string, depth = 0): void {
+function rewriteLocalVideoCacheReferences(value: unknown, taskId: string, origin: string, depth = 0): void {
     if (!value || typeof value !== 'object' || depth > 8) return;
     for (const [key, child] of Object.entries(value)) {
-        const publicUrl = publicVideoCacheUrl(child, taskId);
+        const publicUrl = publicVideoCacheUrl(child, taskId, origin);
         if (publicUrl) {
             (value as JsonRecord)[key] = publicUrl;
         } else {
-            rewriteLocalVideoCacheReferences(child, taskId, depth + 1);
+            rewriteLocalVideoCacheReferences(child, taskId, origin, depth + 1);
         }
     }
 }
@@ -3331,9 +3342,13 @@ async function handleVideoPoll(req: NextRequest, path: string, search: string): 
         const finalVideoUrl = typeof inner?.video_url === 'string' ? (inner.video_url as string) : null;
         if (completed && data) {
             const taskId = path.slice(path.lastIndexOf('/') + 1);
-            const publicCacheUrl = publicVideoCacheUrl(finalVideoUrl ?? data.result_url, taskId);
+            const publicCacheUrl = publicVideoCacheUrl(
+                finalVideoUrl ?? data.result_url,
+                taskId,
+                relayResponseOrigin(req),
+            );
             if (publicCacheUrl) {
-                rewriteLocalVideoCacheReferences(data, taskId);
+                rewriteLocalVideoCacheReferences(data, taskId, relayResponseOrigin(req));
                 data.result_url = publicCacheUrl;
             } else if (finalVideoUrl && /^https?:\/\//.test(finalVideoUrl)) {
                 data.result_url = finalVideoUrl;

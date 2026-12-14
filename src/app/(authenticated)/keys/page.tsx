@@ -18,6 +18,7 @@ import { quotaToCny } from '@/lib/newapi/quota-units';
 import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { restrictGroupsForUser } from '@/lib/channel-group';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { customerApiOrigin } from '@/lib/partner/api-domain';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { listCustomerTierGroups } from '@/lib/partner/tiers';
 import { getVerifiedEffectiveGroupRatios } from '@/lib/newapi/effective-group-ratios';
@@ -231,7 +232,7 @@ export default async function KeysPage() {
              *  keys table replaces the per-row KeyHowtoPanel that PR-G
              *  used to stitch into each row. Static `YOUR_API_KEY`
              *  placeholder + curl / Python / Node tabs. */}
-            <KeysSnippetsPanel />
+            <KeysSnippetsPanel origin={await customerApiOrigin(user.tenant_id)} />
         </section>
     );
 }

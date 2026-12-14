@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { prisma } from '@/lib/db';
 import { getTokenRevocationCustomerIdentity, getVideoDeliveryTokenForCustomer } from '@/lib/newapi/client';
-import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
+import { relayResponseOrigin } from '@/lib/partner/relay';
 import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
 
 const videoPath = /^\/videos\/(task_[A-Za-z0-9]{32})(\/content)?$/;
@@ -225,7 +225,7 @@ export async function deliverExhaustedSdVideo(req: NextRequest, path: string): P
                 created_at: task.submit_time,
                 ...(task.finish_time ? { completed_at: task.finish_time } : {}),
                 ...(task.status === 'SUCCESS'
-                    ? { metadata: { url: `${CUSTOMER_API_BASE_URL}/v1/videos/${id}/content` } }
+                    ? { metadata: { url: `${relayResponseOrigin(req)}/v1/videos/${id}/content` } }
                     : {}),
                 ...(task.status === 'FAILURE'
                     ? { error: { code: 'video_generation_failed', message: 'Video generation failed.' } }

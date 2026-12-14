@@ -35,9 +35,10 @@ import { ENDPOINT_TYPES, EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPES, VIEW_MODES } 
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import type { PricingData } from './types'
-import { CUSTOMER_API_BASE_URL } from '@/lib/public-config'
+import { usePlazaRuntime } from '@newapi/lib/plaza-runtime'
 
 export function Pricing({ initialData, embedded = false }: { initialData?: PricingData; embedded?: boolean }) {
+  const { server_address, system_name } = usePlazaRuntime((s) => s.config)
   const { t } = useTranslation()
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
@@ -197,7 +198,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
           <header className='mb-4 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:mb-5 sm:p-6'>
             <div className='flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between'>
               <div className='min-w-0'>
-                <p className='text-primary m-0 text-[11px] font-semibold tracking-[0.16em] uppercase'>LLmRoute · Catalog</p>
+                <p className='text-primary m-0 text-[11px] font-semibold tracking-[0.16em] uppercase'>{system_name} · Catalog</p>
                 <h1 className='m-0 mt-1 text-[clamp(1.75rem,3.2vw,2.5rem)] leading-tight font-bold tracking-tight'>
                   {t('Model Square')}
                 </h1>
@@ -211,7 +212,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
               </div>
               <p className='text-muted-foreground m-0 shrink-0 text-xs'>
                 {t('Prices in CNY')} <span className='mx-1 text-border'>·</span>
-                <span className='font-mono text-foreground/80'>{CUSTOMER_API_BASE_URL}</span>
+                <span className='font-mono text-foreground/80'>{server_address}</span>
               </p>
             </div>
             <SearchBar
