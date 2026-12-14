@@ -188,6 +188,8 @@ interface EligibleModel {
     groupName: string;
     billingGroup: string;
     publicRatio: number;
+    /** Native plugin amount before the public multiplier, independent of partner contracts. */
+    nativeCallCny?: number;
     model: string;
     displayName: string;
     channelIds: number[];
@@ -293,8 +295,11 @@ async function loadEligibleModels(
                         !positive(details.default_price)
                     )
                         continue;
-                    const base = { mode: 'per_call' as const, price: details.default_price / BASE_FX };
+                    const partnerBase = Number(group.partner_call_base_cny ?? details.default_price);
+                    if (!positive(partnerBase) || !positive(BASE_FX)) continue;
+                    const base = { mode: 'per_call' as const, price: partnerBase / BASE_FX };
                     priced.push({
+                        nativeCallCny: details.default_price,
                         groupKey: group.key,
                         groupName: group.display_name,
                         billingGroup: group.newapi_group,
@@ -860,6 +865,8 @@ function sharedCandidate(model: EligibleModel, routes: ReturnType<typeof loadPro
 
 /** Convert the Portal tariff to the actual new-api formula coefficient. */
 function nativePriceFactor(model: EligibleModel, condition: string, policy: boolean): number {
+    if (model.nativeCallCny && model.base.mode === 'per_call')
+        return (model.base.price * BASE_FX) / model.nativeCallCny;
     if (model.base.mode === 'video_second') return policy ? 1 / model.base.publicCoefficient : 1;
     const conditionPrice = model.conditionCells.find((cell) => cell.condition === condition);
     return conditionPrice ? conditionPrice.official / conditionPrice.native : 1;
@@ -1074,7 +1081,7 @@ export async function loadPartnerModelQuotes(tenantId: string, { forOwner = fals
             if (!rates) continue;
             const ready = shared
                 ? publishedShared(model, forOwner ? PARTNER_OWNER_SHARED_GROUP_RATIO : nativeRatio(rates.charge))
-                : published(model, '', nativeRatio(rates.charge));
+                : published(model, '', nativeRatio(nativePriceFactor(model, '', policy) * rates.charge));
             if (!ready) continue;
             const { billing_details: details, ...amounts } = customerPrice(model.base, rates.charge);
             if (model.model === AIGAS_AUDIO_MODEL && model.base.mode === 'per_call') {

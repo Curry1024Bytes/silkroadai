@@ -119,6 +119,19 @@ const retailLabel = (name: string) => `${name} 整模型 主站售价 (元/秒)`
 const purchaseLabel = (name: string) => `${name} 整模型 采购价 (元/秒)`;
 
 describe('classified platform pricing', () => {
+    it('accepts a direct Seed Audio sale amount without editing the purchase price or group ratio', async () => {
+        fixture.view.groups = [
+            group('Seed Audio', [row('Seed Audio 1.5', { unit: 'call', purchase: 1.8, retail: 2.178 })], {
+                category: 'call',
+                retail_rate: 1,
+            }),
+        ];
+        const tree = chooseCategory('call');
+        change(tree, 'Seed Audio 1.5 整模型 主站售价 (元/次)', '2.5');
+        expect((await save('Seed Audio')).edits).toEqual([
+            { id: 'Seed Audio 1.5', expected_state: 'row-version', retail: 2.5 },
+        ]);
+    });
     it('previews and posts a switch to per-image pricing for the selected model only', async () => {
         const rows = ['Flare', 'Sunburst'].flatMap((model) =>
             ['', '1K', '2K', '4K'].map((size) =>

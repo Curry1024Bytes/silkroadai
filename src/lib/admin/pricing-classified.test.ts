@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
     snapshot: vi.fn(),
     publish: vi.fn(),
     options: vi.fn(),
+    audio: vi.fn(),
+    saveAudio: vi.fn(),
     wan: vi.fn(),
     saveWan: vi.fn(),
     model: vi.fn(),
@@ -62,6 +64,7 @@ vi.mock('@/lib/partner/platform-media-publication', () => ({
     withPlatformMediaPartnerReprice: mocks.publish,
 }));
 vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
+vi.mock('./audio-call-retail', () => ({ loadAudioCallRetail: mocks.audio, saveAudioCallRetail: mocks.saveAudio }));
 vi.mock('./sd-special-pricing', () => ({ loadSdSpecialPrices: mocks.sd, saveSdSpecialPrices: mocks.saveSd }));
 vi.mock('./sd-special-retail', async (importActual) => ({
     ...(await importActual<typeof import('./sd-special-retail')>()),
@@ -163,7 +166,7 @@ beforeEach(() => {
     });
 });
 
-it('records procurement for verified per-request audio while keeping the plugin retail price read-only', async () => {
+function audioFixture() {
     const name = 'seed-audio-1.5';
     const model = { id: 'audio', slug: name, display_name: name, vendor: 'test', modality: 'audio' };
     mocks.catalog.mockResolvedValue([{ ...model, route: { channel_id: 8, upstream_model: name } }]);
@@ -202,6 +205,10 @@ it('records procurement for verified per-request audio while keeping the plugin 
             ],
         },
     ];
+}
+
+it('records procurement for verified per-request audio while keeping the plugin retail price read-only', async () => {
+    audioFixture();
     const [row] = (await loadClassifiedPricing(admin)).groups[0].rows;
     expect(row).toMatchObject({ unit: 'call', retail: 2.4, can_edit_purchase: true, can_edit_retail: false });
     const saved = await saveClassifiedPricing(context, {
@@ -211,6 +218,37 @@ it('records procurement for verified per-request audio while keeping the plugin 
     expect(mocks.model).not.toHaveBeenCalled();
     view.models[0].cells[0].expected = null;
     expect((await loadClassifiedPricing(admin)).groups.flatMap((item) => item.rows)).toHaveLength(0);
+});
+
+it('publishes a verified per-call price through partner gates and snapshots it independently of cost', async () => {
+    audioFixture();
+    mocks.groups.mockResolvedValue([
+        { ...group, billing_unit: 'call', partner_call_base_cny: new Prisma.Decimal(1.8) },
+    ]);
+    mocks.audio.mockResolvedValue({ price: 2.4, version: 'v1' });
+    const [entry] = (await loadClassifiedPricing(admin)).groups;
+    const [row] = entry.rows;
+    expect(row.can_edit_retail).toBe(true);
+    expect(entry.can_edit_markup).toBe(true);
+    const result = await saveClassifiedPricing(context, {
+        edits: [{ id: row.id, expected_state: row.expected_state, retail: 2.5 }],
+    });
+    expect(result.errors).toBeUndefined();
+    expect(mocks.publish).toHaveBeenCalledWith([group.key], expect.any(Function));
+    expect(mocks.saveAudio).toHaveBeenCalledExactlyOnceWith(group.newapi_group, 8, 'v1', 2.5);
+    expect(mocks.snapshot).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+            billing_details: expect.objectContaining({ unit: 'cny_per_request', default_price: 2.5 }),
+        }),
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+            create: expect.objectContaining({ unit: 'call', purchase_fixed_cny: null, retail_fixed_cny: 2.5 }),
+        }),
+    );
+    expect(mocks.model).not.toHaveBeenCalled();
+    mocks.audio.mockResolvedValue({ price: 2.41, version: 'v2' });
+    expect((await loadClassifiedPricing(admin)).groups[0].rows[0].can_edit_retail).toBe(false);
 });
 
 describe('classified platform second prices', () => {

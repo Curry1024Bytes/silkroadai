@@ -7,7 +7,8 @@ import { fingerprint } from '@/lib/customer-pricing/math';
 import { pricingCategoryForUnit, type PricingCategory } from '@/lib/pricing-categories';
 import { SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
 import { getPricingPublishOptions } from '@/lib/newapi/client';
-import { catalogScheduledDiscount } from '@/lib/newapi/catalog-sync-advanced';
+import { AIGAS_AUDIO_MODEL, catalogScheduledDiscount } from '@/lib/newapi/catalog-sync-advanced';
+import { loadAudioCallRetail, saveAudioCallRetail } from './audio-call-retail';
 import { assertPricingCatalogWritable, PricingPublishError, pricingPublishErrorResponse } from './pricing-publish-lock';
 import { PLATFORM_TENANT_ID } from './tenant-scope';
 import { costMapping, listCostRules } from './pricing-cost-store';
@@ -50,6 +51,7 @@ type Row = {
     fixed: FixedRule | undefined;
     whole: FixedRule | undefined;
     second?: SdSpecialRetailRow;
+    audioVersion?: string;
     sd?: Awaited<ReturnType<typeof loadSdSpecialPrices>>[number];
 };
 type Group = { public: ClassifiedGroup; tier: SimpleTier; unit?: ClassifiedUnit; rows: Row[] };
@@ -198,6 +200,7 @@ async function loadState(admin: AdminPrincipal) {
                           },
                       ]
                     : sourceCells(source.base_by_tier?.[tier.key] ?? source.base, tier.ratio, model.modality);
+            let audioVersion: string | undefined;
             if (source.read_only_kind === 'plugin' && model.modality === 'audio') {
                 const live = liveModels
                     .get(model.id)
@@ -207,6 +210,21 @@ async function loadState(admin: AdminPrincipal) {
                 const price = live?.expected?.billing_details;
                 if (price?.mode === 'media' && price.unit === 'cny_per_request' && price.default_price != null) {
                     cells = [{ unit: 'call', condition: '', label: '', retail: price.default_price }];
+                    const group = topology.find((entry) => entry.id === tier.id);
+                    if (
+                        source.name === AIGAS_AUDIO_MODEL &&
+                        model.slug === source.name &&
+                        group?.billing_unit === 'call' &&
+                        Number(group.partner_call_base_cny) > 0 &&
+                        tier.ratio === 1 &&
+                        !tier.customer_overrides &&
+                        !tier.sale_rules_managed &&
+                        !scheduled &&
+                        source.used_by.length === 1
+                    ) {
+                        const audio = await loadAudioCallRetail(tier.newapi_group, route.channel_id).catch(() => null);
+                        if (audio?.price === price.default_price) audioVersion = audio.version;
+                    }
                 }
             }
             if (!cells.length) {
@@ -272,7 +290,7 @@ async function loadState(admin: AdminPrincipal) {
                                 (source.base?.mode === 'video_token'
                                     ? source.read_only_kind !== 'time_of_day' &&
                                       source.read_only_kind !== 'request_rule'
-                                    : !source.read_only),
+                                    : !source.read_only || Boolean(audioVersion)),
                             ));
                 const priceRow: ClassifiedPriceRow = {
                     id,
@@ -342,7 +360,7 @@ async function loadState(admin: AdminPrincipal) {
                     group.public.markup_percent,
                     tier.ratio,
                     tier.purchase_rate,
-                    sdPrice?.version ?? second?.version ?? source.state,
+                    sdPrice?.version ?? second?.version ?? audioVersion ?? source.state,
                     canEdit,
                 ]);
                 const row: Row = {
@@ -355,6 +373,7 @@ async function loadState(admin: AdminPrincipal) {
                     whole: wholeRule,
                     ...(sdPrice ? { sd: sdPrice } : {}),
                     ...(second ? { second } : {}),
+                    ...(audioVersion && { audioVersion }),
                 };
                 group.rows.push(row);
             }
@@ -507,6 +526,33 @@ async function saveModelAmounts(
     if (!changed.length) return;
     const required = changed.some((edit) => edit.target === null || !(edit.target > 0));
     if (required) throw new PricingPublishError('pricing_sale_invalid', '无法核实修改后的实际售价。', 400);
+    if (row.audioVersion) {
+        const version = row.audioVersion;
+        const price = changed[0].target!;
+        await prisma.$transaction(
+            async (tx) => {
+                await assertPricingCatalogWritable(tx);
+                await saveAudioCallRetail(row.tier.newapi_group, row.route.channel_id, version, price);
+                await tx.catalogPrice.create({
+                    data: {
+                        model_id: row.modelId,
+                        tier: row.tier.key,
+                        billing_details: {
+                            version: 1,
+                            mode: 'media',
+                            unit: 'cny_per_request',
+                            default_price: price,
+                            resolution_prices: {},
+                        },
+                        created_by: context.admin.user?.id ?? null,
+                    },
+                });
+                await persistEdit(tx, changed[0]);
+            },
+            { timeout: 75_000, maxWait: 5000 },
+        );
+        return 'rules_persisted';
+    }
     if (row.sd) {
         await saveSdSpecialPrices(
             context.admin,
@@ -607,7 +653,7 @@ async function saveModelAmounts(
             },
             row.source.state,
         );
-        return 'image_rules_persisted';
+        return 'rules_persisted';
     }
     throw new PricingPublishError('pricing_model_unavailable', '当前模型无法独立修改实际售价。');
 }
@@ -760,7 +806,7 @@ export async function saveClassifiedPricing(
                                     modelEdits,
                                     conversions.get(modelEdits[0].row.source.name),
                                 );
-                                if (result === 'image_rules_persisted') continue;
+                                if (result === 'rules_persisted') continue;
                                 await prisma.$transaction(async (writeTx) => {
                                     await assertPricingCatalogWritable(writeTx);
                                     for (const row of modelEdits) await persistEdit(writeTx, row);

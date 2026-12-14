@@ -198,6 +198,7 @@ async function loadCatalog(tenantId: string, db: Prisma.TransactionClient | type
                 newapi_channel_ids: true,
                 tier_level: true,
                 purchase_rate: true,
+                partner_call_base_cny: true,
             },
         }),
         db.catalogModel.findMany({
@@ -750,6 +751,15 @@ function tierGroup(catalog: Awaited<ReturnType<typeof loadCatalog>>, groupId: st
     return group;
 }
 
+function assertTierRatioEditable(group: { partner_call_base_cny?: unknown }, ratio: number) {
+    if (group.partner_call_base_cny != null && ratio !== 1)
+        throw new PricingPublishError(
+            'pricing_fixed_call_ratio',
+            '按次音频分组倍率固定为 1，请在按次计费中修改主站售价。',
+            400,
+        );
+}
+
 function modelUsers(catalog: Awaited<ReturnType<typeof loadCatalog>>, name: string) {
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const users = catalog.models.filter((model) =>
@@ -796,6 +806,7 @@ export async function previewTier(admin: AdminPrincipal, groupId: string, ratio:
         loadCounts(tenantId),
     ]);
     const group = tierGroup(catalog, groupId);
+    assertTierRatioEditable(group, ratio);
     if (counts.managed.has(group.newapi_group)) await assertGroupsUnmanaged(prisma, [group.newapi_group]);
     const writes = planGroupRatioWrites(options, group.newapi_group, ratio);
     const after = applyWrites(options, writes);
@@ -1055,6 +1066,7 @@ export async function saveTier(
         await assertPricingCatalogWritable(tx);
         const [catalog, options] = await Promise.all([loadCatalog(tenantId, tx), getPricingPublishOptions()]);
         const group = tierGroup(catalog, groupId);
+        assertTierRatioEditable(group, ratio);
         await assertLegacyMediaPricingWritable(tx, {
             tiers: catalog.groups.filter((entry) => entry.newapi_group === group.newapi_group).map(({ key }) => key),
         });

@@ -115,7 +115,7 @@ export function pluginSecondPrice(expression: unknown): number {
 export const aigasSecondPrice = pluginSecondPrice;
 
 /** AIGAS Seed Audio reports exactly one call per task. */
-function aigasAudioCallPrice(expression: unknown): number {
+export function aigasAudioCallPrice(expression: unknown): number {
     const match =
         typeof expression === 'string' &&
         /^tier\(\s*"base"\s*,\s*u\(\s*"calls"\s*\)\s*\*\s*((?:0|[1-9]\d*)(?:\.\d+)?)\s*\)$/.exec(expression.trim());

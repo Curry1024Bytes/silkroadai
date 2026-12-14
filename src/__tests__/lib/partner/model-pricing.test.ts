@@ -2201,6 +2201,34 @@ describe('AIGAS audio per-call pricing', () => {
         });
     });
 
+    it.each([2.178, 2.5])('preserves partner call amounts after setting public unit price to %s', async (amount) => {
+        mocks.groups.mockResolvedValue([
+            {
+                key: 'audio',
+                newapi_group: 'Audio',
+                newapi_channel_ids: [56],
+                partner_call_base_cny: new Prisma.Decimal(1.8),
+            },
+        ]);
+        mocks.options.mockResolvedValue({
+            GroupRatio: { Audio: 1 },
+            'billing_setting.plugin_billing_expr': {
+                [`aigas-audio::${audio}`]: `tier("base", u("calls") * ${amount})`,
+            },
+        });
+        const quote = await resolvePartnerModelPrice(lookup);
+        expect(quote).toMatchObject({
+            basePrices: [{ unit: 'call', amount: 1.8 }],
+            wholesaleRatio: 1.1,
+            retailRatio: 1.21,
+        });
+        expect(Math.round(quote!.nativeWholesaleGroupRatio * amount * 500000)).toBe(990000);
+        expect(Math.round(quote!.nativeRetailGroupRatio * amount * 500000)).toBe(1089000);
+        expect(await loadPartnerNativePriceCells(tenantId)).toMatchObject([
+            { owner: quote!.nativeWholesaleGroupRatio, retail: quote!.nativeRetailGroupRatio },
+        ]);
+    });
+
     it('rejects seconds and stale global prices on an audio channel', async () => {
         mocks.options.mockResolvedValue({
             GroupRatio: { Audio: 1 },
