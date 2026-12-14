@@ -19,6 +19,8 @@ export function middleware(request: NextRequest) {
     //  - /login → 302 /enterprise/login(next.config 把 / 先 307 到 /login,借道进门)
     // 主站实例(env 未设)零影响。
     const pathname = request.nextUrl.pathname;
+    // Middleware headers take precedence over OAuth route headers in production.
+    const isOAuth = pathname.startsWith('/api/auth/oauth/');
     const isEnterprise = process.env.PORTAL_FLAVOR === 'seedance-enterprise';
     // 火山官方 Action API 形态兼容(2026-08-02,仅企业实例):官方 endpoint 是根路径
     // `/?Action=…`(官方 SDK 默认拼 path "/";客户把 base 配成 …/api 时客户端也会拼出
@@ -39,7 +41,9 @@ export function middleware(request: NextRequest) {
     // next.config skipTrailingSlashRedirect=true 关掉了框架内置尾斜杠 308(为让上面的
     // /api/ rewrite 先于重定向拿到请求)—— 这里复刻默认行为,主站/企业其余路径不变。
     if (pathname.length > 1 && pathname.endsWith('/')) {
-        return NextResponse.redirect(new URL(pathname.slice(0, -1) + request.nextUrl.search, request.url), 308);
+        const res = NextResponse.redirect(new URL(pathname.slice(0, -1) + request.nextUrl.search, request.url), 308);
+        if (isOAuth) res.headers.set('Referrer-Policy', 'no-referrer');
+        return res;
     }
     if (isEnterprise) {
         const p = pathname;
@@ -62,7 +66,7 @@ export function middleware(request: NextRequest) {
     const response = NextResponse.next();
     response.headers.set('X-Frame-Options', 'SAMEORIGIN');
     response.headers.set('X-Content-Type-Options', 'nosniff');
-    response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    response.headers.set('Referrer-Policy', isOAuth ? 'no-referrer' : 'strict-origin-when-cross-origin');
     return response;
 }
 

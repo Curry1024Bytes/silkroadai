@@ -20,6 +20,16 @@ function matches(pattern: string, path: string): boolean {
 const req = (path: string) => new NextRequest(`http://localhost${path}`);
 
 describe('middleware — security headers', () => {
+    it.each([
+        '/api/auth/oauth/google/start',
+        '/api/auth/oauth/github/callback',
+        '/api/auth/oauth/handoff',
+        '/api/auth/oauth/handoff/',
+    ])('keeps the OAuth no-referrer policy on %s', (path) => {
+        const res = middleware(req(path));
+        expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+    });
+
     it('sets the three security headers', () => {
         const res = middleware(req('/dashboard'));
         expect(res.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
