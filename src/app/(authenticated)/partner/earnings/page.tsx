@@ -9,7 +9,8 @@ import { intlLocale } from '@/lib/i18n';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { listPartnerActivity, readPartnerActivityFilters } from '@/lib/partner/operating-activity';
 import { BIZ_TZ_NAME } from '@/lib/time/biz-day';
-import { Button } from '@/components/ui/Button';
+import { Amount } from '../report-ui';
+import { reportMessages } from '@/lib/i18n/messages/partner-reports';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { prisma } from '@/lib/db';
 
@@ -35,7 +36,15 @@ export default async function PartnerEarningsPage({
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (typeof value === 'string') params.set(key, value);
     const filters = readPartnerActivityFilters(params);
-    const data = filters ? await listPartnerActivity(user.tenant_id, filters) : null;
+    const t = reportMessages[locale];
+    const selected = filters?.customerId
+        ? await prisma.user.findFirst({
+              where: { id: filters.customerId, tenant_id: user.tenant_id, role: 'customer' },
+              select: { email: true },
+          })
+        : null;
+    const data =
+        filters && (!filters.customerId || selected) ? await listPartnerActivity(user.tenant_id, filters) : null;
     const groupKeys = [...new Set(data?.rows.map((row) => row.request.group_key) ?? [])];
     const groups = groupKeys.length
         ? await prisma.channelGroup.findMany({
@@ -57,13 +66,23 @@ export default async function PartnerEarningsPage({
     };
 
     return (
-        <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+        <div className="space-y-5">
             <h1 className="text-2xl font-bold text-portal-ink">{m.earnings.title}</h1>
 
+            <p className="partner-note">{t.personalNote}</p>
+            {selected && filters && (
+                <Link
+                    href={`/partner/customers?customer=${filters.customerId}${filters.from && filters.to ? `&period=custom&from=${filters.from}&to=${filters.to}` : ''}`}
+                    className="partner-link"
+                >
+                    ← {selected.email}
+                </Link>
+            )}
             <form
                 action="/partner/earnings"
-                className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[2fr_2fr_1fr_1fr_auto]"
+                className="partner-panel partner-tools grid grid-cols-2 items-end gap-3 p-4 xl:grid-cols-[1.5fr_1.5fr_1fr_1fr_auto]"
             >
+                {selected && filters && <input type="hidden" name="customer_id" value={filters.customerId} />}
                 {[
                     { name: 'customer', label: m.earnings.customer, type: 'search', maxLength: 255 },
                     { name: 'model', label: m.earnings.model, type: 'search', maxLength: 180 },
@@ -76,15 +95,23 @@ export default async function PartnerEarningsPage({
                             type={type}
                             name={name}
                             maxLength={maxLength}
-                            defaultValue={params.get(name) ?? ''}
+                            disabled={name === 'customer' && !!selected}
+                            defaultValue={name === 'customer' && selected ? selected.email : (params.get(name) ?? '')}
                             className={inputClass}
                         />
                     </label>
                 ))}
-                <Button type="submit" size="sm" className="justify-self-start">
-                    <Search size={15} aria-hidden="true" />
-                    {m.earnings.filter}
-                </Button>
+                <div className="col-span-2 flex flex-wrap items-center gap-3 xl:col-span-1">
+                    <button type="submit" className="partner-action partner-primary">
+                        <Search size={15} aria-hidden="true" />
+                        {m.earnings.filter}
+                    </button>
+                    {params.size > 0 && (
+                        <Link className="partner-link" href="/partner/earnings">
+                            {t.clear}
+                        </Link>
+                    )}
+                </div>
             </form>
 
             {!data ? (
@@ -93,21 +120,32 @@ export default async function PartnerEarningsPage({
                 </p>
             ) : (
                 <>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-y border-portal-line py-4 sm:grid-cols-4">
-                        {[
-                            [m.earnings.count, String(data.total)],
-                            [m.earnings.revenue, `¥${data.totals.retailCny}`],
-                            [m.earnings.cost, `¥${data.totals.wholesaleCny}`],
-                            [m.earnings.profit, `¥${data.totals.profitCny}`],
-                        ].map(([label, value]) => (
-                            <div key={label} className="min-w-0">
-                                <dt className="text-xs text-portal-muted">{label}</dt>
-                                <dd className="mt-0.5 break-all font-semibold tabular-nums text-portal-ink">{value}</dd>
-                            </div>
-                        ))}
+                    <dl className="partner-metrics">
+                        <div>
+                            <dt>{m.earnings.count}</dt>
+                            <dd>{data.total}</dd>
+                        </div>
+                        <div>
+                            <dt>{m.earnings.revenue}</dt>
+                            <dd>
+                                <Amount value={data.totals.retailCny} />
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>{m.earnings.cost}</dt>
+                            <dd>
+                                <Amount value={data.totals.wholesaleCny} />
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>{t.profit}</dt>
+                            <dd>
+                                <Amount value={data.totals.profitCny} profit />
+                            </dd>
+                        </div>
                     </dl>
-                    <div className="overflow-x-auto rounded-lg border border-portal-line">
-                        <table className="w-full text-sm">
+                    <div className="partner-panel overflow-x-auto">
+                        <table className="partner-events partner-customer-table w-full text-sm">
                             <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
                                 <tr>
                                     <th scope="col" className={columnClass}>
@@ -140,7 +178,16 @@ export default async function PartnerEarningsPage({
                                         className="border-b border-portal-line/50 align-top last:border-0"
                                     >
                                         <td className="min-w-36 max-w-60 break-all px-3 py-2">
-                                            {row.request.user_label}
+                                            {row.request.owner_call ? (
+                                                row.request.user_label
+                                            ) : (
+                                                <Link
+                                                    className="partner-link"
+                                                    href={`/partner/customers?customer=${row.request.user_id}${filters?.from && filters.to ? `&period=custom&from=${filters.from}&to=${filters.to}` : ''}`}
+                                                >
+                                                    {row.request.user_label}
+                                                </Link>
+                                            )}
                                             {row.request.owner_call && (
                                                 <p className="text-xs text-portal-muted">{m.earnings.owner}</p>
                                             )}
@@ -167,10 +214,19 @@ export default async function PartnerEarningsPage({
                                                 {row.request.task_id ?? row.request.newapi_request_id ?? row.request.id}
                                             </code>
                                         </td>
-                                        <td className={moneyColumn}>¥{row.retail_cny.toString()}</td>
-                                        <td className={moneyColumn}>¥{row.wholesale_cny.toString()}</td>
-                                        <td className={moneyColumn}>¥{row.profit_cny.toString()}</td>
-                                        <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
+                                        <td className={moneyColumn} data-label={m.earnings.revenue}>
+                                            ¥{row.retail_cny.toString()}
+                                        </td>
+                                        <td className={moneyColumn} data-label={m.earnings.cost}>
+                                            ¥{row.wholesale_cny.toString()}
+                                        </td>
+                                        <td className={moneyColumn} data-label={t.profit}>
+                                            <Amount value={row.profit_cny} profit />
+                                        </td>
+                                        <td
+                                            data-label={m.earnings.settledAt}
+                                            className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted"
+                                        >
                                             <time dateTime={row.occurred_at.toISOString()}>
                                                 {fmt.format(row.occurred_at)}
                                             </time>

@@ -12,7 +12,7 @@ export default function PartnerPricingPage() {
     const [priceRevision, setPriceRevision] = useState(0);
 
     return (
-        <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
+        <div className="space-y-5">
             <header className="space-y-2">
                 <h1 className="text-2xl font-semibold tracking-tight text-portal-ink">{m.pricing.title}</h1>
                 <p className="max-w-3xl text-sm leading-6 text-portal-muted">

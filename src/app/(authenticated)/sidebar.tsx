@@ -16,6 +16,8 @@ import {
     Settings,
     ShieldCheck,
     ScrollText,
+    ChartNoAxesCombined,
+    Wallet,
     Store,
     UsersRound,
     Wrench,
@@ -81,12 +83,12 @@ export interface SidebarProps {
 /** 已开通白标代理的管理菜单 */
 function partnerNav(labels: Record<string, string>): NavItem[] {
     return [
-        { href: '/partner/dashboard', label: labels.dashboard, icon: Store },
-        { href: '/partner/onboarding', label: labels.siteSettings, icon: Settings },
-        { href: '/partner/pricing', label: labels.pricing, icon: CreditCard },
+        { href: '/partner/dashboard', label: labels.dashboard, icon: ChartNoAxesCombined },
         { href: '/partner/customers', label: labels.customers, icon: UsersRound },
         { href: '/partner/earnings', label: labels.earnings, icon: ScrollText },
-        { href: '/partner/wallet', label: labels.wallet, icon: HardDrive },
+        { href: '/partner/wallet', label: labels.wallet, icon: Wallet },
+        { href: '/partner/pricing', label: labels.pricing, icon: CreditCard },
+        { href: '/partner/onboarding', label: labels.siteSettings, icon: Settings },
     ];
 }
 
@@ -254,7 +256,9 @@ export function Sidebar({
     ];
     if (more.length > 0) groups.push({ label: m.sidebar.groupMore, items: more });
     if (partnerMode) {
-        groups.push({ label: p.nav.console, items: partnerNav(p.nav) });
+        const partner = { label: p.nav.console, items: partnerNav(p.nav) };
+        if (pathname.startsWith('/partner/')) groups.unshift(partner);
+        else groups.push(partner);
     }
 
     return (

@@ -1,3 +1,4 @@
+import { Amount } from '../report-ui';
 import Link from 'next/link';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -76,7 +77,7 @@ export default async function PartnerWalletPage({
         `/partner/wallet?${new URLSearchParams({ page: String(fundingPage), unconfirmed_page: String(waitingPage) })}`;
 
     return (
-        <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+        <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-2xl font-bold text-portal-ink">{m.wallet.title}</h1>
                 {balance.active && isOwner && (
@@ -86,7 +87,7 @@ export default async function PartnerWalletPage({
                     </Button>
                 )}
             </div>
-            <dl className="grid grid-cols-2 gap-4 border-y border-portal-line py-4 sm:grid-cols-3">
+            <dl className="partner-metrics partner-funds">
                 {[
                     [m.wallet.available, balance.availableCny],
                     [m.wallet.reserved, balance.reservedCny],
@@ -94,7 +95,9 @@ export default async function PartnerWalletPage({
                 ].map(([label, value]) => (
                     <div key={label} className="min-w-0">
                         <dt className="text-sm text-portal-muted">{label}</dt>
-                        <dd className="mt-1 break-all text-xl font-semibold tabular-nums text-portal-ink">¥{value}</dd>
+                        <dd className="mt-1 break-all text-xl font-semibold tabular-nums text-portal-ink">
+                            <Amount value={value} />
+                        </dd>
                     </div>
                 ))}
             </dl>
@@ -127,7 +130,7 @@ export default async function PartnerWalletPage({
                             {m.wallet.unconfirmedCount(unconfirmed.total)}
                         </span>
                     </div>
-                    <div className="overflow-x-auto rounded-lg border border-portal-line">
+                    <div className="partner-panel overflow-x-auto">
                         <table aria-labelledby="unconfirmed-requests" className="w-full text-sm">
                             <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
                                 <tr>
@@ -184,7 +187,7 @@ export default async function PartnerWalletPage({
 
             <section className="space-y-3">
                 <h2 className="font-semibold text-portal-ink">{m.wallet.funding}</h2>
-                <div className="overflow-x-auto rounded-lg border border-portal-line">
+                <div className="partner-panel overflow-x-auto">
                     <table className="w-full text-sm">
                         <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
                             <tr>
@@ -248,7 +251,7 @@ export default async function PartnerWalletPage({
             {withdrawals.length > 0 && (
                 <section className="space-y-3">
                     <h2 className="font-semibold text-portal-ink">{m.wallet.history}</h2>
-                    <div className="overflow-x-auto rounded-lg border border-portal-line">
+                    <div className="partner-panel overflow-x-auto">
                         <table className="w-full text-sm">
                             <thead className="border-b border-portal-line bg-portal-soft text-portal-muted">
                                 <tr>

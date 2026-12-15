@@ -1,216 +1,318 @@
 import Link from 'next/link';
-import { headers } from 'next/headers';
-import { NextRequest } from 'next/server';
-import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth/session';
+import { ArrowLeft, ArrowUpRight, ChevronRight, Search } from 'lucide-react';
 import { getLocale, getMessages } from '@/lib/i18n/server';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
-import { getPartnerCustomerRecharges, listPartnerCustomers, partnerPageNumber } from '@/lib/partner/customers';
+import { reportMessages } from '@/lib/i18n/messages/partner-reports';
+import { customerBalances, getPartnerCustomerRecharges, partnerPageNumber } from '@/lib/partner/customers';
+import { customerModels, customerReport } from '@/lib/partner/reports';
+import { reportRange, reportLink, type ReportQuery } from '@/lib/partner/report-period';
+import {
+    activityLink,
+    Amount,
+    InvalidRange,
+    margin,
+    Metrics,
+    PageTitle,
+    Pager,
+    PeriodPicker,
+    reportTenant,
+} from '../report-ui';
 
-const pageSize = 20;
+const size = 20;
 const path = '/partner/customers';
-
 export const dynamic = 'force-dynamic';
-
 export async function generateMetadata() {
-    const m = await getMessages(partnerMessages);
-    return { title: m.customers.title };
+    return { title: (await getMessages(partnerMessages)).customers.title };
 }
 
-function pageHref(page: number, customer?: string) {
-    const query = new URLSearchParams({ page: String(page) });
-    if (customer) query.set('customer', customer);
-    return `${path}?${query}`;
-}
-
-export default async function PartnerCustomersPage({
-    searchParams,
-}: {
-    searchParams: Promise<{ customer?: string; page?: string }>;
-}) {
-    const [h, locale, messages, params] = await Promise.all([
-        headers(),
-        getLocale(),
-        getMessages(partnerMessages),
-        searchParams,
-    ]);
-    const user = await getCurrentUser(
-        new NextRequest('http://internal/partner/customers', {
-            headers: { cookie: h.get('cookie') ?? '' },
-        }),
-    );
-    if (!user?.tenant_id) return null;
+export default async function PartnerCustomersPage({ searchParams }: { searchParams: Promise<ReportQuery> }) {
+    const [tenant, locale, query] = await Promise.all([reportTenant(), getLocale(), searchParams]);
+    if (!tenant) return null;
+    const messages = partnerMessages[locale];
     const m = messages.customers;
-    const page = partnerPageNumber(params.page);
-    const customer = typeof params.customer === 'string' ? params.customer : undefined;
+    const t = reportMessages[locale];
+    const range = reportRange(query, 'all');
+    if (!range) return <InvalidRange path={path} locale={locale} />;
+    const sort = query.sort === 'recent' || query.sort === 'spend' ? query.sort : 'profit';
+    const q = typeof query.q === 'string' ? query.q.trim().slice(0, 255) : '';
+    const page = partnerPageNumber(typeof query.page === 'string' ? query.page : null);
+    const customer = typeof query.customer === 'string' ? query.customer : '';
+    const listParams = { sort, q };
+    const keep = customer ? { ...listParams, customer } : listParams;
+    const link = (p: number) => reportLink(path, range, { ...keep, page: String(p) });
     const timestamp = new Intl.DateTimeFormat(locale, {
         dateStyle: 'medium',
         timeStyle: 'short',
         timeZone: 'Asia/Shanghai',
     });
-    const money = new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency: 'CNY',
-        currencyDisplay: 'narrowSymbol',
-        maximumFractionDigits: 4,
+    const unavailable = <span className="text-xs text-portal-muted">{m.unavailable}</span>;
+    const payments = customer ? await getPartnerCustomerRecharges(tenant, customer, page, size, range) : null;
+    const notFound = (
+        <div className="partner-panel p-6">
+            <p>{m.notFound}</p>
+            <Link className="partner-link mt-3" href={path}>
+                {m.title}
+            </Link>
+        </div>
+    );
+    if (customer && !payments) return notFound;
+    const report = await customerReport(tenant, range, {
+        sort,
+        search: customer ? '' : q,
+        customerId: customer,
+        page: customer ? 1 : page,
+        size,
     });
-    const data = customer
-        ? await getPartnerCustomerRecharges(user.tenant_id, customer, page, pageSize)
-        : await listPartnerCustomers(user.tenant_id, page, pageSize);
-    const title = customer ? m.recharges : m.title;
-
-    return (
-        <div className="mx-auto max-w-5xl space-y-5">
-            {customer && (
-                <Link
-                    href={path}
-                    className="inline-flex items-center gap-2 text-sm text-portal-muted hover:text-portal-ink"
-                >
-                    <ArrowLeft size={16} aria-hidden="true" /> {m.title}
+    const [balances, models] = await Promise.all([
+        customerBalances(
+            tenant,
+            report.rows.map((row) => row.id),
+        ),
+        customer ? customerModels(tenant, customer, range) : [],
+    ]);
+    function balanceFor(id: string) {
+        const b = balances.get(id);
+        return b?.balanceCny == null ? (
+            unavailable
+        ) : (
+            <>
+                <Amount value={b.balanceCny} />
+                {b.stale && <small className="ml-1 text-portal-muted">{m.stale}</small>}
+            </>
+        );
+    }
+    const picker = <PeriodPicker locale={locale} path={path} range={range} keep={keep} />;
+    const headers = [t.spend, t.cost, t.profit, t.margin];
+    const metrics = <Metrics summary={report.totals} locale={locale} />;
+    if (customer && payments) {
+        const person = report.rows[0];
+        if (!person) return notFound;
+        return (
+            <div className="space-y-5">
+                <Link href={reportLink(path, range, listParams)} className="partner-link">
+                    <ArrowLeft size={15} aria-hidden />
+                    {m.title}
                 </Link>
-            )}
-            <div>
-                <h1 className="text-2xl font-semibold text-portal-ink">{title}</h1>
-                {data && 'customer' in data ? (
-                    <p className="mt-1 break-all text-sm text-portal-muted">{data.customer.email}</p>
-                ) : data ? (
-                    <p className="mt-1 text-sm text-portal-muted">{m.summary(data.total)}</p>
-                ) : null}
-            </div>
-
-            {!data ? (
-                <p className="text-sm text-portal-muted">{m.notFound}</p>
-            ) : (
-                <>
-                    <div className="overflow-x-auto rounded-lg border border-portal-line">
-                        {'users' in data ? (
-                            <table className="w-full text-sm">
-                                <thead>
-                                    <tr className="border-b border-portal-line text-portal-muted">
-                                        <th scope="col" className="px-4 py-3 text-left font-medium">
-                                            {m.email}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-left font-medium">
-                                            {m.username}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-right font-medium">
-                                            {m.balance}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-right font-medium">
-                                            {m.createdAt}
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {data.users.length === 0 && (
-                                        <tr>
-                                            <td colSpan={4} className="px-4 py-8 text-center text-portal-muted">
-                                                {m.empty}
-                                            </td>
-                                        </tr>
-                                    )}
-                                    {data.users.map((u) => (
-                                        <tr key={u.id} className="border-b border-portal-line/50 last:border-0">
-                                            <td className="px-4 py-3">
-                                                <Link
-                                                    href={pageHref(1, u.id)}
-                                                    className="break-all font-medium text-portal-ink underline decoration-portal-line underline-offset-2 hover:text-brand-accent"
-                                                >
-                                                    {u.email}
-                                                </Link>
-                                            </td>
-                                            <td className="px-4 py-3 font-mono text-xs text-portal-muted">
-                                                {u.newapi_username ?? '—'}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-portal-ink">
-                                                {u.balanceCny === null ? m.unavailable : money.format(u.balanceCny)}
-                                                {u.stale && (
-                                                    <span className="ml-2 text-xs text-portal-muted">{m.stale}</span>
-                                                )}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right text-xs text-portal-muted">
-                                                {timestamp.format(u.created_at)}
-                                            </td>
-                                        </tr>
+                <PageTitle title={person.email}>
+                    <Link className="partner-action partner-primary" href={activityLink(range, customer)}>
+                        {t.records}
+                        <ArrowUpRight size={15} aria-hidden />
+                    </Link>
+                </PageTitle>
+                <p className="partner-note">
+                    {person.username ?? '—'} · {m.createdAt} {timestamp.format(person.registered)}
+                </p>
+                {picker}
+                {metrics}
+                <div className="partner-panel flex flex-wrap gap-x-8 gap-y-3 px-5 py-4 text-sm">
+                    <span>
+                        {t.recharge} <Amount value={person.recharge} />
+                    </span>
+                    <span>
+                        {t.balance} {balanceFor(person.id)}
+                    </span>
+                </div>
+                <section className="partner-panel">
+                    <h2 className="p-5">{t.models}</h2>
+                    <div className="overflow-x-auto">
+                        <table className="partner-table partner-customer-table">
+                            <thead>
+                                <tr>
+                                    {[messages.earnings.model, messages.earnings.count, ...headers].map((label) => (
+                                        <th key={label}>{label}</th>
                                     ))}
-                                </tbody>
-                            </table>
-                        ) : (
-                            <table className="w-full text-sm">
-                                <thead>
-                                    <tr className="border-b border-portal-line text-portal-muted">
-                                        <th scope="col" className="px-4 py-3 text-left font-medium">
-                                            {m.order}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-right font-medium">
-                                            {m.amount}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-right font-medium">
-                                            {m.balanceAfter}
-                                        </th>
-                                        <th scope="col" className="px-4 py-3 text-right font-medium">
-                                            {m.paidAt}
-                                        </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {models.map((row) => (
+                                    <tr key={row.model}>
+                                        <td>
+                                            <Link
+                                                href={activityLink(range, customer, row.model)}
+                                                className="partner-link"
+                                            >
+                                                {row.model}
+                                                <ChevronRight size={14} aria-hidden />
+                                            </Link>
+                                        </td>
+                                        <td data-label={messages.earnings.count}>{row.entries}</td>
+                                        <td data-label={t.spend}>
+                                            <Amount value={row.spend} />
+                                        </td>
+                                        <td data-label={t.cost}>
+                                            <Amount value={row.cost} />
+                                        </td>
+                                        <td data-label={t.profit}>
+                                            <Amount value={row.profit} profit />
+                                        </td>
+                                        <td data-label={t.margin}>{margin(row)}</td>
                                     </tr>
-                                </thead>
-                                <tbody>
-                                    {data.recharges.length === 0 && (
-                                        <tr>
-                                            <td colSpan={4} className="px-4 py-8 text-center text-portal-muted">
-                                                {m.emptyRecharges}
-                                            </td>
-                                        </tr>
-                                    )}
-                                    {data.recharges.map((r) => (
-                                        <tr key={r.id} className="border-b border-portal-line/50 last:border-0">
-                                            <td className="break-all px-4 py-3 font-mono text-xs text-portal-muted">
-                                                {r.order_id}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-portal-ink">
-                                                {money.format(Number(r.amount))}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-portal-ink">
-                                                {money.format(Number(r.balance_after))}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right text-xs text-portal-muted">
-                                                {timestamp.format(r.order?.paidAt ?? r.created_at)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        )}
+                                ))}
+                                {!models.length && (
+                                    <tr>
+                                        <td colSpan={6}>{t.noModels}</td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
                     </div>
-                    <nav
-                        aria-label={m.pagination}
-                        className="flex items-center justify-end gap-2 text-sm text-portal-muted"
-                    >
-                        {page > 1 && (
-                            <Link
-                                href={pageHref(page - 1, customer)}
-                                aria-label={m.previous}
-                                title={m.previous}
-                                className="rounded-md border border-portal-line p-2 hover:bg-portal-soft"
-                            >
-                                <ChevronLeft size={16} aria-hidden="true" />
-                            </Link>
+                </section>
+                <section className="partner-panel">
+                    <h2 className="p-5">{m.recharges}</h2>
+                    <div className="overflow-x-auto">
+                        <table className="partner-table partner-customer-table">
+                            <thead>
+                                <tr>
+                                    {[m.order, m.amount, m.balanceAfter, m.paidAt].map((label) => (
+                                        <th key={label}>{label}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {payments.recharges.map((r) => (
+                                    <tr key={r.id}>
+                                        <td>
+                                            <code>{r.order_id}</code>
+                                        </td>
+                                        <td data-label={m.amount}>
+                                            <Amount value={r.amount} />
+                                        </td>
+                                        <td data-label={m.balanceAfter}>
+                                            <Amount value={r.balance_after} />
+                                        </td>
+                                        <td data-label={m.paidAt}>
+                                            {timestamp.format(r.order?.paidAt ?? r.created_at)}
+                                        </td>
+                                    </tr>
+                                ))}
+                                {!payments.recharges.length && (
+                                    <tr>
+                                        <td colSpan={4}>{m.emptyRecharges}</td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                    <Pager page={page} size={size} total={payments.total} href={link} locale={locale} />
+                </section>
+                <p className="partner-note">
+                    {t.periodNote} {t.customerNote}
+                </p>
+            </div>
+        );
+    }
+    return (
+        <div className="space-y-5">
+            <PageTitle title={m.title}>
+                <span className="partner-tag">{m.summary(report.total)}</span>
+            </PageTitle>
+            {picker}
+            {metrics}
+            <section className="partner-panel">
+                <form action={path} className="partner-tools flex flex-wrap items-center gap-2 p-4">
+                    <input type="hidden" name="period" value={range.period} />
+                    {range.period === 'custom' && (
+                        <>
+                            <input type="hidden" name="from" value={range.from} />
+                            <input type="hidden" name="to" value={range.to} />
+                        </>
+                    )}
+                    <input
+                        className="min-w-0 flex-1 basis-52"
+                        type="search"
+                        name="q"
+                        maxLength={255}
+                        placeholder={t.search}
+                        aria-label={t.search}
+                        defaultValue={q}
+                    />
+                    <select name="sort" aria-label={t.sort} defaultValue={sort}>
+                        <option value="profit">{t.rankProfit}</option>
+                        <option value="spend">{t.rankSpend}</option>
+                        <option value="recent">{t.byDate}</option>
+                    </select>
+                    <button type="submit" className="partner-action partner-primary">
+                        <Search size={15} aria-hidden />
+                        {t.apply}
+                    </button>
+                    {q && (
+                        <Link className="partner-link" href={reportLink(path, range, { sort })}>
+                            {t.clear}
+                        </Link>
+                    )}
+                </form>
+                <div className="overflow-x-auto">
+                    <table className="partner-table partner-customer-table">
+                        <thead>
+                            <tr>
+                                {[t.customer, t.recharge, ...headers, t.balance].map((label) => (
+                                    <th key={label} scope="col">
+                                        {label}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {report.rows.map((row) => (
+                                <tr key={row.id}>
+                                    <td>
+                                        <Link
+                                            className="partner-link"
+                                            href={reportLink(path, range, { ...listParams, customer: row.id })}
+                                        >
+                                            {row.email}
+                                            <ChevronRight className="shrink-0" size={14} aria-hidden />
+                                        </Link>
+                                        <p className="mt-1 text-xs text-portal-muted">
+                                            {row.username ?? '—'} · {timestamp.format(row.registered)}
+                                        </p>
+                                    </td>
+                                    <td data-label={t.recharge}>
+                                        <Amount value={row.recharge} />
+                                    </td>
+                                    <td data-label={t.spend}>
+                                        <Amount value={row.spend} />
+                                    </td>
+                                    <td data-label={t.cost}>
+                                        <Amount value={row.cost} />
+                                    </td>
+                                    <td data-label={t.profit}>
+                                        <Amount value={row.profit} profit />
+                                    </td>
+                                    <td data-label={t.margin}>{margin(row)}</td>
+                                    <td data-label={t.balance}>{balanceFor(row.id)}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                        {report.total > 0 && (
+                            <tfoot>
+                                <tr>
+                                    <th>{t.totals}</th>
+                                    <td data-label={t.recharge}>
+                                        <Amount value={report.totals.recharge} />
+                                    </td>
+                                    <td data-label={t.spend}>
+                                        <Amount value={report.totals.spend} />
+                                    </td>
+                                    <td data-label={t.cost}>
+                                        <Amount value={report.totals.cost} />
+                                    </td>
+                                    <td data-label={t.profit}>
+                                        <Amount value={report.totals.profit} profit />
+                                    </td>
+                                    <td data-label={t.margin}>{margin(report.totals)}</td>
+                                    <td>—</td>
+                                </tr>
+                            </tfoot>
                         )}
-                        <span className="tabular-nums">
-                            {page} / {Math.max(1, Math.ceil(data.total / pageSize))}
-                        </span>
-                        {page * pageSize < data.total && (
-                            <Link
-                                href={pageHref(page + 1, customer)}
-                                aria-label={m.next}
-                                title={m.next}
-                                className="rounded-md border border-portal-line p-2 hover:bg-portal-soft"
-                            >
-                                <ChevronRight size={16} aria-hidden="true" />
-                            </Link>
-                        )}
-                    </nav>
-                </>
-            )}
+                    </table>
+                </div>
+                {!report.rows.length && <p className="partner-empty">{q ? t.noResults : m.empty}</p>}
+                <Pager page={page} size={size} total={report.total} href={link} locale={locale} />
+            </section>
+            <p className="partner-note">
+                {t.periodNote} {t.customerNote}
+            </p>
         </div>
     );
 }

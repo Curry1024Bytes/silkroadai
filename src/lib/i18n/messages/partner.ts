@@ -8,7 +8,7 @@ export const partnerMessages = defineMessages(
     {
         nav: {
             console: '白标代理',
-            dashboard: '代理仪表盘',
+            dashboard: '经营概览',
             siteSettings: '站点设置',
             pricing: '定价设置',
             customers: '我的客户',
@@ -29,7 +29,7 @@ export const partnerMessages = defineMessages(
             timezone: 'Asia/Shanghai',
         },
         dashboard: {
-            title: '白标代理',
+            title: '经营概览',
             balance: '可用运营余额',
             reserved: '调用预留',
             totalEarned: '累计客户利润',
@@ -217,7 +217,7 @@ export const partnerMessages = defineMessages(
             tokens: 'Token',
             cost: '运营余额扣费',
             revenue: '客户扣款',
-            profit: '客户利润',
+            profit: '代理利润',
             settledAt: '记账时间',
             refund: '退款',
             empty: '暂无消费流水',
@@ -247,7 +247,7 @@ export const partnerMessages = defineMessages(
             timezone: 'Asia/Shanghai',
         },
         dashboard: {
-            title: 'White-label partner',
+            title: 'Business overview',
             balance: 'Available operating balance',
             reserved: 'Reserved for requests',
             totalEarned: 'Total customer profit',
@@ -443,7 +443,7 @@ export const partnerMessages = defineMessages(
             tokens: 'Tokens',
             cost: 'Operating balance debit',
             revenue: 'Customer charge',
-            profit: 'Customer profit',
+            profit: 'Your profit',
             settledAt: 'Posted',
             refund: 'Refund',
             empty: 'No consumption recorded',

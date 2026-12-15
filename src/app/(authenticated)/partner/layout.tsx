@@ -2,6 +2,7 @@
  * /partner/* 守门布局：role >= staff AND tenant_id != PLATFORM_TENANT_ID
  * 否则重定向回 /dashboard（普通客户）或 /admin（平台管理员）。
  */
+import './partner.css';
 import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -22,5 +23,5 @@ export default async function PartnerLayout({ children }: { children: React.Reac
     if (!user) redirect('/login');
     if (!roleAtLeast(user.role, 'staff')) redirect('/dashboard');
     if (!user.tenant_id || user.tenant_id === PLATFORM_TENANT_ID) redirect('/admin');
-    return <>{children}</>;
+    return <div className="partner-workspace">{children}</div>;
 }

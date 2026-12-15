@@ -18,6 +18,8 @@ export function readPartnerActivityFilters(params: FilterParams) {
     const from = params.get('from') ?? '';
     const to = params.get('to') ?? '';
     const customer = (params.get('customer') ?? '').trim();
+    const customerId = params.get('customer_id') || '';
+    if (customerId && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(customerId)) return null;
     const model = (params.get('model') ?? '').trim();
     const start = parseLedgerDate(from);
     const end = parseLedgerDate(to);
@@ -28,6 +30,7 @@ export function readPartnerActivityFilters(params: FilterParams) {
         from,
         to,
         customer,
+        customerId,
         model,
         page: partnerPageNumber(params.get('page')),
         pageSize: Math.min(100, partnerPageNumber(params.get('page_size') ?? '25')),
@@ -146,11 +149,12 @@ export async function listPartnerActivity(
     tenantId: string,
     filters: NonNullable<ReturnType<typeof readPartnerActivityFilters>>,
 ) {
-    const { page, pageSize, customer, model, occurredAt } = filters;
+    const { page, pageSize, customer, customerId, model, occurredAt } = filters;
     const where: Prisma.PartnerRequestEventWhereInput = {
         occurred_at: occurredAt,
         request: {
             tenant_id: tenantId,
+            ...(customerId ? { user_id: customerId, owner_call: false } : {}),
             ...(customer ? { user_label: { contains: customer, mode: 'insensitive' } } : {}),
             ...(model ? { model } : {}),
         },

@@ -179,7 +179,7 @@ export default async function PartnerOnboardingPage() {
     const signupStatus = state.signupEnabled ? t.signupOpenHint : canOpen ? t.signupReady : t.signupPending;
 
     return (
-        <section aria-labelledby="onboarding-title" className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
+        <section aria-labelledby="onboarding-title" className="partner-setup mx-auto max-w-5xl space-y-5">
             <header className="flex flex-wrap items-start justify-between gap-3">
                 <h1 id="onboarding-title" className="text-2xl font-bold text-portal-ink">
                     {t.title}

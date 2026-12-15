@@ -1,114 +1,217 @@
-import { headers } from 'next/headers';
-import { NextRequest } from 'next/server';
 import Link from 'next/link';
-import { getCurrentUser } from '@/lib/auth/session';
-import { getMessages } from '@/lib/i18n/server';
+import { ArrowRight, ChartSpline, ChevronRight, Settings2, Wallet } from 'lucide-react';
+import { getLocale, getMessages } from '@/lib/i18n/server';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
+import { reportMessages } from '@/lib/i18n/messages/partner-reports';
 import { prisma } from '@/lib/db';
-import {
-    getPartnerOperatingBalance,
-    listPartnerActivity,
-    readPartnerActivityFilters,
-} from '@/lib/partner/operating-activity';
+import { getPartnerOperatingBalance } from '@/lib/partner/operating-activity';
+import { customerReport, partnerOverview } from '@/lib/partner/reports';
+import { reportLink, reportRange, type ReportQuery } from '@/lib/partner/report-period';
+import { activityLink, Amount, InvalidRange, Metrics, PageTitle, PeriodPicker, reportTenant } from '../report-ui';
+import { PartnerTrend } from './trend';
 
 export const dynamic = 'force-dynamic';
+const path = '/partner/dashboard';
 export async function generateMetadata() {
-    const m = await getMessages(partnerMessages);
-    return { title: m.dashboard.title };
+    return { title: (await getMessages(partnerMessages)).dashboard.title };
 }
 
-async function getSessionUser() {
-    const h = await headers();
-    const cookie = h.get('cookie') || '';
-    const req = new NextRequest('http://internal/partner/dashboard', { method: 'GET', headers: { cookie } });
-    return getCurrentUser(req);
-}
-
-export default async function PartnerDashboardPage() {
-    const user = await getSessionUser();
-    if (!user?.tenant_id) return null;
-    const m = await getMessages(partnerMessages);
-
-    const filters = readPartnerActivityFilters(new URLSearchParams({ page_size: '5' }))!;
-    const [balance, activity, customerCount] = await Promise.all([
-        getPartnerOperatingBalance(user.tenant_id),
-        listPartnerActivity(user.tenant_id, filters),
-        prisma.user.count({ where: { tenant_id: user.tenant_id, role: 'customer' } }),
+export default async function PartnerDashboardPage({ searchParams }: { searchParams: Promise<ReportQuery> }) {
+    const [tenant, locale, query] = await Promise.all([reportTenant(), getLocale(), searchParams]);
+    if (!tenant) return null;
+    const m = partnerMessages[locale];
+    const t = reportMessages[locale];
+    const now = new Date();
+    const range = reportRange(query, 'week', now);
+    if (!range) return <InvalidRange path={path} locale={locale} />;
+    const sort = query.sort === 'spend' ? 'spend' : 'profit';
+    const [balance, { summary, points, unit }, ranking, customerCount, activity] = await Promise.all([
+        getPartnerOperatingBalance(tenant),
+        partnerOverview(tenant, range, now),
+        customerReport(tenant, range, { sort, page: 1, size: 5, activeOnly: true }),
+        prisma.user.count({ where: { tenant_id: tenant, role: 'customer' } }),
+        prisma.partnerRequestEvent.findMany({
+            where: {
+                request: { tenant_id: tenant },
+                ...(range.start && range.end && { occurred_at: { gte: range.start, lt: range.end } }),
+            },
+            orderBy: [{ occurred_at: 'desc' }, { newapi_log_id: 'desc' }],
+            take: 5,
+            select: {
+                newapi_log_id: true,
+                wholesale_cny: true,
+                occurred_at: true,
+                request: { select: { user_id: true, user_label: true, model: true, owner_call: true } },
+            },
+        }),
     ]);
-
-    const shortcuts = [
-        { href: '/partner/onboarding', label: m.nav.siteSettings },
-        { href: '/partner/pricing', label: m.nav.pricing },
-        { href: '/partner/customers', label: m.nav.customers },
-        { href: '/partner/earnings', label: m.nav.earnings },
-        { href: '/partner/wallet', label: m.nav.wallet },
-    ];
-
     return (
-        <div className="mx-auto max-w-4xl space-y-6 p-6">
-            <h1 className="text-2xl font-bold text-portal-ink">{m.dashboard.title}</h1>
-
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.dashboard.balance}</p>
-                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-brand-accent">
-                        ¥{balance.availableCny}
-                    </p>
-                </div>
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.dashboard.reserved}</p>
-                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-portal-ink">
-                        ¥{balance.reservedCny}
-                    </p>
-                </div>
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.dashboard.totalEarned}</p>
-                    <p className="mt-1 break-all text-xl font-bold tabular-nums text-portal-ink">
-                        ¥{activity.totals.profitCny}
-                    </p>
-                </div>
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <p className="text-sm text-portal-muted">{m.dashboard.customers}</p>
-                    <p className="mt-1 text-2xl font-bold text-portal-ink">{customerCount}</p>
-                </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {shortcuts.map(({ href, label }) => (
-                    <Link
-                        key={href}
-                        href={href}
-                        className="flex h-16 items-center justify-center rounded-xl border border-portal-line bg-portal-canvas text-sm font-medium text-portal-ink hover:bg-portal-soft"
-                    >
-                        {label}
+        <div className="space-y-5">
+            <PageTitle title={m.dashboard.title}>
+                <div className="flex items-center gap-2">
+                    <Link className="partner-action" href="/partner/pricing">
+                        <Settings2 size={16} aria-hidden />
+                        {m.nav.pricing}
                     </Link>
-                ))}
-            </div>
-
-            {activity.rows.length > 0 && (
-                <div className="rounded-xl border border-portal-line bg-portal-panel p-5">
-                    <h2 className="mb-4 text-sm font-semibold text-portal-ink">{m.dashboard.recent}</h2>
-                    <div className="space-y-2">
-                        {activity.rows.map((row) => (
-                            <div
-                                key={row.newapi_log_id}
-                                className="flex flex-wrap items-baseline justify-between gap-2 text-sm"
-                            >
-                                <span className="break-all text-xs text-portal-muted">
-                                    {row.request.user_label} · {row.request.model}
-                                </span>
-                                <span className="tabular-nums text-portal-ink">¥{row.wholesale_cny.toString()}</span>
-                                <time className="text-xs text-portal-subtle" dateTime={row.occurred_at.toISOString()}>
-                                    {row.occurred_at.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
-                                </time>
+                    <Link className="partner-action partner-primary" href="/partner/wallet">
+                        <Wallet size={16} aria-hidden />
+                        {t.wallet}
+                    </Link>
+                </div>
+            </PageTitle>
+            <PeriodPicker path={path} range={range} locale={locale} keep={{ sort }} />
+            <Metrics summary={summary} locale={locale} />
+            <div className="partner-columns">
+                <section className="partner-panel min-w-0 space-y-4 p-5">
+                    <header className="partner-heading">
+                        <h2>{t.trend}</h2>
+                        <span className="partner-tag">{t[unit]}</span>
+                    </header>
+                    {summary.entries ? (
+                        <PartnerTrend points={points} locale={locale} unit={unit} />
+                    ) : (
+                        <div className="partner-empty min-h-64">
+                            <ChartSpline size={38} strokeWidth={1.4} aria-hidden />
+                            {t.emptyTrend}
+                        </div>
+                    )}
+                </section>
+                <section className="partner-panel overflow-hidden">
+                    <Link href="/partner/wallet" className="partner-wallet">
+                        <span className="flex items-center justify-between gap-2">
+                            {t.available}
+                            <ArrowRight size={18} aria-hidden />
+                        </span>
+                        <strong>
+                            <Amount value={balance.availableCny} />
+                        </strong>
+                        <span>
+                            {m.dashboard.reserved} <Amount value={balance.reservedCny} />
+                        </span>
+                    </Link>
+                    <dl className="partner-key-values">
+                        {[
+                            [t.dayProfit, summary.today],
+                            [t.monthProfit, summary.month],
+                            [t.allProfit, summary.lifetime],
+                        ].map(([label, v]) => (
+                            <div key={String(label)}>
+                                <dt>{String(label)}</dt>
+                                <dd>
+                                    <Amount value={v} profit />
+                                </dd>
                             </div>
                         ))}
-                    </div>
-                    <Link href="/partner/earnings" className="mt-3 block text-xs text-brand-accent hover:underline">
+                        <div>
+                            <dt>
+                                {t.self} · {t.periods[range.period]}
+                            </dt>
+                            <dd>
+                                <Amount value={summary.self} />
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>{m.dashboard.customers}</dt>
+                            <dd>
+                                <Link href="/partner/customers" className="partner-link">
+                                    {customerCount}
+                                    <ChevronRight size={14} aria-hidden />
+                                </Link>
+                            </dd>
+                        </div>
+                    </dl>
+                </section>
+            </div>
+            <div className="grid gap-5 xl:grid-cols-2">
+                <section className="partner-panel min-w-0 p-5">
+                    <header className="partner-heading">
+                        <h2>{t.ranking}</h2>
+                        <div className="flex gap-1">
+                            {(['profit', 'spend'] as const).map((key) => (
+                                <Link
+                                    key={key}
+                                    prefetch={false}
+                                    href={reportLink(path, range, { sort: key })}
+                                    className="partner-period"
+                                    aria-current={sort === key ? 'true' : undefined}
+                                >
+                                    {key === 'profit' ? t.rankProfit : t.rankSpend}
+                                </Link>
+                            ))}
+                        </div>
+                    </header>
+                    {!ranking.rows.length ? (
+                        <p className="partner-empty">{t.emptyRanking}</p>
+                    ) : (
+                        <ol className="mt-3 divide-y divide-portal-line">
+                            {ranking.rows.map((r, i) => (
+                                <li key={r.id}>
+                                    <Link
+                                        className="partner-row"
+                                        href={reportLink('/partner/customers', range, { customer: r.id, sort })}
+                                    >
+                                        <span className="partner-rank">{i + 1}</span>
+                                        <span className="min-w-0 flex-1 truncate" title={r.email}>
+                                            {r.email}
+                                        </span>
+                                        <Amount value={r[sort]} profit={sort === 'profit'} />
+                                        <ChevronRight size={14} aria-hidden className="text-portal-muted" />
+                                    </Link>
+                                </li>
+                            ))}
+                        </ol>
+                    )}
+                    <Link className="partner-link mt-4" href={reportLink('/partner/customers', range, { sort })}>
+                        {t.viewCustomers}
+                        <ArrowRight size={15} aria-hidden />
+                    </Link>
+                </section>
+                <section className="partner-panel min-w-0 p-5">
+                    <header className="partner-heading">
+                        <h2>{m.dashboard.recent}</h2>
+                        <span className="text-xs text-portal-muted">{m.earnings.cost}</span>
+                    </header>
+                    {!activity.length ? (
+                        <p className="partner-empty">{m.earnings.empty}</p>
+                    ) : (
+                        <ul className="mt-3 divide-y divide-portal-line">
+                            {activity.map((row) => (
+                                <li key={row.newapi_log_id}>
+                                    <Link
+                                        href={activityLink(
+                                            range,
+                                            row.request.owner_call ? undefined : row.request.user_id,
+                                            row.request.model,
+                                        )}
+                                        className="partner-row"
+                                    >
+                                        <div className="min-w-0 flex-1">
+                                            <div className="truncate">
+                                                {row.request.owner_call ? m.earnings.owner : row.request.user_label}
+                                            </div>
+                                            <p className="truncate text-xs text-portal-muted">
+                                                {row.request.model} ·{' '}
+                                                {row.occurred_at.toLocaleString(locale, {
+                                                    timeZone: 'Asia/Shanghai',
+                                                    month: 'numeric',
+                                                    day: 'numeric',
+                                                    hour: '2-digit',
+                                                    minute: '2-digit',
+                                                })}
+                                            </p>
+                                        </div>
+                                        <Amount value={row.wholesale_cny} />
+                                    </Link>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    <Link className="partner-link mt-4" href={activityLink(range)}>
                         {m.dashboard.viewAll}
                     </Link>
-                </div>
-            )}
+                </section>
+            </div>
+            <p className="partner-note">{t.periodNote}</p>
         </div>
     );
 }
