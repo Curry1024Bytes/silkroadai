@@ -3,6 +3,9 @@ import { getConfiguredModel, listAiModels } from "@/utils/ai";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, addMediaProvider } from "@/utils/media/provider";
 import { hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
 
+import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
+const spec = {resolution:"480p", min_seconds:4, max_seconds:15, ratios:["16:9","9:16"], unit:"cny_per_second", rate:0.5};
+const videoSubmissions: Record<string, unknown>[] = [];
 let tasks: string[] = [];
 let requests: string[] = [];
 const imageSubmissions: Record<string, unknown>[] = [];
@@ -23,7 +26,10 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
     {id:"gpt-image-2.5-flare", modality:"image",display_name:"GPT Image 2.5 Flare"},
     {id:"gpt-image-2.5-sunburst", modality:"image"},
     {id:"gpt-image-2-1k", modality: "image"},
-    {id:"sd-2-mini", modality: "video"},
+    {id:"sd-2-mini", modality: "video", video_options:[spec]},
+    {id:"wan3.0-1080p-官方版", modality:"video", video_options:[{...spec,resolution:"1080p",max_seconds:30}]},
+    {id:"doubao-seedance-2-5-260628", modality:"video", video_options:[{...spec,resolution:"720p",unit:"cny_per_million_tokens",rate:50,tokens_per_second:21600}]},
+    {id:"invalid", modality:"video", video_options:[{...spec,min_seconds:50}]},
     {id:"unexpected", modality:"image"},
   ] });
   if (request.method === "POST" && ["/v1/images/generations", "/v1/images/edits"].includes(path)) {
@@ -49,8 +55,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
       : returnTopLevelFormat ? { b64_json:"AQID" } : {url:"data:image/webp;base64,BAUG", b64_json:"BAUG"};
     return Response.json({ code: "success", data: { status: "SUCCESS", data: { data: [item], ...(returnTopLevelFormat ? {output_format:"jpeg"} : {}) } } });
   }
-  if (request.method === "POST" && path === "/v1/videos")
+  if (request.method === "POST" && path === "/v1/videos") {
+    const {studio_submission_id,...payload} = await request.json() as Record<string, unknown>;
+    assert.equal(studio_submission_id,checkpointSubmissionId);
+    videoSubmissions.push(payload);
     return Response.json({ id:"task_video_123", status: "queued" });
+  }
   if (request.method === "GET" && path === "/v1/videos/task_video_123") {
     assert.equal(tasks.at(-1), "task_video_123");
     return Response.json({status:"completed"});
@@ -65,7 +75,7 @@ try {
   assert.equal(settings.customProviders[0].models[0].label, "Text Test");
   assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
   assert.equal(settings.toonflowAccount, null);
-  assert.equal(settings.llmrouteCatalog.length, 6);
+  assert.equal(settings.llmrouteCatalog.length, 8);
   assert.ok(!JSON.stringify(settings).includes("private-key"));
   const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
   preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
@@ -78,7 +88,17 @@ try {
   assert.equal(configured.provider.apiKey,"llmroute-managed");
   await assert.rejects(getConfiguredModel("llmRoute","unexpected"));
   const media = await listMediaProviders();
-  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","sd-2-mini"]);
+  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","sd-2-mini","wan3.0-1080p-官方版","doubao-seedance-2-5-260628"]);
+  const picker = (await listMediaModels()).filter(item=>item.type === "video");
+  assert.equal(picker.length,3);
+  assert.ok(picker.every(item=>item.supportsPrice));
+  assert.deepEqual(picker[1].durationResolutionMap![0].resolution,["1080p"]);
+  assert.equal(picker[1].durationResolutionMap![0].duration.at(-1),30);
+  const wan = {providerId:"llmRoute",modelId:picker[1].modelId,prompt:"test",duration:20,ratio:"9:16",resolution:"1080p"};
+  assert.equal((await getMediaPrice(undefined,"video",wan))?.totalAmount,10);
+  assert.equal(await getMediaPrice(undefined,"video",{...wan,duration:31}),null);
+  assert.equal((await getMediaPrice(undefined,"video",{...wan,modelId:picker[2].modelId,resolution:"720p",duration:10}))?.totalAmount,10.8);
+  assert.ok(!requests.some(item=>item.startsWith("POST")));
   const gpt2 = media[0].models.find(item => item.id === "gpt-image-2")!;
   const flare = media[0].models.find(item => item.id === "gpt-image-2.5-flare")!;
   assert.equal(gpt2.label, "GPT Image 2");
@@ -122,6 +142,8 @@ try {
   assert.equal(requests.filter(item=>item.startsWith("POST")).length,5);
   await provider.resumeTask!({kind:"video",taskId:"task_video_123"});
   assert.equal(requests.filter(item=>item.startsWith("POST")).length,5);
+  await provider.generateVideo!({model:wan.modelId,prompt:wan.prompt,duration:wan.duration,resolution:wan.resolution,ratio:wan.ratio});
+  assert.deepEqual(videoSubmissions[1],{model:wan.modelId,prompt:"test",duration:20,resolution:"1080p",aspect_ratio:"9:16"});
   imageSubmitFails = true;
   const requestsBeforeFailure = requests.length;
   await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1"}), /提交结果未知/);

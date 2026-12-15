@@ -65,7 +65,7 @@ def configure_hosted_images(source):
     helper = replace_once(helper, "__IMAGE_SPECS__", json.dumps(IMAGE_SPECS, ensure_ascii=False))
     source = replace_once(source, "// Toonflow's provider loader requires a default object literal.", helper + "\n// Toonflow's provider loader requires a default object literal.")
     start = source.index("        {\n            id: 'gpt-image-2-1k',", source.index("    models: ["))
-    end = source.index("        {\n            id: 'sd-2-mini',", start)
+    end = source.index("    ],\n    async generateImage", start)
     definitions = ",\n".join("        " + json.dumps(model, ensure_ascii=False) for model in image_definitions())
     source = source[:start] + definitions + ",\n" + source[end:]
     start = source.index("        if (request.model !== 'gpt-image-2-1k')")
@@ -126,6 +126,14 @@ def managed_media_source():
         + source[end:]
     )
     source = configure_hosted_images(source)
+    # The hosted picker supplies the selected spec. Only Portal can authorize it.
+    source = replace_once(source, "        if (request.model !== 'sd-2-mini') throw new Error('请选择 sd-2-mini。');\n", "")
+    start = source.index("        const resolution = request.resolution ??")
+    end = source.index("        const key = keyFor();", start)
+    source = source[:start] + source[end:]
+    source = replace_once(source, "            duration: 4,\n            resolution,\n            aspect_ratio: '16:9',", """            duration: request.duration,
+            resolution: request.resolution,
+            aspect_ratio: request.ratio,""")
     source = replace_once(source, "if (image && status === 'success') return imageAssets(state.data);", "if (image && status === 'success') return imageAssets(state.data, task.taskId);")
     # Keep the OpenAI-compatible shape supplied by /videos. The bridge authorizes
     # this route and attaches the correct per-account credential on the Portal side.
@@ -204,14 +212,16 @@ def apply(root):
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
         ('import { createHash } from "node:crypto";', 'import { createHash, randomUUID } from "node:crypto";'),
-        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
         ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID } } : {}),\n  }, { codeGeneration:'),
         ('export async function getMediaProvider(id: string) {', '''export async function getMediaProvider(id: string) {
   if (hostedEnabled()) {
     if (id !== "llmRoute") invalid("当前工作台只支持 LLmRoute 统一模型供应商", 403);
     await refreshHostedCatalog();
     const info = metadata("llmRoute.ts", hostedMediaSource);
-    return { ...info, models: info.models.filter(model => hostedMediaAvailable(model.id)).map(model => ({ ...model, label: hostedMediaLabel(model.id) ?? model.label })), source: hostedMediaSource };
+    const images = info.models.filter(model => hostedMediaAvailable(model.id)).map(model => ({ ...model, label: hostedMediaLabel(model.id) ?? model.label }));
+    const models = mediaModelsSchema.parse([...images, ...hostedVideoModels()]);
+    return { ...info, models, source: hostedMediaSource };
   }'''),
         ('export async function listMediaProviders() {', '''export async function listMediaProviders() {
   if (hostedEnabled()) {
@@ -234,11 +244,20 @@ def apply(root):
   signal?.throwIfAborted();''',
         ),
     ])
+    price_signature = 'export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal, fresh = false, videoDurations?: number[]) {'
+    edit("apps/server/src/utils/media/generation.ts", [
+        ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        ('supportsPrice: "supportsPrice" in provider', 'supportsPrice: hostedEnabled() ? model.type === "video" : "supportsPrice" in provider'),
+        (price_signature + '\n  signal?.throwIfAborted();', price_signature + '\n  signal?.throwIfAborted();' + """
+  if (hostedEnabled() && mediaType === "video") {
+    return request.providerId === "llmRoute" ? hostedVideoPrice(request, fresh) : null;
+  }"""),
+    ])
     hosted_dir = root / "apps/server/src/utils/llmroute"
     changes[hosted_dir / "hosted.ts"] = (HERE / "hosted.ts.txt").read_text()
     changes[hosted_dir / "mediaSource.ts"] = (
         "// Generated from integrations/toonflow/llmRoute.ts by model/apply.py.\n"
-        + "export const hostedMediaIds = " + json.dumps([*IMAGE_SPECS, "sd-2-mini"]) + ";\n"
+        + "export const hostedMediaIds = " + json.dumps(list(IMAGE_SPECS)) + ";\n"
         + "export const hostedMediaSource = " + json.dumps(managed_media_source(), ensure_ascii=False) + ";\n"
     )
     changes[hosted_dir / "shared.ts"] = (HERE / "shared.ts.txt").read_text()

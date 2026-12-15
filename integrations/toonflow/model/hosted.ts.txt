@@ -6,8 +6,16 @@ import { hostedMediaIds, hostedMediaSource } from "./mediaSource";
 const apiUrl = "http://127.0.0.1:39101/v1";
 const marker = "llmroute-managed";
 const mediaIds = new Set(hostedMediaIds);
+const videoOption = z.object({
+  resolution: z.enum(["480p", "720p", "1080p", "4k"]),
+  min_seconds: z.number().int().min(1).max(30), max_seconds: z.number().int().min(1).max(30),
+  ratios: z.array(z.string().regex(/^\d+:\d+$/)).min(1).max(10),
+  unit: z.enum(["cny_per_second", "cny_per_million_tokens"]), rate: z.number().finite().nonnegative(),
+  tokens_per_second: z.number().finite().positive().optional(),
+}).refine(spec => spec.min_seconds <= spec.max_seconds && (spec.unit === "cny_per_second" || !!spec.tokens_per_second));
 const catalogSchema = z.object({ data: z.array(z.object({
   id: z.string(), modality: z.enum(["text", "image", "video"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
+  video_options: z.array(videoOption).min(1).max(4).optional().catch(undefined),
   pricing: z.json().optional(), price: z.json().optional(), price_label: z.string().optional(),
   context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
   inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
@@ -30,10 +38,10 @@ export function hostedEnabled() {
   return process.env.TOONFLOW_LLMROUTE_HOSTED === "true";
 }
 
-export async function refreshHostedCatalog() {
+export async function refreshHostedCatalog(fresh = false) {
   if (!hostedEnabled()) return;
   const cache = scopedCatalog();
-  if (Date.now() < cache.expiresAt) return;
+  if (!fresh && Date.now() < cache.expiresAt) return;
   cache.pending ??= (async () => {
     try {
       const response = await fetch(`${apiUrl}/models`, {
@@ -42,7 +50,11 @@ export async function refreshHostedCatalog() {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const parsed = catalogSchema.parse(await response.json());
-      cache.items = [...new Map(parsed.data.filter(item => item.modality === "text" || (mediaIds.has(item.id) && item.modality === (item.id === "sd-2-mini" ? "video" : "image"))).map(item => [item.id, item])).values()];
+      const available = parsed.data.filter(item => {
+        if (item.modality === "video") return !!item.video_options && !mediaIds.has(item.id) && !!item.id.trim() && item.id.length <= 200;
+        return item.modality === "text" || mediaIds.has(item.id);
+      });
+      cache.items = [...new Map(available.map(item => [item.id, item])).values()];
       cache.expiresAt = Date.now() + 60000;
     } catch {
       // A failed refresh never invents availability for models absent from the catalog.
@@ -82,13 +94,39 @@ export function preserveUnmanagedSettings(settings: Record<string, unknown>, pre
 }
 
 export function hostedMediaAvailable(model: string) {
-  const modality = model === "sd-2-mini" ? "video" : "image";
-  return scopedCatalog().items.some(item => item.id === model && item.modality === modality);
+  return scopedCatalog().items.some(item => item.id === model && item.modality === "image");
 }
 
 export function hostedMediaLabel(model: string) {
   const item = scopedCatalog().items.find(item => item.id === model);
   return item?.display_name || item?.displayName || item?.label;
+}
+
+// Keep provider code immutable. Only data from this workspace's catalog enters the picker.
+export function hostedVideoModels() {
+  return scopedCatalog().items.filter(item => item.modality === "video").map(item => ({
+    id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "video", mode: ["text"],
+    durationResolutionMap: item.video_options!.map(spec => ({
+      duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),
+      resolution: [spec.resolution], ratio: spec.ratios,
+    })),
+    rules: [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }],
+  }));
+}
+
+// The upstream provider price cache is process-wide. Quotes must stay workspace-scoped.
+export async function hostedVideoPrice(request: { modelId: string; resolution?: string; duration?: number; ratio?: string }, fresh: boolean) {
+  await refreshHostedCatalog(fresh);
+  const model = scopedCatalog().items.find(item => item.id === request.modelId && item.modality === "video");
+  const spec = model?.video_options?.find(item => item.resolution === request.resolution);
+  const seconds = request.duration;
+  if (!spec || !seconds || !Number.isInteger(seconds) || seconds < spec.min_seconds || seconds > spec.max_seconds) return null;
+  if (request.ratio && !spec.ratios.includes(request.ratio)) return null;
+  const perToken = spec.unit === "cny_per_million_tokens";
+  const amount = perToken ? Math.round(seconds * spec.tokens_per_second!) * spec.rate / 1e6 : seconds * spec.rate;
+  const totalAmount = Number(amount.toFixed(6));
+  const tips = perToken ? `¥${spec.rate}/百万视频 token，按实际用量结算` : `¥${spec.rate}/秒 × ${seconds} 秒`;
+  return { price: `预估 ¥${totalAmount}`, tips, totalAmount };
 }
 
 export { hostedMediaSource };

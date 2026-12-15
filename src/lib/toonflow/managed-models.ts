@@ -5,16 +5,15 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { getModelGroupMap, type ModelGroupInfo } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
 import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
-import { SD_SPECIAL_GROUP, isSdSpecialLegacyModel, resolveSdSpecialVideoRequest } from '@/lib/sd-special-video';
+import { isSdSpecialLegacyModel } from '@/lib/sd-special-video';
 import { categorizeByType, HIDDEN_MODELS } from '@/lib/models/categorize';
 import { catalogDetailLines, parseCatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
 import { sniffImageBytes } from '@/lib/image/transcode';
 import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
 import { getToonflowConfig, identifyWorkspace } from './access';
 import { resolveActiveStudioAccount } from './grants';
+import { pricedVideoOptions, studioVideoRequest, studioVideoRoutes } from './video-models';
 
-const VIDEO_MODEL = 'sd-2-mini';
-const VIDEO_SKUS = ['sd-2-mini-480-novideo', 'sd-2-mini-720-novideo'];
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const BODY_LIMIT = 16 * 1024 * 1024;
@@ -85,8 +84,9 @@ function routesFor(map: Map<string, ModelGroupInfo>) {
             routes.set(model, info.group);
         }
     }
-    if (VIDEO_SKUS.every((sku) => map.get(sku)?.group === SD_SPECIAL_GROUP)) routes.set(VIDEO_MODEL, SD_SPECIAL_GROUP);
-    return routes;
+    const videos = studioVideoRoutes(map);
+    for (const [id, route] of videos) routes.set(id, route.group);
+    return { routes, videos };
 }
 
 async function token(account: Account, group: string) {
@@ -156,7 +156,7 @@ async function readCatalog(key: string, signal: AbortSignal) {
 }
 
 async function listModels(account: Account, signal: AbortSignal) {
-    const routes = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+    const { routes, videos } = routesFor(await getModelGroupMap(account.tenant_id, account.id));
     const groups = [...new Set(routes.values())];
     const catalogs = await Promise.allSettled(
         groups.map(async (group) => {
@@ -171,13 +171,26 @@ async function listModels(account: Account, signal: AbortSignal) {
         if (!match) return [];
         const meta = record(match.silkroadai);
         const image = isImageModel(id);
-        const label = image ? imagePriceLabel(meta.pricing) : priceLabel(meta.pricing);
+        const video = videos.get(id);
+        const options = video && pricedVideoOptions(id, video, record(meta.pricing).billing_details);
+        if (video && (meta.type !== 'video' || !options?.length)) return [];
+        const label = options
+            ? options
+                  .map(
+                      ({ resolution, rate, unit }) =>
+                          `${resolution} ¥${rate}/${unit === 'cny_per_second' ? '秒' : '百万 token'}`,
+                  )
+                  .join(' · ')
+            : image
+              ? imagePriceLabel(meta.pricing)
+              : priceLabel(meta.pricing);
         if (image && label === undefined) return [];
         // These fields come from the existing key-specific public catalog.
         return [
             {
                 id,
-                modality: image ? 'image' : id === VIDEO_MODEL ? 'video' : 'text',
+                modality: image ? 'image' : video ? 'video' : 'text',
+                ...(options ? { video_options: options } : {}),
                 object: 'model',
                 owned_by: 'llmroute',
                 display_name: meta.display_name ?? id,
@@ -354,7 +367,7 @@ export async function handleManagedModelsForUser(
             const isImage = ['images/generations', 'images/edits'].includes(path) && search === '?async=true';
             const isVideo = ['videos', 'video/generations'].includes(path) && !search;
             if (!isText && !isImage && !isVideo) return error('该模型接口未开放。', 404);
-            const body = await readJson(req);
+            let body = await readJson(req);
             const submissionId = body.studio_submission_id;
             if (
                 submissionId !== undefined &&
@@ -364,15 +377,16 @@ export async function handleManagedModelsForUser(
             delete body.studio_submission_id;
             if (submissionId && (await findSubmission(account, submissionId, workspaceId)))
                 return error('该工作台已登记提交，待核对原任务。', 409);
-            const expectedModel = isVideo ? VIDEO_MODEL : body.model;
+            const expectedModel = body.model;
             if (
                 typeof expectedModel !== 'string' ||
-                body.model !== expectedModel ||
+                isSdSpecialLegacyModel(expectedModel) ||
+                isVideo !== (categorizeByType(expectedModel) === 'video') ||
                 (isImage && !isImageModel(expectedModel)) ||
-                (isText && (isImageModel(expectedModel) || expectedModel === VIDEO_MODEL))
+                (isText && isImageModel(expectedModel))
             )
                 return error('该模型未在工作台开放。', 400);
-            const routes = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+            const { routes, videos } = routesFor(await getModelGroupMap(account.tenant_id, account.id));
             const group = routes.get(expectedModel);
             if (!group) return error('当前账号没有可用模型价格或路由。', 403);
             if (isImage && body.n !== undefined && body.n !== 1) return error('每次仅支持一张图片。', 400);
@@ -380,23 +394,24 @@ export async function handleManagedModelsForUser(
                 body.response_format = 'b64_json';
                 body.n = 1;
             }
-            if (isVideo) {
-                const resolved = resolveSdSpecialVideoRequest(body, VIDEO_MODEL);
-                if (
-                    'error' in resolved ||
-                    body.duration !== 4 ||
-                    !['480p', '720p'].includes(String(body.resolution)) ||
-                    !VIDEO_SKUS.includes(String(resolved.body.model))
-                )
-                    return error('仅支持 4 秒 480p/720p 视频，无参考视频。', 400);
-            }
             const key = await token(account, group);
-            if (isImage) {
-                // The channel topology can be cached. Check the current key's priced catalog before accepting a new task.
+            if (isImage || isVideo) {
+                // Recheck the exact account and group before claiming a potentially billable submission.
                 const catalog = await readCatalog(key, req.signal);
                 const model = catalog.find((item) => item.id === expectedModel);
-                if (imagePriceLabel(record(model?.silkroadai).pricing) === undefined)
+                const meta = record(model?.silkroadai);
+                if (isImage && imagePriceLabel(meta.pricing) === undefined)
                     return error('当前账号没有可用图片模型价格或路由。', 403);
+                if (isVideo) {
+                    const route = videos.get(expectedModel);
+                    const options =
+                        route && pricedVideoOptions(expectedModel, route, record(meta.pricing).billing_details);
+                    if (meta.type !== 'video' || !options?.length)
+                        return error('当前账号没有可用视频模型价格或路由。', 403);
+                    const request = studioVideoRequest(body, options);
+                    if (!request) return error('视频参数或参考图无效，请按当前型号的可用规格重新选择。', 400);
+                    body = request;
+                }
             }
             if (submissionId) {
                 // Claim once in PostgreSQL before sending a potentially charged generation. Retain

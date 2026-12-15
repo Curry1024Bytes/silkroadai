@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getModelGroupMap } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
+import { getActiveSdSpecialModels, sdSpecialSpecs } from '@/lib/sd-special-video';
 import { getToonflowConfig } from './access';
 import { resolveActiveStudioAccount } from './grants';
 import { handleManagedModels, handleManagedModelsForUser } from './managed-models';
@@ -23,6 +24,25 @@ vi.mock('@/lib/seedance/tools-proxy-base', () => ({ PORTAL_SELF_V1_BASE: 'http:/
 const account = { id: 'customer', tenant_id: 'partner' };
 const submissionId = 'e32ea3f4-63c3-4c24-9344-9179280c215e';
 const fetchMock = vi.fn<typeof fetch>();
+const perSecond = {
+    version: 1,
+    mode: 'media',
+    unit: 'cny_per_second',
+    default_price: null,
+    resolution_prices: { '480p': 0.5, '720p': 1 },
+};
+const perToken = {
+    version: 1,
+    mode: 'video_token',
+    unit: 'cny_per_million_tokens',
+    cells: [
+        { resolution: '720p', video_input: 'none', price: 50 },
+        { resolution: '1080p', video_input: 'none', price: 80 },
+    ],
+};
+function videoItem(id: string, billing_details: unknown = perSecond) {
+    return { id, silkroadai: { type: 'video', pricing: { billing_details } } };
+}
 const componentPrice = {
     billing_details: {
         version: 1,
@@ -93,6 +113,7 @@ describe('managed Studio model relay', () => {
         fetchMock.mockImplementation(async (_url, options) => {
             const key = new Headers(options?.headers).get('authorization');
             const id = key?.endsWith('text') ? 'gpt-6.1-sol' : key?.endsWith('image') ? 'gpt-image-2-1k' : 'sd-2-mini';
+            if (id === 'sd-2-mini') return Response.json({ data: [videoItem(id)] });
             return Response.json({
                 data: [{ id, silkroadai: { pricing: { per_image_cny: 1.25 } } }, { id: 'unapproved' }],
             });
@@ -103,6 +124,109 @@ describe('managed Studio model relay', () => {
         expect(data[1].price_label).toBe('¥1.25/张');
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(JSON.stringify(data)).not.toContain('sk-test');
+    });
+    it('offers every priced public video model with its own supported specs, without exposing internal SKUs', async () => {
+        vi.stubEnv('PORTAL_SD_OFFICIAL_AND_SPECIAL_ENABLED', 'true');
+        const special = getActiveSdSpecialModels();
+        const official = [
+            'doubao-seedance-2-5-260628',
+            'doubao-seedance-2-0-260128',
+            'doubao-seedance-2-0-fast-260128',
+            'doubao-seedance-2-0-mini-260615',
+            'doubao-seedance-flash-261101',
+        ];
+        const wan = ['480p', '720p', '1080p'].flatMap((tier) => [
+            `wan3.0-${tier}-官方版`,
+            `wan3.0-${tier}-prime-官方版`,
+        ]);
+        const map = new Map<string, { group: string }>();
+        for (const id of special)
+            for (const [, spec] of sdSpecialSpecs(id)) map.set(spec.withoutVideo[0], { group: 'SD特惠' });
+        for (const id of official) map.set(id, { group: 'official' });
+        for (const id of wan) map.set(id, { group: 'wan' });
+        vi.mocked(getModelGroupMap).mockResolvedValue(map);
+        fetchMock.mockImplementation(async (_url, options) => {
+            const key = new Headers(options?.headers).get('authorization');
+            if (key?.endsWith('official'))
+                return Response.json({ data: official.map((id) => videoItem(id, perToken)) });
+            if (key?.endsWith('wan'))
+                return Response.json({
+                    data: wan.map((id) => videoItem(id, { ...perSecond, resolution_prices: {}, default_price: 2 })),
+                });
+            return Response.json({ data: special.map((id) => videoItem(id)) });
+        });
+        const data = (await (await callWorkspace('models')).json()).data;
+        expect(data).toHaveLength(21);
+        expect(data.map((item: { id: string }) => item.id)).toEqual([...special, ...official, ...wan]);
+        const options = (id: string) => data.find((item: { id: string }) => item.id === id).video_options;
+        expect(options('sd-2.0-fast-官方版')[0].min_seconds).toBe(5);
+        expect(options(official[0])[0]).toMatchObject({ rate: 50, tokens_per_second: 21600, max_seconds: 30 });
+        expect(options(official[2])).toHaveLength(1);
+        expect(options(official[4])).toEqual([
+            expect.objectContaining({ resolution: '720p', max_seconds: 4, ratios: ['16:9'] }),
+        ]);
+        expect(options(wan[5])).toEqual([expect.objectContaining({ resolution: '1080p', rate: 2 })]);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    it('intersects exact SKU access with current prices and rejects stale or unquoted inputs before claiming', async () => {
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([['sd-2-mini-480-novideo', { group: 'SD特惠' }]]));
+        const params = {
+            model: 'sd-2-mini',
+            prompt: 'demo',
+            duration: 10,
+            resolution: '480p',
+            studio_submission_id: submissionId,
+        };
+        fetchMock.mockImplementation(async () => Response.json({ data: [videoItem(params.model)] }));
+        const data = (await (await callWorkspace('models')).json()).data;
+        expect(data[0].video_options).toEqual([expect.objectContaining({ resolution: '480p', rate: 0.5 })]);
+        for (const fields of [
+            { resolution: '720p' },
+            { duration: 16 },
+            { duration: 4.2 },
+            { aspect_ratio: '1:1' },
+            { seconds: 30 },
+            { metadata: { duration: 15 } },
+            { references: [{ type: 'video', role: 'reference', url: 'https://example.org/file.mp4' }] },
+        ]) {
+            expect((await callWorkspace('videos', { ...params, ...fields })).status).toBe(400);
+        }
+        expect((await callWorkspace('chat/completions', params)).status).toBe(400);
+        expect((await callWorkspace('videos', { ...params, model: 'sd-2-mini-480-novideo' })).status).toBe(400);
+        fetchMock.mockResolvedValueOnce(Response.json({ data: [videoItem(params.model, perToken)] }));
+        expect((await callWorkspace('videos', params)).status).toBe(403);
+        expect(submissions.createMany).not.toHaveBeenCalled();
+        expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+    });
+    it.each([
+        ['sd-2-mini', 'SD特惠', perSecond],
+        ['doubao-seedance-2-5-260628', 'official', perToken],
+        ['wan3.0-720p-prime-官方版', 'wan', perSecond],
+    ] as const)('submits %s once using its group and protocol', async (model, group, price) => {
+        if (group !== 'SD特惠') vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[model, { group }]]));
+        tasks.upsert.mockResolvedValue({ group, workspace_id: 'workspace' });
+        fetchMock
+            .mockResolvedValueOnce(Response.json({ data: [videoItem(model, price)] }))
+            .mockResolvedValueOnce(Response.json({ id: 'task_123', status: 'queued' }));
+        const url = 'https://example.org/file.png';
+        const common = { model, prompt: 'demo', resolution: '720p', duration: 10 };
+        const body = { ...common, aspect_ratio: '9:16', references: [{ type: 'image', role: 'reference', url }] };
+        expect((await callWorkspace('videos', { ...body, studio_submission_id: submissionId })).status).toBe(200);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual(
+            group === 'official'
+                ? {
+                      ...common,
+                      ratio: '9:16',
+                      content: [{ type: 'image_url', image_url: { url }, role: 'reference_image' }],
+                  }
+                : body,
+        );
+        expect(submissions.createMany.mock.calls[0][0].data).toMatchObject({
+            group,
+            kind: 'video',
+            workspace_id: 'workspace',
+        });
     });
     it('keeps only models authenticated by their own group if other groups fail', async () => {
         vi.mocked(getOrCreateSystemToken).mockImplementation(async (_user, group) => {

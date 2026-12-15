@@ -323,7 +323,7 @@ if (shared) {
   globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== "http://127.0.0.1:39101" || !url.pathname.startsWith("/v1/")) throw unavailable(403);
-    const request = new Request(input, init);
+    const request = input instanceof Request ? new Request(input, init) : new Request(url.href, init);
     const target = `http://localhost/${current().key}${url.pathname}${url.search}`;
     return nativeFetch(target, { unix: `${sockets}/model-api.sock`, method: request.method, headers: request.headers,
       signal: request.signal, body: request.body ? await request.arrayBuffer() : undefined, redirect: "error" });
