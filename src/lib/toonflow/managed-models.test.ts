@@ -140,6 +140,73 @@ describe('managed Studio model relay', () => {
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(JSON.stringify(data)).not.toContain('sk-test');
     });
+    it('keeps duplicate text models distinct and honors the selected tariff even when it costs more', async () => {
+        const id = 'gpt-6.1-sol';
+        const choices = [
+            { group: 'text', name: '特惠', tier: 'cheap' },
+            { group: 'premium', name: '官方', tier: 'official' },
+        ];
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[id, { group: 'text', choices }]]));
+        fetchMock.mockImplementation(async (_url, options) => {
+            if (options?.method === 'POST') return new Response('data: done');
+            const premium = new Headers(options?.headers).get('authorization')?.endsWith('premium');
+            return Response.json({
+                data: [{ id, silkroadai: { pricing: { input_cny_per_1m: premium ? 8 : 1, output_cny_per_1m: 10 } } }],
+            });
+        });
+        const { data } = await (await call('models')).json();
+        expect(data).toHaveLength(2);
+        expect(data[0]).toMatchObject({ id, group_name: '特惠', price_label: expect.stringContaining('¥1/') });
+        expect(data[1]).toMatchObject({ id, group_name: '官方', price_label: expect.stringContaining('¥8/') });
+        expect(data[1].selection_id).not.toEqual(data[0].selection_id);
+        expect((await call('chat/completions', { model: id })).status).toBe(409);
+        const request = { model: data[1].selection_id, messages: [], stream: true };
+        expect((await call('chat/completions', request)).status).toBe(200);
+        const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
+        expect(posts).toHaveLength(1);
+        expect(posts[0][1]?.headers).toMatchObject({ Authorization: 'Bearer sk-test-premium' });
+        expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ ...request, model: id });
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[id, { group: 'text', choices: choices.slice(0, 1) }]]));
+        fetchMock.mockClear();
+        expect((await call('chat/completions', request)).status).toBe(403);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('binds the chosen image tariff to the task and rejects stale quoted choices before claiming', async () => {
+        const id = 'gpt-image-2-1k';
+        const choices = [
+            { group: 'image', name: '标清', tier: 'a' },
+            { group: 'image-premium', name: '专业', tier: 'b' },
+        ];
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[id, { group: 'image', choices }]]));
+        fetchMock.mockImplementation(async (_url, options) => {
+            if (options?.method === 'POST') return Response.json({ data: { task_id: 'chosen_image' } });
+            const premium = new Headers(options?.headers).get('authorization')?.endsWith('image-premium');
+            return imageCatalog(id, { per_image_cny: premium ? 3 : 1 });
+        });
+        const { data } = await (await callWorkspace('models')).json();
+        expect(data).toHaveLength(2);
+        expect(data[1].price_label).toBe('¥3/张');
+        const body = {
+            model: data[1].selection_id,
+            prompt: 'demo',
+            studio_submission_id: '369f9107-ada1-425d-b33e-25f7520c4324',
+        };
+        fetchMock.mockResolvedValueOnce(Response.json({ data: [] }));
+        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(403);
+        expect(submissions.createMany).not.toHaveBeenCalled();
+        tasks.upsert.mockResolvedValue({ group: 'image-premium', workspace_id: 'workspace' });
+        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(200);
+        expect(submissions.createMany).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ group: 'image-premium' }) }),
+        );
+        expect(tasks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({ group: 'image-premium', task_id: 'chosen_image' }),
+            }),
+        );
+    });
+
     it('offers every priced public video model with its own supported specs, without exposing internal SKUs', async () => {
         vi.stubEnv('PORTAL_SD_OFFICIAL_AND_SPECIAL_ENABLED', 'true');
         const special = getActiveSdSpecialModels();

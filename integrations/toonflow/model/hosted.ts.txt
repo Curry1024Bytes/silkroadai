@@ -18,6 +18,7 @@ const imageOptions = z.object({
   qualities: z.array(z.enum(["low","medium","high","xhigh","max"])).min(1), reference: z.boolean(),
 }).refine(spec => Object.keys(spec.sizes).length > 0 && Object.values(spec.sizes).every(r => Object.keys(r).length > 0));
 const catalogSchema = z.object({ data: z.array(z.object({
+  selection_id: z.string().optional(), group_id: z.string().optional(), group_name: z.string().optional(),
   id: z.string(), modality: z.enum(["text", "image", "video", "audio"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
   image_options: imageOptions.optional().catch(undefined),
   supports_reference: z.boolean().optional(), audio_rate: z.number().nonnegative().finite().optional().catch(undefined),
@@ -26,7 +27,7 @@ const catalogSchema = z.object({ data: z.array(z.object({
   context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
   inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
 })).max(2000) });
-type CatalogItem = z.infer<typeof catalogSchema>["data"][number];
+type CatalogItem = z.infer<typeof catalogSchema>["data"][number] & { originalId: string };
 type Catalog = { items: CatalogItem[]; expiresAt: number; pending?: Promise<void> };
 const catalogs = new Map<string, Catalog>();
 function scopedCatalog() {
@@ -63,7 +64,8 @@ export async function refreshHostedCatalog(fresh = false) {
         if (item.modality === "audio") return item.audio_rate != null;
         return !!item.image_options || mediaIds.has(item.id);
       });
-      cache.items = [...new Map(available.map(item => [item.id, item])).values()];
+      const choices = available.map(item => ({ ...item, originalId: item.id, id: item.selection_id || item.id }));
+      cache.items = [...new Map(choices.map(item => [item.id, item])).values()];
       cache.expiresAt = Date.now() + 60000;
     } catch {
       // A failed refresh never invents availability for models absent from the catalog.
@@ -74,10 +76,18 @@ export async function refreshHostedCatalog(fresh = false) {
   await cache.pending;
 }
 
+export function hostedSelection(id: string) {
+  if (!hostedEnabled()) return {};
+  const item = scopedCatalog().items.find(entry => entry.id === id);
+  if (!item?.group_id || !item.group_name) return {};
+  return { groupId: item.group_id, groupName: item.group_name, originalId: item.originalId,
+    priceLabel: item.price_label, modality: item.modality, providerLabel: item.group_name };
+}
+
 export function hostedProviders() {
   return [{ id: "llmRoute", label: "LLmRoute", apiUrl, apiKey: marker, protocol: "openai-completions" as const,
     models: scopedCatalog().items.filter(item => item.modality === "text").map(item => ({
-      id: item.id, label: item.display_name || item.displayName || item.label || item.id,
+      id: item.id, label: item.display_name || item.displayName || item.label || item.originalId,
       contextWindow: item.context_window ?? item.inputTokenLimit ?? 262144,
       maxOutputTokens: item.max_output_tokens ?? item.outputTokenLimit ?? 32768,
       reasoningEfforts: false as const,
@@ -108,7 +118,7 @@ export function hostedMediaAvailable(model: string) {
 
 export function hostedMediaLabel(model: string) {
   const item = scopedCatalog().items.find(item => item.id === model);
-  return item?.display_name || item?.displayName || item?.label;
+  return item?.display_name || item?.displayName || item?.label || item?.originalId;
 }
 
 export function hostedImageSpec(id: string) {

@@ -8,7 +8,7 @@ import { builtinProfile, type StudioProfile, type StudioVideo } from './capabili
 
 const pixels = { '480p': 854 * 480, '720p': 1280 * 720, '1080p': 1920 * 1080, '4k': 3840 * 2160 };
 type VideoSpec = { resolution: string; min_seconds: number; max_seconds: number; ratios: string[] };
-type VideoRoute = { group: string; specs: VideoSpec[]; profile?: StudioVideo };
+export type VideoRoute = { group: string; specs: VideoSpec[]; profile?: StudioVideo };
 export function studioVideoRoutes(
     map: Map<string, ModelGroupInfo>,
     profiles?: ReadonlyMap<string, StudioProfile | null>,

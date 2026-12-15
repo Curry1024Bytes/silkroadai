@@ -46,6 +46,23 @@ describe('chat model group map', () => {
         expect(info?.multiplier).toBeCloseTo(0.8);
     });
 
+    it('offers all authorized Studio tariffs without changing Chat defaults or leaking partner prices', async () => {
+        const main = await getModelGroupMap(null, 'user', 'studio');
+        expect(main.get('model-a')?.choices?.map((choice) => choice.group)).toEqual(['SD官转', 'SD特惠']);
+        mockPartnerQuotes.mockResolvedValue({
+            prices: new Map([
+                ['model-a\u0000sd-official', {}],
+                ['model-a\u0000sd-cheap', {}],
+                ['model-b\u0000sd-cheap', {}],
+            ]),
+            ratios: new Map(),
+        });
+        const partner = await getModelGroupMap(PARTNER, 'user', 'studio');
+        expect(partner.get('model-a')?.choices?.map((choice) => choice.group)).toEqual(['SD官转', 'SD特惠']);
+        expect(partner.get('model-b')?.choices?.map((choice) => choice.group)).toEqual(['SD特惠']);
+        expect((await getModelGroupMap(null)).get('model-a')?.choices).toBeUndefined();
+    });
+
     it('only routes models with a verified partner price at that tier', async () => {
         mockPartnerQuotes.mockResolvedValue({
             prices: new Map([

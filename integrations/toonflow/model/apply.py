@@ -176,8 +176,9 @@ def apply(root):
     ])
 
     edit("apps/server/src/utils/ai/index.ts", [
-        ('import { createBillingUsageTracker } from "@/utils/ai/billingUsage";', 'import { createBillingUsageTracker } from "@/utils/ai/billingUsage";\nimport { refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('import { createBillingUsageTracker } from "@/utils/ai/billingUsage";', 'import { createBillingUsageTracker } from "@/utils/ai/billingUsage";\nimport { refreshHostedCatalog, hostedSelection } from "@/utils/llmroute/hosted";'),
         ('export async function getConfiguredModel(providerId: string, modelId: string) {', 'export async function getConfiguredModel(providerId: string, modelId: string) {\n  await refreshHostedCatalog();'),
+        ('modelId: model.id, label: model.label,', 'modelId: model.id, label: model.label, ...hostedSelection(model.id),'),
         ('export async function listAiModels() {', 'export async function listAiModels() {\n  await refreshHostedCatalog();'),
     ])
 
@@ -263,7 +264,8 @@ def apply(root):
     ])
     price_signature = 'export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal, fresh = false, videoDurations?: number[]) {'
     edit("apps/server/src/utils/media/generation.ts", [
-        ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice, hostedAudioPrice } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice, hostedAudioPrice, hostedSelection } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        ('modelId: model.id, label: model.label, type: model.type,', 'modelId: model.id, label: model.label, type: model.type, ...hostedSelection(model.id),'),
         ('supportsPrice: "supportsPrice" in provider', 'supportsPrice: hostedEnabled() ? model.type === "video" || model.type === "audio" : "supportsPrice" in provider'),
         (price_signature + '\n  signal?.throwIfAborted();', price_signature + '\n  signal?.throwIfAborted();' + """
   if (hostedEnabled() && mediaType === "audio") {

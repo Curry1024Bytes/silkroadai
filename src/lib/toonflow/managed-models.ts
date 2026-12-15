@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
@@ -8,6 +9,7 @@ import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 import { isSdSpecialLegacyModel } from '@/lib/sd-special-video';
 import { categorizeByType, HIDDEN_MODELS } from '@/lib/models/categorize';
 import { catalogDetailLines, parseCatalogBillingDetails } from '@/lib/models/catalog-pricing-details';
+import { tieredPricingConditionLabel } from '@/lib/models/tiered-pricing-details';
 import { sniffImageBytes } from '@/lib/image/transcode';
 import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
 import { getToonflowConfig, identifyWorkspace } from './access';
@@ -16,7 +18,7 @@ import { loadStudioProfiles } from './studio-settings';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { imageOptions, suggestedKind } from './capabilities';
 import { audioRate, studioImageRequest, studioAudioRequest } from './media-requests';
-import { pricedVideoOptions, studioVideoRequest, studioVideoRoutes } from './video-models';
+import { type VideoRoute, pricedVideoOptions, studioVideoRequest, studioVideoRoutes } from './video-models';
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -80,25 +82,58 @@ function matchesMediaType(kind: Kind, type: unknown) {
     return type === kind;
 }
 
+type StudioRoute = {
+    id: string;
+    group: string;
+    groupId: string;
+    groupName: string;
+    selectionId: string;
+    video?: VideoRoute;
+};
+
 async function routesFor(account: Account) {
-    const [map, profiles] = await Promise.all([getModelGroupMap(account.tenant_id, account.id), loadStudioProfiles()]);
-    const routes = new Map<string, string>();
+    const [map, profiles] = await Promise.all([
+        getModelGroupMap(account.tenant_id, account.id, 'studio'),
+        loadStudioProfiles(),
+    ]);
+    const groups = new Map<string, { name: string; tier: string; models: Map<string, { group: string }> }>();
     for (const [id, info] of map) {
-        if (HIDDEN_MODELS.has(id) || isSdSpecialLegacyModel(id)) continue;
-        const profile = profiles.get(id);
-        const type = categorizeByType(id);
-        // Partner settlement currently supports only this native per-call audio tariff.
-        if (profile?.kind === 'audio' && isPartnerTenant(account.tenant_id) && id !== 'seed-audio-1.5') continue;
-        if (
-            profile?.kind === 'image' ||
-            profile?.kind === 'audio' ||
-            (!profiles.has(id) && !suggestedKind(id) && (type === 'chat' || type === 'vision'))
-        )
-            routes.set(id, info.group);
+        for (const { group, name, tier } of info.choices ?? [
+            { group: info.group, name: info.group, tier: info.group },
+        ]) {
+            let entry = groups.get(group);
+            if (!entry) {
+                entry = { name, tier, models: new Map() };
+                groups.set(group, entry);
+            }
+            entry.models.set(id, { group });
+        }
     }
-    const videos = studioVideoRoutes(map, profiles);
-    for (const [id, route] of videos) routes.set(id, route.group);
-    return { routes, videos, profiles };
+    const routes = new Map<string, StudioRoute>();
+    const legacy = new Map<string, StudioRoute | null>();
+    for (const [group, { name, tier, models }] of groups) {
+        const groupId = createHash('sha256')
+            .update(JSON.stringify([account.tenant_id, tier, group]))
+            .digest('hex')
+            .slice(0, 24);
+        const videos = studioVideoRoutes(models, profiles);
+        for (const id of new Set([...models.keys(), ...videos.keys()])) {
+            if (HIDDEN_MODELS.has(id) || isSdSpecialLegacyModel(id)) continue;
+            const profile = profiles.get(id);
+            const type = categorizeByType(id);
+            const video = videos.get(id);
+            if (profile?.kind === 'audio' && isPartnerTenant(account.tenant_id) && id !== 'seed-audio-1.5') continue;
+            const text = !profiles.has(id) && !suggestedKind(id) && (type === 'chat' || type === 'vision');
+            if (!video && !text && profile?.kind !== 'image' && profile?.kind !== 'audio') continue;
+            // Toonflow persists a provider/model pair. Use a stable identity even if a
+            // second group is added later or the operator renames the display label.
+            const selectionId = 'lr-' + groupId + '-' + createHash('sha256').update(id).digest('hex').slice(0, 24);
+            const route = { id, group, groupId, groupName: name || group, selectionId, video };
+            routes.set(selectionId, route);
+            legacy.set(id, legacy.has(id) ? null : route);
+        }
+    }
+    return { routes, legacy, profiles };
 }
 
 async function token(account: Account, group: string) {
@@ -145,7 +180,19 @@ function priceLabel(pricing: unknown): string | undefined {
             return '480p ¥' + resolutions['480p'] + '/秒 · 720p ¥' + resolutions['720p'] + '/秒';
         }
     }
-    if (details.mode) return '按模型定价明细计费';
+    if (details.mode) {
+        const parsed = parseCatalogBillingDetails(details);
+        if (parsed && parsed.mode !== 'tiered_token') return catalogDetailLines(parsed).join(' · ');
+        if (parsed?.mode === 'tiered_token') {
+            return parsed.tiers
+                .map(
+                    (tier) =>
+                        `${tieredPricingConditionLabel(tier)} 输入 ¥${tier.rates.input} · 输出 ¥${tier.rates.output} / 百万 token`,
+                )
+                .join(' · ');
+        }
+        return '按模型定价明细计费';
+    }
     if (rate(price.per_image_cny)) return '¥' + price.per_image_cny + '/张';
     if (rate(price.input_cny_per_1m) && rate(price.output_cny_per_1m)) {
         return '¥' + price.input_cny_per_1m + '/百万输入 token · ¥' + price.output_cny_per_1m + '/百万输出 token';
@@ -171,8 +218,8 @@ async function readCatalog(key: string, signal: AbortSignal) {
 }
 
 async function listModels(account: Account, signal: AbortSignal) {
-    const { routes, videos, profiles } = await routesFor(account);
-    const groups = [...new Set(routes.values())];
+    const { routes, profiles } = await routesFor(account);
+    const groups = [...new Set([...routes.values()].map((route) => route.group))];
     const catalogs = await Promise.allSettled(
         groups.map(async (group) => {
             return [group, await readCatalog(await token(account, group), signal)] as const;
@@ -181,7 +228,7 @@ async function listModels(account: Account, signal: AbortSignal) {
     // Only the catalog authenticated for the selected group can authorize its models.
     const byGroup = new Map(catalogs.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])));
     if (groups.length && !byGroup.size) throw new Error('catalog unavailable');
-    const data = [...routes].flatMap(([id, group]) => {
+    const data = [...routes.values()].flatMap(({ id, group, groupId, groupName, selectionId, video }) => {
         const match = byGroup.get(group)?.find((item) => item.id === id);
         if (!match) return [];
         const meta = record(match.silkroadai);
@@ -191,7 +238,6 @@ async function listModels(account: Account, signal: AbortSignal) {
         const ratePerCall = audio ? audioRate(record(meta.pricing).billing_details) : null;
         if (profile && !matchesMediaType(profile.kind, meta.type)) return [];
         if (audio && ratePerCall == null) return [];
-        const video = videos.get(id);
         const options = video && pricedVideoOptions(id, video, record(meta.pricing).billing_details);
         if (video && !options?.length) return [];
         const label = audio
@@ -211,6 +257,9 @@ async function listModels(account: Account, signal: AbortSignal) {
         return [
             {
                 id,
+                selection_id: selectionId,
+                group_id: groupId,
+                group_name: groupName,
                 modality: profile?.kind ?? 'text',
                 ...(image ? { image_options: imageOptions(profile) } : {}),
                 ...(audio ? { audio_rate: ratePerCall } : {}),
@@ -403,17 +452,25 @@ export async function handleManagedModelsForUser(
             delete body.studio_submission_id;
             if (submissionId && (await findSubmission(account, submissionId, workspaceId)))
                 return error('该工作台已登记提交，待核对原任务。', 409);
-            const expectedModel = body.model;
-            if (typeof expectedModel !== 'string' || isSdSpecialLegacyModel(expectedModel))
+            const selection = body.model;
+            if (typeof selection !== 'string' || isSdSpecialLegacyModel(selection))
                 return error('该模型未在工作台开放。', 400);
-            const { routes, videos, profiles } = await routesFor(account);
+            const { routes, legacy, profiles } = await routesFor(account);
+            const route = routes.get(selection) ?? legacy.get(selection);
+            if (route === null) return error('该型号有多个计费分组，请重新选择分组和模型。', 409);
+            const expectedModel = route?.id ?? selection;
             const profile = profiles.get(expectedModel);
             const kind: Kind = isImage ? 'image' : isAudio ? 'audio' : 'video';
             if (isText ? profiles.has(expectedModel) || !!suggestedKind(expectedModel) : profile?.kind !== kind)
                 return error('该模型未在工作台开放。', 400);
-            const group = routes.get(expectedModel);
-            if (!group) return error('当前账号没有可用模型价格或路由。', 403);
+            if (!route) return error('所选分组或模型已不可用，请重新选择。', 403);
+            const { group } = route;
+            body.model = expectedModel;
             const key = await token(account, group);
+            if (isText && routes.has(selection)) {
+                const catalog = await readCatalog(key, req.signal);
+                if (!catalog.some((item) => item.id === expectedModel)) return error('所选分组已无此模型。', 403);
+            }
             if (!isText && profile) {
                 // Recheck the exact account and group before claiming a potentially billable submission.
                 const catalog = await readCatalog(key, req.signal);
@@ -434,9 +491,9 @@ export async function handleManagedModelsForUser(
                     if (!request) return error('音频参数与当前模型配置不符。', 400);
                     body = request;
                 } else {
-                    const route = videos.get(expectedModel);
                     const options =
-                        route && pricedVideoOptions(expectedModel, route, record(meta.pricing).billing_details);
+                        route.video &&
+                        pricedVideoOptions(expectedModel, route.video, record(meta.pricing).billing_details);
                     if (!options?.length) return error('当前账号没有可用视频模型价格或路由。', 403);
                     const request = studioVideoRequest(body, options, profile);
                     if (!request) return error('视频参数或参考图无效，请按当前型号的可用规格重新选择。', 400);

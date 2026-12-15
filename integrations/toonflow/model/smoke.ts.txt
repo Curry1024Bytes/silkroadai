@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { getConfiguredModel, listAiModels } from "@/utils/ai";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, addMediaProvider } from "@/utils/media/provider";
-import { hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
+import { refreshHostedCatalog, hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
 
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 const spec = {resolution:"480p", min_seconds:4, max_seconds:15, ratios:["16:9","9:16"], unit:"cny_per_second", rate:0.5};
@@ -16,10 +16,20 @@ let loseImageResponse = false;
 let lastSubmissionId: string | undefined;
 let checkpointSubmissionId: string | undefined;
 const submissions = new Map<string, {kind: string; task_id: string | null}>();
+let grouped = false;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(request) {
   const path = new URL(request.url).pathname;
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
   requests.push(request.method + " " + path);
+  if (path === "/v1/models" && grouped) return Response.json({data: ["a", "b"].flatMap((group, index) => {
+    const route = {group_id:group,group_name:"Group " + group};
+    return [
+      {...route, id:"gpt-6.1-sol", selection_id:group+"-text", modality:"text",display_name:"Text Test"},
+      {...route, id:"new-image", selection_id:group+"-image", modality:"image", image_options:{sizes:{"1K":{"1:1":"1024x1024"}},qualities:["medium"],reference:false}},
+      {...route, id:"sd-2-mini", selection_id:group+"-video", modality:"video",video_options:[{...spec,rate:index+1}]},
+      {...route, id:"seed-audio-1.5", selection_id:group+"-audio", modality:"audio",audio_rate:index+1},
+    ];
+  })});
   if (path === "/v1/models") return Response.json({ data: [
     {id:"gpt-6.1-sol", modality: "text",display_name:"Text Test",pricing:{input:0.1}},
     {id:"gpt-image-2", modality:"image",display_name:"GPT Image 2"},
@@ -181,5 +191,19 @@ try {
   const resumed = await provider.resumeTask!({kind:"audio",submissionId:checkpointSubmissionId});
   assert.equal(resumed[0].mimeType,"audio/mpeg");
   assert.equal(requests.filter(item=>item==="POST /v1/audio/generations").length,1);
+  grouped = true;
+  await refreshHostedCatalog(true);
+  const groupedText = await listAiModels();
+  assert.deepEqual(groupedText.map(item=>[item.providerLabel,item.modelId]), [["Group a","a-text"],["Group b","b-text"]]);
+  assert.equal((await getConfiguredModel("llmRoute","b-text")).model.id, "b-text");
+  const groupedMedia = await listMediaModels();
+  assert.equal(groupedMedia.length, 6);
+  for (const [index, group] of ["a","b"].entries()) {
+    assert.equal(groupedMedia.filter(item => item.providerLabel === "Group " + group).length,3);
+    assert.equal((await getMediaPrice(undefined,"audio",{...sound,modelId:group+"-audio"}))?.totalAmount,index+1);
+    assert.equal((await getMediaPrice(undefined,"video",{...wan,modelId:group+"-video",resolution:"480p",duration:5}))?.totalAmount,5*(index+1));
+  }
+  await provider.generateImage!({model:"b-image",prompt:"draft",size:"1K",ratio:"1:1"});
+  assert.equal(imageSubmissions.at(-1)?.model,"b-image");
   console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
 } finally { server.stop(true); }

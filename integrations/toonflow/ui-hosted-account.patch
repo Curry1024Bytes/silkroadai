@@ -171,6 +171,46 @@ index 33ff67d..a285e36 100644
  }
  </script>
  
+diff --git a/apps/web/src/components/modelPopover.vue b/apps/web/src/components/modelPopover.vue
+index 4ecbd06..b4e0f6d 100644
+--- a/apps/web/src/components/modelPopover.vue
++++ b/apps/web/src/components/modelPopover.vue
+@@ -1,6 +1,9 @@
+ <template>
+   <div class="modelPopover">
+-    <el-popover
++    <studioGroupPicker v-if="grouped" :models="modelChoices" :modelValue="selectedModel" :disabled="disabled"
++      ariaLabel="模型与思考强度设置" @open="refreshModelChoices().catch(() => {})"
++      @update:modelValue="selectedModel = $event; reasoningEffort = ''" />
++    <el-popover v-else
+       v-model:visible="visible"
+       trigger="click"
+       placement="top-start"
+@@ -62,6 +65,7 @@ import { useNodeModelSelection } from "@toonflow/nodes-scaffold/nodeAi";
+ import modelLabel from "@toonflow/node-shared/modelLabel";
+ import type { ThinkingLevel } from "@toonflow/server/modelReasoning";
+ import { modelChoices, multiTenantEnabled, refreshModelChoices, toonflowAccountToken } from "@/stores/settings";
++import studioGroupPicker from "@toonflow/node-shared/studioGroupPicker";
+ import modelLoginGuide from "./modelLoginGuide.vue";
+
+ const selectedModel = defineModel<string>({ default: "" });
+@@ -71,6 +75,7 @@ const visible = ref(false);
+ const openSettingsPanel = inject<(id: string) => void>("openSettingsPanel");
+ const reasoningId = useId();
+ const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
++const grouped = computed(() => modelChoices.value.some(model => model.groupId));
+ const selectedModelChoice = useNodeModelSelection(modelChoices, selectedModel);
+ const modelGroups = computed(() => {
+   const groups = new Map<string, { id: string; label: string; models: Array<(typeof modelChoices.value)[number]> }>();
+@@ -87,7 +92,7 @@ const reasoningColumns = computed(() => Math.min(4, reasoningOptions.value.lengt
+ const reasoningLabel = computed(() => reasoningOptions.value.find(item => item.value === reasoningEffort.value)?.label ?? "默认");
+
+ watch(modelChoices, items => {
+-  if (!selectedModel.value) selectedModel.value = items[0]?.value ?? "";
++  if (!grouped.value && !selectedModel.value) selectedModel.value = items[0]?.value ?? "";
+ }, { immediate: true });
+ watch([() => selectedModelChoice.value?.reasoningLevels, reasoningEffort], ([levels, effort]) => {
+   if (levels && effort && !levels.includes(effort as ThinkingLevel)) reasoningEffort.value = "";
 diff --git a/apps/web/src/components/settings/index.vue b/apps/web/src/components/settings/index.vue
 index 5122f54..f87f6f6 100644
 --- a/apps/web/src/components/settings/index.vue
@@ -487,7 +527,7 @@ index d6015d8..a2c2e60 100644
 +}
 diff --git a/apps/web/src/lib/llmrouteAccount.ts b/apps/web/src/lib/llmrouteAccount.ts
 new file mode 100644
-index 0000000..1974615
+index 0000000..74326ab
 --- /dev/null
 +++ b/apps/web/src/lib/llmrouteAccount.ts
 @@ -0,0 +1,63 @@
@@ -513,7 +553,7 @@ index 0000000..1974615
 +  const catalog = settings.value.llmrouteCatalog;
 +  if (!Array.isArray(catalog)) return "";
 +  const model = catalog.find(item => item?.id === modelId);
-+  return typeof model?.price_label === "string" ? model.price_label : "";
++  return [model?.group_name, model?.price_label].filter(value => typeof value === "string" && value).join(" · ");
 +}
 +export const hostedAccountLoading = ref(false);
 +export const hostedAccountError = ref("");
@@ -798,7 +838,7 @@ index ac3b04e..8afbed8 100644
            max-width: 150px;
            overflow: hidden;
 diff --git a/apps/web/src/pages/home/pages/home/index.vue b/apps/web/src/pages/home/pages/home/index.vue
-index 2af3715..86176b7 100644
+index 2af3715..9247fb2 100644
 --- a/apps/web/src/pages/home/pages/home/index.vue
 +++ b/apps/web/src/pages/home/pages/home/index.vue
 @@ -2,7 +2,8 @@
@@ -820,7 +860,18 @@ index 2af3715..86176b7 100644
  import { useWorkspaceStore, type Project } from "@/stores/workspace";
  import { getClipboardFiles } from "@/lib/clipboard";
  import http from "@/lib/http";
-@@ -308,7 +311,7 @@ async function restoreAttachment(index: number) {
+@@ -179,6 +182,10 @@ async function loadExploreProjects() {
+
+ function submit() {
+   if (pendingPastes.value) return;
++  if (llmrouteHosted.value && !selectedModel.value) {
++    ElMessage.warning("请先选择分组和模型");
++    return;
++  }
+   emit("create", { directory: workspaceDirectory.value, prompt: prompt.value, attachments: [...promptAttachments.value], model: selectedModel.value, reasoningEffort: reasoningEffort.value });
+ }
+
+@@ -308,7 +315,7 @@ async function restoreAttachment(index: number) {
          width: clamp(28px, 3.4vw, 44px);
          height: clamp(28px, 3.4vw, 44px);
 
@@ -896,7 +947,7 @@ index 77125cc..1c55fb4 100644
      },
      {
 diff --git a/apps/web/src/stores/settings.ts b/apps/web/src/stores/settings.ts
-index 9b327d5..b78f0c3 100644
+index 9b327d5..d78e984 100644
 --- a/apps/web/src/stores/settings.ts
 +++ b/apps/web/src/stores/settings.ts
 @@ -146,6 +146,7 @@ export const privacySettings = computed(() => {
@@ -907,3 +958,363 @@ index 9b327d5..b78f0c3 100644
    const account = settings.value.toonflowAccount as { token?: unknown } | null | undefined;
    return typeof account?.token === "string" ? account.token.trim() : "";
  });
+@@ -194,7 +195,7 @@ export async function refreshToonflowProvider() {
+   }
+ }
+
+-type ResolvedAiModel = { providerId: string; providerLabel: string; modelId: string; routeId?: string; label: string; contextWindow: number; reasoningLevels: ThinkingLevel[] };
++type ResolvedAiModel = { groupId?: string; providerId: string; providerLabel: string; modelId: string; routeId?: string; label: string; contextWindow: number; reasoningLevels: ThinkingLevel[] };
+ const availableModels = ref<ResolvedAiModel[]>([]);
+ export const modelChoices = computed(() => availableModels.value.map(model => ({ ...model, value: getNodeModelKey(model) })));
+
+diff --git a/packages/nodeScaffold/src/nodeAi.ts b/packages/nodeScaffold/src/nodeAi.ts
+index d0b13c3..82481a4 100644
+--- a/packages/nodeScaffold/src/nodeAi.ts
++++ b/packages/nodeScaffold/src/nodeAi.ts
+@@ -21,7 +21,7 @@ export type NodeMediaModel = Omit<MediaModel, "mode"> & {
+   routeId?: string;
+   mode?: (string | string[])[];
+ };
+-type ModelIdentity = { providerId: string; modelId: string; routeId?: string };
++type ModelIdentity = { providerId: string; modelId: string; routeId?: string; originalId?: string; groupId?: string };
+
+ export function getNodeModelIdentity(model: ModelIdentity) {
+   return { providerId: model.providerId, modelId: model.providerId === "multiTenant" ? model.routeId ?? model.modelId : model.modelId };
+@@ -42,14 +42,17 @@ export function findNodeModel<T extends ModelIdentity>(models: readonly T[], sel
+   } else identity = selection;
+   if (!identity || typeof identity.providerId !== "string" || !identity.providerId
+     || typeof identity.modelId !== "string" || !identity.modelId) return;
+-  return models.find(model => model.providerId === identity.providerId && (model.modelId === identity.modelId
++  const exact = models.find(model => model.providerId === identity.providerId && (model.modelId === identity.modelId
+     || identity.providerId === "multiTenant" && model.routeId === identity.modelId));
++  if (exact || identity.providerId !== "llmRoute") return exact;
++  const matches = models.filter(model => model.providerId === identity.providerId && model.originalId === identity.modelId);
++  return matches.length === 1 ? matches[0] : undefined;
+ }
+
+ export function useNodeModelSelection<T extends ModelIdentity>(models: MaybeRefOrGetter<readonly T[]>, selection: Ref<string>) {
+   const selected = computed(() => findNodeModel(toValue(models), selection.value));
+   watch(selected, model => {
+-    if (!model || model.providerId !== "multiTenant") return;
++    if (!model || (!model.groupId && model.providerId !== "multiTenant")) return;
+     const key = getNodeModelKey(model);
+     if (selection.value !== key) selection.value = key;
+   }, { immediate: true, flush: "sync" });
+diff --git a/packages/nodeShared/package.json b/packages/nodeShared/package.json
+index 118939a..38280be 100644
+--- a/packages/nodeShared/package.json
++++ b/packages/nodeShared/package.json
+@@ -24,6 +24,7 @@
+     "./modelForm": "./src/components/modelForm.vue",
+     "./imageGenerationSettings": "./src/components/imageGenerationSettings.vue",
+     "./modelLabel": "./src/components/modelLabel.vue",
++    "./studioGroupPicker": "./src/components/studioGroupPicker.vue",
+     "./modelSelect": "./src/components/modelSelect.vue",
+     "./showNodeError": "./src/showNodeError.ts",
+     "./useNodeReferences": "./src/useNodeReferences.ts",
+diff --git a/packages/nodeShared/src/components/modelSelect.vue b/packages/nodeShared/src/components/modelSelect.vue
+index 1868325..30720d6 100644
+--- a/packages/nodeShared/src/components/modelSelect.vue
++++ b/packages/nodeShared/src/components/modelSelect.vue
+@@ -1,5 +1,6 @@
+ <template>
+-  <el-select ref="selectRef" v-bind="$attrs">
++  <studioGroupPicker v-if="models?.some(model => model.groupId)" v-bind="$attrs" :models="models" @open="notifyOpen" />
++  <el-select v-else ref="selectRef" v-bind="$attrs">
+     <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
+       <slot :name="slotName" v-bind="slotProps ?? {}" />
+     </template>
+@@ -10,11 +11,16 @@
+ </template>
+
+ <script setup lang="ts">
+-import { inject, ref, type Component, type ComputedRef } from "vue";
++import studioGroupPicker from "./studioGroupPicker.vue";
++import { inject, ref, useAttrs, type Component, type ComputedRef } from "vue";
+ import { ElSelect } from "element-plus";
+
+ defineOptions({ inheritAttrs: false });
+-defineProps<{ empty: boolean }>();
++defineProps<{ empty: boolean; models?: readonly { providerId: string; modelId: string; label: string; groupId?: string }[] }>();
++const attrs = useAttrs();
++function notifyOpen() {
++  if (typeof attrs.onVisibleChange === "function") attrs.onVisibleChange(true);
++}
+ defineSlots<InstanceType<typeof ElSelect>["$slots"]>();
+ const selectRef = ref<InstanceType<typeof ElSelect>>();
+ const modelLoginGuide = inject<ComputedRef<Component | undefined> | undefined>("modelLoginGuide", undefined);
+diff --git a/packages/nodeShared/src/components/studioGroupPicker.vue b/packages/nodeShared/src/components/studioGroupPicker.vue
+new file mode 100644
+index 0000000..f61c463
+--- /dev/null
++++ b/packages/nodeShared/src/components/studioGroupPicker.vue
+@@ -0,0 +1,91 @@
++<template>
++  <el-popover v-model:visible="visible" trigger="click" placement="top-start" :width="354" :offset="10"
++    :showArrow="false" :popperStyle="{padding:'16px', maxWidth:'calc(100vw - 24px)'}" @show="emit('open')">
++    <template #reference>
++      <el-button class="studioTrigger" :class="$attrs.class" text :title="summary" :aria-label="ariaLabel" :disabled="disabled">
++        <span v-if="currentGroup" class="studioGroupName">{{ currentGroup.name }}</span>
++        <span class="studioModelName">{{ selected?.label ?? (currentGroup ? '选择模型' : '选择分组') }}</span>
++        <icon-chevron-down :size="14" aria-hidden="true" />
++      </el-button>
++    </template>
++    <div class="studioFields nodrag nopan nowheel" @mousedown.stop @pointerdown.stop @keydown.stop @wheel.stop>
++      <div class="field">
++        <span>分组</span>
++        <el-select :modelValue="currentGroup?.id ?? ''" :disabled="disabled || groups.length === 1"
++          filterable :teleported="false" placeholder="选择分组" aria-label="选择分组" @change="chooseGroup">
++          <el-option v-for="group in groups" :key="group.id" :value="group.id" :label="group.name" />
++        </el-select>
++      </div>
++      <div class="field">
++        <span>模型</span>
++        <el-select :modelValue="selected?.modelId ?? ''" :disabled="disabled || !currentGroup" filterable
++          :teleported="false" :placeholder="currentGroup ? '选择模型' : '请先选择分组'" aria-label="选择模型" @change="chooseModel">
++          <el-option v-for="model in choices" :key="model.modelId" :value="model.modelId" :label="model.label" />
++        </el-select>
++      </div>
++      <div v-if="selected?.priceLabel" class="studioRate" aria-live="polite">{{ selected.priceLabel }}</div>
++    </div>
++  </el-popover>
++</template>
++
++<script setup lang="ts">
++import { computed, ref, watch } from "vue";
++import { ElButton, ElOption, ElPopover, ElSelect } from "element-plus";
++import { IconChevronDown } from "@tabler/icons-vue";
++
++defineOptions({ inheritAttrs: false });
++type Choice = {
++  modelId: string; providerId: string; label: string; groupId?: string; groupName?: string;
++  priceLabel?: string; modality?: string;
++};
++const props = defineProps<{ models: readonly Choice[]; modelValue?: string; disabled?: boolean; ariaLabel?: string }>();
++const emit = defineEmits<{ 'update:modelValue': [value: string]; open: [] }>();
++const visible = ref(false);
++const pickedGroup = ref("");
++const modelKey = (model: Choice) => JSON.stringify([model.providerId, model.modelId]);
++const selected = computed(() => props.models.find(model => modelKey(model) === props.modelValue));
++const groups = computed(() => {
++  const result = new Map<string, string>();
++  for (const model of props.models) if (model.groupId && model.groupName) result.set(model.groupId, model.groupName);
++  return Array.from(result, ([id, name]) => ({ id, name }));
++});
++const preferenceKey = computed(() => `studio.lastGroup.${props.models[0]?.modality ?? 'text'}`);
++function rememberedGroup() {
++  try { return localStorage.getItem(preferenceKey.value); } catch { return null; }
++}
++const currentGroup = computed(() => {
++  if (groups.value.length === 1) return groups.value[0];
++  const preferred = selected.value?.groupId || pickedGroup.value || rememberedGroup();
++  return groups.value.find(group => group.id === preferred);
++});
++const choices = computed(() => props.models.filter(model => model.groupId === currentGroup.value?.id));
++const summary = computed(() => [currentGroup.value?.name, selected.value?.label].filter(Boolean).join(' · ') || '选择分组');
++function chooseGroup(id: string) {
++  if (currentGroup.value?.id === id || !groups.value.some(group => group.id === id)) return;
++  pickedGroup.value = id;
++  emit('update:modelValue', '');
++  remember(id);
++}
++function remember(id: string) {
++  try { localStorage.setItem(preferenceKey.value, id); } catch { /* optional preference */ }
++}
++function chooseModel(id: string) {
++  const model = choices.value.find(item => item.modelId === id);
++  if (!model) return;
++  emit('update:modelValue', modelKey(model));
++  if (model.groupId) remember(model.groupId);
++}
++watch(() => props.disabled, disabled => { if (disabled) visible.value = false; });
++defineExpose({ open: () => { if (!props.disabled) visible.value = true; } });
++</script>
++
++<style scoped>
++.studioTrigger { max-width: 100%; min-width: 0; height: 30px; padding: 0 8px; }
++.studioTrigger :deep(> span) { min-width: 0; display: flex; align-items: center; gap: 6px; }
++.studioGroupName, .studioModelName { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
++.studioGroupName { color: var(--el-text-color-secondary); max-width: 45%; font-size: 12px; }
++.studioTrigger svg { flex: none; }
++.studioFields { display: grid; gap: 14px; }
++.field { display: grid; gap: 6px; min-width: 0; font-size: 13px; color: var(--el-text-color-primary); }
++.studioRate { max-height: 120px; overflow-y: auto; padding-top: 10px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-regular); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
++</style>
+diff --git a/packages/nodes/audioGenerationNode/src/index.vue b/packages/nodes/audioGenerationNode/src/index.vue
+index b6ed5ff..004f6d4 100644
+--- a/packages/nodes/audioGenerationNode/src/index.vue
++++ b/packages/nodes/audioGenerationNode/src/index.vue
+@@ -27,7 +27,7 @@
+         <referenceItem v-if="refList.length" v-model="refList" @preview="setReferencePreview" @remove="removeReference" />
+         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" placeholder="描述您想要的音频效果或输入待朗读文本" expandable />
+         <div class="promptFooter">
+-          <modelSelect
++          <modelSelect :models="models"
+             :empty="!models.length"
+             :modelValue="selectedModel ? data.model : ''"
+             class="modelSelect"
+@@ -199,7 +199,9 @@ function loadModels() {
+     models.value = items.filter(item => item.type === "audio");
+     // ACT: 仅空配置选择默认模型（优先上次手动选择的），临时不可用的模型保持原选择，避免静默换供应商。
+     if (!data.value.model) {
+-      const choice = findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
++      const choice = models.value.some(item => "groupId" in item)
++        ? undefined
++        : findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
+       data.value.model = choice ? getNodeModelKey(choice) : "";
+     }
+   }).finally(() => {
+diff --git a/packages/nodes/frameAnalysisNode/src/index.vue b/packages/nodes/frameAnalysisNode/src/index.vue
+index daaf577..dd8ea75 100644
+--- a/packages/nodes/frameAnalysisNode/src/index.vue
++++ b/packages/nodes/frameAnalysisNode/src/index.vue
+@@ -63,7 +63,7 @@
+         </template>
+         <p v-else class="localHint">勾选想提取的素材，分析完成后会放到画布上。</p>
+         <div class="promptFooter">
+-          <modelSelect v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" :empty="!models.length" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="选择语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
++          <modelSelect :models="models" v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" :empty="!models.length" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="选择语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
+             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
+             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+@@ -237,7 +237,7 @@ async function loadModels() {
+     const available = await ai.getModels();
+     if (!disposed) {
+       models.value = available;
+-      const first = modelGroups.value[0]?.models[0];
++      const first = (models.value.some(item => "groupId" in item) ? undefined : modelGroups.value[0]?.models[0]);
+       if (!settings.aiModel && first) settings.aiModel = getNodeModelKey(first);
+     }
+   } catch (error) {
+diff --git a/packages/nodes/imageGenerationNode/src/index.vue b/packages/nodes/imageGenerationNode/src/index.vue
+index 06f9307..d44c5a0 100644
+--- a/packages/nodes/imageGenerationNode/src/index.vue
++++ b/packages/nodes/imageGenerationNode/src/index.vue
+@@ -56,7 +56,7 @@
+         <promptInput v-if="editor?.mode === 'inpaint'" v-model="data.inpaintPromptModel" v-model:text="data.inpaintPrompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
+         <promptInput v-else v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
+         <div class="promptFooter">
+-          <modelSelect
++          <modelSelect :models="models"
+             v-if="editor?.mode !== 'inpaint'"
+             :empty="!models.length"
+             :modelValue="selectedModel ? data.model : ''"
+@@ -319,7 +319,9 @@ function loadModels() {
+     models.value = items.filter((item) => item.type === "image");
+     // ACT: 只给空配置选默认模型（优先上次手动选择的），保留暂时不可用的旧选择及其参数。
+     if (!data.value.model) {
+-      const choice = findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
++      const choice = models.value.some(item => "groupId" in item)
++        ? undefined
++        : findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
+       data.value.model = choice ? getNodeModelKey(choice) : "";
+     }
+   }).finally(() => {
+diff --git a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
+index e14dfc5..e1c315b 100644
+--- a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
++++ b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
+@@ -1,6 +1,6 @@
+ <template>
+   <footer class="variationFooter">
+-    <modelSelect :modelValue="selectedModel ? settings.model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="busy" placeholder="选择图片模型" :aria-label="`${label}模型`" noDataText="请先在设置中添加图片模型" placement="top-start" @update:modelValue="settings.model = $event" @visibleChange="(visible: boolean) => visible && refreshModels()">
++    <modelSelect :models="models" :modelValue="selectedModel ? settings.model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="busy" placeholder="选择图片模型" :aria-label="`${label}模型`" noDataText="请先在设置中添加图片模型" placement="top-start" @update:modelValue="settings.model = $event" @visibleChange="(visible: boolean) => visible && refreshModels()">
+       <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+       <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+         <el-option v-for="model in provider.models" :key="model.modelId" :label="model.label" :value="getNodeModelKey(model)">
+@@ -93,7 +93,7 @@ async function refreshModels() {
+     }
+     models.value = result.filter(item => item.type === "image");
+     if (!props.settings.model) {
+-      const choice = modelGroups.value[0]?.models[0];
++      const choice = (models.value.some(item => "groupId" in item) ? undefined : modelGroups.value[0]?.models[0]);
+       props.settings.model = choice ? getNodeModelKey(choice) : "";
+     }
+   } catch (error) { if (!disposed) showNodeError(error, "模型读取失败"); }
+diff --git a/packages/nodes/textNode/src/index.vue b/packages/nodes/textNode/src/index.vue
+index 9db891a..040b580 100644
+--- a/packages/nodes/textNode/src/index.vue
++++ b/packages/nodes/textNode/src/index.vue
+@@ -30,7 +30,7 @@
+         </div>
+         <promptInput v-model="promptModel" v-model:text="prompt" :references="referenceMentions" />
+         <div class="promptFooter">
+-          <modelSelect :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="generating" placeholder="选择模型" aria-label="生成模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="model = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
++          <modelSelect :models="models" :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="generating" placeholder="选择模型" aria-label="生成模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="model = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
+             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
+             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+@@ -226,7 +226,7 @@ async function loadModels() {
+   try {
+     models.value = await ai.getModels();
+     if (!model.value) {
+-      const first = modelGroups.value[0]?.models[0];
++      const first = (models.value.some(item => "groupId" in item) ? undefined : modelGroups.value[0]?.models[0]);
+       model.value = first ? getNodeModelKey(first) : "";
+     }
+   } catch (error) {
+diff --git a/packages/nodes/trumanMap/src/agentConversation/agentModelPicker.vue b/packages/nodes/trumanMap/src/agentConversation/agentModelPicker.vue
+index 702e65e..5d15e9d 100644
+--- a/packages/nodes/trumanMap/src/agentConversation/agentModelPicker.vue
++++ b/packages/nodes/trumanMap/src/agentConversation/agentModelPicker.vue
+@@ -1,6 +1,8 @@
+ <template>
+   <div class="agentModelPicker">
+-    <el-popover v-model:visible="visible" trigger="click" placement="top-start" :width="300" :offset="10" :showArrow="false" popperClass="trumanMapAgentModelPopover" :popperStyle="{ padding: '16px', maxWidth: 'calc(100vw - 24px)' }">
++    <studioGroupPicker v-if="models.some(model => model.groupId)" ref="studio" :models="models" :modelValue="modelValue"
++      :disabled="disabled" ariaLabel="模型与思考强度设置" @open="emit('open')" @update:modelValue="select" />
++    <el-popover v-else v-model:visible="visible" trigger="click" placement="top-start" :width="300" :offset="10" :showArrow="false" popperClass="trumanMapAgentModelPopover" :popperStyle="{ padding: '16px', maxWidth: 'calc(100vw - 24px)' }">
+       <template #reference>
+         <el-button class="modelButton" text :disabled="disabled" aria-label="模型与思考强度设置" :title="selected ? `${selected.label}${levels.length ? ` · 思考${reasoningLabel}` : ''}` : '选择模型'">
+           <modelLabel class="modelName" :label="selected?.label ?? (loading ? '读取模型…' : '选择模型')" :providerId="selected?.providerId" :modelId="selected?.modelId" />
+@@ -36,6 +38,7 @@
+ import { computed, ref, useId, watch } from "vue";
+ import { ElButton, ElForm, ElFormItem, ElOption, ElOptionGroup, ElPopover, ElSelect } from "element-plus";
+ import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
++import studioGroupPicker from "@toonflow/node-shared/studioGroupPicker";
+ import modelLabel from "@toonflow/node-shared/modelLabel";
+ import type { ThinkingLevel } from "../singleAgent";
+
+@@ -43,7 +46,8 @@ import type { ThinkingLevel } from "../singleAgent";
+  * 与宿主画布 Agent 输入区的模型弹层同构：按钮显示模型名 · 思考强度，点开按供应商分组选模型、按格子选思考强度。
+  * modelValue 是 JSON.stringify([providerId, modelId])，和编辑器原来的 modelKey 一致。
+  */
+-type PickerModel = { providerId: string; providerLabel?: string; modelId: string; label: string; reasoningLevels?: readonly string[] };
++const studio = ref<InstanceType<typeof studioGroupPicker>>();
++type PickerModel = { groupId?: string; providerId: string; providerLabel?: string; modelId: string; label: string; reasoningLevels?: readonly string[] };
+ const props = defineProps<{ models: readonly PickerModel[]; loading?: boolean; disabled?: boolean }>();
+ const emit = defineEmits<{ open: [] }>();
+ const modelValue = defineModel<string>({ default: "" });
+@@ -75,7 +79,7 @@ watch(levels, value => { if (thinking.value && !value.includes(thinking.value))
+ watch(() => props.disabled, disabled => { if (disabled) visible.value = false; });
+ watch(visible, value => { if (value) emit("open"); });
+ /** 编辑器里“请先选择模型”时直接把弹层打开。 */
+-function open() { if (!props.disabled) visible.value = true; }
++function open() { if (studio.value) studio.value.open(); else if (!props.disabled) visible.value = true; }
+ defineExpose({ open });
+ </script>
+
+diff --git a/packages/nodes/videoGenerationNode/src/index.vue b/packages/nodes/videoGenerationNode/src/index.vue
+index 65932d0..0cf1e6d 100644
+--- a/packages/nodes/videoGenerationNode/src/index.vue
++++ b/packages/nodes/videoGenerationNode/src/index.vue
+@@ -82,7 +82,7 @@
+         </div>
+         <promptInput v-if="!data.retake || (sourceFile && trackClips.length)" v-model="editorModel" :text="data.retake ? combinedPromptText : data.prompt" @update:text="value => { if (!data.retake) data.prompt = value; }" :references="promptReferences" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
+         <div class="promptFooter">
+-          <modelSelect
++          <modelSelect :models="models"
+             :empty="!models.length"
+             :modelValue="selectedModel ? data.model : ''"
+             class="modelSelect"
+@@ -692,7 +692,9 @@ function loadModels() {
+     models.value = items.filter(item => item.type === "video" && (!data.value.retake || (item.providerId.toLowerCase() === "toonflow" && item.modelId === "Seedance 2.5")));
+     // ACT: 只给空配置选默认模型（优先上次手动选择的），保留暂时不可用的旧选择及其参数。
+     if (!data.value.model || (data.value.retake && !findNodeModel(models.value, data.value.model))) {
+-      const choice = findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
++      const choice = models.value.some(item => "groupId" in item)
++        ? undefined
++        : findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];
+       data.value.model = choice ? getNodeModelKey(choice) : "";
+     }
+   }).finally(() => {

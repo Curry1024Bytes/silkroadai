@@ -118,7 +118,7 @@ describe('dynamic node model route', () => {
         vi.mocked(resolveActiveStudioAccount).mockResolvedValueOnce({ ...account, tenant_id: 'another-partner' });
         expect((await request()).status).toBe(403);
         expect((await request()).status).toBe(200);
-        expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id);
+        expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id, 'studio');
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(beginWorkspaceActivity).not.toHaveBeenCalled();
@@ -139,12 +139,13 @@ describe('dynamic node model route', () => {
         expect(authenticateWorkerNode).toHaveBeenCalledWith(nodeId, bearer);
         expect(workspaceFind).toHaveBeenCalledWith({ where: { instance_key: key } });
         expect(beginWorkspaceActivity).toHaveBeenCalledWith(account.tenant_id, account.id);
-        expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id);
+        expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id, 'studio');
         expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:3002/v1/models');
         expect(fetchMock.mock.calls[0][1]?.method).toBe('GET');
         const payload = await response.json();
+        expect(payload.data[0]).toMatchObject({ group_name: 'image', selection_id: expect.any(String) });
         expect(payload.data[0].price_label).toBe('¥1.25/张');
         expect(JSON.stringify(payload)).not.toContain('sk-test-customer');
         expect(endWorkspaceActivity).toHaveBeenCalledWith(row.id);

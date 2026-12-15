@@ -42,6 +42,8 @@ export interface ModelGroupInfo {
     ratio?: number;
     /** ratio relative to the default group (>1 ⇒ premium). For the picker badge. */
     multiplier?: number;
+    /** In Studio each enabled tariff is independently selectable, including fixed-price offers. */
+    choices?: { group: string; name: string; tier: string }[];
 }
 
 interface ModelGroupCache {
@@ -74,7 +76,7 @@ function csv(v: unknown): string[] {
         .filter(Boolean);
 }
 
-async function build(tenantId: string | null): Promise<Map<string, ModelGroupInfo>> {
+async function build(tenantId: string | null, studio = false): Promise<Map<string, ModelGroupInfo>> {
     const [channels, ratioRaw, portalGroups] = await Promise.all([
         listChannels(),
         getOption('GroupRatio'),
@@ -127,12 +129,21 @@ async function build(tenantId: string | null): Promise<Map<string, ModelGroupInf
             group: bestGroup,
             ratio: bestRatio,
             multiplier: defaultRatio > 0 ? bestRatio / defaultRatio : 1,
+            ...(studio && {
+                choices: portalGroups
+                    .filter((tier) => groups.has(tier.newapi_group) && Number.isFinite(ratioOf(tier.newapi_group)))
+                    .map((tier) => ({ group: tier.newapi_group, name: tier.display_name, tier: tier.key })),
+            }),
         });
     }
     return map;
 }
 
-async function buildPartnerMap(tenantId: string, userId?: string): Promise<Map<string, ModelGroupInfo>> {
+async function buildPartnerMap(
+    tenantId: string,
+    userId?: string,
+    studio = false,
+): Promise<Map<string, ModelGroupInfo>> {
     const tenant = await prisma.tenant.findUnique({
         where: { id: tenantId },
         select: { partner_owner_id: true, status: true },
@@ -154,8 +165,10 @@ async function buildPartnerMap(tenantId: string, userId?: string): Promise<Map<s
         const candidateRate = ratio ?? Number.POSITIVE_INFINITY;
         const currentRate = current?.ratio ?? Number.POSITIVE_INFINITY;
         if (!current || candidateRate < currentRate || (candidateRate === currentRate && tier.is_default)) {
-            map.set(model, { group: tier.newapi_group, ratio });
+            map.set(model, { group: tier.newapi_group, ratio, ...(studio && { choices: current?.choices ?? [] }) });
         }
+        if (studio)
+            map.get(model)?.choices?.push({ group: tier.newapi_group, name: tier.display_name, tier: tier.key });
     }
     return map;
 }
@@ -164,15 +177,19 @@ async function buildPartnerMap(tenantId: string, userId?: string): Promise<Map<s
 export async function getModelGroupMap(
     tenantId: string | null = null,
     userId?: string,
+    mode: 'auto' | 'studio' = 'auto',
 ): Promise<Map<string, ModelGroupInfo>> {
     if (isPartnerTenant(tenantId)) {
         try {
-            return await buildPartnerMap(tenantId, userId);
+            return await buildPartnerMap(tenantId, userId, mode === 'studio');
         } catch (err) {
             console.warn('[model-groups] partner build failed:', err);
             return new Map();
         }
     }
+    // The hosted catalog already has a workspace cache. Never use a stale group's
+    // automatic fallback when validating an explicit choice for a new submission.
+    if (mode === 'studio') return build(tenantId, true);
     const cacheKey = tenantId ?? PLATFORM_TENANT_ID;
     const cache = cacheByTenant.get(cacheKey);
     const now = Date.now();
