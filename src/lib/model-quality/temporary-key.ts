@@ -14,7 +14,7 @@ import {
 } from '@/lib/newapi/client';
 import { formatTokenForDisplay } from '@/lib/newapi/token-format';
 import { inspectStoredCustomerToken } from '@/lib/newapi/token-revocation';
-import { loadQualityMonitorAccount } from './targets';
+import { findQualityMonitorAccount, loadQualityMonitorAccount } from './targets';
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 25;
@@ -184,7 +184,10 @@ export async function getRoundCredential(
         ) {
             return null;
         }
-        const account = await loadQualityMonitorAccount();
+        const account =
+            lease.config_id === null
+                ? await findQualityMonitorAccount(lease.portal_user_id)
+                : await loadQualityMonitorAccount();
         if (account?.portalUserId !== lease.portal_user_id || account.auth.userId !== lease.newapi_user_id) return null;
         const { auth } = account;
         const identity = await getTokenRevocationCustomerIdentity(auth);

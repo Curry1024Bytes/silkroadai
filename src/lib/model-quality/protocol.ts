@@ -114,7 +114,7 @@ function parseEvent(frame: string): JsonObject | null {
     return record(JSON.parse(data));
 }
 
-async function* streamEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<JsonObject> {
+export async function* streamEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<JsonObject> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let pending = '';
@@ -145,6 +145,7 @@ export async function readQualityStream(
     protocol: QualityProtocol,
     kind: QualityCheckKind,
     body: ReadableStream<Uint8Array>,
+    onEvent?: (event: JsonObject) => void,
 ): Promise<QualityProbeResult> {
     let responseId: string | null = null;
     let stopReason: string | null = null;
@@ -155,6 +156,7 @@ export async function readQualityStream(
         for await (const event of streamEvents(body)) {
             // Drain through EOF after a terminal event so the gateway can finish its own accounting.
             if (terminal) continue;
+            onEvent?.(event);
             if (event.type === 'error') return incomplete('upstream_error', responseId);
             if (protocol === 'responses') {
                 const response = record(event.response);

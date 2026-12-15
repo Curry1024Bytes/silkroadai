@@ -54,7 +54,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
     const start = (currentPage - 1) * pageSize
     return props.models.slice(start, start + pageSize)
   }, [currentPage, pageSize, props.models])
-  const recentModels = pagedModels.map((model) => model.model_name || '')
+  const recentModels = pagedModels.filter((model) => !model.portal?.probes).map((model) => model.model_name || '')
   const perfQuery = useQuery({
     queryKey: ['perf-metrics-summary', 24, recentModels],
     queryFn: async () =>

@@ -2692,8 +2692,9 @@ model ModelQualityCheck {
 // before issuance so a restart can find and revoke it by its unique name.
 model ModelQualityRoundKey {
   id                  String             @id @default(uuid()) @db.Uuid
-  config_id           String             @db.Uuid
-  config              ModelQualityConfig @relation(fields: [config_id], references: [id], onDelete: Restrict)
+  config_id           String?            @db.Uuid
+  probe               ModelPlatformProbe?
+  config              ModelQualityConfig? @relation(fields: [config_id], references: [id], onDelete: Restrict)
   scheduled_at        DateTime
   portal_user_id      String             @db.Uuid
   newapi_user_id      Int
@@ -2742,4 +2743,35 @@ model DisplayPriceEdition {
 
   @@id([tenant_id, slug, revision])
   @@map("display_price_editions")
+}
+
+/// One billable attempt per dedicated lease. Unsettled holds survive scheduler restarts.
+model ModelPlatformProbe {
+  id                String               @id @db.Uuid
+  lease             ModelQualityRoundKey @relation(fields: [id], references: [id], onDelete: Cascade)
+  group_id          String               @db.Uuid
+  model_id          String               @db.Uuid
+  group_key         String
+  model_slug        String
+  protocol          String
+  slot              DateTime
+  attempt           Int
+  state             String
+  started_at        DateTime
+  sent_at           DateTime?
+  finished_at       DateTime?
+  ttft_ms           Int?
+  duration_ms       Int?
+  tps               Float?
+  request_id        String?
+  proxy_retried     Boolean              @default(false)
+  reason            String?
+  reservation_cny   Decimal              @db.Decimal(16, 6)
+  actual_cny        Decimal?             @db.Decimal(16, 6)
+  last_reconcile_at DateTime?
+
+  @@unique([group_id, model_id, slot, attempt])
+  @@index([started_at])
+  @@index([state, finished_at])
+  @@map("model_platform_probes")
 }

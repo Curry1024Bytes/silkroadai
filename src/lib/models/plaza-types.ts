@@ -12,6 +12,7 @@ export interface PlazaPriceBreakdown {
 
 /** Explicit Portal tariffs; never reverse-engineered into new-api ratio fields. */
 export interface PlazaTariffs {
+    probes?: { asOf: number; paused: boolean; groups: Record<string, ProbeStats> };
     reference?: import('@/lib/price-library/specs').Reference;
     type: TypeName;
     tiers: BrowserTier[];
@@ -25,4 +26,15 @@ export interface PlazaViewer {
     id: string;
     newapi_user_id?: number | null;
     newapi_access_token?: string | null;
+}
+
+export interface ProbeStats {
+    hours: string;
+    passed: number;
+    failed: number;
+    unknown: number;
+    latest: number;
+    ttftMs: number | null;
+    tps: number | null;
+    durationMs: number | null;
 }

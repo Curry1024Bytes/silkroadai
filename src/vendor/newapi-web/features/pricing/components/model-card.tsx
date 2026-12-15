@@ -39,6 +39,7 @@ import {
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
+import { PlazaProbes } from '@/app/models/plaza-probes'
 import { PlazaPriceSummary } from '@/app/models/plaza-prices'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
@@ -58,6 +59,17 @@ export interface ModelCardProps {
 
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
+  const detailsButton = (
+    <Button
+      variant='ghost'
+      size='sm'
+      className='ml-auto shrink-0'
+      onClick={() => props.onClick(props.model.model_name || '')}
+    >
+      {t('Details')}
+      <ChevronRight aria-hidden className='size-3.5' />
+    </Button>
+  )
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const priceRate = props.priceRate ?? 1
   const usdExchangeRate = props.usdExchangeRate ?? 1
@@ -375,21 +387,21 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         )}
       </CardContent>
       <CardFooter className='mt-auto flex-col items-stretch gap-1 border-0 bg-transparent pt-0'>
-        <p className='text-muted-foreground text-[10px]'>{t('Model performance · last 24 hours')}</p>
-        <ModelPerfBadge
-          perf={props.perf}
-          className='border-border/60 border-t pt-2'
-        >
-          <Button
-            variant='ghost'
-            size='sm'
-            className='ml-auto shrink-0'
-            onClick={() => props.onClick(props.model.model_name || '')}
-          >
-            {t('Details')}
-            <ChevronRight aria-hidden className='size-3.5' />
-          </Button>
-        </ModelPerfBadge>
+        {props.model.portal?.probes ? (
+          <PlazaProbes model={props.model} selectedGroup={props.selectedGroup} view='card'>
+            {detailsButton}
+          </PlazaProbes>
+        ) : (
+          <>
+            <p className='text-muted-foreground text-[10px]'>{t('Model performance · last 24 hours')}</p>
+            <ModelPerfBadge
+              perf={props.perf}
+              className='border-border/60 border-t pt-2'
+            >
+              {detailsButton}
+            </ModelPerfBadge>
+          </>
+        )}
       </CardFooter>
     </Card>
   )

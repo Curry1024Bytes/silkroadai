@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { intlLocale, pickMessages, type Locale } from '@/lib/i18n';
 import { DEFAULT_QUALITY_INTERVAL_MINUTES, QUALITY_INTERVAL_MINUTES } from '@/lib/model-quality/types';
+import { ProbeSettingsPanel } from './probe-settings';
 import { qualityMessages } from '@/app/models/quality/messages';
 
 type Target = {
@@ -522,6 +523,7 @@ export function QualitySettings({ locale }: { locale: Locale }) {
                             </Button>
                         </form>
                     </section>
+                    <ProbeSettingsPanel locale={locale} panel={panel} accounts={data.monitoring.accounts} />
                     {feedback?.error ? <FormError severity="banner">{feedback.text}</FormError> : null}
                     {feedback && !feedback.error ? (
                         <p role="status" className={`rounded-lg border p-3 text-sm ${panel}`}>

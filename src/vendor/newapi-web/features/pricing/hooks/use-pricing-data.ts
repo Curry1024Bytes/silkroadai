@@ -37,6 +37,7 @@ export function usePricingData(initialData?: PricingData) {
     retry: false,
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
+    refetchInterval: (query) => query.state.data?.data.some((m) => m.portal?.probes) ? 60_000 : false,
   })
 
   // Ensure rates never reach zero to prevent division errors

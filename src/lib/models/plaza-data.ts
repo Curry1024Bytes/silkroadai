@@ -1,4 +1,5 @@
 import 'server-only';
+import { loadProbeStats } from '@/lib/model-probes/public';
 import { publicEditions } from '@/lib/price-library/store';
 import { saleCells } from '@/lib/price-library/specs';
 import type {
@@ -223,6 +224,7 @@ export async function loadPlazaData(
         catalog.models.length ? publicEditions(catalog.models.map((m) => m.slug)).catch(() => null) : null,
     ]);
     const data = adaptPlazaCatalog(catalog, raw);
+    await loadProbeStats(data.data).catch(() => console.warn('[platform-probes] stats unavailable'));
     if (library)
         for (const model of data.data) {
             const portal = model.portal;

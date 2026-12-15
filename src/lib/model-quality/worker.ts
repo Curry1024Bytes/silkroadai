@@ -433,7 +433,7 @@ async function cleanupRoundKeys(now: Date) {
     const candidates = await prisma.$queryRaw<Pick<ModelQualityRoundKey, 'id' | 'config_id'>[]>`
         SELECT lease.id, lease.config_id
         FROM model_quality_round_keys lease
-        WHERE lease.deleted_at IS NULL
+        WHERE lease.config_id IS NOT NULL AND lease.deleted_at IS NULL
           AND (lease.last_cleanup_at IS NULL OR lease.last_cleanup_at < ${before})
           AND NOT EXISTS (
               SELECT 1 FROM model_quality_checks check_row
@@ -449,7 +449,13 @@ async function cleanupRoundKeys(now: Date) {
         const cleanup = await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM model_quality_configs WHERE id = ${candidate.config_id}::uuid FOR UPDATE`;
             const round = await tx.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
-            if (!round || round.deleted_at || (round.last_cleanup_at && round.last_cleanup_at >= before)) return null;
+            if (
+                !round ||
+                !round.config_id ||
+                round.deleted_at ||
+                (round.last_cleanup_at && round.last_cleanup_at >= before)
+            )
+                return null;
             const ongoing = await tx.modelQualityCheck.findFirst({
                 where: {
                     config_id: round.config_id,

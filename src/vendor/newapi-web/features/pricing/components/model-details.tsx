@@ -75,6 +75,7 @@ import {
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
+import { PlazaProbes } from '@/app/models/plaza-probes'
 import { PlazaPriceDetails } from '@/app/models/plaza-prices'
 import { withPluginPricing } from '../lib/plugin-pricing'
 import { formatFixedPrice, formatGroupPrice } from '../lib/price'
@@ -1557,7 +1558,11 @@ export function ModelDetailsContent(
         </TabsList>
 
         <TabsContent value='overview' className='plaza-detail-panel space-y-6'>
-          <OverviewSummaryGrid model={props.model} />
+          {props.model.portal?.probes ? (
+            <PlazaProbes model={props.model} selectedGroup={props.selectedGroup} view='overview' />
+          ) : (
+            <OverviewSummaryGrid model={props.model} />
+          )}
 
           {props.model.portal ? (
             <PlazaPriceDetails model={props.model} selectedGroup={props.selectedGroup} />
@@ -1601,7 +1606,11 @@ export function ModelDetailsContent(
         </TabsContent>
 
         <TabsContent value='performance' className='plaza-detail-panel bg-white'>
-          <ModelDetailsPerformance model={props.model} />
+          {props.model.portal?.probes ? (
+            <PlazaProbes model={props.model} selectedGroup={props.selectedGroup} view='details' />
+          ) : (
+            <ModelDetailsPerformance model={props.model} />
+          )}
         </TabsContent>
 
         <TabsContent value='api' className='plaza-detail-panel bg-white'>

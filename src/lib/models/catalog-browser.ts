@@ -89,7 +89,7 @@ function sdSpecialDescription(
 }
 
 /** Validate membership without publishing channel IDs, upstream names, or internal billing groups. */
-function currentMemberships(raw: unknown, topology: ChannelGroupTopology): string[] {
+export function currentMemberships(raw: unknown, topology: ChannelGroupTopology): string[] {
     if (!isRecord(raw)) return [];
     return topology.groups.flatMap((group) => {
         if (!Object.hasOwn(raw, group.key)) return [];
