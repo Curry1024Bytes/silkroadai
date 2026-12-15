@@ -19,10 +19,11 @@ const routes = new Set([
   "multiTenant/user/session", "settings/get", "settings/save", "settings/personalization/get", "settings/personalization/save", "ai/models", "ai/generate", "ai/media/models",
   "ai/media/price", "ai/media/generate", "ai/media/tasks/status", "ai/media/tasks/cancel", "nodes/get", "nodes/files",
   "agent", "agent/list", "agent/create", "agent/get", "agent/branch", "agent/rename", "agent/message",
+  "singleAgent/create", "singleAgent/run", "singleAgent/control", "singleAgent/toolResult", "singleAgent/answer",
   "agent/command", "agent/queue", "agent/queue/steer", "agent/answer", "agent/stop", "agent/canvasResult",
   "agent/mentionSource", "agent/skills", "providers/media/list",
   "ext/list", "ext/read", "tools/get", "tools/renderers", "workspaces/list", "workspaces/check", "workspaces/selectDirectory",
-  ...["copy", "link", "list", "mkdir", "read", "remove", "rename", "stream", "write", "export"].map(name => `workspaces/files/${name}`),
+  ...["copy", "link", "list", "mkdir", "read", "remove", "rename", "stream", "write", "export", "importImage"].map(name => `workspaces/files/${name}`),
   ...["list", "mkdir", "read", "remove", "rename", "save"].map(name => `assets/${name}`),
 ].map(name => `/api/${name}`));
 

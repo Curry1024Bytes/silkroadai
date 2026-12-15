@@ -363,17 +363,46 @@ if (shared) {
         ('const run = activeRuns.get(runId);', 'const key = `${catalogKey()}:${runId}`;\n    const run = activeRuns.get(key);'),
         ('activeRuns.get(runId) !== run', 'activeRuns.get(key) !== run'),
     ])
+    edit('apps/server/src/utils/singleAgent/index.ts', [
+        ('import conf from "@/utils/conf";', 'import conf from "@/utils/conf";\nimport { catalogKey, shared } from "@/utils/llmroute/shared";'),
+        ('  id: string;\n  cwd: string;\n  workspaceAvailable: boolean;', '  id: string;\n  ownerKey: string;\n  cwd: string;\n  workspaceAvailable: boolean;'),
+        ('  if (!session || session.closed) throw Object.assign(new Error("临时对话不存在或已关闭"), { status: 404 });', '  if (!session || session.closed || (shared && session.ownerKey !== catalogKey())) throw Object.assign(new Error("临时对话不存在或已关闭"), { status: 404 });'),
+        ('  return session;\n}\n\nfunction setStatus', '  return session;\n}\n\nexport function assertSession(sessionId: string) {\n  getSession(sessionId);\n}\n\nfunction setStatus'),
+        ('    id, cwd, workspaceAvailable: !!options.directory, history: SessionManager.inMemory(cwd),', '    id, ownerKey: catalogKey(), cwd, workspaceAvailable: !!options.directory, history: SessionManager.inMemory(cwd),'),
+        ('  for (const session of sessions.values()) {\n    if (browserRuntime.hasOwner', '  for (const session of sessions.values()) {\n    if (shared && session.ownerKey !== catalogKey()) continue;\n    if (browserRuntime.hasOwner'),
+        ('  const session = sessions.get(sessionId);\n  if (!session) return;\n  if (session.closing)', '  const session = sessions.get(sessionId);\n  if (!session) {\n    if (shared) throw Object.assign(new Error("临时对话不存在或已关闭"), { status: 404 });\n    return;\n  }\n  if (shared && session.ownerKey !== catalogKey()) throw Object.assign(new Error("临时对话不存在或已关闭"), { status: 404 });\n  if (session.closing)'),
+    ])
+    edit('apps/server/src/routes/singleAgent/create.ts', [
+        ('import u from "@/utils";', 'import u from "@/utils";\nimport { shared } from "@/utils/llmroute/shared";'),
+        ('  const input = inputSchema.parse(req.body);\n  const directory = input.directory ? await u.workspace.resolveWorkspace(req, input.directory) : undefined;', '  const input = inputSchema.parse(req.body);\n  if (shared && !input.directory) throw Object.assign(new Error("请选择当前账号的工作区"), { status: 400 });\n  const directory = input.directory ? await u.workspace.resolveWorkspace(req, input.directory) : undefined;'),
+    ])
+    edit('apps/server/src/routes/singleAgent/run.ts', [
+        ('import { detectMimeType } from "@/utils/media/priceReference";', 'import { detectMimeType } from "@/utils/media/priceReference";\nimport { sharedWrite, withWorkspaceTask } from "@/utils/llmroute/shared";'),
+        ('  const input = inputSchema.parse(req.body);\n  await getAgentModelConfiguration(input.providerId, input.modelId, input.thinkingLevel);', '  const input = inputSchema.parse(req.body);\n  u.singleAgent.assertSession(input.sessionId);\n  await getAgentModelConfiguration(input.providerId, input.modelId, input.thinkingLevel);'),
+        ('    await u.singleAgent.run(input, event => {', '    await withWorkspaceTask(async () => {\n      try {\n        await u.singleAgent.run(input, event => {'),
+        ('      if (!res.destroyed) res.write(`${JSON.stringify(event.type === "error" ? { ...event, message: translateError(new Error(event.message)) } : event)}\\n`);', '          if (!res.destroyed) res.write(`${JSON.stringify(event.type === "error" ? { ...event, message: translateError(new Error(event.message)) } : event)}\\n`);'),
+        ('    }, controller.signal, () => {\n      res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });\n      res.flushHeaders();\n      heartbeat = setInterval(() => { if (!res.destroyed && !res.writableNeedDrain) res.write("\\n"); }, 1000);\n    });\n    if (!res.destroyed) res.end();', '        }, controller.signal, () => {\n          res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });\n          res.flushHeaders();\n          heartbeat = setInterval(() => { if (!res.destroyed && !res.writableNeedDrain) res.write("\\n"); }, 1000);\n        });\n      } finally { await sharedWrite(); }\n    });\n    if (!res.destroyed) res.end();'),
+    ])
     # Run persistence after the last handler resolves, independent of HTTP disconnects.
-    for route in ('settings/save', 'settings/personalization/save', 'agent/create', 'agent/branch',
+    for route in ('settings/save', 'settings/personalization/save', 'agent/create', 'singleAgent/create', 'agent/branch',
                   'agent/rename', 'agent/message', 'agent/command', 'assets/mkdir', 'assets/remove',
                   'assets/rename', 'assets/save', 'workspaces/files/copy', 'workspaces/files/mkdir',
-                  'workspaces/files/remove', 'workspaces/files/rename', 'workspaces/files/write'):
+                  'workspaces/files/remove', 'workspaces/files/rename', 'workspaces/files/write',
+                  'workspaces/files/importImage'):
         path = root / 'apps/server/src/routes' / (route + '.ts')
         handler = changes.get(path, path.read_text()).rstrip()
         if not handler.endswith('});') or 'res.json' not in handler and '.json(' not in handler:
             raise RuntimeError('Unexpected JSON handler: ' + route)
         handler = replace_once(handler, 'async (req, res) => {', 'sharedMutation(async (req, res) => {')
-        changes[path] = 'import { sharedMutation } from "@/utils/llmroute/shared";\n' + handler[:-3] + '}));\n'
+        if route == 'singleAgent/create':
+            handler = replace_once(
+                handler,
+                'import { shared } from "@/utils/llmroute/shared";',
+                'import { shared, sharedMutation } from "@/utils/llmroute/shared";',
+            )
+        else:
+            handler = 'import { sharedMutation } from "@/utils/llmroute/shared";\n' + handler
+        changes[path] = handler[:-3] + '}));\n'
     # Validate every anchor before modifying the checkout.
     for path, content in changes.items():
         path.parent.mkdir(parents=True, exist_ok=True)

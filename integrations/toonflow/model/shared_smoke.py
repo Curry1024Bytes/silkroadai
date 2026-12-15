@@ -6,7 +6,7 @@ import socket
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from urllib.parse import urlencode
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 class Studio(HTTPConnection):
@@ -44,6 +44,35 @@ def exercise(account, phase, run):
     other = 'b' if account == 'a' else 'a'
     foreign = root.replace(account * 32, other * 32)
     assert foreign != root
+    if phase == 'write':
+        _, response_body = request(account, 'singleAgent/create', 'POST', {'tools': [], 'directory': root})
+        session_id = json.loads(response_body)['data']['sessionId']
+        UUID(session_id)
+        request(account, 'singleAgent/create', 'POST', {'tools': [], 'directory': foreign}, expected=403)
+        _, foreign_close = request(other, 'singleAgent/control', 'POST', {
+            'sessionId': session_id, 'action': 'close'
+        }, expected=404)
+        _, missing_close = request(other, 'singleAgent/control', 'POST', {
+            'sessionId': str(uuid4()), 'action': 'close'
+        }, expected=404)
+        assert foreign_close == missing_close
+        request(other, 'singleAgent/control', 'POST', {'sessionId': session_id, 'action': 'pause'}, expected=404)
+        request(other, 'singleAgent/toolResult', 'POST', {
+            'sessionId': session_id, 'callId': str(uuid4()), 'error': 'smoke test'
+        }, expected=404)
+        request(other, 'singleAgent/answer', 'POST', {
+            'sessionId': session_id, 'callId': str(uuid4()), 'cancelled': True
+        }, expected=404)
+        request(other, 'singleAgent/run', 'POST', {
+            'sessionId': session_id, 'runId': str(uuid4()), 'prompt': 'smoke test',
+            'providerId': 'missing-provider', 'modelId': 'missing-model'
+        }, expected=404)
+        request(account, 'singleAgent/control', 'POST', {'sessionId': session_id, 'action': 'close'})
+        request(account, 'singleAgent/control', 'POST', {'sessionId': session_id, 'action': 'close'}, expected=404)
+        request(account, 'singleAgent/create', 'POST', {'tools': []}, expected=400)
+        request(account, 'workspaces/files/importImage', 'POST', {
+            'directory': root, 'url': 'http://127.0.0.1/blocked-by-remote-address'
+        }, expected=400)
     files = 'workspaces/files/'
     filename = f'{run}.png'
     payload = (account + run).encode()
