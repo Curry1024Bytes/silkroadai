@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 import type { PricingModel } from '@newapi/features/pricing/types';
 import type { ProbeStats } from '@/lib/models/plaza-types';
+import { ModelPerfBadge, type ModelPerfBadgeData } from '@newapi/features/pricing/components/model-perf-badge';
 import { plazaQuote } from '@/lib/models/plaza-pricing';
 import { useLocale } from '@/lib/i18n/client';
 
@@ -13,6 +14,23 @@ const marks: Record<string, [string, string, string]> = {
     '?': ['bg-amber-400', '结果待确认', 'Unconfirmed'],
     '-': ['bg-slate-200 dark:bg-slate-700', '无样本', 'No samples'],
 };
+function badgeData(stats: ProbeStats | undefined, asOf: number, stream: boolean): ModelPerfBadgeData | undefined {
+    if (!stats || stats.disabled) return undefined;
+    const confirmed = stats.passed + stats.failed;
+    const recent_success_series = Array.from(stats.hours, (flag, index) => {
+        const success_rate = flag === 'p' ? 100 : flag === 'f' ? 0 : flag === 'm' || flag === '?' ? 80 : Number.NaN;
+        return Number.isFinite(success_rate)
+            ? { ts: Math.floor((asOf - (23 - index) * 3600000) / 1000), success_rate }
+            : null;
+    }).filter((point): point is { ts: number; success_rate: number } => point !== null);
+    return {
+        avg_latency_ms: (stream ? stats.ttftMs : stats.durationMs) ?? Number.NaN,
+        avg_tps: stream ? (stats.tps ?? Number.NaN) : Number.NaN,
+        success_rate: confirmed ? (stats.passed / confirmed) * 100 : Number.NaN,
+        recent_success_series,
+    };
+}
+
 function seconds(ms: number | null | undefined) {
     return ms == null ? '—' : `${(ms / 1000).toFixed(2)}s`;
 }
@@ -125,7 +143,7 @@ export function PlazaProbes({
 }: {
     model: PricingModel;
     selectedGroup?: string;
-    view: 'card' | 'overview' | 'details';
+    view: 'card' | 'details';
     children?: ReactNode;
 }) {
     const zh = useLocale() === 'zh';
@@ -142,8 +160,45 @@ export function PlazaProbes({
               ? [selected]
               : [];
     const stream = tariff.type !== 'image-gen' && tariff.type !== 'embedding';
+    if (view === 'card') {
+        const stats = selected ? probes.groups[selected.key] : undefined;
+        const count = stats ? stats.passed + stats.failed : 0;
+        const meta = [
+            probes.paused
+                ? zh
+                    ? '检测已暂停'
+                    : 'Checks paused'
+                : tariff.type === 'image-gen'
+                  ? zh
+                      ? '每 6 小时检测'
+                      : 'Checked every 6 hours'
+                  : zh
+                    ? '每小时检测'
+                    : 'Checked hourly',
+            stats?.disabled ? (zh ? '该分组未开通生图' : 'Image generation unavailable in this group') : null,
+            count ? (zh ? `${count} 次结果已确认` : `${count} confirmed results`) : null,
+            stats?.unknown ? (zh ? `${stats.unknown} 次待确认` : `${stats.unknown} pending`) : null,
+            stats
+                ? zh
+                    ? `最近检测：${new Date(stats.latest).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`
+                    : `Last check: ${new Date(stats.latest).toISOString()}`
+                : null,
+        ]
+            .filter(Boolean)
+            .join(' · ');
+        return (
+            <div className="w-full">
+                <p className="text-muted-foreground text-[10px]" title={meta}>
+                    {zh ? '模型表现 · 最近 24 小时' : 'Model performance · last 24 hours'}
+                </p>
+                <ModelPerfBadge perf={badgeData(stats, probes.asOf, stream)} className="border-border/60 border-t pt-2">
+                    {children}
+                </ModelPerfBadge>
+            </div>
+        );
+    }
     return (
-        <section className={view === 'card' ? 'w-full space-y-2 border-t pt-3' : 'space-y-4 rounded-2xl border p-4'}>
+        <section className="space-y-4 rounded-2xl border p-4">
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-medium text-muted-foreground">
                 <span>{zh ? '平台实测 · 最近 24 小时' : 'Platform checks · Last 24 hours'}</span>
                 <span>
@@ -163,7 +218,7 @@ export function PlazaProbes({
             {groups.map((tier) => (
                 <ProbeRow
                     key={tier.key}
-                    label={view === 'card' ? undefined : tier.label}
+                    label={tier.label}
                     stream={stream}
                     stats={probes.groups[tier.key]}
                     asOf={probes.asOf}

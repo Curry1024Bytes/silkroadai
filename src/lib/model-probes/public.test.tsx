@@ -60,12 +60,13 @@ describe('plaza platform stats', () => {
         expect(row.portal!.probes!.groups.a.hours).toBe('-'.repeat(23) + '?');
         const card = renderToStaticMarkup(<PlazaProbes model={row} view="card" />);
         expect(card).toContain('100.00%');
-        expect(card).toContain('0.10s');
-        expect(card).toContain('12 t/s');
-        const other = renderToStaticMarkup(<PlazaProbes model={row} view="overview" selectedGroup="b" />);
+        expect(card).toContain('100ms');
+        expect(card).toContain('12.0t/s');
+        const other = renderToStaticMarkup(<PlazaProbes model={row} view="card" selectedGroup="b" />);
         expect(other).toContain('0.00%');
         expect(other).not.toContain('100.00%');
         expect(other).not.toContain('12 t/s');
+        expect(other).toContain('模型表现 · 最近 24 小时');
         const details = renderToStaticMarkup(<PlazaProbes model={row} view="details" selectedGroup="b" />);
         expect(details.indexOf('低价组')).toBeLessThan(details.indexOf('标准组'));
         attachProbeStats([row], [], now, false);
@@ -76,8 +77,8 @@ describe('plaza platform stats', () => {
         row.portal!.type = 'image-gen';
         attachProbeStats([row], [point], now, false);
         const card = renderToStaticMarkup(<PlazaProbes model={row} view="card" />);
-        expect(card).toContain('0.40s');
-        expect(card).not.toContain('t/s');
+        expect(card).toContain('400ms');
+        expect(card).not.toContain('12.0t/s');
         const video = model();
         video.portal!.type = 'video';
         attachProbeStats([video], [point], now, false);

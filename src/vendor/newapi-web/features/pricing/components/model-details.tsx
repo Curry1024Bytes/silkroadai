@@ -1558,11 +1558,7 @@ export function ModelDetailsContent(
         </TabsList>
 
         <TabsContent value='overview' className='plaza-detail-panel space-y-6'>
-          {props.model.portal?.probes ? (
-            <PlazaProbes model={props.model} selectedGroup={props.selectedGroup} view='overview' />
-          ) : (
-            <OverviewSummaryGrid model={props.model} />
-          )}
+          <OverviewSummaryGrid model={props.model} />
 
           {props.model.portal ? (
             <PlazaPriceDetails model={props.model} selectedGroup={props.selectedGroup} />
@@ -1606,10 +1602,9 @@ export function ModelDetailsContent(
         </TabsContent>
 
         <TabsContent value='performance' className='plaza-detail-panel bg-white'>
-          {props.model.portal?.probes ? (
+          <ModelDetailsPerformance model={props.model} />
+          {props.model.portal?.probes && (
             <PlazaProbes model={props.model} selectedGroup={props.selectedGroup} view='details' />
-          ) : (
-            <ModelDetailsPerformance model={props.model} />
           )}
         </TabsContent>
 
