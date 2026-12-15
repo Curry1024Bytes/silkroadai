@@ -924,6 +924,18 @@ export async function getProbeTokenKeys(customerAuth: { accessToken: string; use
     return parsed.data.keys;
 }
 
+/** Revoke a bounded set of owner-verified, disposable probe keys. The caller verifies absence after this call. */
+export async function revokeProbeBatch(auth: { accessToken: string; userId: number }, ids: number[]) {
+    if (
+        !ids.length ||
+        ids.length > 32 ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => !Number.isSafeInteger(id) || id <= 0)
+    )
+        throw new Error('Invalid probe revocation batch');
+    await call<unknown>('POST', '/api/token/batch', { ids }, undefined, { asUser: auth });
+}
+
 /** 改 token 别名(act-as customer)。
  *
  *  ⚠️ new-api `PUT /api/token/` 不是 partial update:非 `status_only` 模式下

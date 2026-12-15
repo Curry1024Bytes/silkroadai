@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     get: vi.fn(),
     key: vi.fn(),
     batch: vi.fn(),
+    revokeBatch: vi.fn(),
     identity: vi.fn(),
     delete: vi.fn(),
     inspect: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('@/lib/newapi/client', async (importOriginal) => ({
     getTokenForCustomer: mocks.get,
     getTokenKey: mocks.key,
     getProbeTokenKeys: mocks.batch,
+    revokeProbeBatch: mocks.revokeBatch,
     getTokenRevocationCustomerIdentity: mocks.identity,
     deleteTokenForCustomerStrict: mocks.delete,
 }));
@@ -48,7 +50,7 @@ vi.mock('./settings', () => ({
 }));
 
 import { findQualityMonitorAccount, listQualityMonitorAccounts, loadQualityMonitorAccount } from './targets';
-import { deleteRoundCredential, getRoundCredential, getProbeCredentials } from './temporary-key';
+import { cleanupProbeLeases, deleteRoundCredential, getRoundCredential, getProbeCredentials } from './temporary-key';
 
 const OWNER = 'a8d35cd5-5548-40dd-8cd1-49b431aec518';
 const ID = 'e582de5c-5214-46b0-8182-bc93b1114288';
@@ -365,5 +367,38 @@ describe('scheduled platform probe batches', () => {
         mocks.batch.mockResolvedValueOnce({ [TOKEN]: KEY });
         expect((await getProbeCredentials([lease])).get(ID)?.newapiTokenId).toBe(TOKEN);
         expect(mocks.key).not.toHaveBeenCalled();
+    });
+});
+
+describe('probe cleanup by verified owner inventory', () => {
+    beforeEach(() => {
+        lease.config_id = null;
+        lease.create_attempted_at = new Date();
+        lease.newapi_token_id = TOKEN;
+        lease.last_cleanup_at = new Date();
+        mocks.list.mockReset();
+    });
+    it('accepts a lost response only after confirmed absence and leaves unrelated tokens intact', async () => {
+        const other = token({ name: 'unrelated', id: 12345 });
+        mocks.list
+            .mockResolvedValueOnce({ total: 2, items: [other, token()] })
+            .mockResolvedValueOnce({ total: 1, items: [other] });
+        mocks.revokeBatch.mockRejectedValueOnce(new Error('timeout'));
+        await cleanupProbeLeases([lease]);
+        expect(mocks.revokeBatch).toHaveBeenCalledWith(expect.objectContaining({ userId: NEWAPI_USER }), [TOKEN]);
+        expect(mocks.identity).toHaveBeenCalledOnce();
+        expect(mocks.deleteMany).toHaveBeenCalledOnce();
+    });
+    it('does not finalize a token still present after batch deletion', async () => {
+        mocks.list.mockResolvedValue({ total: 1, items: [token()] });
+        await cleanupProbeLeases([lease]);
+        expect(mocks.revokeBatch).toHaveBeenCalledOnce();
+        expect(mocks.deleteMany).not.toHaveBeenCalled();
+    });
+    it('rejects changed restrictions without deleting the key', async () => {
+        mocks.list.mockResolvedValue({ total: 1, items: [token({ model_limits: 'other-model' })] });
+        await cleanupProbeLeases([lease]);
+        expect(mocks.revokeBatch).not.toHaveBeenCalled();
+        expect(mocks.deleteMany).not.toHaveBeenCalled();
     });
 });

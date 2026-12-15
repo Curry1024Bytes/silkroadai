@@ -8,6 +8,7 @@ import {
     getTokenForCustomer,
     getTokenKey,
     getProbeTokenKeys,
+    revokeProbeBatch,
     getTokenRevocationCustomerIdentity,
     listTokensForCustomer,
     NewApiTokenSchema,
@@ -74,10 +75,10 @@ async function readRoundToken(auth: Auth, lease: Lease, id: number): Promise<New
 }
 
 /** Absence is meaningful only after a complete owner-scoped enumeration with stable counts and IDs. */
-async function findRoundTokenId(auth: Auth, name: string): Promise<number | null> {
+async function ownerTokens(auth: Auth) {
     const seen = new Set<number>();
     let total: number | undefined;
-    let found: number | null = null;
+    const tokens: NewApiToken[] = [];
     for (let page = 1; page <= MAX_PAGES; page++) {
         const result = await listTokensForCustomer(auth, page, PAGE_SIZE);
         if (
@@ -103,13 +104,20 @@ async function findRoundTokenId(auth: Auth, name: string): Promise<number | null
                 throw new Error('Unconfirmed model quality token owner');
             }
             seen.add(token.id);
-            if (token.name !== name) continue;
-            if (found !== null) throw new Error('Ambiguous model quality token name');
-            found = token.id;
+            tokens.push(token);
         }
-        if (seen.size === total) return found;
+        if (seen.size === total) return tokens;
     }
     throw new Error('Unconfirmed model quality token list');
+}
+
+function uniqueTokenId(tokens: NewApiToken[], name: string) {
+    const matches = tokens.filter((token) => token.name === name);
+    if (matches.length > 1) throw new Error('Ambiguous model quality token name');
+    return matches[0]?.id ?? null;
+}
+async function findRoundTokenId(auth: Auth, name: string) {
+    return uniqueTokenId(await ownerTokens(auth), name);
 }
 
 async function recordTokenId(lease: Lease, id: number): Promise<boolean> {
@@ -169,7 +177,7 @@ async function storeRefundIdentity(lease: Lease, id: number, secret: string): Pr
     });
 }
 
-async function prepareCredential(candidate: Lease) {
+async function prepareCredential(candidate: Lease, batch?: { auth: Auth; ownerId: string; before: NewApiToken[] }) {
     try {
         const lease = await prisma.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
         if (
@@ -183,17 +191,32 @@ async function prepareCredential(candidate: Lease) {
         ) {
             return null;
         }
-        const account =
-            lease.config_id === null
-                ? await findQualityMonitorAccount(lease.portal_user_id)
-                : await loadQualityMonitorAccount();
-        if (account?.portalUserId !== lease.portal_user_id || account.auth.userId !== lease.newapi_user_id) return null;
-        const { auth } = account;
-        const identity = await getTokenRevocationCustomerIdentity(auth);
-        if (identity.id !== lease.newapi_user_id || identity.status !== 1) return null;
-
+        let auth: Auth;
+        if (batch) {
+            if (
+                lease.config_id !== null ||
+                lease.portal_user_id !== batch.ownerId ||
+                lease.newapi_user_id !== batch.auth.userId ||
+                lease.quota === null
+            )
+                return null;
+            auth = batch.auth;
+        } else {
+            if (!lease.config_id) return null;
+            const account = await loadQualityMonitorAccount();
+            if (account?.portalUserId !== lease.portal_user_id || account.auth.userId !== lease.newapi_user_id)
+                return null;
+            auth = account.auth;
+            const identity = await getTokenRevocationCustomerIdentity(auth);
+            if (identity.id !== lease.newapi_user_id || identity.status !== 1) return null;
+        }
         if (!lease.create_attempted_at) {
-            if (lease.newapi_token_id !== null || (await findRoundTokenId(auth, lease.token_name)) !== null)
+            if (
+                lease.newapi_token_id !== null ||
+                (batch
+                    ? uniqueTokenId(batch.before, lease.token_name)
+                    : await findRoundTokenId(auth, lease.token_name)) !== null
+            )
                 return null;
             const attempt = await prisma.modelQualityRoundKey.updateMany({
                 where: {
@@ -282,9 +305,19 @@ export async function getProbeCredentials(leases: Lease[]) {
         )
     )
         return result;
+    const account = await findQualityMonitorAccount(leases[0].portal_user_id);
+    if (
+        !account ||
+        account.portalUserId !== leases[0].portal_user_id ||
+        account.auth.userId !== leases[0].newapi_user_id
+    )
+        return result;
+    const identity = await getTokenRevocationCustomerIdentity(account.auth);
+    if (identity.status !== 1 || identity.id !== account.auth.userId) return result;
+    const batch = { auth: account.auth, ownerId: account.portalUserId, before: await ownerTokens(account.auth) };
     const prepared: Prepared[] = [];
     for (const lease of leases) {
-        const current = await prepareCredential(lease);
+        const current = await prepareCredential(lease, batch);
         if (
             current &&
             current.lease.config_id === null &&
@@ -362,5 +395,80 @@ export async function deleteRoundCredential(candidate: Lease): Promise<boolean> 
         return after.state === 'missing' && (await finalizeRevocation(lease, id));
     } catch {
         return false;
+    }
+}
+
+/** Dedicated probes only. Scope is read back before the batch, and a second complete owner listing is
+ * required after deletion. A dropped acknowledgement may still have removed only part of the batch. */
+export async function cleanupProbeLeases(candidates: Lease[]) {
+    if (!candidates.length || candidates.length > 32) return;
+    const leases: Lease[] = [];
+    for (const candidate of candidates) {
+        const current = await prisma.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
+        if (
+            !current ||
+            current.config_id !== null ||
+            current.quota === null ||
+            !isRoundLease(current) ||
+            current.deleted_at ||
+            !current.last_cleanup_at
+        )
+            continue;
+        if (
+            current.portal_user_id !== candidates[0].portal_user_id ||
+            current.newapi_user_id !== candidates[0].newapi_user_id
+        )
+            continue;
+        if (!current.create_attempted_at) {
+            if (current.newapi_token_id === null) await finalizeRevocation(current, null);
+            continue;
+        }
+        leases.push(current);
+    }
+    if (!leases.length) return;
+    const account = await loadQualityMonitorAccount(leases[0].portal_user_id);
+    if (
+        !account ||
+        account.portalUserId !== leases[0].portal_user_id ||
+        account.auth.userId !== leases[0].newapi_user_id
+    )
+        return;
+    const { auth } = account;
+    const identity = await getTokenRevocationCustomerIdentity(auth);
+    if (identity.id !== auth.userId || identity.status !== 1) return;
+    const before = await ownerTokens(auth);
+    const approved = new Map<number, Lease>();
+    for (const lease of leases) {
+        const found = uniqueTokenId(before, lease.token_name);
+        const id = lease.newapi_token_id ?? found;
+        if (id === null) {
+            if (expirySeconds(lease) * 1000 <= Date.now()) await finalizeRevocation(lease, null);
+            continue;
+        }
+        const row = before.find((t) => t.id === id);
+        if (!row) {
+            if (found === null && lease.newapi_token_id === id) await finalizeRevocation(lease, id);
+            continue;
+        }
+        const token = NewApiTokenSchema.safeParse(row);
+        if (
+            found !== id ||
+            !token.success ||
+            !hasRoundScope(token.data, lease, id) ||
+            !(await recordTokenId(lease, id))
+        )
+            continue;
+        approved.set(id, lease);
+    }
+    if (!approved.size) return;
+    try {
+        await revokeProbeBatch(auth, [...approved.keys()]);
+    } catch {
+        /* Re-read the owner inventory even on a lost acknowledgement. */
+    }
+    const after = await ownerTokens(auth);
+    for (const [id, lease] of approved) {
+        if (!after.some((token) => token.id === id || token.name === lease.token_name))
+            await finalizeRevocation(lease, id);
     }
 }

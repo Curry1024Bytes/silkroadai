@@ -3,7 +3,7 @@ import { Prisma, type ModelPlatformProbe, type ModelQualityRoundKey } from '@pri
 import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
-import { deleteRoundCredential } from '@/lib/model-quality/temporary-key';
+import { cleanupProbeLeases } from '@/lib/model-quality/temporary-key';
 import { PREPARATION_TIME } from './budget';
 import { DAY, MINUTE } from './plan';
 import { PROBE_TIMEOUT_MS } from './protocol';
@@ -112,19 +112,26 @@ export async function maintainProbes(now: Date) {
         orderBy: { last_cleanup_at: { sort: 'asc', nulls: 'first' } },
         take: 10,
     });
+    const claimed: ModelQualityRoundKey[] = [];
     for (const key of keys) {
         const marked = await prisma.modelQualityRoundKey.updateMany({
             where: { id: key.id, last_cleanup_at: key.last_cleanup_at, deleted_at: null },
             data: { last_cleanup_at: now },
         });
-        if (marked.count) await deleteRoundCredential(key);
+        if (marked.count) claimed.push(key);
     }
+    if (claimed.length)
+        await cleanupProbeLeases(claimed).catch(() => console.warn('[platform-probes] cleanup deferred'));
     const pending = await prisma.modelPlatformProbe.findMany({
         where: {
             actual_cny: null,
             finished_at: { lt: before },
             sent_at: { not: null },
-            OR: [{ last_reconcile_at: null }, { last_reconcile_at: { lt: before } }],
+            OR: [
+                { last_reconcile_at: null },
+                { finished_at: { gt: new Date(now.getTime() - 10 * MINUTE) }, last_reconcile_at: { lt: before } },
+                { last_reconcile_at: { lt: new Date(now.getTime() - 30 * MINUTE) } },
+            ],
         },
         include: { lease: true },
         orderBy: { last_reconcile_at: { sort: 'asc', nulls: 'first' } },

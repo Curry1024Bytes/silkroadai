@@ -9,9 +9,9 @@ import { probeTargets } from './targets';
 import { maintainProbes, settleProbe } from './settlement';
 import type { PricingModel } from '@newapi/features/pricing/types';
 import { MINUTE, type ProbeTarget } from './plan';
-const mocks = vi.hoisted(() => ({ logs: vi.fn(), revoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({ logs: vi.fn(), revoke: vi.fn(async () => {}) }));
 vi.mock('@/lib/newapi/client', () => ({ queryLogs: mocks.logs }));
-vi.mock('@/lib/model-quality/temporary-key', () => ({ deleteRoundCredential: mocks.revoke }));
+vi.mock('@/lib/model-quality/temporary-key', () => ({ cleanupProbeLeases: mocks.revoke }));
 const isolated = process.env.PROBE_TEST_DATABASE_URL;
 describe.skipIf(!isolated)('platform probes with real PostgreSQL and simulated receipts', () => {
     it('locks claims, prevents duplicate sends, preserves holds across midnight and settles only attributable charges', async () => {
