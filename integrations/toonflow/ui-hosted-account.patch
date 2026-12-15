@@ -1013,13 +1013,13 @@ index 118939a..38280be 100644
      "./showNodeError": "./src/showNodeError.ts",
      "./useNodeReferences": "./src/useNodeReferences.ts",
 diff --git a/packages/nodeShared/src/components/modelSelect.vue b/packages/nodeShared/src/components/modelSelect.vue
-index 1868325..30720d6 100644
+index 1868325..a526b00 100644
 --- a/packages/nodeShared/src/components/modelSelect.vue
 +++ b/packages/nodeShared/src/components/modelSelect.vue
 @@ -1,5 +1,6 @@
  <template>
 -  <el-select ref="selectRef" v-bind="$attrs">
-+  <studioGroupPicker v-if="models?.some(model => model.groupId)" v-bind="$attrs" :models="models" @open="notifyOpen" />
++  <studioGroupPicker v-if="models?.some(model => model.groupId)" v-bind="$attrs" :models="models" :hasSavedModel="hasSavedModel" @open="notifyOpen" />
 +  <el-select v-else ref="selectRef" v-bind="$attrs">
      <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
        <slot :name="slotName" v-bind="slotProps ?? {}" />
@@ -1035,7 +1035,7 @@ index 1868325..30720d6 100644
 
  defineOptions({ inheritAttrs: false });
 -defineProps<{ empty: boolean }>();
-+defineProps<{ empty: boolean; models?: readonly { providerId: string; modelId: string; label: string; groupId?: string }[] }>();
++defineProps<{ empty: boolean; hasSavedModel?: boolean; models?: readonly { providerId: string; modelId: string; label: string; groupId?: string }[] }>();
 +const attrs = useAttrs();
 +function notifyOpen() {
 +  if (typeof attrs.onVisibleChange === "function") attrs.onVisibleChange(true);
@@ -1045,10 +1045,10 @@ index 1868325..30720d6 100644
  const modelLoginGuide = inject<ComputedRef<Component | undefined> | undefined>("modelLoginGuide", undefined);
 diff --git a/packages/nodeShared/src/components/studioGroupPicker.vue b/packages/nodeShared/src/components/studioGroupPicker.vue
 new file mode 100644
-index 0000000..f61c463
+index 0000000..11202ac
 --- /dev/null
 +++ b/packages/nodeShared/src/components/studioGroupPicker.vue
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,114 @@
 +<template>
 +  <el-popover v-model:visible="visible" trigger="click" placement="top-start" :width="354" :offset="10"
 +    :showArrow="false" :popperStyle="{padding:'16px', maxWidth:'calc(100vw - 24px)'}" @show="emit('open')">
@@ -1080,7 +1080,7 @@ index 0000000..f61c463
 +</template>
 +
 +<script setup lang="ts">
-+import { computed, ref, watch } from "vue";
++import { computed, inject, onMounted, ref, watch } from "vue";
 +import { ElButton, ElOption, ElPopover, ElSelect } from "element-plus";
 +import { IconChevronDown } from "@tabler/icons-vue";
 +
@@ -1089,7 +1089,7 @@ index 0000000..f61c463
 +  modelId: string; providerId: string; label: string; groupId?: string; groupName?: string;
 +  priceLabel?: string; modality?: string;
 +};
-+const props = defineProps<{ models: readonly Choice[]; modelValue?: string; disabled?: boolean; ariaLabel?: string }>();
++const props = defineProps<{ models: readonly Choice[]; modelValue?: string; disabled?: boolean; ariaLabel?: string; hasSavedModel?: boolean }>();
 +const emit = defineEmits<{ 'update:modelValue': [value: string]; open: [] }>();
 +const visible = ref(false);
 +const pickedGroup = ref("");
@@ -1100,9 +1100,14 @@ index 0000000..f61c463
 +  for (const model of props.models) if (model.groupId && model.groupName) result.set(model.groupId, model.groupName);
 +  return Array.from(result, ([id, name]) => ({ id, name }));
 +});
-+const preferenceKey = computed(() => `studio.lastGroup.${props.models[0]?.modality ?? 'text'}`);
++// Each hosted workspace has a distinct browser origin. Store only identifiers,
++// so the current authorized catalog always supplies the price and capabilities.
++const modality = props.models[0]?.modality ?? 'text';
++const preferenceKey = `studio.lastGroup.${modality}`;
++const lastModelKey = `studio.lastModel.${modality}`;
++const nodeMemory = inject<{ get(type: string): string } | undefined>('nodeModelMemory', undefined);
 +function rememberedGroup() {
-+  try { return localStorage.getItem(preferenceKey.value); } catch { return null; }
++  try { return localStorage.getItem(preferenceKey); } catch { return null; }
 +}
 +const currentGroup = computed(() => {
 +  if (groups.value.length === 1) return groups.value[0];
@@ -1111,20 +1116,38 @@ index 0000000..f61c463
 +});
 +const choices = computed(() => props.models.filter(model => model.groupId === currentGroup.value?.id));
 +const summary = computed(() => [currentGroup.value?.name, selected.value?.label].filter(Boolean).join(' · ') || '选择分组');
++// The picker mounts once its grouped catalog is available. Never replace a
++// project selection, including a saved model currently missing from that list.
++onMounted(() => {
++  if (props.modelValue || props.hasSavedModel) return;
++  const group = rememberedGroup();
++  if (!group || group !== currentGroup.value?.id) return;
++  let key: string | null;
++  try {
++    // Older media nodes stored their last explicit choice in workspace settings.
++    key = localStorage.getItem(lastModelKey) ?? nodeMemory?.get(modality) ?? null;
++  } catch { return; }
++  if (key && choices.value.some(model => modelKey(model) === key)) emit('update:modelValue', key);
++});
 +function chooseGroup(id: string) {
 +  if (currentGroup.value?.id === id || !groups.value.some(group => group.id === id)) return;
 +  pickedGroup.value = id;
 +  emit('update:modelValue', '');
-+  remember(id);
++  remember(id, "");
 +}
-+function remember(id: string) {
-+  try { localStorage.setItem(preferenceKey.value, id); } catch { /* optional preference */ }
++function remember(id: string, key: string) {
++  try {
++    // An explicit empty key cancels restoration after switching groups.
++    localStorage.setItem(lastModelKey, key);
++    localStorage.setItem(preferenceKey, id);
++  } catch { /* The current selection still works when storage is unavailable. */ }
 +}
 +function chooseModel(id: string) {
 +  const model = choices.value.find(item => item.modelId === id);
-+  if (!model) return;
-+  emit('update:modelValue', modelKey(model));
-+  if (model.groupId) remember(model.groupId);
++  if (!model?.groupId) return;
++  const key = modelKey(model);
++  remember(model.groupId, key);
++  emit('update:modelValue', key);
 +}
 +watch(() => props.disabled, disabled => { if (disabled) visible.value = false; });
 +defineExpose({ open: () => { if (!props.disabled) visible.value = true; } });
@@ -1141,7 +1164,7 @@ index 0000000..f61c463
 +.studioRate { max-height: 120px; overflow-y: auto; padding-top: 10px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-regular); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 +</style>
 diff --git a/packages/nodes/audioGenerationNode/src/index.vue b/packages/nodes/audioGenerationNode/src/index.vue
-index b6ed5ff..004f6d4 100644
+index b6ed5ff..c411313 100644
 --- a/packages/nodes/audioGenerationNode/src/index.vue
 +++ b/packages/nodes/audioGenerationNode/src/index.vue
 @@ -27,7 +27,7 @@
@@ -1149,7 +1172,7 @@ index b6ed5ff..004f6d4 100644
          <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" placeholder="描述您想要的音频效果或输入待朗读文本" expandable />
          <div class="promptFooter">
 -          <modelSelect
-+          <modelSelect :models="models"
++          <modelSelect :models="models" :hasSavedModel="!!data.model"
              :empty="!models.length"
              :modelValue="selectedModel ? data.model : ''"
              class="modelSelect"
@@ -1165,7 +1188,7 @@ index b6ed5ff..004f6d4 100644
      }
    }).finally(() => {
 diff --git a/packages/nodes/frameAnalysisNode/src/index.vue b/packages/nodes/frameAnalysisNode/src/index.vue
-index daaf577..dd8ea75 100644
+index daaf577..ec905a8 100644
 --- a/packages/nodes/frameAnalysisNode/src/index.vue
 +++ b/packages/nodes/frameAnalysisNode/src/index.vue
 @@ -63,7 +63,7 @@
@@ -1173,7 +1196,7 @@ index daaf577..dd8ea75 100644
          <p v-else class="localHint">勾选想提取的素材，分析完成后会放到画布上。</p>
          <div class="promptFooter">
 -          <modelSelect v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" :empty="!models.length" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="选择语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
-+          <modelSelect :models="models" v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" :empty="!models.length" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="选择语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
++          <modelSelect :models="models" :hasSavedModel="!!settings.aiModel" v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" :empty="!models.length" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="选择语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
              <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
              <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
              <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
@@ -1187,7 +1210,7 @@ index daaf577..dd8ea75 100644
      }
    } catch (error) {
 diff --git a/packages/nodes/imageGenerationNode/src/index.vue b/packages/nodes/imageGenerationNode/src/index.vue
-index 06f9307..d44c5a0 100644
+index 06f9307..97e747c 100644
 --- a/packages/nodes/imageGenerationNode/src/index.vue
 +++ b/packages/nodes/imageGenerationNode/src/index.vue
 @@ -56,7 +56,7 @@
@@ -1195,7 +1218,7 @@ index 06f9307..d44c5a0 100644
          <promptInput v-else v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
          <div class="promptFooter">
 -          <modelSelect
-+          <modelSelect :models="models"
++          <modelSelect :models="models" :hasSavedModel="!!data.model"
              v-if="editor?.mode !== 'inpaint'"
              :empty="!models.length"
              :modelValue="selectedModel ? data.model : ''"
@@ -1211,14 +1234,14 @@ index 06f9307..d44c5a0 100644
      }
    }).finally(() => {
 diff --git a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
-index e14dfc5..e1c315b 100644
+index e14dfc5..6a1ee11 100644
 --- a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
 +++ b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
 @@ -1,6 +1,6 @@
  <template>
    <footer class="variationFooter">
 -    <modelSelect :modelValue="selectedModel ? settings.model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="busy" placeholder="选择图片模型" :aria-label="`${label}模型`" noDataText="请先在设置中添加图片模型" placement="top-start" @update:modelValue="settings.model = $event" @visibleChange="(visible: boolean) => visible && refreshModels()">
-+    <modelSelect :models="models" :modelValue="selectedModel ? settings.model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="busy" placeholder="选择图片模型" :aria-label="`${label}模型`" noDataText="请先在设置中添加图片模型" placement="top-start" @update:modelValue="settings.model = $event" @visibleChange="(visible: boolean) => visible && refreshModels()">
++    <modelSelect :models="models" :hasSavedModel="!!settings.model" :modelValue="selectedModel ? settings.model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="busy" placeholder="选择图片模型" :aria-label="`${label}模型`" noDataText="请先在设置中添加图片模型" placement="top-start" @update:modelValue="settings.model = $event" @visibleChange="(visible: boolean) => visible && refreshModels()">
        <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
        <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
          <el-option v-for="model in provider.models" :key="model.modelId" :label="model.label" :value="getNodeModelKey(model)">
@@ -1232,7 +1255,7 @@ index e14dfc5..e1c315b 100644
      }
    } catch (error) { if (!disposed) showNodeError(error, "模型读取失败"); }
 diff --git a/packages/nodes/textNode/src/index.vue b/packages/nodes/textNode/src/index.vue
-index 9db891a..040b580 100644
+index 9db891a..09edd81 100644
 --- a/packages/nodes/textNode/src/index.vue
 +++ b/packages/nodes/textNode/src/index.vue
 @@ -30,7 +30,7 @@
@@ -1240,7 +1263,7 @@ index 9db891a..040b580 100644
          <promptInput v-model="promptModel" v-model:text="prompt" :references="referenceMentions" />
          <div class="promptFooter">
 -          <modelSelect :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="generating" placeholder="选择模型" aria-label="生成模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="model = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
-+          <modelSelect :models="models" :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="generating" placeholder="选择模型" aria-label="生成模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="model = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
++          <modelSelect :models="models" :hasSavedModel="!!model" :modelValue="selectedModel ? model : ''" :empty="!models.length" class="modelSelect" filterable :loading="modelsLoading" :disabled="generating" placeholder="选择模型" aria-label="生成模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="model = $event" @visibleChange="(visible: boolean) => visible && loadModels()">
              <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
              <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
              <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
@@ -1295,7 +1318,7 @@ index 702e65e..5d15e9d 100644
  </script>
 
 diff --git a/packages/nodes/videoGenerationNode/src/index.vue b/packages/nodes/videoGenerationNode/src/index.vue
-index 65932d0..0cf1e6d 100644
+index 65932d0..bfe2e2d 100644
 --- a/packages/nodes/videoGenerationNode/src/index.vue
 +++ b/packages/nodes/videoGenerationNode/src/index.vue
 @@ -82,7 +82,7 @@
@@ -1303,7 +1326,7 @@ index 65932d0..0cf1e6d 100644
          <promptInput v-if="!data.retake || (sourceFile && trackClips.length)" v-model="editorModel" :text="data.retake ? combinedPromptText : data.prompt" @update:text="value => { if (!data.retake) data.prompt = value; }" :references="promptReferences" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
          <div class="promptFooter">
 -          <modelSelect
-+          <modelSelect :models="models"
++          <modelSelect :models="models" :hasSavedModel="!!data.model"
              :empty="!models.length"
              :modelValue="selectedModel ? data.model : ''"
              class="modelSelect"

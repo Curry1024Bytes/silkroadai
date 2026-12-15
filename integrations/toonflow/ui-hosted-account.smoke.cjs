@@ -13,6 +13,19 @@ const assert = require('node:assert/strict');
     try {
         const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' });
         const officialRequests = [];
+        const model = (groupId, groupName, priceLabel) => ({
+            providerId: 'llmRoute',
+            modelId: `lr-${groupId}-text`,
+            label: '同名文本模型',
+            groupId,
+            groupName,
+            priceLabel,
+            modality: 'text',
+            reasoningLevels: [],
+        });
+        const standard = model('standard', '标准组', '¥2 / 百万输入 token');
+        const premium = model('premium', '专业组', '¥6 / 百万输入 token');
+        let textModels = [standard, premium];
         let accountRequests = 0;
         let accountStatus = 200;
         let stale = false;
@@ -41,6 +54,7 @@ const assert = require('node:assert/strict');
             const url = new URL(route.request().url());
             if (url.origin !== new URL(browserOrigin).origin) return route.abort();
             const headers = { ...route.request().headers(), 'x-toonflow-local-client': '0' };
+            if (url.pathname === '/api/ai/models') return route.fulfill({ json: { code: 200, data: textModels } });
             if (url.pathname === '/api/settings/get') {
                 const response = await route.fetch({ headers });
                 const data = await response.json();
@@ -86,6 +100,37 @@ const assert = require('node:assert/strict');
                 .locator('.initial')
                 .evaluate((el) => getComputedStyle(el).backgroundColor),
             'rgb(25, 103, 172)',
+        );
+        const trigger = page.locator('.creationPanel .studioTrigger');
+        const picker = page.locator('.studioFields:visible');
+        const fields = picker.locator('.el-select');
+        async function choose(field, label) {
+            await field.locator('.el-select__wrapper').click();
+            await field.getByRole('option', { name: label, exact: true }).click();
+        }
+        await trigger.click();
+        await choose(fields.first(), premium.groupName);
+        await choose(fields.nth(1), premium.label);
+        await picker.getByText(premium.priceLabel, { exact: true }).waitFor();
+        textModels = [standard, { ...premium, priceLabel: '¥7 / 百万输入 token' }];
+        await page.reload();
+        await trigger.getByText(premium.label, { exact: true }).waitFor();
+        assert.equal(await trigger.getAttribute('title'), `${premium.groupName} · ${premium.label}`);
+        await trigger.click();
+        await picker.getByText(textModels[1].priceLabel, { exact: true }).waitFor();
+        textModels = [standard];
+        await page.reload();
+        await trigger.getByText('选择模型', { exact: true }).waitFor();
+        assert.equal(await trigger.getAttribute('title'), standard.groupName);
+        textModels = [standard, premium];
+        await page.reload();
+        await trigger.click();
+        await choose(fields.first(), standard.groupName);
+        await page.reload();
+        await trigger.getByText('选择模型', { exact: true }).waitFor();
+        assert.equal(await trigger.getAttribute('title'), standard.groupName);
+        console.log(
+            'PASS: exact model and current price restored, removed model and group switch require a new choice.',
         );
         await page.getByRole('button', { name: '收起侧栏' }).click();
         await page.getByRole('button', { name: '展开侧栏' }).click();
