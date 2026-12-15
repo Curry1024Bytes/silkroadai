@@ -18,6 +18,7 @@ from uuid import uuid4
 
 
 VPS_ROOT = Path("/data/llmroute-deploy-backups")
+LOGO_ROOT = Path("/data/llmroute/partner-logos")
 MAC_ROOT = Path.home() / "Backups/LLmRoute/deploy-backups"
 SSH_HOST = "llmroute-new"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes"]
@@ -128,6 +129,11 @@ def image_state():
 
 def runtime_paths(images):
     paths = dict.fromkeys(CONFIG_PATHS)
+    # The first pre-deployment backup predates the logo mount.
+    if LOGO_ROOT.exists() or LOGO_ROOT.is_symlink():
+        if not LOGO_ROOT.is_dir() or LOGO_ROOT.resolve() != LOGO_ROOT:
+            raise ValueError("Expected the partner logo directory")
+        paths[str(LOGO_ROOT.relative_to("/"))] = None
     for service in ("silkroadai-portal", "new-api"):
         files = images[service]["compose_files"]
         if not files:

@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ImagePlus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
 import { useLocale, useMessages } from '@/lib/i18n/client';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
+import { LOGO_TYPES, logoFileError } from '@/lib/partner/logo-policy';
 
 interface BrandData {
     brand_name: string;
@@ -27,6 +29,10 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
     const fieldId = useId();
     const [brand, setBrand] = useState<BrandData | null>(null);
     const [form, setForm] = useState<BrandData | null>(null);
+    const fileInput = useRef<HTMLInputElement>(null);
+    const [logo, setLogo] = useState<{ file: File; preview: string } | null>(null);
+    const [failedPreview, setFailedPreview] = useState('');
+    const [dragging, setDragging] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [error, setError] = useState('');
@@ -52,6 +58,23 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
         return () => controller.abort();
     }, [loadAttempt]);
 
+    useEffect(() => {
+        if (logo) return () => URL.revokeObjectURL(logo.preview);
+    }, [logo]);
+
+    function selectLogo(files: FileList | null) {
+        if (saving || !files?.length) return;
+        setSaved(false);
+        const file = files[0];
+        const issue = logoFileError(file);
+        if (issue || files.length !== 1) {
+            setError(issue === 'logo_too_large' ? m.brand.logoTooLarge : m.brand.invalidLogo);
+            return;
+        }
+        setError('');
+        setLogo({ file, preview: URL.createObjectURL(file) });
+    }
+
     function updateField(field: BrandField, value: string) {
         setForm((current) => (current ? { ...current, [field]: value } : current));
         setSaved(false);
@@ -67,7 +90,7 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
         }
         const next: BrandData = {
             brand_name: form.brand_name,
-            logo_url: form.logo_url || null,
+            logo_url: logo ? brand.logo_url : form.logo_url?.trim() || null,
             primary_color: form.primary_color || null,
             support_email: form.support_email || null,
             support_wechat: form.support_wechat || null,
@@ -76,7 +99,7 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
             BRAND_FIELDS.filter((field) => next[field] !== brand[field]).map((field) => [field, next[field]]),
         );
         setError('');
-        if (Object.keys(body).length === 0) {
+        if (!logo && Object.keys(body).length === 0) {
             setSaved(true);
             return;
         }
@@ -84,17 +107,28 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
         setSaving(true);
         setSaved(false);
         try {
+            const fields = JSON.stringify(body);
+            const upload = new FormData();
+            if (logo) {
+                upload.set('brand', fields);
+                upload.set('logo', logo.file);
+            }
             const response = await fetch(BRAND_API, {
                 method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
+                headers: logo ? undefined : { 'Content-Type': 'application/json' },
+                body: logo ? upload : fields,
             });
             const data = await response.json();
             if (!response.ok) {
-                setError(data.message || data.error || m.common.saveFailed);
+                if (data.error === 'logo_too_large') setError(m.brand.logoTooLarge);
+                else if (data.error === 'invalid_logo') setError(m.brand.invalidLogo);
+                else if (data.error === 'logo_storage_unavailable') setError(m.brand.logoUnavailable);
+                else if (data.issues?.logo_url) setError(m.brand.invalidLogoUrl);
+                else setError(data.message || m.common.saveFailed);
                 return;
             }
             if (typeof data.brand?.brand_name !== 'string') throw new Error('Brand response is incomplete');
+            setLogo(null);
             setBrand(data.brand);
             setForm(data.brand);
             setSaved(true);
@@ -106,6 +140,11 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
         }
     }
 
+    const preview =
+        logo?.preview ??
+        (form?.logo_url?.startsWith('https://') || form?.logo_url?.startsWith('http://localhost:')
+            ? form.logo_url
+            : '');
     const inputId = (field: BrandField) => `${fieldId}-${field}`;
     const label = 'mb-1.5 block text-sm font-medium text-portal-ink';
     const input = 'min-w-0 border-portal-line bg-portal-canvas';
@@ -154,29 +193,105 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
                                 className={input}
                             />
                         </div>
-                        <div>
-                            <label htmlFor={inputId('logo_url')} className={label}>
-                                {m.brand.logoUrl}
-                            </label>
-                            <Input
-                                id={inputId('logo_url')}
-                                name="logo_url"
-                                inputMode="url"
-                                value={form.logo_url ?? ''}
-                                onChange={(event) => updateField('logo_url', event.target.value)}
-                                maxLength={500}
-                                className={input}
-                                placeholder="https://..."
-                            />
-                            {form.logo_url?.startsWith('https://') ? (
-                                // eslint-disable-next-line @next/next/no-img-element -- External partner logos may use any HTTPS origin.
-                                <img
-                                    src={form.logo_url}
-                                    alt={m.brand.preview}
-                                    className="mt-2 h-10 max-w-full object-contain object-left"
+                        <fieldset className="min-w-0 space-y-2">
+                            <legend className={label}>{m.brand.logo}</legend>
+                            <div
+                                className={`flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3 ${dragging ? 'border-brand-accent bg-paper-muted' : 'border-portal-line bg-portal-canvas'}`}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    if (!saving) setDragging(true);
+                                }}
+                                onDragLeave={() => setDragging(false)}
+                                onDrop={(event) => {
+                                    event.preventDefault();
+                                    setDragging(false);
+                                    selectLogo(event.dataTransfer.files);
+                                }}
+                            >
+                                <input
+                                    ref={fileInput}
+                                    hidden
+                                    type="file"
+                                    aria-label={m.brand.uploadLogo}
+                                    accept={LOGO_TYPES.join(',')}
+                                    onChange={(event) => {
+                                        selectLogo(event.target.files);
+                                        event.target.value = '';
+                                    }}
                                 />
+                                <div className="flex h-16 w-24 shrink-0 items-center justify-center rounded-lg border border-portal-line bg-surface p-2">
+                                    {preview && preview !== failedPreview ? (
+                                        // eslint-disable-next-line @next/next/no-img-element -- Local object URLs and external partner logos.
+                                        <img
+                                            src={preview}
+                                            alt={m.brand.preview}
+                                            referrerPolicy="no-referrer"
+                                            className="max-h-full max-w-full object-contain"
+                                            onError={() => setFailedPreview(preview)}
+                                        />
+                                    ) : (
+                                        <ImagePlus aria-hidden="true" className="size-6 text-portal-muted" />
+                                    )}
+                                </div>
+                                <div className="min-w-0 flex-1 basis-48 space-y-1.5">
+                                    <div className="flex flex-wrap items-center gap-1">
+                                        <Button
+                                            type="button"
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={() => fileInput.current?.click()}
+                                        >
+                                            {preview ? m.brand.replaceLogo : m.brand.uploadLogo}
+                                        </Button>
+                                        {logo || form.logo_url ? (
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() => {
+                                                    if (logo) {
+                                                        setLogo(null);
+                                                        setError('');
+                                                    } else updateField('logo_url', '');
+                                                }}
+                                            >
+                                                {logo ? m.brand.undoLogo : m.brand.removeLogo}
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                    <p className="text-xs leading-5 text-portal-muted">{m.brand.logoHint}</p>
+                                </div>
+                            </div>
+                            {preview && preview === failedPreview ? (
+                                <p role="alert" className="text-sm text-status-error-text">
+                                    {m.brand.logoLoadFailed}
+                                </p>
                             ) : null}
-                        </div>
+                            {logo ? (
+                                <p role="status" className="break-all text-sm text-portal-muted">
+                                    {logo.file.name} · {m.brand.logoPending}
+                                </p>
+                            ) : (
+                                <div>
+                                    <label htmlFor={inputId('logo_url')} className={label}>
+                                        {m.brand.logoUrl}
+                                    </label>
+                                    <Input
+                                        id={inputId('logo_url')}
+                                        name="logo_url"
+                                        inputMode="url"
+                                        value={form.logo_url ?? ''}
+                                        onChange={(event) => {
+                                            setFailedPreview('');
+                                            updateField('logo_url', event.target.value);
+                                        }}
+                                        maxLength={500}
+                                        className={input}
+                                        placeholder="https://..."
+                                    />
+                                </div>
+                            )}
+                        </fieldset>
                         <div>
                             <label htmlFor={inputId('primary_color')} className={label}>
                                 {m.brand.primaryColor}

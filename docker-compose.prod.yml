@@ -110,6 +110,11 @@ services:
         # verifier (pinned RSA key or trusted CA). Never store DB passwords here.
         volumes:
             - ./deploy/runtime/newapi-pricing:/app/newapi-pricing:ro
+            - type: bind
+              source: /data/llmroute/partner-logos
+              target: /app/partner-logos
+              bind:
+                  create_host_path: false
             - portal_reqlog_data:/app/request-logs
         ports:
             # Bind to loopback only — public traffic must go through the host
@@ -117,6 +122,7 @@ services:
             - '127.0.0.1:3002:3002'
         env_file: .env
         environment:
+            PARTNER_LOGO_DIR: /app/partner-logos
             # 2026-08-15: 本实例曾因 apex /v1 流量未分流(Caddy 已加 @portalv1 →
             # 3011-3013)每 ~10 分钟 OOM 一次。单实例 + 跑全部调度器,不可替代 →
             # 堆上限抬到 8GB 兜底。⚠️ Caddy 那半边改动【不在本仓库】,见

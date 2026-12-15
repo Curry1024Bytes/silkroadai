@@ -20,6 +20,7 @@
 import * as Sentry from '@sentry/nextjs';
 import { prisma } from '@/lib/db';
 import { deleteImages } from '@/lib/r2/client';
+import { sweepUnusedPartnerLogos } from '@/lib/partner/logo-storage';
 
 const INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const SOFT_DELETE_GRACE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -92,19 +93,19 @@ export async function sweepExpiredAndDeleted(now: Date = new Date()): Promise<Im
 export function startImageCleanupScheduler(): void {
     if (timer) return;
 
-    // Initial pass on boot, swallow errors so transient blips don't kill
-    // the Next server. Subsequent ticks already isolate.
-    sweepExpiredAndDeleted().catch((err) => {
-        console.error('[image-cleanup] initial sweep failed:', err);
-        Sentry.captureException(err, { tags: { area: 'image-cleanup-scheduler' } });
-    });
-
-    timer = setInterval(() => {
+    function sweep() {
+        // Share the timer only. Partner logos are retained for as long as they are referenced.
+        sweepUnusedPartnerLogos().catch((err) => {
+            console.error('[partner-logos] cleanup failed:', err);
+            Sentry.captureException(err, { tags: { area: 'partner-logo-cleanup' } });
+        });
         sweepExpiredAndDeleted().catch((err) => {
             console.error('[image-cleanup] scheduled sweep failed:', err);
             Sentry.captureException(err, { tags: { area: 'image-cleanup-scheduler' } });
         });
-    }, INTERVAL_MS);
+    }
+    sweep();
+    timer = setInterval(sweep, INTERVAL_MS);
 
     console.log('Image cleanup scheduler started');
 }
