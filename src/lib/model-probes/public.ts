@@ -79,7 +79,8 @@ export function attachProbeStats(models: PricingModel[], rows: Bucket[], now: Da
                 durationMs: durationCount ? Math.round(duration / durationCount) : null,
             };
         }
-        tariff.probes = { asOf: now.getTime(), paused, groups };
+        // React Server Components require a plain object at the client boundary.
+        tariff.probes = { asOf: now.getTime(), paused, groups: { ...groups } };
     }
 }
 

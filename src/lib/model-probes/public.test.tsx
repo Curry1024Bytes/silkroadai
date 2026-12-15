@@ -36,6 +36,14 @@ const point = {
     durationCount: 1,
 };
 describe('plaza platform stats', () => {
+    it('passes plain group objects to the React client with and without probe results', () => {
+        for (const rows of [[], [point]]) {
+            const row = model();
+            attachProbeStats([row], rows, now, false);
+            expect(Object.getPrototypeOf(row.portal!.probes!.groups)).toBe(Object.prototype);
+        }
+    });
+
     it('switches with the exact tariff and shows confirmed zeros separately from missing history', () => {
         const row = model();
         attachProbeStats(
