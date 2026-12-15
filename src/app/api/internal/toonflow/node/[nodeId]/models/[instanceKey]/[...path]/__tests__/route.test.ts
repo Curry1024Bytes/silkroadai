@@ -41,6 +41,10 @@ vi.mock('@/lib/toonflow/studio-settings', async () => {
         }),
     };
 });
+const { accountPrices, partnerDisplay } = vi.hoisted(() => ({ accountPrices: vi.fn(), partnerDisplay: vi.fn() }));
+vi.mock('@/lib/models/catalog-browser', () => ({ loadBrowserCatalog: accountPrices }));
+vi.mock('@/lib/models/machine-catalog', () => ({ loadCatalogMeta: async () => new Map() }));
+vi.mock('@/lib/partner/display-pricing', () => ({ loadPartnerPriceDisplay: partnerDisplay }));
 vi.mock('@/lib/chat/model-groups', () => ({ getModelGroupMap: vi.fn() }));
 vi.mock('@/lib/newapi/system-token', () => ({ getOrCreateSystemToken: vi.fn() }));
 vi.mock('@/lib/toonflow/access', () => ({ getToonflowConfig: () => ({ selfService: true }) }));
@@ -70,6 +74,11 @@ function request(path = 'models', body?: object) {
 }
 beforeEach(() => {
     vi.clearAllMocks();
+    partnerDisplay.mockResolvedValue({ tenantId: account.tenant_id });
+    accountPrices.mockResolvedValue({
+        tiers: [],
+        models: [{ slug: 'gpt-image-2-1k', pricesByTier: { image: { per_image_cny: 1.25 } } }],
+    });
     vi.stubEnv('TOONFLOW_MANAGED_MODELS_ENABLED', 'true');
     vi.stubGlobal('fetch', fetchMock);
     workspaceFind.mockResolvedValue(row);
@@ -119,8 +128,12 @@ describe('dynamic node model route', () => {
         expect((await request()).status).toBe(403);
         expect((await request()).status).toBe(200);
         expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id, 'studio');
-        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(accountPrices).toHaveBeenCalledWith(account.id, {
+            partner: { tenantId: account.tenant_id },
+            useNewApiGroupNames: true,
+        });
+        expect(getOrCreateSystemToken).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
         expect(beginWorkspaceActivity).not.toHaveBeenCalled();
         expect(endWorkspaceActivity).not.toHaveBeenCalled();
     });
@@ -140,10 +153,13 @@ describe('dynamic node model route', () => {
         expect(workspaceFind).toHaveBeenCalledWith({ where: { instance_key: key } });
         expect(beginWorkspaceActivity).toHaveBeenCalledWith(account.tenant_id, account.id);
         expect(getModelGroupMap).toHaveBeenCalledWith(account.tenant_id, account.id, 'studio');
-        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:3002/v1/models');
-        expect(fetchMock.mock.calls[0][1]?.method).toBe('GET');
+        expect(accountPrices).toHaveBeenCalledWith(account.id, {
+            partner: { tenantId: account.tenant_id },
+            useNewApiGroupNames: true,
+        });
+        expect(getOrCreateSystemToken).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(partnerDisplay).toHaveBeenCalledWith(account.tenant_id, { forOwner: false });
         const payload = await response.json();
         expect(payload.data[0]).toMatchObject({ group_name: 'image', selection_id: expect.any(String) });
         expect(payload.data[0].price_label).toBe('¥1.25/张');
@@ -205,12 +221,12 @@ describe('dynamic node model route', () => {
             Response.json({ data: [{ id: 'gpt-image-2-1k', silkroadai: { pricing: { per_image_cny: 1.25 } } }] });
         fetchMock
             .mockResolvedValueOnce(catalog())
-            .mockResolvedValueOnce(Response.json({ error: { message: '余额不足' } }, { status: 402 }))
-            .mockResolvedValueOnce(catalog());
+            .mockResolvedValueOnce(Response.json({ error: { message: '余额不足' } }, { status: 402 }));
         expect((await request('images/generations?async=true', { model: 'gpt-image-2-1k' })).status).toBe(402);
         expect(taskUpsert).not.toHaveBeenCalled();
         expect((await request()).status).toBe(200);
-        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
+        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        expect(accountPrices).toHaveBeenCalledTimes(1);
         expect(endWorkspaceActivity).toHaveBeenCalledTimes(2);
     });
 });

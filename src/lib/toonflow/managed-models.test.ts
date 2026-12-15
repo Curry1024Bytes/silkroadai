@@ -7,6 +7,10 @@ import { getToonflowConfig } from './access';
 import { resolveActiveStudioAccount } from './grants';
 import { handleManagedModels, handleManagedModelsForUser } from './managed-models';
 
+const { loadPrices, partnerDisplay } = vi.hoisted(() => ({ loadPrices: vi.fn(), partnerDisplay: vi.fn() }));
+vi.mock('@/lib/models/catalog-browser', () => ({ loadBrowserCatalog: loadPrices }));
+vi.mock('@/lib/models/machine-catalog', () => ({ loadCatalogMeta: async () => new Map() }));
+vi.mock('@/lib/partner/display-pricing', () => ({ loadPartnerPriceDisplay: partnerDisplay }));
 const { tasks, submissions } = vi.hoisted(() => ({
     tasks: { upsert: vi.fn(), findUnique: vi.fn() },
     submissions: { findUnique: vi.fn(), createMany: vi.fn(), update: vi.fn() },
@@ -91,6 +95,15 @@ async function callWorkspace(path: string, body?: object) {
 }
 beforeEach(() => {
     vi.clearAllMocks();
+    partnerDisplay.mockResolvedValue({});
+    loadPrices.mockResolvedValue({
+        tiers: [],
+        models: [
+            { slug: 'gpt-6.1-sol', pricesByTier: { text: { input_cny_per_1m: 1, output_cny_per_1m: 10 } } },
+            { slug: 'gpt-image-2-1k', pricesByTier: { image: { per_image_cny: 1.25 } } },
+            { slug: 'sd-2-mini', pricesByTier: { SD特惠: { billing_details: perSecond } } },
+        ],
+    });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubEnv('TOONFLOW_MANAGED_MODELS_ENABLED', 'true');
     vi.mocked(getToonflowConfig).mockReturnValue({} as NonNullable<ReturnType<typeof getToonflowConfig>>);
@@ -125,19 +138,13 @@ describe('managed Studio model relay', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
     it('returns price metadata from authenticated tenant-specific model catalogs', async () => {
-        fetchMock.mockImplementation(async (_url, options) => {
-            const key = new Headers(options?.headers).get('authorization');
-            const id = key?.endsWith('text') ? 'gpt-6.1-sol' : key?.endsWith('image') ? 'gpt-image-2-1k' : 'sd-2-mini';
-            if (id === 'sd-2-mini') return Response.json({ data: [videoItem(id)] });
-            return Response.json({
-                data: [{ id, silkroadai: { pricing: { per_image_cny: 1.25 } } }, { id: 'unapproved' }],
-            });
-        });
         const result = await call('models');
         const data = (await result.json()).data;
         expect(data.map((item: { id: string }) => item.id)).toEqual(['gpt-6.1-sol', 'gpt-image-2-1k', 'sd-2-mini']);
         expect(data[1].price_label).toBe('¥1.25/张');
-        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
+        expect(loadPrices).toHaveBeenCalledTimes(1);
+        expect(getOrCreateSystemToken).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
         expect(JSON.stringify(data)).not.toContain('sk-test');
     });
     it('keeps duplicate text models distinct and honors the selected tariff even when it costs more', async () => {
@@ -147,6 +154,18 @@ describe('managed Studio model relay', () => {
             { group: 'premium', name: '官方', tier: 'official' },
         ];
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[id, { group: 'text', choices }]]));
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: [
+                {
+                    slug: id,
+                    pricesByTier: {
+                        cheap: { input_cny_per_1m: 1, output_cny_per_1m: 10 },
+                        official: { input_cny_per_1m: 8, output_cny_per_1m: 10 },
+                    },
+                },
+            ],
+        });
         fetchMock.mockImplementation(async (_url, options) => {
             if (options?.method === 'POST') return new Response('data: done');
             const premium = new Headers(options?.headers).get('authorization')?.endsWith('premium');
@@ -179,6 +198,10 @@ describe('managed Studio model relay', () => {
             { group: 'image-premium', name: '专业', tier: 'b' },
         ];
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[id, { group: 'image', choices }]]));
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: [{ slug: id, pricesByTier: { a: { per_image_cny: 1 }, b: { per_image_cny: 3 } } }],
+        });
         fetchMock.mockImplementation(async (_url, options) => {
             if (options?.method === 'POST') return Response.json({ data: { task_id: 'chosen_image' } });
             const premium = new Headers(options?.headers).get('authorization')?.endsWith('image-premium');
@@ -227,15 +250,18 @@ describe('managed Studio model relay', () => {
         for (const id of official) map.set(id, { group: 'official' });
         for (const id of wan) map.set(id, { group: 'wan' });
         vi.mocked(getModelGroupMap).mockResolvedValue(map);
-        fetchMock.mockImplementation(async (_url, options) => {
-            const key = new Headers(options?.headers).get('authorization');
-            if (key?.endsWith('official'))
-                return Response.json({ data: official.map((id) => videoItem(id, perToken)) });
-            if (key?.endsWith('wan'))
-                return Response.json({
-                    data: wan.map((id) => videoItem(id, { ...perSecond, resolution_prices: {}, default_price: 2 })),
-                });
-            return Response.json({ data: special.map((id) => videoItem(id)) });
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: [
+                ...special.map((slug) => ({ slug, pricesByTier: { SD特惠: { billing_details: perSecond } } })),
+                ...official.map((slug) => ({ slug, pricesByTier: { official: { billing_details: perToken } } })),
+                ...wan.map((slug) => ({
+                    slug,
+                    pricesByTier: {
+                        wan: { billing_details: { ...perSecond, resolution_prices: {}, default_price: 2 } },
+                    },
+                })),
+            ],
         });
         const data = (await (await callWorkspace('models')).json()).data;
         expect(data).toHaveLength(21);
@@ -248,7 +274,8 @@ describe('managed Studio model relay', () => {
             expect.objectContaining({ resolution: '720p', max_seconds: 4, ratios: ['16:9'] }),
         ]);
         expect(options(wan[5])).toEqual([expect.objectContaining({ resolution: '1080p', rate: 2 })]);
-        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(loadPrices).toHaveBeenCalledTimes(1);
+        expect(getOrCreateSystemToken).not.toHaveBeenCalled();
     });
     it('intersects exact SKU access with current prices and rejects stale or unquoted inputs before claiming', async () => {
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map([['sd-2-mini-480-novideo', { group: 'SD特惠' }]]));
@@ -310,22 +337,15 @@ describe('managed Studio model relay', () => {
             workspace_id: 'workspace',
         });
     });
-    it('keeps only models authenticated by their own group if other groups fail', async () => {
-        vi.mocked(getOrCreateSystemToken).mockImplementation(async (_user, group) => {
-            if (group === 'image') throw new Error('token unavailable');
-            return 'sk-test-' + (group === 'text' ? 'text' : 'video');
+    it('only lists exact account tariffs and rechecks the credential before claiming a generation', async () => {
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: [
+                { slug: 'gpt-6.1-sol', pricesByTier: { text: { input_cny_per_1m: 1, output_cny_per_1m: 2 } } },
+                { slug: 'gpt-image-2-1k', pricesByTier: { other: { per_image_cny: 1.25 } } },
+            ],
         });
-        fetchMock.mockImplementation(async (_url, options) => {
-            const key = new Headers(options?.headers).get('authorization');
-            if (key?.endsWith('video')) return new Response(null, { status: 503 });
-            return Response.json({
-                data: [
-                    { id: 'gpt-6.1-sol' },
-                    { id: 'sd-2-mini' },
-                    { id: 'gpt-image-2-1k', silkroadai: { pricing: { per_image_cny: 1.25 } } },
-                ],
-            });
-        });
+        vi.mocked(getOrCreateSystemToken).mockRejectedValue(new Error('token unavailable'));
         const result = await callWorkspace('models');
         expect(result.status).toBe(200);
         expect((await result.json()).data).toEqual([expect.objectContaining({ id: 'gpt-6.1-sol' })]);
@@ -335,10 +355,11 @@ describe('managed Studio model relay', () => {
         });
         expect(generation.status).toBe(502);
         expect(submissions.createMany).not.toHaveBeenCalled();
-        expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'image', account.tenant_id, true);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
     it('distinguishes complete catalog failure from an account with no routes', async () => {
-        fetchMock.mockImplementation(async () => new Response(null, { status: 502 }));
+        loadPrices.mockRejectedValueOnce(new Error('catalog unavailable'));
         expect((await call('models')).status).toBe(502);
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map());
         const result = await call('models');
@@ -405,21 +426,20 @@ describe('managed Studio model relay', () => {
                 ['gpt-image-unavailable', { group: 'image' }],
             ]),
         );
-        fetchMock.mockResolvedValue(
-            Response.json({
-                data: [
-                    ...[
-                        'gpt-image-2',
-                        'gpt-image-2.5-flare',
-                        'gpt-image-2.5-sunburst',
-                        'nano-banana',
-                        'gpt-image-unrouted',
-                    ].map((id) => ({ id, silkroadai: { pricing: componentPrice } })),
-                    { id: 'gpt-image-2-1k', silkroadai: { pricing: { per_image_cny: 1.25 } } },
-                    { id: 'gpt-image-unpriced', silkroadai: { pricing: null } },
-                ],
-            }),
-        );
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: [
+                ...[
+                    'gpt-image-2',
+                    'gpt-image-2.5-flare',
+                    'gpt-image-2.5-sunburst',
+                    'nano-banana',
+                    'gpt-image-unrouted',
+                ].map((slug) => ({ slug, pricesByTier: { image: componentPrice } })),
+                { slug: 'gpt-image-2-1k', pricesByTier: { image: { per_image_cny: 1.25 } } },
+                { slug: 'gpt-image-unpriced', pricesByTier: { image: null } },
+            ],
+        });
         const { data } = await (await call('models')).json();
         expect(data.map((item: { id: string }) => item.id)).toEqual([
             'gpt-image-2',

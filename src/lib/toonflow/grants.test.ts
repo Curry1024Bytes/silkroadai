@@ -219,7 +219,7 @@ describe('Studio tenant-bound grants', () => {
     });
 
     it('resolves a model service identity only with an unrevoked, unexpired bound grant', async () => {
-        expect(await resolveActiveStudioAccount(userId)).toEqual({ id: userId, tenant_id: tenantId });
+        expect(await resolveActiveStudioAccount(userId)).toEqual({ id: userId, tenant_id: tenantId, forOwner: true });
         expect(db.toonflowGrant.findFirst).toHaveBeenCalledWith({
             where: expect.objectContaining({
                 user_id: userId,

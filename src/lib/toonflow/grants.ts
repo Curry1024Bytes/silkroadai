@@ -418,7 +418,12 @@ export async function resolveActiveStudioAccount(userId: string) {
         },
         select: { user_id: true },
     });
-    return grant ? { id: user.id, tenant_id: user.tenant_id } : null;
+    if (!grant) return null;
+    return {
+        id: user.id,
+        tenant_id: user.tenant_id,
+        ...(account.tenant.partner_owner_id === user.id && { forOwner: true }),
+    };
 }
 
 export async function revokeStudioGrant(portalCookie: string) {

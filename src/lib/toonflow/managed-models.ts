@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { loadBrowserCatalog } from '@/lib/models/catalog-browser';
+import { loadCatalogMeta } from '@/lib/models/machine-catalog';
+import { loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { getModelGroupMap } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
 import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
@@ -25,7 +28,7 @@ const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[
 const BODY_LIMIT = 16 * 1024 * 1024;
 const MEDIA_LIMIT = 100 * 1024 * 1024;
 type Kind = 'image' | 'video' | 'audio';
-type Account = { id: string; tenant_id: string | null };
+type Account = { id: string; tenant_id: string | null; forOwner?: boolean };
 type JsonObject = Record<string, unknown>;
 
 function error(message: string, status: number) {
@@ -85,6 +88,7 @@ function matchesMediaType(kind: Kind, type: unknown) {
 type StudioRoute = {
     id: string;
     group: string;
+    tier: string;
     groupId: string;
     groupName: string;
     selectionId: string;
@@ -128,7 +132,7 @@ async function routesFor(account: Account) {
             // Toonflow persists a provider/model pair. Use a stable identity even if a
             // second group is added later or the operator renames the display label.
             const selectionId = 'lr-' + groupId + '-' + createHash('sha256').update(id).digest('hex').slice(0, 24);
-            const route = { id, group, groupId, groupName: name || group, selectionId, video };
+            const route = { id, group, tier, groupId, groupName: name || group, selectionId, video };
             routes.set(selectionId, route);
             legacy.set(id, legacy.has(id) ? null : route);
         }
@@ -217,21 +221,31 @@ async function readCatalog(key: string, signal: AbortSignal) {
     return Array.isArray(data) ? data.map(record) : [];
 }
 
-async function listModels(account: Account, signal: AbortSignal) {
+async function listModels(account: Account) {
     const { routes, profiles } = await routesFor(account);
-    const groups = [...new Set([...routes.values()].map((route) => route.group))];
-    const catalogs = await Promise.allSettled(
-        groups.map(async (group) => {
-            return [group, await readCatalog(await token(account, group), signal)] as const;
-        }),
-    );
-    // Only the catalog authenticated for the selected group can authorize its models.
-    const byGroup = new Map(catalogs.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])));
-    if (groups.length && !byGroup.size) throw new Error('catalog unavailable');
-    const data = [...routes.values()].flatMap(({ id, group, groupId, groupName, selectionId, video }) => {
-        const match = byGroup.get(group)?.find((item) => item.id === id);
-        if (!match) return [];
-        const meta = record(match.silkroadai);
+    const headers = { 'Cache-Control': 'no-store' };
+    if (!routes.size) return NextResponse.json({ object: 'list', data: [] }, { headers });
+    // Read account prices in one pass. Resolving a private key for every visible
+    // group here exhausts the per-account quota for key reads on a cold start.
+    const partner = await loadPartnerPriceDisplay(account.tenant_id, { forOwner: account.forOwner === true });
+    if (isPartnerTenant(account.tenant_id) && !partner) throw new Error('partner catalog unavailable');
+    const [catalog, metadata] = await Promise.all([
+        loadBrowserCatalog(account.id, { partner, useNewApiGroupNames: true }),
+        loadCatalogMeta(),
+    ]);
+    const prices = new Map(catalog.models.map((model) => [model.slug, model.pricesByTier]));
+    const groupLabels = new Map(catalog.tiers.map((tier) => [tier.key, tier.label]));
+    const data = [...routes.values()].flatMap(({ id, tier, groupId, groupName, selectionId, video }) => {
+        const pricing = prices.get(id)?.[tier];
+        if (!pricing) return [];
+        const info = metadata.get(id);
+        const meta = {
+            type: categorizeByType(id),
+            tier,
+            display_name: info?.display_name ?? id,
+            context_window: info?.context_window ?? undefined,
+            pricing,
+        };
         const profile = profiles.get(id);
         const image = profile?.kind === 'image';
         const audio = profile?.kind === 'audio';
@@ -253,13 +267,12 @@ async function listModels(account: Account, signal: AbortSignal) {
                 ? imagePriceLabel(meta.pricing)
                 : priceLabel(meta.pricing);
         if (image && label === undefined) return [];
-        // These fields come from the existing key-specific public catalog.
         return [
             {
                 id,
                 selection_id: selectionId,
                 group_id: groupId,
-                group_name: groupName,
+                group_name: groupLabels.get(tier) || groupName,
                 modality: profile?.kind ?? 'text',
                 ...(image ? { image_options: imageOptions(profile) } : {}),
                 ...(audio ? { audio_rate: ratePerCall } : {}),
@@ -275,7 +288,7 @@ async function listModels(account: Account, signal: AbortSignal) {
             },
         ];
     });
-    return NextResponse.json({ object: 'list', data }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ object: 'list', data }, { headers });
 }
 
 function taskKey(account: Account, kind: Kind, taskId: string) {
@@ -435,7 +448,7 @@ export async function handleManagedModelsForUser(
     const path = segments.join('/');
     const search = req.nextUrl.search;
     try {
-        if (req.method === 'GET' && path === 'models' && !search) return await listModels(account, req.signal);
+        if (req.method === 'GET' && path === 'models' && !search) return await listModels(account);
         if (req.method === 'POST') {
             const isText = path === 'chat/completions' && !search;
             const isImage = ['images/generations', 'images/edits'].includes(path) && search === '?async=true';
