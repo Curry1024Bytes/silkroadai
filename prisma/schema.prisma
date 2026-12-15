@@ -540,6 +540,16 @@ model ToonflowLaunchTicket {
 }
 
 // Studio owns the public task ID and captures the billing group at acceptance.
+// Shared capability policy for a public model. Account access and prices come from the authenticated catalog.
+model StudioModelSetting {
+  slug      String   @id
+  policy    Json
+  revision  Int      @default(1)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("studio_model_settings")
+}
+
 model ToonflowModelTask {
   kind       String
   task_id    String

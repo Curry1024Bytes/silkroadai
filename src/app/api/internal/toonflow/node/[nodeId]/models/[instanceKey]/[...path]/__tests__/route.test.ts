@@ -26,6 +26,21 @@ vi.mock('@/lib/db', () => {
     };
     return { prisma: { ...client, $transaction: (action: (tx: typeof client) => unknown) => action(client) } };
 });
+vi.mock('@/lib/toonflow/studio-settings', async () => {
+    const { builtinProfile } = await import('@/lib/toonflow/capabilities');
+    const { getActiveSdSpecialModels } = await import('@/lib/sd-special-video');
+    return {
+        loadStudioProfiles: vi.fn(async () => {
+            const map = await getModelGroupMap();
+            return new Map(
+                [...map.keys(), ...getActiveSdSpecialModels()].flatMap((id) => {
+                    const profile = builtinProfile(id);
+                    return profile ? [[id, profile] as const] : [];
+                }),
+            );
+        }),
+    };
+});
 vi.mock('@/lib/chat/model-groups', () => ({ getModelGroupMap: vi.fn() }));
 vi.mock('@/lib/newapi/system-token', () => ({ getOrCreateSystemToken: vi.fn() }));
 vi.mock('@/lib/toonflow/access', () => ({ getToonflowConfig: () => ({ selfService: true }) }));

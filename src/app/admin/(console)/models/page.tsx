@@ -6,6 +6,7 @@ import PayPageLayout from '@/components/PayPageLayout';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import ModelPublishDialog from '@/components/admin/ModelPublishDialog';
 import type { ModelPublishPreview, ModelPublishSelection } from '@/lib/admin/model-publish';
+import { StudioCell, StudioDialog, useStudioSettings } from '@/components/admin/StudioModelSettings';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import PaginationBar from '@/components/PaginationBar';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
@@ -299,6 +300,7 @@ function ModelsContent() {
     const [form, setForm] = useState<ModelFormData>(emptyForm);
     const [saving, setSaving] = useState(false);
 
+    const studio = useStudioSettings(models);
     const [syncOpen, setSyncOpen] = useState(false);
     const [publishPreview, setPublishPreview] = useState<ModelPublishPreview | null>(null);
     const [publishLoading, setPublishLoading] = useState(false);
@@ -845,6 +847,9 @@ function ModelsContent() {
                                 <th className="px-4 py-3 text-left font-medium">{t.colName}</th>
                                 <th className="px-4 py-3 text-left font-medium">{t.colVendor}</th>
                                 <th className="px-4 py-3 text-left font-medium">{t.colModality}</th>
+                                <th className="px-4 py-3 text-left font-medium">
+                                    {locale === 'en' ? 'Studio' : '创作台'}
+                                </th>
                                 <th className="px-4 py-3 text-left font-medium">{t.colUpstream}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colSortOrder}</th>
                                 <th className="px-4 py-3 text-center font-medium">{t.colEnabled}</th>
@@ -895,6 +900,13 @@ function ModelsContent() {
                                             >
                                                 {model.modality}
                                             </span>
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            {model.tenant_id === PLATFORM_TENANT_ID ? (
+                                                <StudioCell settings={studio} slug={model.slug} en={locale === 'en'} />
+                                            ) : (
+                                                '—'
+                                            )}
                                         </td>
                                         <td
                                             className={`px-4 py-3 text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}
@@ -1259,6 +1271,9 @@ function ModelsContent() {
                 </div>
             )}
 
+            {studio.current && (
+                <StudioDialog entry={studio.current} settings={studio} dark={isDark} en={locale === 'en'} />
+            )}
             {syncOpen && (
                 <NewApiSyncDialog
                     locale={locale}

@@ -1,0 +1,12 @@
+    async generateAudio(this: ProviderContext, request: { model: string; text: string; other?: Record<string, unknown>; images?: MediaInput[]; audios?: MediaInput[] }) {
+        if (request.images?.length || request.audios?.length) throw new Error('请在模型设置中填写参考音频的 HTTPS 地址。');
+        const raw = request.other?.referenceAudioUrl;
+        if (raw != null && typeof raw !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
+        const url = raw?.trim() ? publicHttpsUrl(raw.trim()) : undefined;
+        const task = await submit(this, 'audio', keyFor(), '/audio/generations', {
+            model: request.model,
+            prompt: request.text,
+            ...(url ? { references: [{ type: 'audio', role: 'reference', url }] } : {}),
+        });
+        return waitForTask(this, task, keyFor());
+    },

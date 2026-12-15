@@ -29,6 +29,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
     {id:"sd-2-mini", modality: "video", video_options:[spec]},
     {id:"wan3.0-1080p-官方版", modality:"video", video_options:[{...spec,resolution:"1080p",max_seconds:30}]},
     {id:"doubao-seedance-2-5-260628", modality:"video", video_options:[{...spec,resolution:"720p",unit:"cny_per_million_tokens",rate:50,tokens_per_second:21600}]},
+    {id:"new-image",modality:"image",image_options:{sizes:{"1K":{"1:1":"1024x1024"}},qualities:["medium"],reference:false}},
+    {id:"seed-audio-1.5",modality:"audio",audio_rate:0.15,supports_reference:true},
     {id:"invalid", modality:"video", video_options:[{...spec,min_seconds:50}]},
     {id:"unexpected", modality:"image"},
   ] });
@@ -55,6 +57,15 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
       : returnTopLevelFormat ? { b64_json:"AQID" } : {url:"data:image/webp;base64,BAUG", b64_json:"BAUG"};
     return Response.json({ code: "success", data: { status: "SUCCESS", data: { data: [item], ...(returnTopLevelFormat ? {output_format:"jpeg"} : {}) } } });
   }
+  if (request.method === "POST" && path === "/v1/audio/generations") {
+    const {studio_submission_id, ...payload} = await request.json() as Record<string, unknown>;
+    assert.equal(studio_submission_id,checkpointSubmissionId);
+    assert.deepEqual(payload,{model:"seed-audio-1.5",prompt:"voice",references:[{type:"audio",role:"reference",url:"https://example.org/sample.mp3"}]});
+    submissions.set(String(studio_submission_id), {kind:"audio", task_id:"audio_123"});
+    return Response.json({id:"audio_123",status:"queued"});
+  }
+  if (path === "/v1/audio/generations/audio_123") return Response.json({status:"completed"});
+  if (path === "/v1/audio/generations/audio_123/artifacts/audio") return new Response(new Uint8Array([73,68,51]), {headers:{"Content-Type":"audio/mpeg"}});
   if (request.method === "POST" && path === "/v1/videos") {
     const {studio_submission_id,...payload} = await request.json() as Record<string, unknown>;
     assert.equal(studio_submission_id,checkpointSubmissionId);
@@ -75,7 +86,7 @@ try {
   assert.equal(settings.customProviders[0].models[0].label, "Text Test");
   assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
   assert.equal(settings.toonflowAccount, null);
-  assert.equal(settings.llmrouteCatalog.length, 8);
+  assert.equal(settings.llmrouteCatalog.length, 10);
   assert.ok(!JSON.stringify(settings).includes("private-key"));
   const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
   preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
@@ -88,7 +99,7 @@ try {
   assert.equal(configured.provider.apiKey,"llmroute-managed");
   await assert.rejects(getConfiguredModel("llmRoute","unexpected"));
   const media = await listMediaProviders();
-  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","sd-2-mini","wan3.0-1080p-官方版","doubao-seedance-2-5-260628"]);
+  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","new-image","sd-2-mini","wan3.0-1080p-官方版","doubao-seedance-2-5-260628","seed-audio-1.5"]);
   const picker = (await listMediaModels()).filter(item=>item.type === "video");
   assert.equal(picker.length,3);
   assert.ok(picker.every(item=>item.supportsPrice));
@@ -158,5 +169,17 @@ try {
   const recovered = await provider.resumeTask!({kind:"image",submissionId:lostId});
   assert.equal(recovered[0].type,"base64");
   assert.deepEqual(requests.slice(-3), ["POST /v1/images/generations", "GET /v1/studio-submissions/" + lostId, "GET /v1/images/tasks/image_123"]);
+  loseImageResponse = false;
+  await provider.generateImage!({model:"new-image",prompt:"draft",size:"1K",ratio:"1:1"});
+  assert.deepEqual(imageSubmissions.at(-1),{model:"new-image",prompt:"draft",size:"1024x1024",quality:"medium",n:1});
+  await assert.rejects(provider.generateImage!({model:"new-image",prompt:"draft",size:"2K",ratio:"1:1"}));
+  const sound = {providerId:"llmRoute",modelId:"seed-audio-1.5",prompt:"voice"};
+  assert.equal((await getMediaPrice(undefined,"audio",sound))?.totalAmount,0.15);
+  const result = await provider.generateAudio!({model:sound.modelId,text:sound.prompt,other:{referenceAudioUrl:"https://example.org/sample.mp3"}});
+  assert.equal(result[0].mimeType,"audio/mpeg");
+  assert.equal(result[0].mediaType,"audio");
+  const resumed = await provider.resumeTask!({kind:"audio",submissionId:checkpointSubmissionId});
+  assert.equal(resumed[0].mimeType,"audio/mpeg");
+  assert.equal(requests.filter(item=>item==="POST /v1/audio/generations").length,1);
   console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
 } finally { server.stop(true); }

@@ -15,6 +15,21 @@ vi.mock('@/lib/db', () => {
     const client = { toonflowModelTask: tasks, toonflowModelSubmission: submissions };
     return { prisma: { ...client, $transaction: (action: (tx: typeof client) => unknown) => action(client) } };
 });
+vi.mock('@/lib/toonflow/studio-settings', async () => {
+    const { builtinProfile } = await import('@/lib/toonflow/capabilities');
+    const { getActiveSdSpecialModels } = await import('@/lib/sd-special-video');
+    return {
+        loadStudioProfiles: vi.fn(async () => {
+            const map = await getModelGroupMap();
+            return new Map(
+                [...map.keys(), ...getActiveSdSpecialModels()].flatMap((id) => {
+                    const profile = builtinProfile(id);
+                    return profile ? [[id, profile] as const] : [];
+                }),
+            );
+        }),
+    };
+});
 vi.mock('@/lib/chat/model-groups', () => ({ getModelGroupMap: vi.fn() }));
 vi.mock('@/lib/newapi/system-token', () => ({ getOrCreateSystemToken: vi.fn() }));
 vi.mock('./access', () => ({ getToonflowConfig: vi.fn(), identifyWorkspace: vi.fn(() => 'customer') }));
@@ -606,5 +621,54 @@ describe('managed Studio model relay', () => {
         );
         expect((await call('videos/task_abc/content')).status).toBe(502);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('studio audio and dynamic media settings', () => {
+    const model = 'seed-audio-1.5';
+    const path = 'audio/generations';
+    const quote = { version: 1, mode: 'media', unit: 'cny_per_request', default_price: 0.3, resolution_prices: {} };
+    const catalog = (billing_details: unknown) =>
+        Response.json({ data: [{ id: model, silkroadai: { type: 'audio', pricing: { billing_details } } }] });
+    beforeEach(() => {
+        vi.mocked(getModelGroupMap).mockResolvedValue(new Map([[model, { group: 'audio' }]]));
+    });
+    it('binds the native audio task to the workspace, user and charged group and rejects duplicate submissions', async () => {
+        tasks.upsert.mockResolvedValue({ group: 'audio', workspace_id: 'workspace' });
+        fetchMock
+            .mockResolvedValueOnce(catalog(quote))
+            .mockResolvedValueOnce(Response.json({ id: 'task_audio', status: 'queued' }));
+        const body = { model, prompt: 'test', studio_submission_id: submissionId };
+        expect((await callWorkspace(path, body)).status).toBe(200);
+        expect(tasks.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: {
+                    kind: 'audio',
+                    task_id: 'task_audio',
+                    user_id: account.id,
+                    tenant_id: account.tenant_id,
+                    group: 'audio',
+                    workspace_id: 'workspace',
+                },
+            }),
+        );
+        submissions.findUnique.mockResolvedValue({ workspace_id: 'workspace', task_id: 'task_audio', kind: 'audio' });
+        expect((await callWorkspace(path, body)).status).toBe(409);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    it('blocks wrong billing modes before claiming a task and checks artifact type and workspace', async () => {
+        fetchMock.mockResolvedValueOnce(catalog(perSecond));
+        expect((await callWorkspace(path, { model, prompt: 'test', studio_submission_id: submissionId })).status).toBe(
+            403,
+        );
+        expect(submissions.createMany).not.toHaveBeenCalled();
+        const artifact = path + '/task_audio/artifacts/audio';
+        tasks.findUnique.mockResolvedValueOnce({ group: 'audio', workspace_id: 'other' });
+        expect((await callWorkspace(artifact)).status).toBe(404);
+        tasks.findUnique.mockResolvedValue({ group: 'audio', workspace_id: 'workspace' });
+        fetchMock.mockResolvedValueOnce(new Response('invalid', { headers: { 'content-type': 'video/mp4' } }));
+        expect((await callWorkspace(artifact)).status).toBe(502);
+        fetchMock.mockResolvedValueOnce(new Response('ID3', { headers: { 'content-type': 'audio/mpeg' } }));
+        expect(await (await callWorkspace(artifact)).text()).toBe('ID3');
     });
 });

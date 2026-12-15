@@ -8,13 +8,19 @@ const marker = "llmroute-managed";
 const mediaIds = new Set(hostedMediaIds);
 const videoOption = z.object({
   resolution: z.enum(["480p", "720p", "1080p", "4k"]),
-  min_seconds: z.number().int().min(1).max(30), max_seconds: z.number().int().min(1).max(30),
+  min_seconds: z.number().int().min(1).max(120), max_seconds: z.number().int().min(1).max(120),
   ratios: z.array(z.string().regex(/^\d+:\d+$/)).min(1).max(10),
   unit: z.enum(["cny_per_second", "cny_per_million_tokens"]), rate: z.number().finite().nonnegative(),
   tokens_per_second: z.number().finite().positive().optional(),
 }).refine(spec => spec.min_seconds <= spec.max_seconds && (spec.unit === "cny_per_second" || !!spec.tokens_per_second));
+const imageOptions = z.object({
+  sizes: z.record(z.string().regex(/^(?:[124]K|\d{2,4}x\d{2,4})$/), z.record(z.string().regex(/^\d+:\d+$/),z.string().regex(/^\d{2,4}x\d{2,4}$/))),
+  qualities: z.array(z.enum(["low","medium","high","xhigh","max"])).min(1), reference: z.boolean(),
+}).refine(spec => Object.keys(spec.sizes).length > 0 && Object.values(spec.sizes).every(r => Object.keys(r).length > 0));
 const catalogSchema = z.object({ data: z.array(z.object({
-  id: z.string(), modality: z.enum(["text", "image", "video"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
+  id: z.string(), modality: z.enum(["text", "image", "video", "audio"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
+  image_options: imageOptions.optional().catch(undefined),
+  supports_reference: z.boolean().optional(), audio_rate: z.number().nonnegative().finite().optional().catch(undefined),
   video_options: z.array(videoOption).min(1).max(4).optional().catch(undefined),
   pricing: z.json().optional(), price: z.json().optional(), price_label: z.string().optional(),
   context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
@@ -52,7 +58,10 @@ export async function refreshHostedCatalog(fresh = false) {
       const parsed = catalogSchema.parse(await response.json());
       const available = parsed.data.filter(item => {
         if (item.modality === "video") return !!item.video_options && !mediaIds.has(item.id) && !!item.id.trim() && item.id.length <= 200;
-        return item.modality === "text" || mediaIds.has(item.id);
+        if (item.modality === "text") return true;
+        if (!item.id.trim() || item.id.length > 200) return false;
+        if (item.modality === "audio") return item.audio_rate != null;
+        return !!item.image_options || mediaIds.has(item.id);
       });
       cache.items = [...new Map(available.map(item => [item.id, item])).values()];
       cache.expiresAt = Date.now() + 60000;
@@ -94,12 +103,43 @@ export function preserveUnmanagedSettings(settings: Record<string, unknown>, pre
 }
 
 export function hostedMediaAvailable(model: string) {
-  return scopedCatalog().items.some(item => item.id === model && item.modality === "image");
+  return scopedCatalog().items.some(item => item.id === model && item.modality === "image" && !item.image_options);
 }
 
 export function hostedMediaLabel(model: string) {
   const item = scopedCatalog().items.find(item => item.id === model);
   return item?.display_name || item?.displayName || item?.label;
+}
+
+export function hostedImageSpec(id: string) {
+  return scopedCatalog().items.find(item => item.id === id && item.modality === "image")?.image_options;
+}
+
+export function hostedImages() {
+  return scopedCatalog().items.filter(item => item.modality === "image" && item.image_options).map(item => {
+    const spec = item.image_options!;
+    return {
+      id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "image",
+      mode: spec.reference ? ["text", "singleImage"] : ["text"],
+      imageSizes: Object.keys(spec.sizes), imageRatios: Object.keys(Object.values(spec.sizes)[0]!),
+      rules: [{ type: "select", field: "quality", title: "画质", value: spec.qualities[0],
+        options: spec.qualities.map(value => ({ label: value, value })) }],
+    };
+  });
+}
+
+export function hostedAudioModels() {
+  return scopedCatalog().items.filter(item => item.modality === "audio").map(item => ({
+    id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "audio", mode: ["text"],
+    rules: item.supports_reference ? [{ type: "input", field: "referenceAudioUrl", title: "参考音频 HTTPS 地址", value: "", required: false }] : [],
+  }));
+}
+
+export async function hostedAudioPrice(modelId: string, fresh: boolean) {
+  await refreshHostedCatalog(fresh);
+  const totalAmount = scopedCatalog().items.find(item => item.id === modelId && item.modality === "audio")?.audio_rate;
+  if (totalAmount == null) return null;
+  return { price: `预估 ¥${totalAmount}`, tips: `¥${totalAmount}/次`, totalAmount };
 }
 
 // Keep provider code immutable. Only data from this workspace's catalog enters the picker.
@@ -110,7 +150,7 @@ export function hostedVideoModels() {
       duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),
       resolution: [spec.resolution], ratio: spec.ratios,
     })),
-    rules: [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }],
+    rules: item.supports_reference === false ? [] : [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }],
   }));
 }
 

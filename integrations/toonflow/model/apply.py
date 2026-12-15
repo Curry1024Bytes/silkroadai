@@ -78,6 +78,22 @@ def configure_hosted_images(source):
     return source
 
 
+def configure_hosted_audio(source):
+    source = replace_once(source, "type Task = { kind: 'image' | 'video';", "type Task = { kind: 'image' | 'video' | 'audio';")
+    source = replace_once(source, "if (kind !== 'image' && kind !== 'video')", "if (kind !== 'image' && kind !== 'video' && kind !== 'audio')")
+    source = replace_once(source, "    async generateVideo(", (HERE / "audio.ts.txt").read_text() + "    async generateVideo(")
+    source = replace_once(source, "const path = (image ? '/images/tasks/' : '/videos/')", "const path = (image ? '/images/tasks/' : task.kind === 'audio' ? '/audio/generations/' : '/videos/')")
+    source = replace_once(source, "if (!image && status === 'completed') return downloadVideo(context, path, key);", "if (!image && status === 'completed') return downloadMedia(context, path, key, task.kind === 'audio');")
+    source = replace_once(source, "async function downloadVideo(context: ProviderContext, path: string, key: string)", "async function downloadMedia(context: ProviderContext, path: string, key: string, audio: boolean)")
+    source = replace_once(source, "apiUrl + path + '/content'", "apiUrl + path + (audio ? '/artifacts/audio' : '/content')")
+    source = replace_once(source, "Accept: 'video/mp4'", "Accept: audio ? 'audio/*' : 'video/mp4'")
+    source = replace_once(source, "if (mimeType !== 'video/mp4' && mimeType !== 'application/octet-stream')", "if (!mimeType || (audio ? !mimeType.startsWith('audio/') : mimeType !== 'video/mp4' && mimeType !== 'application/octet-stream'))")
+    source = replace_once(source, "mediaType: 'video' as const,\n            mimeType: 'video/mp4',", "mediaType: audio ? 'audio' as const : 'video' as const,\n            mimeType: audio ? mimeType : 'video/mp4',")
+    start = source.index("async function downloadMedia(")
+    end = source.index("async function waitForTask(")
+    return source[:start] + source[start:end].replace("视频", "媒体").replace("MP4 媒体", "预期格式的媒体") + source[end:]
+
+
 def managed_media_source():
     source = (HERE.parent / "llmRoute.ts").read_text()
     source = replace_once(source, "https://api.llmroute.club/v1", "http://127.0.0.1:39101/v1")
@@ -106,7 +122,7 @@ def managed_media_source():
     end = source.index("    models: [", start)
     source = (
         source[:start]
-        + "    readme: 'LLmRoute 自动配置的图片和视频模型，费用由平台账户统一结算。',\n"
+        + "    readme: 'LLmRoute 自动配置的图片、视频和音频模型，费用由平台账户统一结算。',\n"
         + source[end:]
     )
     source = source.replace("keyFor(this, 'image')", "keyFor()").replace("keyFor(this, 'video')", "keyFor()").replace("keyFor(this, kind)", "keyFor()")
@@ -126,6 +142,7 @@ def managed_media_source():
         + source[end:]
     )
     source = configure_hosted_images(source)
+    source = configure_hosted_audio(source)
     # The hosted picker supplies the selected spec. Only Portal can authorize it.
     source = replace_once(source, "        if (request.model !== 'sd-2-mini') throw new Error('请选择 sd-2-mini。');\n", "")
     start = source.index("        const resolution = request.resolution ??")
@@ -212,15 +229,15 @@ def apply(root):
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
         ('import { createHash } from "node:crypto";', 'import { createHash, randomUUID } from "node:crypto";'),
-        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
-        ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID } } : {}),\n  }, { codeGeneration:'),
+        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, hostedImageSpec, hostedImages, hostedAudioModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID }, llmrouteImageSpec: hostedImageSpec } : {}),\n  }, { codeGeneration:'),
         ('export async function getMediaProvider(id: string) {', '''export async function getMediaProvider(id: string) {
   if (hostedEnabled()) {
     if (id !== "llmRoute") invalid("当前工作台只支持 LLmRoute 统一模型供应商", 403);
     await refreshHostedCatalog();
     const info = metadata("llmRoute.ts", hostedMediaSource);
     const images = info.models.filter(model => hostedMediaAvailable(model.id)).map(model => ({ ...model, label: hostedMediaLabel(model.id) ?? model.label }));
-    const models = mediaModelsSchema.parse([...images, ...hostedVideoModels()]);
+    const models = mediaModelsSchema.parse([...images, ...hostedImages(), ...hostedVideoModels(), ...hostedAudioModels()]);
     return { ...info, models, source: hostedMediaSource };
   }'''),
         ('export async function listMediaProviders() {', '''export async function listMediaProviders() {
@@ -246,9 +263,12 @@ def apply(root):
     ])
     price_signature = 'export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal, fresh = false, videoDurations?: number[]) {'
     edit("apps/server/src/utils/media/generation.ts", [
-        ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
-        ('supportsPrice: "supportsPrice" in provider', 'supportsPrice: hostedEnabled() ? model.type === "video" : "supportsPrice" in provider'),
+        ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice, hostedAudioPrice } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        ('supportsPrice: "supportsPrice" in provider', 'supportsPrice: hostedEnabled() ? model.type === "video" || model.type === "audio" : "supportsPrice" in provider'),
         (price_signature + '\n  signal?.throwIfAborted();', price_signature + '\n  signal?.throwIfAborted();' + """
+  if (hostedEnabled() && mediaType === "audio") {
+    return request.providerId === "llmRoute" ? hostedAudioPrice(request.modelId, fresh) : null;
+  }
   if (hostedEnabled() && mediaType === "video") {
     return request.providerId === "llmRoute" ? hostedVideoPrice(request, fresh) : null;
   }"""),

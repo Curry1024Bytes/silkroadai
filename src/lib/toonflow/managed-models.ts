@@ -2,7 +2,7 @@ import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { getModelGroupMap, type ModelGroupInfo } from '@/lib/chat/model-groups';
+import { getModelGroupMap } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
 import { PORTAL_SELF_V1_BASE } from '@/lib/seedance/tools-proxy-base';
 import { isSdSpecialLegacyModel } from '@/lib/sd-special-video';
@@ -12,13 +12,17 @@ import { sniffImageBytes } from '@/lib/image/transcode';
 import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
 import { getToonflowConfig, identifyWorkspace } from './access';
 import { resolveActiveStudioAccount } from './grants';
+import { loadStudioProfiles } from './studio-settings';
+import { isPartnerTenant } from '@/lib/partner/group';
+import { imageOptions, suggestedKind } from './capabilities';
+import { audioRate, studioImageRequest, studioAudioRequest } from './media-requests';
 import { pricedVideoOptions, studioVideoRequest, studioVideoRoutes } from './video-models';
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const BODY_LIMIT = 16 * 1024 * 1024;
 const MEDIA_LIMIT = 100 * 1024 * 1024;
-type Kind = 'image' | 'video';
+type Kind = 'image' | 'video' | 'audio';
 type Account = { id: string; tenant_id: string | null };
 type JsonObject = Record<string, unknown>;
 
@@ -68,25 +72,33 @@ async function readJson(req: NextRequest) {
     return parsed as JsonObject;
 }
 
-function isImageModel(model: string) {
-    return /^gpt-image-/.test(model) && categorizeByType(model) === 'image-gen' && !HIDDEN_MODELS.has(model);
+// The public catalog guesses the type from the slug. A configured media ID may
+// have the default chat label. Explicit contradictory media types stay blocked.
+function matchesMediaType(kind: Kind, type: unknown) {
+    if (type === 'chat') return true;
+    if (kind === 'image') return type == null || type === 'image-gen';
+    return type === kind;
 }
 
-function routesFor(map: Map<string, ModelGroupInfo>) {
+async function routesFor(account: Account) {
+    const [map, profiles] = await Promise.all([getModelGroupMap(account.tenant_id, account.id), loadStudioProfiles()]);
     const routes = new Map<string, string>();
-    for (const [model, info] of map) {
-        const type = categorizeByType(model);
+    for (const [id, info] of map) {
+        if (HIDDEN_MODELS.has(id) || isSdSpecialLegacyModel(id)) continue;
+        const profile = profiles.get(id);
+        const type = categorizeByType(id);
+        // Partner settlement currently supports only this native per-call audio tariff.
+        if (profile?.kind === 'audio' && isPartnerTenant(account.tenant_id) && id !== 'seed-audio-1.5') continue;
         if (
-            !HIDDEN_MODELS.has(model) &&
-            !isSdSpecialLegacyModel(model) &&
-            (type === 'chat' || type === 'vision' || isImageModel(model))
-        ) {
-            routes.set(model, info.group);
-        }
+            profile?.kind === 'image' ||
+            profile?.kind === 'audio' ||
+            (!profiles.has(id) && !suggestedKind(id) && (type === 'chat' || type === 'vision'))
+        )
+            routes.set(id, info.group);
     }
-    const videos = studioVideoRoutes(map);
+    const videos = studioVideoRoutes(map, profiles);
     for (const [id, route] of videos) routes.set(id, route.group);
-    return { routes, videos };
+    return { routes, videos, profiles };
 }
 
 async function token(account: Account, group: string) {
@@ -98,7 +110,10 @@ async function relay(path: string, key: string, method: string, body?: JsonObjec
         method,
         headers: {
             Authorization: 'Bearer ' + key,
-            Accept: method === 'POST' && body?.stream === true ? 'text/event-stream' : 'application/json, video/mp4',
+            Accept:
+                method === 'POST' && body?.stream === true
+                    ? 'text/event-stream'
+                    : 'application/json, video/mp4, audio/*',
             ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
@@ -156,7 +171,7 @@ async function readCatalog(key: string, signal: AbortSignal) {
 }
 
 async function listModels(account: Account, signal: AbortSignal) {
-    const { routes, videos } = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+    const { routes, videos, profiles } = await routesFor(account);
     const groups = [...new Set(routes.values())];
     const catalogs = await Promise.allSettled(
         groups.map(async (group) => {
@@ -170,26 +185,36 @@ async function listModels(account: Account, signal: AbortSignal) {
         const match = byGroup.get(group)?.find((item) => item.id === id);
         if (!match) return [];
         const meta = record(match.silkroadai);
-        const image = isImageModel(id);
+        const profile = profiles.get(id);
+        const image = profile?.kind === 'image';
+        const audio = profile?.kind === 'audio';
+        const ratePerCall = audio ? audioRate(record(meta.pricing).billing_details) : null;
+        if (profile && !matchesMediaType(profile.kind, meta.type)) return [];
+        if (audio && ratePerCall == null) return [];
         const video = videos.get(id);
         const options = video && pricedVideoOptions(id, video, record(meta.pricing).billing_details);
-        if (video && (meta.type !== 'video' || !options?.length)) return [];
-        const label = options
-            ? options
-                  .map(
-                      ({ resolution, rate, unit }) =>
-                          `${resolution} ¥${rate}/${unit === 'cny_per_second' ? '秒' : '百万 token'}`,
-                  )
-                  .join(' · ')
-            : image
-              ? imagePriceLabel(meta.pricing)
-              : priceLabel(meta.pricing);
+        if (video && !options?.length) return [];
+        const label = audio
+            ? `¥${ratePerCall}/次`
+            : options
+              ? options
+                    .map(
+                        ({ resolution, rate, unit }) =>
+                            `${resolution} ¥${rate}/${unit === 'cny_per_second' ? '秒' : '百万 token'}`,
+                    )
+                    .join(' · ')
+              : image
+                ? imagePriceLabel(meta.pricing)
+                : priceLabel(meta.pricing);
         if (image && label === undefined) return [];
         // These fields come from the existing key-specific public catalog.
         return [
             {
                 id,
-                modality: image ? 'image' : video ? 'video' : 'text',
+                modality: profile?.kind ?? 'text',
+                ...(image ? { image_options: imageOptions(profile) } : {}),
+                ...(audio ? { audio_rate: ratePerCall } : {}),
+                ...(profile ? { supports_reference: profile.reference } : {}),
                 ...(options ? { video_options: options } : {}),
                 object: 'model',
                 owned_by: 'llmroute',
@@ -366,7 +391,8 @@ export async function handleManagedModelsForUser(
             const isText = path === 'chat/completions' && !search;
             const isImage = ['images/generations', 'images/edits'].includes(path) && search === '?async=true';
             const isVideo = ['videos', 'video/generations'].includes(path) && !search;
-            if (!isText && !isImage && !isVideo) return error('该模型接口未开放。', 404);
+            const isAudio = path === 'audio/generations' && !search;
+            if (!isText && !isImage && !isVideo && !isAudio) return error('该模型接口未开放。', 404);
             let body = await readJson(req);
             const submissionId = body.studio_submission_id;
             if (
@@ -378,37 +404,41 @@ export async function handleManagedModelsForUser(
             if (submissionId && (await findSubmission(account, submissionId, workspaceId)))
                 return error('该工作台已登记提交，待核对原任务。', 409);
             const expectedModel = body.model;
-            if (
-                typeof expectedModel !== 'string' ||
-                isSdSpecialLegacyModel(expectedModel) ||
-                isVideo !== (categorizeByType(expectedModel) === 'video') ||
-                (isImage && !isImageModel(expectedModel)) ||
-                (isText && isImageModel(expectedModel))
-            )
+            if (typeof expectedModel !== 'string' || isSdSpecialLegacyModel(expectedModel))
                 return error('该模型未在工作台开放。', 400);
-            const { routes, videos } = routesFor(await getModelGroupMap(account.tenant_id, account.id));
+            const { routes, videos, profiles } = await routesFor(account);
+            const profile = profiles.get(expectedModel);
+            const kind: Kind = isImage ? 'image' : isAudio ? 'audio' : 'video';
+            if (isText ? profiles.has(expectedModel) || !!suggestedKind(expectedModel) : profile?.kind !== kind)
+                return error('该模型未在工作台开放。', 400);
             const group = routes.get(expectedModel);
             if (!group) return error('当前账号没有可用模型价格或路由。', 403);
-            if (isImage && body.n !== undefined && body.n !== 1) return error('每次仅支持一张图片。', 400);
-            if (isImage) {
-                body.response_format = 'b64_json';
-                body.n = 1;
-            }
             const key = await token(account, group);
-            if (isImage || isVideo) {
+            if (!isText && profile) {
                 // Recheck the exact account and group before claiming a potentially billable submission.
                 const catalog = await readCatalog(key, req.signal);
                 const model = catalog.find((item) => item.id === expectedModel);
                 const meta = record(model?.silkroadai);
-                if (isImage && imagePriceLabel(meta.pricing) === undefined)
-                    return error('当前账号没有可用图片模型价格或路由。', 403);
-                if (isVideo) {
+                if (!model || !matchesMediaType(profile.kind, meta.type))
+                    return error('当前账号没有可用的模型或对应协议。', 403);
+                if (profile.kind === 'image') {
+                    if (imagePriceLabel(meta.pricing) === undefined)
+                        return error('当前账号没有可用图片模型价格或路由。', 403);
+                    const request = studioImageRequest(body, profile, path === 'images/edits');
+                    if (!request) return error('图片参数与当前模型配置不符。', 400);
+                    body = request;
+                } else if (profile.kind === 'audio') {
+                    if (audioRate(record(meta.pricing).billing_details) == null)
+                        return error('当前账号没有可用音频模型价格或路由。', 403);
+                    const request = studioAudioRequest(body, profile.reference);
+                    if (!request) return error('音频参数与当前模型配置不符。', 400);
+                    body = request;
+                } else {
                     const route = videos.get(expectedModel);
                     const options =
                         route && pricedVideoOptions(expectedModel, route, record(meta.pricing).billing_details);
-                    if (meta.type !== 'video' || !options?.length)
-                        return error('当前账号没有可用视频模型价格或路由。', 403);
-                    const request = studioVideoRequest(body, options);
+                    if (!options?.length) return error('当前账号没有可用视频模型价格或路由。', 403);
+                    const request = studioVideoRequest(body, options, profile);
                     if (!request) return error('视频参数或参考图无效，请按当前型号的可用规格重新选择。', 400);
                     body = request;
                 }
@@ -420,7 +450,7 @@ export async function handleManagedModelsForUser(
                     data: {
                         ...submissionKey(account, submissionId),
                         workspace_id: workspaceId,
-                        kind: isImage ? 'image' : 'video',
+                        kind,
                         group,
                     },
                     skipDuplicates: true,
@@ -436,7 +466,7 @@ export async function handleManagedModelsForUser(
                 isText ? req.signal : undefined,
             );
             if (isText) return response(upstream);
-            return await acceptTask(upstream, account, isImage ? 'image' : 'video', group, workspaceId, submissionId);
+            return await acceptTask(upstream, account, kind, group, workspaceId, submissionId);
         }
         if (req.method === 'GET' && !search) {
             if (segments.length === 2 && segments[0] === 'studio-submissions' && SUBMISSION_ID.test(segments[1])) {
@@ -452,9 +482,20 @@ export async function handleManagedModelsForUser(
                     { headers: { 'Cache-Control': 'no-store' } },
                 );
             }
-            const match = /^(images\/tasks|videos)\/([A-Za-z0-9_-]{1,128})(\/content)?$/.exec(path);
-            if (!match || (match[1] === 'images/tasks' && match[3])) return error('该模型接口未开放。', 404);
-            const kind = match[1] === 'images/tasks' ? 'image' : 'video';
+            const match =
+                /^(images\/tasks|videos|audio\/generations)\/([A-Za-z0-9_-]{1,128})(\/content|\/artifacts\/audio)?$/.exec(
+                    path,
+                );
+            if (!match) return error('该模型接口未开放。', 404);
+            const kind: Kind = match[1] === 'images/tasks' ? 'image' : match[1] === 'videos' ? 'video' : 'audio';
+            if (
+                match[3] &&
+                !(
+                    (kind === 'video' && match[3] === '/content') ||
+                    (kind === 'audio' && match[3] === '/artifacts/audio')
+                )
+            )
+                return error('该模型接口未开放。', 404);
             const id = match[2];
             const row = await prisma.toonflowModelTask.findUnique({
                 where: { kind_task_id_user_id_tenant_id: taskKey(account, kind, id) },
@@ -465,6 +506,18 @@ export async function handleManagedModelsForUser(
             }
             const key = await token(account, row.group);
             const upstream = await relay(path, key, 'GET', undefined, req.signal);
+            if (kind === 'audio') {
+                if (!match[3] || !upstream.ok) return response(upstream);
+                const mime = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+                if (!mime || !/^audio\/(mpeg|wav|ogg|webm|flac|aac|mp4|opus)$/.test(mime)) {
+                    await upstream.body?.cancel();
+                    return error('该任务没有可读取的音频文件。', 502);
+                }
+                const bytes = await readBytes(upstream.body, MEDIA_LIMIT);
+                return new NextResponse(new Uint8Array(bytes), {
+                    headers: { 'Content-Type': mime, 'Cache-Control': 'no-store' },
+                });
+            }
             if (kind === 'image') return await imageContent(upstream, id);
             return match[3] ? await videoContent(upstream, id, key, req.signal) : response(upstream);
         }
