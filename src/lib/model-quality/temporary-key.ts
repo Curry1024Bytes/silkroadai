@@ -7,6 +7,7 @@ import {
     deleteTokenForCustomerStrict,
     getTokenForCustomer,
     getTokenKey,
+    getProbeTokenKeys,
     getTokenRevocationCustomerIdentity,
     listTokensForCustomer,
     NewApiTokenSchema,
@@ -168,9 +169,7 @@ async function storeRefundIdentity(lease: Lease, id: number, secret: string): Pr
     });
 }
 
-export async function getRoundCredential(
-    candidate: Lease,
-): Promise<{ key: string; newapiUserId: number; newapiTokenId: number } | null> {
+async function prepareCredential(candidate: Lease) {
     try {
         const lease = await prisma.modelQualityRoundKey.findUnique({ where: { id: candidate.id } });
         if (
@@ -237,7 +236,15 @@ export async function getRoundCredential(
         ) {
             return null;
         }
-        const raw = await getTokenKey(auth, id);
+        return { lease, id, auth };
+    } catch {
+        return null;
+    }
+}
+
+type Prepared = NonNullable<Awaited<ReturnType<typeof prepareCredential>>>;
+async function finishCredential({ lease, id, auth }: Prepared, raw: string) {
+    try {
         if (typeof raw !== 'string' || !/^(?:sk-)?[A-Za-z0-9]{48}$/.test(raw)) return null;
         const secret = raw.replace(/^sk-/, '');
         if (expirySeconds(lease) * 1000 <= Date.now() || !(await storeRefundIdentity(lease, id, secret))) return null;
@@ -246,6 +253,56 @@ export async function getRoundCredential(
         // Provider errors may include credential-bearing response bodies.
         return null;
     }
+}
+
+export async function getRoundCredential(
+    candidate: Lease,
+): Promise<{ key: string; newapiUserId: number; newapiTokenId: number } | null> {
+    const prepared = await prepareCredential(candidate);
+    if (!prepared) return null;
+    try {
+        return await finishCredential(prepared, await getTokenKey(prepared.auth, prepared.id));
+    } catch {
+        return null;
+    }
+}
+
+/** Prepare leases sequentially so an owner-scoped token list is stable across pages. */
+export async function getProbeCredentials(leases: Lease[]) {
+    const result = new Map<string, NonNullable<Awaited<ReturnType<typeof finishCredential>>>>();
+    if (
+        !leases.length ||
+        leases.length > 32 ||
+        leases.some(
+            (l) =>
+                l.config_id !== null ||
+                l.quota === null ||
+                l.portal_user_id !== leases[0].portal_user_id ||
+                l.newapi_user_id !== leases[0].newapi_user_id,
+        )
+    )
+        return result;
+    const prepared: Prepared[] = [];
+    for (const lease of leases) {
+        const current = await prepareCredential(lease);
+        if (
+            current &&
+            current.lease.config_id === null &&
+            current.lease.portal_user_id === lease.portal_user_id &&
+            current.auth.userId === lease.newapi_user_id
+        )
+            prepared.push(current);
+    }
+    if (!prepared.length) return result;
+    const keys = await getProbeTokenKeys(
+        prepared[0].auth,
+        prepared.map((p) => p.id),
+    );
+    for (const item of prepared) {
+        const credential = await finishCredential(item, keys[item.id]);
+        if (credential) result.set(item.lease.id, credential);
+    }
+    return result;
 }
 
 async function finalizeRevocation(lease: Lease, id: number | null): Promise<boolean> {

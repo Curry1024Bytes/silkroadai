@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
 import { quotaToCny } from '@/lib/newapi/quota-units';
 import { deleteRoundCredential } from '@/lib/model-quality/temporary-key';
+import { PREPARATION_TIME } from './budget';
 import { DAY, MINUTE } from './plan';
 import { PROBE_TIMEOUT_MS } from './protocol';
 
@@ -77,6 +78,13 @@ export async function settleProbe(probe: SentProbe) {
     await prisma.modelPlatformProbe.updateMany({
         where: { id: probe.id, actual_cny: null },
         data: {
+            ...(probe.protocol === 'images' &&
+            rows.some(
+                (row) => row.type === 5 && row.content?.includes('Image generation is not enabled for this group'),
+            ) &&
+            !rows.some((row) => row.type === 2)
+                ? { state: 'skipped', reason: 'image_group_disabled' }
+                : {}),
             actual_cny: cost,
             reservation_cny: 0,
             request_id: rows.find((row) => row.type === 2)?.request_id ?? probe.request_id,
@@ -87,7 +95,7 @@ export async function settleProbe(probe: SentProbe) {
 export async function maintainProbes(now: Date) {
     const before = new Date(now.getTime() - MINUTE);
     await prisma.modelPlatformProbe.updateMany({
-        where: { state: 'preparing', started_at: { lt: new Date(now.getTime() - 2 * MINUTE) } },
+        where: { state: 'preparing', started_at: { lt: new Date(now.getTime() - PREPARATION_TIME) } },
         data: { state: 'skipped', reason: 'lease_interrupted', finished_at: now, actual_cny: 0, reservation_cny: 0 },
     });
     await prisma.modelPlatformProbe.updateMany({

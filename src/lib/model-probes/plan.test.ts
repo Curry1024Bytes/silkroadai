@@ -56,9 +56,11 @@ describe('platform sampling', () => {
             finished_at: new Date(now.getTime() - 5 * MINUTE),
             attempt: 0,
             state: 'failed',
+            reason: null,
             actual_cny: new Prisma.Decimal(0),
         };
         expect(nextProbe(target, now, old)?.attempt).toBe(1);
+        expect(nextProbe(target, now, { ...old, reason: 'http_400' })).toBeNull();
         const rollover = new Date(now.getTime() + 5 * MINUTE);
         const cross = { ...old, finished_at: now };
         expect(nextProbe(target, rollover, cross)).toMatchObject({ attempt: 1, slot: old.slot });

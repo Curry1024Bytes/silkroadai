@@ -10,6 +10,9 @@ import { DAY, MINUTE, probeWindow, RETRY_DELAY, type ProbeTarget } from './plan'
 const KEY = 'PLATFORM_PROBE_SETTINGS';
 export const MAX_DAILY_CNY = 15;
 export const MAX_ACTIVE = 4;
+export const BATCH_SIZE = 28;
+export const BATCH_DELAY = 3 * MINUTE;
+export const PREPARATION_TIME = 6 * MINUTE;
 export const probeSettingsSchema = z.strictObject({
     enabled: z.boolean(),
     accountId: z.uuid().nullable(),
@@ -62,14 +65,19 @@ export async function probeSpend(now: Date, db: DB = prisma) {
 export type Candidate = { target: ProbeTarget; slot: Date; attempt: 0 | 1; dueAt: number };
 type Recent = Pick<
     ModelPlatformProbe,
-    'group_id' | 'model_id' | 'slot' | 'state' | 'attempt' | 'actual_cny' | 'finished_at' | 'started_at'
+    'group_id' | 'model_id' | 'slot' | 'state' | 'attempt' | 'actual_cny' | 'finished_at' | 'started_at' | 'reason'
 >;
 export function nextProbe(target: ProbeTarget, now: Date, previous?: Recent): Candidate | null {
     const { slot, dueAt } = probeWindow(target, now);
     if (previous && (!previous.finished_at || previous.actual_cny === null)) return null;
     // A failure at 12:58 is still eligible for its one retry at 13:03. Never replay an old
     // failed sample after a long outage or push a fresh scheduled request behind a stale retry.
-    if (previous?.state === 'failed' && previous.attempt === 0 && previous.finished_at) {
+    if (
+        previous?.state === 'failed' &&
+        previous.reason !== 'http_400' &&
+        previous.attempt === 0 &&
+        previous.finished_at
+    ) {
         const retryAt = previous.finished_at.getTime() + RETRY_DELAY;
         if (now.getTime() < retryAt) return null;
         if (
@@ -86,7 +94,7 @@ export function nextProbe(target: ProbeTarget, now: Date, previous?: Recent): Ca
 export async function dueProbes(targets: ProbeTarget[], now: Date) {
     const recent = await prisma.$queryRaw<Recent[]>`
         SELECT DISTINCT ON (group_id,model_id)
-            group_id,model_id,slot,state,attempt,actual_cny,finished_at,started_at
+            group_id,model_id,slot,state,attempt,actual_cny,finished_at,started_at,reason
         FROM model_platform_probes
         WHERE started_at >= ${new Date(now.getTime() - DAY)} OR actual_cny IS NULL
         ORDER BY group_id,model_id,started_at DESC`;
@@ -110,7 +118,8 @@ export async function reserveProbe(
         const previous = await tx.modelPlatformProbe.findFirst({ where: pair, orderBy: { started_at: 'desc' } });
         const due = nextProbe(target, now, previous ?? undefined);
         if (!due || due.slot.getTime() !== slot.getTime() || due.attempt !== attempt) return null;
-        if ((await tx.modelPlatformProbe.count({ where: { finished_at: null } })) >= MAX_ACTIVE) return null;
+        if ((await tx.modelPlatformProbe.count({ where: { finished_at: null } })) >= BATCH_SIZE + MAX_ACTIVE)
+            return null;
         const { used } = await probeSpend(now, tx);
         const quota = cnyToQuota(target.protocol === 'images' ? 0.5 : 0.05);
         if (!Number.isSafeInteger(quota) || quota <= 0) return null;
@@ -158,11 +167,14 @@ export async function markSending(id: string, accountId: string, tokenId: number
             (await probeSpend(now, tx)).used.gt(settings.budget)
         )
             return false;
+        if ((await tx.modelPlatformProbe.count({ where: { state: 'sending' } })) >= MAX_ACTIVE) return false;
         const result = await tx.modelPlatformProbe.updateMany({
             where: {
                 id,
                 state: 'preparing',
-                started_at: { gte: new Date(Math.max(now.getTime() - 2 * MINUTE, qualityWindow(now, 1440).getTime())) },
+                started_at: {
+                    gte: new Date(Math.max(now.getTime() - PREPARATION_TIME, qualityWindow(now, 1440).getTime())),
+                },
                 lease: { portal_user_id: accountId, newapi_token_id: tokenId, deleted_at: null, last_cleanup_at: null },
             },
             data: { state: 'sending', sent_at: now },

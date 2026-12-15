@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     list: vi.fn(),
     get: vi.fn(),
     key: vi.fn(),
+    batch: vi.fn(),
     identity: vi.fn(),
     delete: vi.fn(),
     inspect: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('@/lib/newapi/client', async (importOriginal) => ({
     listTokensForCustomer: mocks.list,
     getTokenForCustomer: mocks.get,
     getTokenKey: mocks.key,
+    getProbeTokenKeys: mocks.batch,
     getTokenRevocationCustomerIdentity: mocks.identity,
     deleteTokenForCustomerStrict: mocks.delete,
 }));
@@ -46,7 +48,7 @@ vi.mock('./settings', () => ({
 }));
 
 import { findQualityMonitorAccount, listQualityMonitorAccounts, loadQualityMonitorAccount } from './targets';
-import { deleteRoundCredential, getRoundCredential } from './temporary-key';
+import { deleteRoundCredential, getRoundCredential, getProbeCredentials } from './temporary-key';
 
 const OWNER = 'a8d35cd5-5548-40dd-8cd1-49b431aec518';
 const ID = 'e582de5c-5214-46b0-8182-bc93b1114288';
@@ -345,5 +347,23 @@ describe('temporary quality round keys', () => {
         lease.expires_at = new Date(lease.created_at.getTime() + 100);
         await expect(deleteRoundCredential(lease)).resolves.toBe(true);
         expect(mocks.delete).not.toHaveBeenCalled();
+    });
+});
+
+describe('scheduled platform probe batches', () => {
+    it('uses the verified owner and never sends an individual reveal when a batch is rate limited', async () => {
+        lease.config_id = null;
+        mocks.batch.mockRejectedValueOnce(new Error('rate limited'));
+        await expect(getProbeCredentials([lease])).rejects.toThrow('rate limited');
+        expect(mocks.batch).toHaveBeenCalledWith(expect.objectContaining({ userId: NEWAPI_USER }), [TOKEN]);
+        expect(mocks.key).not.toHaveBeenCalled();
+    });
+    it('requires matching lease ownership and model restrictions before batching', async () => {
+        lease.config_id = null;
+        expect((await getProbeCredentials([lease, { ...lease, newapi_user_id: 9 }])).size).toBe(0);
+        expect(mocks.batch).not.toHaveBeenCalled();
+        mocks.batch.mockResolvedValueOnce({ [TOKEN]: KEY });
+        expect((await getProbeCredentials([lease])).get(ID)?.newapiTokenId).toBe(TOKEN);
+        expect(mocks.key).not.toHaveBeenCalled();
     });
 });

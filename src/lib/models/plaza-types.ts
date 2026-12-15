@@ -29,6 +29,7 @@ export interface PlazaViewer {
 }
 
 export interface ProbeStats {
+    disabled?: boolean;
     hours: string;
     passed: number;
     failed: number;

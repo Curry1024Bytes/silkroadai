@@ -13,6 +13,7 @@ type Bucket = {
     passed: number;
     failed: number;
     unknown: number;
+    disabled?: number;
     latest: Date;
     ttft: number;
     ttftCount: number;
@@ -50,6 +51,10 @@ export function attachProbeStats(models: PricingModel[], rows: Bucket[], now: Da
                 speedCount = 0,
                 durationCount = 0;
             for (const p of points) {
+                if (p.disabled && !p.passed && !p.failed && !p.unknown) {
+                    latest = Math.max(latest, p.latest.getTime());
+                    continue;
+                }
                 hours[p.bucket] = p.failed ? (p.passed ? 'm' : 'f') : p.unknown ? '?' : 'p';
                 passed += p.passed;
                 failed += p.failed;
@@ -63,6 +68,7 @@ export function attachProbeStats(models: PricingModel[], rows: Bucket[], now: Da
                 durationCount += p.durationCount;
             }
             groups[tier] = {
+                ...(points.some((p) => p.disabled && p.latest.getTime() === latest) ? { disabled: true } : {}),
                 hours: hours.join(''),
                 passed,
                 failed,
@@ -87,8 +93,9 @@ export async function loadProbeStats(models: PricingModel[], now = new Date()) {
             LEAST(23,FLOOR(EXTRACT(EPOCH FROM (p.finished_at - ${start}::timestamp)) / 3600)::int) AS bucket,
             MAX(p.finished_at) AS latest,
             COUNT(*) FILTER (WHERE p.state='passed')::int AS passed,
-            COUNT(*) FILTER (WHERE p.state='failed')::int AS failed,
-            COUNT(*) FILTER (WHERE p.state='unknown')::int AS unknown,
+            COUNT(*) FILTER (WHERE p.state='failed' AND p.reason IS DISTINCT FROM 'http_400')::int AS failed,
+            COUNT(*) FILTER (WHERE p.reason='image_group_disabled')::int AS disabled,
+            COUNT(*) FILTER (WHERE p.state='unknown' OR p.reason='http_400')::int AS unknown,
             COALESCE(SUM(p.ttft_ms),0)::float8 AS ttft,COUNT(p.ttft_ms)::int AS "ttftCount",
             COALESCE(SUM(p.tps),0)::float8 AS speed, COUNT(p.tps)::int AS "speedCount",
             COALESCE(SUM(p.duration_ms) FILTER (WHERE p.state='passed'),0)::float8 AS duration,
@@ -98,7 +105,7 @@ export async function loadProbeStats(models: PricingModel[], now = new Date()) {
         JOIN channel_groups g ON g.id=p.group_id AND g.key=p.group_key AND g.newapi_group=k.newapi_group
         JOIN catalog_models m ON m.id=p.model_id AND m.slug=p.model_slug AND m.tenant_id=g.tenant_id
         WHERE g.tenant_id=${PLATFORM_TENANT_ID}::uuid AND g.enabled AND g.upstream_present AND m.enabled AND NOT m.archived
-            AND p.finished_at > ${start} AND p.finished_at <= ${now} AND p.state IN ('passed','failed','unknown')
+            AND p.finished_at > ${start} AND p.finished_at <= ${now} AND (p.state IN ('passed','failed','unknown') OR p.reason='image_group_disabled')
         GROUP BY p.model_slug,p.group_key,bucket`;
     attachProbeStats(models, rows, now, !settings.enabled);
 }

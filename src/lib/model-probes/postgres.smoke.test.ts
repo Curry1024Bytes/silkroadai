@@ -99,7 +99,7 @@ describe.skipIf(!isolated)('platform probes with real PostgreSQL and simulated r
         }));
         const claimed = await Promise.all(pictures.map((t) => reserveProbe(nextProbe(t, now)!, owner, now)));
         expect(claimed.filter(Boolean)).toHaveLength(1);
-        await maintainProbes(new Date(now.getTime() + 3 * MINUTE));
+        await maintainProbes(new Date(now.getTime() + 7 * MINUTE));
         expect((await probeSpend(now)).pending).toBe(0);
         expect(mocks.revoke).toHaveBeenCalledOnce();
     });

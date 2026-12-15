@@ -41,12 +41,16 @@ function ProbeRow({
     const zh = useLocale() === 'zh';
     const count = stats ? stats.passed + stats.failed : 0;
     const rate = stats && count ? `${((stats.passed / count) * 100).toFixed(2)}%` : '—';
-    const samples = stats
-        ? (zh ? `${count} 次已确认` : `${count} confirmed`) +
-          (stats.unknown ? (zh ? ` · ${stats.unknown} 次待确认` : ` · ${stats.unknown} pending`) : '')
-        : zh
-          ? '暂无实测样本'
-          : 'No samples yet';
+    const samples = stats?.disabled
+        ? zh
+            ? '该分组未开通生图'
+            : 'Image generation unavailable in this group'
+        : stats
+          ? (zh ? `${count} 次已确认` : `${count} confirmed`) +
+            (stats.unknown ? (zh ? ` · ${stats.unknown} 次待确认` : ` · ${stats.unknown} pending`) : '')
+          : zh
+            ? '暂无实测样本'
+            : 'No samples yet';
     const elapsed = stats ? Math.max(0, Math.floor((asOf - stats.latest) / 60000)) : 0;
     const time =
         elapsed < 1

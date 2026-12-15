@@ -904,6 +904,26 @@ export async function getTokenKey(
     return result.key;
 }
 
+/** Owner-scoped rc.51 batch endpoint. Never fall back to individual reveals on rate limits. */
+export async function getProbeTokenKeys(customerAuth: { accessToken: string; userId: number }, ids: number[]) {
+    if (
+        !ids.length ||
+        ids.length > 32 ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => !Number.isSafeInteger(id) || id <= 0)
+    )
+        throw new Error('Invalid probe batch');
+    const data = await call<unknown>('POST', '/api/token/batch/keys', { ids }, undefined, { asUser: customerAuth });
+    const parsed = z.object({ keys: z.record(z.string(), z.string()) }).safeParse(data);
+    if (
+        !parsed.success ||
+        Object.keys(parsed.data.keys).length !== ids.length ||
+        !ids.every((id) => Object.hasOwn(parsed.data.keys, id))
+    )
+        throw new Error('Incomplete probe batch');
+    return parsed.data.keys;
+}
+
 /** 改 token 别名(act-as customer)。
  *
  *  ⚠️ new-api `PUT /api/token/` 不是 partial update:非 `status_only` 模式下
