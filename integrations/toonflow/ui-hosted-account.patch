@@ -20,6 +20,128 @@ index a81a6a3..30fa1f9 100644
    app.onUnmount(registerDownloads());
    if (!session.publicWeb) app.onUnmount(watch(multiTenantEnabled, enabled => { if (enabled) window.location.reload(); }));
    if (actualPlatform.isLocalDesktop && !session.publicWeb) {
+diff --git a/apps/web/src/components/agent/conversation/messageList.vue b/apps/web/src/components/agent/conversation/messageList.vue
+index 8d73987..a361eb4 100644
+--- a/apps/web/src/components/agent/conversation/messageList.vue
++++ b/apps/web/src/components/agent/conversation/messageList.vue
+@@ -5,9 +5,11 @@
+         <template #content>
+           <section class="welcomeMessage" aria-label="开始新对话">
+             <div class="welcomeHeader">
+-              <span class="welcomeIcon" aria-hidden="true"><span class="welcomeLogo" :style="{ maskImage: `url(${logoUrl})` }" /></span>
++              <hostedMark v-if="llmrouteHosted" />
++              <span v-else class="welcomeIcon" aria-hidden="true"><span class="welcomeLogo" :style="{ maskImage: `url(${logoUrl})` }" /></span>
+               <div>
+-                <p class="welcomeLabel">你好，我是 Toonflow 助手</p>
++                <p v-if="llmrouteHosted" class="welcomeLabel">你好，我是 {{ hostedBrandName }} 助手</p>
++                <p v-else class="welcomeLabel">你好，我是 Toonflow 助手</p>
+                 <h3>从一个想法开始</h3>
+               </div>
+             </div>
+@@ -91,6 +93,8 @@ import { computed, nextTick, onUpdated, ref, watch, type ComponentPublicInstance
+ import { defaultRangeExtractor, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
+ import { IconArrowDown, IconArrowFork, IconArrowUpRight, IconAtom, IconCalendarClock, IconChevronDown, IconChevronRight, IconCopy, IconCornerDownRight, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+ import logoUrl from "@toonflow/assets/logo.svg";
++import hostedMark from "@/components/hostedMark.vue";
++import { hostedBrandName, llmrouteHosted } from "@/lib/llmrouteAccount";
+ import browserPanel from "@toonflow/tool-browser/panel";
+ import { isBrowserTool } from "@toonflow/tool-browser/client";
+ import type { AgentToolCall } from "@toonflow/server/agent/types";
+diff --git a/apps/web/src/components/hostedMark.vue b/apps/web/src/components/hostedMark.vue
+new file mode 100644
+index 0000000..c524dee
+--- /dev/null
++++ b/apps/web/src/components/hostedMark.vue
+@@ -0,0 +1,48 @@
++<template>
++  <span class="hostedMark" aria-hidden="true">
++    <img v-if="logo && !failed" :key="logo" :src="logo" alt="" referrerpolicy="no-referrer" @error="failed = true" />
++    <span v-else class="initial" :style="{ backgroundColor: color }">{{ initial }}</span>
++  </span>
++</template>
++
++<script setup lang="ts">
++import { computed, ref, watch } from "vue";
++import { hostedAccount, hostedBrandName } from "@/lib/llmrouteAccount";
++
++const logo = computed(() => hostedAccount.value?.brandLogo);
++const failed = ref(false);
++watch(logo, () => { failed.value = false; });
++const initial = computed(() => Array.from(hostedBrandName.value)[0]?.toUpperCase());
++const color = computed(() => {
++  const hex = hostedAccount.value?.brandColor;
++  return hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex : "#40516b";
++});
++</script>
++
++<style scoped>
++.hostedMark {
++  display: grid;
++  flex: none;
++  width: 30px;
++  height: 30px;
++  container-type: inline-size;
++}
++img, .initial {
++  display: grid;
++  place-items: center;
++  width: 100%;
++  height: 100%;
++  min-width: 0;
++  min-height: 0;
++  object-fit: contain;
++}
++.initial {
++  border-radius: 27%;
++  color: white;
++  font-size: 56cqw;
++  font-weight: 650;
++  line-height: 1;
++  background-image: linear-gradient(#0001, #0004);
++  text-shadow: 0 1px 3px #0005;
++}
++</style>
+diff --git a/apps/web/src/components/loadingPage.vue b/apps/web/src/components/loadingPage.vue
+index fe0aa7b..76a42d3 100644
+--- a/apps/web/src/components/loadingPage.vue
++++ b/apps/web/src/components/loadingPage.vue
+@@ -1,7 +1,8 @@
+ <template>
+   <teleport to="body">
+     <div v-if="visible" class="loadingPage" role="status" aria-label="正在加载项目">
+-      <div class="logoWrap" :class="{ drawn, filling }" aria-hidden="true">
++      <hostedMark v-if="llmrouteHosted" class="loadingMark" />
++      <div v-else class="logoWrap" :class="{ drawn, filling }" aria-hidden="true">
+         <div class="logoOutline" @animationend="finishDrawing">
+           <div ref="logoElement" class="logoPulse" v-html="logoSvg" />
+         </div>
+@@ -15,6 +16,8 @@
+ import { onBeforeUnmount, ref, watch } from "vue";
+ import logoRaw from "@toonflow/assets/logo.svg?raw";
+ import logoUrl from "@toonflow/assets/logo.svg";
++import hostedMark from "@/components/hostedMark.vue";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+
+ const props = defineProps<{ active: boolean }>();
+ const visible = defineModel<boolean>("visible", { default: false });
+@@ -51,7 +54,7 @@ watch([() => props.active, reducedMotion], ([active, reducedMotion]) => {
+     }
+     filling.value = false;
+   }
+-  if (reducedMotion) {
++  if (reducedMotion || llmrouteHosted.value) {
+     drawn.value = true;
+     if (!active) visible.value = false;
+   } else if (!active && drawn.value && visible.value) {
+@@ -90,6 +93,8 @@ function finishFilling() {
+     @media (prefers-reduced-motion: reduce) { animation: none; }
+   }
+
++  .loadingMark { width: 56px; height: 56px; }
++
+   .logoWrap {
+     position: absolute;
+     top: 50dvh;
 diff --git a/apps/web/src/components/modelLoginGuide.vue b/apps/web/src/components/modelLoginGuide.vue
 index 33ff67d..a285e36 100644
 --- a/apps/web/src/components/modelLoginGuide.vue
@@ -365,16 +487,18 @@ index d6015d8..a2c2e60 100644
 +}
 diff --git a/apps/web/src/lib/llmrouteAccount.ts b/apps/web/src/lib/llmrouteAccount.ts
 new file mode 100644
-index 0000000..7c7ecd7
+index 0000000..1974615
 --- /dev/null
 +++ b/apps/web/src/lib/llmrouteAccount.ts
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +import { computed, ref } from "vue";
 +import { locale } from "@toonflow/i18n/vue";
 +import { settings } from "@/stores/settings";
 +
 +type HostedAccount = {
 +  brandName?: string;
++  brandLogo?: string | null;
++  brandColor?: string | null;
 +  user: { email: string; nickname?: string | null };
 +  balanceCny: number | null;
 +  spentCny: number | null;
@@ -393,7 +517,7 @@ index 0000000..7c7ecd7
 +}
 +export const hostedAccountLoading = ref(false);
 +export const hostedAccountError = ref("");
-+export const hostedBrandName = computed(() => hostedAccount.value?.brandName || "LLmRoute");
++export const hostedBrandName = computed(() => hostedAccount.value?.brandName?.trim() || "创作台");
 +export const hostedAccountName = computed(() => hostedAccount.value?.user.nickname || hostedAccount.value?.user.email || hostedBrandName.value);
 +const moneyFormat = computed(() => new Intl.NumberFormat(locale.value, {
 +  style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 4,
@@ -536,10 +660,29 @@ index b22c85a..d86401d 100644
    void refreshBalance();
  }, { immediate: true, flush: "sync" });
 diff --git a/apps/web/src/pages/home/index.vue b/apps/web/src/pages/home/index.vue
-index ac3b04e..3e8a878 100644
+index ac3b04e..8afbed8 100644
 --- a/apps/web/src/pages/home/index.vue
 +++ b/apps/web/src/pages/home/index.vue
-@@ -22,7 +22,7 @@
+@@ -1,12 +1,15 @@
+ <template>
+   <div class="home" :class="{ sidebarCollapsed }" :inert="creating || opening || workspaceStore.projectLoadingVisible">
+-    <bg class="pageBackground" :scrollTop="backgroundScrollTop" />
++    <div v-if="llmrouteHosted" class="pageBackground hostedBackground" aria-hidden="true" />
++    <bg v-else class="pageBackground" :scrollTop="backgroundScrollTop" />
+     <homeAdvertisementCarousel class="topPromotion" :advertisements="advertisements.banners" placement="banner" :mode="advertisements.bannerMode" :interval="advertisements.bannerInterval" @activate="activateAdvertisement" />
+     <aside id="homeSidebar" class="homeSidebar" aria-label="首页侧栏">
+       <div class="sidebarHeader">
+         <div class="sidebarBrand">
+-          <el-image class="sidebarLogo" :src="logoUrl" fit="contain" alt="Toonflow" />
+-          <span class="brandName">Toonflow</span>
++          <hostedMark v-if="llmrouteHosted" class="sidebarLogo" />
++          <el-image v-else class="sidebarLogo" :src="logoUrl" fit="contain" alt="Toonflow" />
++          <span v-if="llmrouteHosted" class="brandName hostedName" :title="hostedBrandName">{{ hostedBrandName }}</span>
++          <span v-else class="brandName">Toonflow</span>
+         </div>
+         <button class="sidebarToggle" type="button" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :aria-expanded="!sidebarCollapsed" aria-controls="homeSidebar" @click="sidebarCollapsed = !sidebarCollapsed">
+           <icon-layout-sidebar-left-expand v-if="sidebarCollapsed" :size="18" aria-hidden="true" />
+@@ -22,7 +25,7 @@
            <icon-library-photo :size="18" aria-hidden="true" />
            <span class="sidebarText">素材库</span>
          </button>
@@ -548,7 +691,7 @@ index ac3b04e..3e8a878 100644
            <icon-building-store :size="18" aria-hidden="true" />
            <span class="sidebarText">插件市场</span>
          </button>
-@@ -42,8 +42,8 @@
+@@ -42,8 +45,8 @@
          <el-main class="pageContent">
            <homePage v-show="activeSection === 'home'" :disabled="creating || opening" :loading="creating" @create="createProject" @open="openProject" @showSection="showSection" />
            <projectsPage v-show="activeSection === 'projects'" :disabled="creating || opening" :loading="creating || !!relocationPicker?.selecting" @create="createProject()" @open="openProject" />
@@ -559,7 +702,7 @@ index ac3b04e..3e8a878 100644
              <h2 id="marketTitle">插件市场</h2>
              <pluginMarket />
            </section>
-@@ -54,7 +54,7 @@
+@@ -54,7 +57,7 @@
      <!-- 素材库自带内部滚动，需要确定高度，所以与滚动区占同一格，而不放进滚动区。 -->
      <assetsPage v-if="currentUser?.role !== 'user'" v-show="activeSection === 'assets'" :active="activeSection === 'assets'" />
      <settings ref="settingsDialog" v-model="settingsVisible" />
@@ -568,7 +711,7 @@ index ac3b04e..3e8a878 100644
      <workspacePicker ref="relocationPicker" hideTrigger />
    </div>
  </template>
-@@ -62,7 +62,7 @@
+@@ -62,7 +65,7 @@
  <script setup lang="ts">
  import { translate } from "@toonflow/i18n/vue";
  import axios from "axios";
@@ -577,15 +720,16 @@ index ac3b04e..3e8a878 100644
  import { useRouter } from "vue-router";
  import { ElMessage, ElMessageBox, type ScrollbarInstance } from "element-plus";
  import { IconHome, IconCompass, IconFolder } from "@tabler/icons-vue";
-@@ -70,6 +70,7 @@ import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/server/cha
+@@ -70,6 +73,8 @@ import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/server/cha
  import logoUrl from "@toonflow/assets/logo.svg";
  import { useWorkspaceStore, type Project } from "@/stores/workspace";
  import { currentUser, publicWeb } from "@/stores/multiTenant";
-+import { llmrouteHosted } from "@/lib/llmrouteAccount";
++import { hostedBrandName, llmrouteHosted } from "@/lib/llmrouteAccount";
++import hostedMark from "@/components/hostedMark.vue";
  import useWorkspaceFiles from "@/lib/workspaceFiles";
  import http from "@/lib/http";
  import { waitForControlValue } from "@/lib/mcpControl";
-@@ -93,11 +94,11 @@ const sidebarCollapsed = ref(false);
+@@ -93,11 +98,11 @@ const sidebarCollapsed = ref(false);
  const pageScroll = ref<ScrollbarInstance>();
  const backgroundScrollTop = ref(0);
  const activeSection = ref("home");
@@ -599,7 +743,7 @@ index ac3b04e..3e8a878 100644
  const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
  const pluginMarket = defineAsyncComponent(() => import("@/components/settings/panels/pluginMarket/index.vue"));
  const router = useRouter();
-@@ -108,7 +109,7 @@ const relocationPicker = ref<InstanceType<typeof workspacePicker>>();
+@@ -108,7 +113,7 @@ const relocationPicker = ref<InstanceType<typeof workspacePicker>>();
  const workspaceStore = useWorkspaceStore();
  
  onMounted(() => {
@@ -608,7 +752,7 @@ index ac3b04e..3e8a878 100644
  });
  
  onUnmounted(() => {
-@@ -224,7 +225,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
+@@ -224,7 +229,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
      await router.push(target);
      if (resolved.matched.some(route => route.path === "/home")) {
        const section = typeof resolved.query.section === "string" ? resolved.query.section : resolved.hash.slice(1);
@@ -617,7 +761,7 @@ index ac3b04e..3e8a878 100644
      }
    } catch (error) {
      ElMessage.error(error instanceof Error ? error.message : "无法打开页面");
-@@ -232,6 +233,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
+@@ -232,6 +237,7 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
  }
  
  function showSection(section: string) {
@@ -625,6 +769,66 @@ index ac3b04e..3e8a878 100644
    activeSection.value = section;
    pageScroll.value?.setScrollTop(0);
  }
+@@ -314,6 +320,13 @@ async function createProject(request?: NonNullable<typeof workspaceStore.pending
+
+   .topPromotion { grid-column: 1 / -1; grid-row: 1; z-index: 1; }
+
++  .hostedBackground {
++    pointer-events: none;
++    background: radial-gradient(currentColor 0.7px, transparent 1px) 0 0 / 7px 7px;
++    mask-image: radial-gradient(ellipse at 82% 40%, #000, transparent 60%);
++    opacity: 0.075;
++  }
++
+   .pageBackground {
+     position: absolute;
+     inset-block: 0;
+@@ -401,9 +414,12 @@ async function createProject(request?: NonNullable<typeof workspaceStore.pending
+           height: 30px;
+           transition: opacity var(--sidebarFade) ease;
+
+-          .dark & { filter: invert(1); }
++          .dark &:not(.hostedMark) { filter: invert(1); }
+         }
+
++        .hostedName { text-overflow: ellipsis; }
++        &:has(.hostedName) { max-width: calc(100% - 32px); }
++
+         .brandName {
+           max-width: 150px;
+           overflow: hidden;
+diff --git a/apps/web/src/pages/home/pages/home/index.vue b/apps/web/src/pages/home/pages/home/index.vue
+index 2af3715..86176b7 100644
+--- a/apps/web/src/pages/home/pages/home/index.vue
++++ b/apps/web/src/pages/home/pages/home/index.vue
+@@ -2,7 +2,8 @@
+   <div class="homePanel">
+     <section class="creationPanel" aria-label="创建项目">
+       <div class="brand">
+-        <el-image class="brandLogo" :src="logoUrl" fit="contain" alt="Toonflow" />
++        <hostedMark v-if="llmrouteHosted" class="brandLogo" />
++        <el-image v-else class="brandLogo" :src="logoUrl" fit="contain" alt="Toonflow" />
+         <h1>今天要做点什么？</h1>
+       </div>
+       <div class="promptArea">
+@@ -69,6 +70,8 @@ import attachmentList from "@/components/agent/attachmentList.vue";
+ import { createPastedTextFile, readTextAttachment } from "@/components/agent/textAttachments";
+ import type { AgentAttachment } from "@/components/agent/types";
+ import logoUrl from "@toonflow/assets/logo.svg";
++import hostedMark from "@/components/hostedMark.vue";
++import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { useWorkspaceStore, type Project } from "@/stores/workspace";
+ import { getClipboardFiles } from "@/lib/clipboard";
+ import http from "@/lib/http";
+@@ -308,7 +311,7 @@ async function restoreAttachment(index: number) {
+         width: clamp(28px, 3.4vw, 44px);
+         height: clamp(28px, 3.4vw, 44px);
+
+-        .dark & {
++        .dark &:not(.hostedMark) {
+           filter: invert(1);
+         }
+       }
 diff --git a/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue b/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue
 index b8eab50..766dcbe 100644
 --- a/apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue

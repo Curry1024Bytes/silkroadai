@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
 import { NextRequest } from 'next/server';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { STUDIO_COOKIE } from '@/lib/toonflow/access';
 import { GET } from '../route';
 
 const mocks = vi.hoisted(() => ({
+    readPartnerLogo: vi.fn(),
     authenticateStudioSession: vi.fn(),
     getCustomerBalance: vi.fn(),
     getOwnedPartnerOperatingBalance: vi.fn(),
     getPartnerOperatingSpend: vi.fn(),
 }));
 
+vi.mock('@/lib/partner/logo-storage', () => ({ readPartnerLogo: mocks.readPartnerLogo }));
 vi.mock('@/lib/toonflow/grants', () => ({
     authenticateStudioSession: mocks.authenticateStudioSession,
 }));
@@ -106,6 +109,8 @@ describe('GET /api/internal/toonflow/account', () => {
         expect(await response.json()).toEqual({
             user: { email: user.email, nickname: user.nickname },
             brandName: 'LLmRoute',
+            brandLogo: expect.stringMatching(/^data:image\/x-icon;base64,/),
+            brandColor: null,
             balanceCny: 123.4567,
             spentCny: 32.1,
             stale: false,
@@ -119,6 +124,45 @@ describe('GET /api/internal/toonflow/account', () => {
         });
     });
 
+    it('shows customers the logo uploaded by their own partner', async () => {
+        const file = 'e0c81c7d-0189-4998-a984-fa6cd530602f.webp';
+        mocks.readPartnerLogo.mockResolvedValueOnce(
+            await sharp({ create: { width: 300, height: 160, channels: 3, background: '#1177aa' } })
+                .webp()
+                .toBuffer(),
+        );
+        mocks.authenticateStudioSession.mockResolvedValueOnce({
+            user: { ...user, tenant_id: otherAccountId },
+            tenant: {
+                id: otherAccountId,
+                brand_name: '影像',
+                primary_color: '#1177aa',
+                logo_url: `https://portal.test/assets/partner-logos/${otherAccountId}/${file}`,
+            },
+            portalOrigin: 'https://partner.example.com',
+        });
+        expect(await (await GET(request())).json()).toMatchObject({
+            brandName: '影像',
+            brandColor: '#1177aa',
+            brandLogo: expect.stringMatching(/^data:image\/webp;base64,/),
+        });
+        expect(mocks.readPartnerLogo).toHaveBeenCalledWith(otherAccountId, file);
+    });
+
+    it.each([
+        ['https://cdn.example.com/brand.png', 'https://cdn.example.com/brand.png'],
+        ['https://portal.test/assets/partner-logos/other/logo.webp', null],
+        ['http://cdn.example.com/brand.png', null],
+    ])('limits custom logo references to the current brand (%s)', async (logo, expected) => {
+        mocks.authenticateStudioSession.mockResolvedValueOnce({
+            user: { ...user, tenant_id: otherAccountId },
+            tenant: { id: otherAccountId, brand_name: 'Partner', logo_url: logo },
+            portalOrigin: 'https://partner.example.com',
+        });
+        expect(await (await GET(request())).json()).toMatchObject({ brandLogo: expected });
+        expect(mocks.readPartnerLogo).not.toHaveBeenCalled();
+    });
+
     it('uses owner operating balance and the bound brand for partner owners', async () => {
         mocks.authenticateStudioSession.mockResolvedValueOnce({
             user: { ...user, role: 'staff', tenant_id: otherAccountId },
@@ -130,6 +174,7 @@ describe('GET /api/internal/toonflow/account', () => {
         const response = await GET(request());
         expect(await response.json()).toMatchObject({
             brandName: 'Partner',
+            brandLogo: null,
             balanceCny: 20.5,
             spentCny: 4.2,
             stale: false,

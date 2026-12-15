@@ -58,7 +58,7 @@ const checkpointId = '1d4b96a5-2af2-43cd-9c42-720d2f9a9b4e';
 const expiresAt = new Date(Date.now() + 10 * 60_000);
 const shellAccount = {
     portalOrigin: 'https://partner.test',
-    tenant: { id: tenantId },
+    tenant: { id: tenantId, brand_name: '云端 & <影像>' },
     user: { id: userId },
     grant: { shell_expires_at: expiresAt },
 } as unknown as NonNullable<Awaited<ReturnType<typeof authenticateShellSession>>>;
@@ -268,7 +268,9 @@ describe('studio shell route', () => {
         expect(res.cookies.get(STUDIO_SHELL_PENDING_COOKIE)?.maxAge).toBe(0);
         expect(res.headers.get('content-security-policy')).toContain(`frame-src https://${host}`);
         expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
-        expect(await res.text()).toContain(`${shellAccount.portalOrigin}/studio`);
+        const html = await res.text();
+        expect(html).toContain(`${shellAccount.portalOrigin}/studio`);
+        expect(html).toContain('<title>云端 &amp; &lt;影像&gt; · 创作台</title>');
     });
     it('rejects untrusted origins, malformed tickets and expired self-service grants', async () => {
         expect((await POST(request('status', 'POST', { origin: 'https://other.test' }), ctx('status'))).status).toBe(

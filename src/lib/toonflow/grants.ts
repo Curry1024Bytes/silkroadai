@@ -18,6 +18,8 @@ const tenantSelect = {
     id: true,
     status: true,
     brand_name: true,
+    logo_url: true,
+    primary_color: true,
     primary_domain: true,
     domains: true,
     partner_owner_id: true,

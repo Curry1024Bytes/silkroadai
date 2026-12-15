@@ -16,9 +16,15 @@ const assert = require('node:assert/strict');
         let accountRequests = 0;
         let accountStatus = 200;
         let stale = false;
+        const platformLogo =
+            'data:image/x-icon;base64,' +
+            require('node:fs')
+                .readFileSync(require('node:path').resolve(__dirname, '../../public/favicon.ico'))
+                .toString('base64');
+        let brand = { brandName: '测试伙伴', brandColor: '#1967ac', brandLogo: null };
         let balance = 123.4567;
         const account = () => ({
-            brandName: '测试伙伴',
+            ...brand,
             user: { email: 'test@example.test', nickname: '试点客户' },
             balanceCny: stale ? null : balance,
             spentCny: 42.25,
@@ -70,6 +76,19 @@ const assert = require('node:assert/strict');
         await page.goto(browserOrigin, { waitUntil: 'domcontentloaded' });
         await page.waitForURL(/#\/home/);
         await page.getByText('试点客户', { exact: true }).waitFor();
+        const name = page.locator('.sidebarBrand .brandName');
+        const marks = page.locator('.sidebarBrand .hostedMark, .creationPanel .hostedMark');
+        assert.equal(await name.innerText(), brand.brandName);
+        assert.deepEqual(await marks.allTextContents(), ['测', '测']);
+        assert.equal(
+            await marks
+                .first()
+                .locator('.initial')
+                .evaluate((el) => getComputedStyle(el).backgroundColor),
+            'rgb(25, 103, 172)',
+        );
+        await page.getByRole('button', { name: '收起侧栏' }).click();
+        await page.getByRole('button', { name: '展开侧栏' }).click();
         await page.getByRole('button', { name: '账号与余额', exact: true }).click();
         await page.getByText('账号与余额', { exact: true }).last().click();
         await page.getByText('test@example.test', { exact: true }).waitFor();
@@ -92,6 +111,26 @@ const assert = require('node:assert/strict');
         await page.getByText('工作台会话已失效，请从账户门户重新进入。', { exact: true }).waitFor();
         assert.equal(await page.getByText('test@example.test', { exact: true }).count(), 0);
         assert.ok(accountRequests >= 3);
+        assert.equal(await name.innerText(), '创作台');
+        accountStatus = 200;
+        brand = { brandName: 'LLmRoute', brandLogo: platformLogo };
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.getByText('试点客户', { exact: true }).waitFor();
+        assert.equal(await name.innerText(), brand.brandName);
+        assert.equal(await marks.locator('img').count(), 2);
+        for (const image of await marks.locator('img').all()) {
+            await image.evaluate((el) => el.decode());
+            assert.equal(await image.getAttribute('src'), platformLogo);
+        }
+        brand = { brandName: '长名称影像创作工作室测试伙伴', brandLogo: 'https://invalid.example.test/logo.webp' };
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.getByText('试点客户', { exact: true }).waitFor();
+        await marks.last().locator('.initial').waitFor();
+        assert.deepEqual(await marks.allTextContents(), ['长', '长']);
+        assert.equal(await name.getAttribute('title'), brand.brandName);
+        const nameBox = await name.boundingBox();
+        const toggleBox = await page.locator('.sidebarToggle').boundingBox();
+        assert.ok(nameBox.x + nameBox.width <= toggleBox.x, 'brand should leave the sidebar toggle accessible');
         console.log(
             'PASS: hosted startup, partner identity/links, live balance, stale status, expired state, no official account requests.',
         );
