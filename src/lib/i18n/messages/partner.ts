@@ -162,7 +162,8 @@ export const partnerMessages = defineMessages(
             replaceLogo: '更换图片',
             removeLogo: '移除 Logo',
             undoLogo: '取消选择',
-            logoHint: '可拖入 PNG、JPG 或 WebP，最大 2 MB。',
+            logoHint:
+                '建议使用主体清晰、留白少的横版 Logo。上传文件会尝试裁掉透明或纯色边缘；外链图片不会处理，请自行裁好。导航栏最多显示约 188 × 42 px。支持 PNG、JPG、WebP，最大 2 MB。',
             logoPending: '保存品牌设置后上传',
             logoUrl: '或填写 Logo 图片链接',
             invalidLogoUrl: '请填写有效的 HTTPS 图片链接。',
@@ -388,7 +389,8 @@ export const partnerMessages = defineMessages(
             replaceLogo: 'Replace image',
             removeLogo: 'Remove logo',
             undoLogo: 'Cancel selection',
-            logoHint: 'Drop a PNG, JPG or WebP here. Max 2 MB.',
+            logoHint:
+                'Use a clear, horizontal logo with minimal whitespace. Uploaded files are trimmed around transparent or solid-color borders when possible; external image URLs are not processed and should be cropped beforehand. Navigation display is up to about 188 × 42 px. PNG, JPG or WebP, max 2 MB.',
             logoPending: 'Uploads when you save',
             logoUrl: 'Or enter a logo URL',
             invalidLogoUrl: 'Enter a valid HTTPS image URL.',

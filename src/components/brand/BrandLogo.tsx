@@ -22,11 +22,20 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 interface BrandLogoProps {
     variant?: LogoVariant;
     size?: number;
+    imageSize?: number;
+    imageMaxWidth?: number;
     linkHome?: boolean;
     className?: string;
 }
 
-export async function BrandLogo({ variant = 'primary-flat', size = 24, linkHome = true, className }: BrandLogoProps) {
+export async function BrandLogo({
+    variant = 'primary-flat',
+    size = 24,
+    imageSize = size,
+    imageMaxWidth = 188,
+    linkHome = true,
+    className,
+}: BrandLogoProps) {
     const tenant = await getCurrentTenant();
 
     if (!tenant.logo_url) {
@@ -62,13 +71,20 @@ export async function BrandLogo({ variant = 'primary-flat', size = 24, linkHome 
         );
     }
 
-    const imgStyle: CSSProperties = { height: size, width: 'auto', display: 'block' };
+    const imgStyle: CSSProperties = {
+        height: 'auto',
+        width: 'auto',
+        maxHeight: imageSize,
+        maxWidth: `min(${imageMaxWidth}px, max(0px, calc(100vw - 240px)))`,
+        objectFit: 'contain',
+        display: 'block',
+    };
     const img = (
         // eslint-disable-next-line @next/next/no-img-element
         <img
             src={tenant.logo_url}
             alt={tenant.brand_name}
-            height={size}
+            height={imageSize}
             referrerPolicy="no-referrer"
             style={imgStyle}
             className={linkHome ? undefined : className}

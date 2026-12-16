@@ -109,6 +109,32 @@ describe('partner brand', () => {
         },
     );
 
+    it('trims solid-color whitespace around an uploaded logo before publishing it', async () => {
+        const logo = await sharp({
+            create: { width: 800, height: 400, channels: 3, background: '#ffffff' },
+        })
+            .composite([
+                {
+                    input: await sharp({
+                        create: { width: 320, height: 80, channels: 3, background: '#1357a6' },
+                    })
+                        .png()
+                        .toBuffer(),
+                    left: 240,
+                    top: 160,
+                },
+            ])
+            .png()
+            .toBuffer();
+        const response = await patch(
+            upload(new File([new Uint8Array(logo)], 'padded-logo.png', { type: 'image/png' })),
+        );
+        expect(response.status).toBe(200);
+        const stored = await asset(brand.logo_url!);
+        const metadata = await sharp(await stored.arrayBuffer()).metadata();
+        expect(metadata).toMatchObject({ width: 320, height: 80 });
+    });
+
     it('rejects invalid files, mismatched types, oversized dimensions, malformed forms and conflicting fields before writing', async () => {
         const png = await file();
         const duplicate = upload(png);

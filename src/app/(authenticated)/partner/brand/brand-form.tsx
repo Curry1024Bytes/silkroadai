@@ -219,7 +219,7 @@ export function PartnerBrandForm({ embedded = false }: { embedded?: boolean }) {
                                         event.target.value = '';
                                     }}
                                 />
-                                <div className="flex h-16 w-24 shrink-0 items-center justify-center rounded-lg border border-portal-line bg-surface p-2">
+                                <div className="flex h-12 w-[188px] max-w-full shrink-0 items-center justify-center rounded-lg border border-portal-line bg-surface p-1">
                                     {preview && preview !== failedPreview ? (
                                         // eslint-disable-next-line @next/next/no-img-element -- Local object URLs and external partner logos.
                                         <img
