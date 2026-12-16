@@ -5,11 +5,24 @@
  * contract surface (3 SKUs render, contact strings present, anchor hub
  * links work). No client JS / hydration / fetch is exercised.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import GpuPage, { metadata } from '@/app/gpu/page';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+
+const { getCurrentTenant } = vi.hoisted(() => ({ getCurrentTenant: vi.fn() }));
+vi.mock('@/lib/tenant/resolve', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/tenant/resolve')>()),
+    getCurrentTenant,
+}));
+
+import GpuPage, { generateMetadata } from '@/app/gpu/page';
 import { GPU_SKUS, CONTACT, CUSTOMER_TYPES, ADVANTAGES, SERVICE_STEPS } from '@/data/gpu-pricing';
 import { GPU_PAGE_STRINGS, t } from '@/i18n/gpu-page';
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    getCurrentTenant.mockResolvedValue({ id: PLATFORM_TENANT_ID, brand_name: 'LLmRoute' });
+});
 
 describe('/gpu page — header + chrome', () => {
     it('renders the brand <Logo /> + 首页 + API 控制台 nav (W7 D4 PR-Q — no /pricing, no scattered "注册")', () => {
@@ -173,7 +186,8 @@ describe('/gpu page — contact section', () => {
 });
 
 describe('/gpu page — meta tags + SEO', () => {
-    it('exports metadata with title + description + GPU keywords', () => {
+    it('generates metadata with title + description + GPU keywords', async () => {
+        const metadata = await generateMetadata();
         expect(metadata.title).toMatch(/GPU 租赁/);
         expect(metadata.title).toMatch(/LLmRoute/);
         expect(typeof metadata.description).toBe('string');
@@ -182,7 +196,8 @@ describe('/gpu page — meta tags + SEO', () => {
         expect(metadata.description).toMatch(/B300/);
     });
 
-    it('keyword set covers brief-required terms (GPU 租赁 / H100 / H200 / B300 / AI 算力 / 东数西算)', () => {
+    it('keyword set covers brief-required terms (GPU 租赁 / H100 / H200 / B300 / AI 算力 / 东数西算)', async () => {
+        const metadata = await generateMetadata();
         const required = ['GPU 租赁', 'H100', 'H200', 'B300', 'AI 算力', '东数西算'];
         const kw = (metadata.keywords as string[]) ?? [];
         const flat = kw.join(' ');
@@ -191,11 +206,20 @@ describe('/gpu page — meta tags + SEO', () => {
         }
     });
 
-    it('has openGraph + twitter blocks pointing at /gpu', () => {
+    it('has openGraph + twitter blocks pointing at /gpu', async () => {
+        const metadata = await generateMetadata();
         expect(metadata.openGraph).toBeTruthy();
         expect(metadata.openGraph?.url).toBe('/gpu');
         expect(metadata.twitter).toBeTruthy();
         expect(metadata.alternates?.canonical).toBe('/gpu');
+    });
+
+    it('applies the requesting tenant brand to browser and social titles', async () => {
+        getCurrentTenant.mockResolvedValue({ id: 'tenant-id', brand_name: '新天地' });
+        const metadata = await generateMetadata();
+        expect(metadata.title).toContain('新天地');
+        expect(metadata.openGraph?.title).toContain('新天地');
+        expect(metadata.twitter?.title).toContain('新天地');
     });
 });
 

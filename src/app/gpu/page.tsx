@@ -28,8 +28,9 @@ import { ServiceFlow } from '@/components/gpu/ServiceFlow';
 import { ADVANTAGES, CONTACT, CUSTOMER_TYPES } from '@/data/gpu-pricing';
 import { t } from '@/i18n/gpu-page';
 import { SUPPORT_WECHAT } from '@/lib/public-config';
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 
-export const metadata: Metadata = {
+const baseMetadata = {
     title: 'GPU 租赁 — H100 / H200 / B300 算力中心 | LLmRoute',
     description:
         '专属 GPU 算力租赁:H100 80GB / H200 141GB / B300 288GB,月起 ¥80,000 起。' +
@@ -61,7 +62,22 @@ export const metadata: Metadata = {
     alternates: {
         canonical: '/gpu',
     },
-};
+} satisfies Metadata;
+
+export async function generateMetadata(): Promise<Metadata> {
+    const [title, openGraphTitle, twitterTitle] = await Promise.all([
+        tenantPageTitle(baseMetadata.title as string),
+        tenantPageTitle(baseMetadata.openGraph.title),
+        tenantPageTitle(baseMetadata.twitter.title),
+    ]);
+
+    return {
+        ...baseMetadata,
+        title,
+        openGraph: { ...baseMetadata.openGraph, title: openGraphTitle },
+        twitter: { ...baseMetadata.twitter, title: twitterTitle },
+    };
+}
 
 const SECTION_MAX = 1120;
 

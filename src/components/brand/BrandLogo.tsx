@@ -71,11 +71,13 @@ export async function BrandLogo({
         );
     }
 
+    // Use a real display box, not max-width/max-height alone. The old
+    // intrinsic-size layout only capped large files; small source images were
+    // never enlarged, making uploaded reseller logos look tiny in the shell.
+    const imageWidth = `min(${imageMaxWidth}px, max(0px, calc(100vw - 240px)))`;
     const imgStyle: CSSProperties = {
-        height: 'auto',
-        width: 'auto',
-        maxHeight: imageSize,
-        maxWidth: `min(${imageMaxWidth}px, max(0px, calc(100vw - 240px)))`,
+        height: imageSize,
+        width: imageWidth,
         objectFit: 'contain',
         display: 'block',
     };
@@ -84,6 +86,7 @@ export async function BrandLogo({
         <img
             src={tenant.logo_url}
             alt={tenant.brand_name}
+            width={imageMaxWidth}
             height={imageSize}
             referrerPolicy="no-referrer"
             style={imgStyle}
@@ -95,7 +98,14 @@ export async function BrandLogo({
         <Link
             href="/"
             aria-label={tenant.brand_name}
-            style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none', lineHeight: 0 }}
+            style={{
+                display: 'inline-flex',
+                width: imageWidth,
+                height: imageSize,
+                alignItems: 'center',
+                textDecoration: 'none',
+                lineHeight: 0,
+            }}
             className={className}
         >
             {img}

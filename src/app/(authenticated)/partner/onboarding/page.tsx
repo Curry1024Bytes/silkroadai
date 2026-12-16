@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { headers } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -156,7 +157,7 @@ function SetupItem({
 
 export async function generateMetadata() {
     const locale = await getLocale();
-    return { title: copy[locale].title };
+    return { title: await tenantPageTitle(copy[locale].title) };
 }
 
 export default async function PartnerOnboardingPage() {

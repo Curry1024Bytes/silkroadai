@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /reseller/settlement — settlement requests + history (PR-U2).
  *
@@ -26,7 +27,7 @@ import { resellerMessages } from '@/lib/i18n/messages/reseller';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(resellerMessages, await getLocale()).meta.settlementTitle };
+    return { title: await tenantPageTitle(pickMessages(resellerMessages, await getLocale()).meta.settlementTitle) };
 }
 
 /** Settlement min-threshold mirror of brief: "单次满 ¥100 起结". */

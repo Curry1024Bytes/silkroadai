@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /reseller — entry page (PR-U2).
  *
@@ -22,7 +23,7 @@ import { isReferralProgramEnabled } from '@/lib/partner-programs';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(resellerMessages, await getLocale()).meta.entryTitle };
+    return { title: await tenantPageTitle(pickMessages(resellerMessages, await getLocale()).meta.entryTitle) };
 }
 
 async function getSessionUser() {

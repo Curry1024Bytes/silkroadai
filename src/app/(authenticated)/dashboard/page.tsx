@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /dashboard — 客户控制台三合一 (overview + balance + usage on one page,
  * new-api 看板 风格). Replaces the separate /balance + /usage pages, which now
@@ -50,7 +51,7 @@ import { BalanceNotices, loadBalanceData, loadUsageData, StatCardSkeletons, Usag
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(dashboardMessages, await getLocale()).pageTitle };
+    return { title: await tenantPageTitle(pickMessages(dashboardMessages, await getLocale()).pageTitle) };
 }
 
 const HISTORY_LIMIT = 10;

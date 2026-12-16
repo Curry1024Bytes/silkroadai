@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /reseller/commissions — commission ledger (PR-U2).
  *
@@ -22,7 +23,7 @@ import { resellerMessages } from '@/lib/i18n/messages/reseller';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(resellerMessages, await getLocale()).meta.commissionsTitle };
+    return { title: await tenantPageTitle(pickMessages(resellerMessages, await getLocale()).meta.commissionsTitle) };
 }
 
 const PAGE_SIZE = 50;

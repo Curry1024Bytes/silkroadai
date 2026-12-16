@@ -16,7 +16,7 @@
  *   inverse       — dark backgrounds
  *   mono-dark     — print, fax, grayscale renders
  *   mono-light    — reverse on photos / arbitrary dark imagery
- *   mark          — favicon / app-icon / context where the wordmark is implied
+ *   mark          — compact contexts where the wordmark is implied
  *
  * `linkHome` (default true) wraps the logo in a `<Link>` to `/`. Set
  * false for surfaces that already have their own click affordance.
@@ -31,11 +31,8 @@
  * from the imported metadata, since Vite's URL-string return doesn't
  * carry it.
  *
- * Favicon
- * -------
- * Not handled here. Next.js App Router auto-discovers
- * `src/app/favicon.ico` and emits `<link rel="icon">` tags, so the
- * favicon is wired implicitly when the .ico file ships.
+ * Tenant favicons are served separately by `/tenant-icon`; this static
+ * component remains the platform's in-app logo and fallback asset.
  */
 import Link from 'next/link';
 import logoPrimaryAsset from '@/assets/brand/logo-primary.svg';

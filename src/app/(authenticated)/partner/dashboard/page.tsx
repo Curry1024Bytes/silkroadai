@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import Link from 'next/link';
 import { ArrowRight, ChartSpline, ChevronRight, Settings2, Wallet } from 'lucide-react';
 import { getLocale, getMessages } from '@/lib/i18n/server';
@@ -13,7 +14,7 @@ import { PartnerTrend } from './trend';
 export const dynamic = 'force-dynamic';
 const path = '/partner/dashboard';
 export async function generateMetadata() {
-    return { title: (await getMessages(partnerMessages)).dashboard.title };
+    return { title: await tenantPageTitle((await getMessages(partnerMessages)).dashboard.title) };
 }
 
 export default async function PartnerDashboardPage({ searchParams }: { searchParams: Promise<ReportQuery> }) {

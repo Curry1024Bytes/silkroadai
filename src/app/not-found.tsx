@@ -15,10 +15,11 @@ import { Card } from '@/components/ui/Card';
 import { getMessages } from '@/lib/i18n/server';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { SUPPORT_EMAIL, SUPPORT_WECHAT } from '@/lib/public-config';
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 
 export async function generateMetadata() {
     const m = await getMessages(commonMessages);
-    return { title: m.errors.notFoundPageTitle };
+    return { title: await tenantPageTitle(m.errors.notFoundPageTitle) };
 }
 
 export default async function NotFound() {

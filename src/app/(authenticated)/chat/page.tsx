@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /chat — Chat UI v1 (stateless).
  *
@@ -23,7 +24,7 @@ import { chatMessages } from '@/lib/i18n/messages/chat';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = pickMessages(chatMessages, await getLocale());
-    return { title: m.page.metaTitle };
+    return { title: await tenantPageTitle(m.page.metaTitle) };
 }
 
 export default async function ChatPage() {

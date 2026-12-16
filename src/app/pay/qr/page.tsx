@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /pay/qr — QR-scan landing page (W5 D6).
  *
@@ -30,7 +31,7 @@ import { QrPollRunner } from './qr-runner';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = pickMessages(payMessages, await getLocale());
-    return { title: m.qr.pageTitle };
+    return { title: await tenantPageTitle(m.qr.pageTitle) };
 }
 
 const containerStyle: React.CSSProperties = {

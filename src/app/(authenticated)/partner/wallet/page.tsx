@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { Amount } from '../report-ui';
 import Link from 'next/link';
 import { headers } from 'next/headers';
@@ -23,7 +24,7 @@ import { getAppUrl } from '@/lib/url/app-url';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = await getMessages(partnerMessages);
-    return { title: m.wallet.title };
+    return { title: await tenantPageTitle(m.wallet.title) };
 }
 
 const columnClass = 'px-3 py-2 text-left font-medium';

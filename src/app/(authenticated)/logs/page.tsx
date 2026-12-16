@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import type { Metadata } from 'next';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
@@ -5,7 +6,7 @@ import { logsMessages } from '@/lib/i18n/messages/logs';
 import { LogsViewer } from './logs-viewer';
 
 export async function generateMetadata(): Promise<Metadata> {
-    return { title: pickMessages(logsMessages, await getLocale()).pageTitle };
+    return { title: await tenantPageTitle(pickMessages(logsMessages, await getLocale()).pageTitle) };
 }
 
 /**

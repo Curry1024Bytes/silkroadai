@@ -6,7 +6,14 @@ export default defineConfig({
     test: {
         globals: true,
         environment: 'node',
-        exclude: ['**/node_modules/**', '**/third-party/**', '**/vendor/**', '**/new-api-custom-full/**', '.claude/**'],
+        exclude: [
+            '**/node_modules/**',
+            '**/.next/**',
+            '**/third-party/**',
+            '**/vendor/**',
+            '**/new-api-custom-full/**',
+            '.claude/**',
+        ],
         setupFiles: ['dotenv/config'],
     },
     resolve: {

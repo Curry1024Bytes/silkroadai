@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import Link from 'next/link';
 import { ArrowLeft, ArrowUpRight, ChevronRight, Search } from 'lucide-react';
 import { getLocale, getMessages } from '@/lib/i18n/server';
@@ -22,7 +23,7 @@ const size = 20;
 const path = '/partner/customers';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: (await getMessages(partnerMessages)).customers.title };
+    return { title: await tenantPageTitle((await getMessages(partnerMessages)).customers.title) };
 }
 
 export default async function PartnerCustomersPage({ searchParams }: { searchParams: Promise<ReportQuery> }) {

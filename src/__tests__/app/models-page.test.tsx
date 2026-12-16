@@ -6,6 +6,7 @@ const mockLoadPlazaRuntime = vi.fn();
 const mockLoadPlazaData = vi.fn();
 const mockHeaders = vi.fn();
 const mockCurrentUser = vi.fn();
+const mockCurrentTenant = vi.fn();
 const mockLoadPartnerPriceDisplay = vi.fn();
 const mockResolveDisplayTenant = vi.fn();
 const mockQualityVisibility = vi.fn();
@@ -18,6 +19,7 @@ vi.mock('@/lib/partner/display-pricing', async (importOriginal) => ({
 }));
 vi.mock('@/lib/tenant/resolve', () => ({
     resolveTenantByHost: (...args: unknown[]) => mockResolveDisplayTenant(...args),
+    getCurrentTenant: () => mockCurrentTenant(),
 }));
 vi.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 vi.mock('@/lib/auth/session', () => ({ getCurrentUser: (...args: unknown[]) => mockCurrentUser(...args) }));
@@ -52,6 +54,7 @@ beforeEach(() => {
     mockCurrentUser.mockResolvedValue(null);
     mockLoadPartnerPriceDisplay.mockReset().mockResolvedValue(null);
     mockResolveDisplayTenant.mockReset().mockResolvedValue({ id: PLATFORM_TENANT_ID });
+    mockCurrentTenant.mockResolvedValue({ id: PLATFORM_TENANT_ID, brand_name: 'LLmRoute' });
     mockQualityVisibility.mockResolvedValue(true);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -71,6 +74,11 @@ describe('/models page shell', () => {
         const metadata = await generateMetadata();
         expect(metadata.title).toBe('模型广场 — LLmRoute');
         expect(metadata.description).toContain('模型');
+    });
+    it('uses the bound partner brand in the browser title', async () => {
+        mockCurrentTenant.mockResolvedValueOnce({ id: 'tenant-partner', brand_name: '新天地' });
+        const metadata = await generateMetadata();
+        expect(metadata.title).toBe('模型广场 — 新天地');
     });
     it('still renders when the runtime loader falls back to defaults', async () => {
         const html = renderToString(await ModelsPage());

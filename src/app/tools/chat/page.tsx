@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { BackButton } from '@/components/BackButton';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
@@ -6,7 +7,7 @@ import { ChatTool } from './chat-tool';
 
 export async function generateMetadata() {
     const m = pickMessages(toolsMessages, await getLocale());
-    return { title: m.chat.metaTitle, description: m.chat.metaDescription };
+    return { title: await tenantPageTitle(m.chat.metaTitle), description: m.chat.metaDescription };
 }
 
 export default async function ChatToolPage() {

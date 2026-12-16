@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /reseller/customers — attributed customer list (PR-U2).
  *
@@ -23,7 +24,7 @@ import { resellerMessages } from '@/lib/i18n/messages/reseller';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(resellerMessages, await getLocale()).meta.customersTitle };
+    return { title: await tenantPageTitle(pickMessages(resellerMessages, await getLocale()).meta.customersTitle) };
 }
 
 const PAGE_SIZE = 20;

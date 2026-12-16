@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /pay/result — easy-pay (and any other gateway) return-URL landing page.
  *
@@ -33,7 +34,7 @@ import { ActivationWatcher } from '@/app/become-partner/activation-watcher';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = pickMessages(payMessages, await getLocale());
-    return { title: m.result.pageTitle };
+    return { title: await tenantPageTitle(m.result.pageTitle) };
 }
 
 const containerStyle: React.CSSProperties = {

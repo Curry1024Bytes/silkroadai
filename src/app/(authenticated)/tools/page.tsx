@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { getLocale } from '@/lib/i18n/server';
 import { pickMessages } from '@/lib/i18n';
 import { toolsMessages } from '@/lib/i18n/messages/tools';
@@ -17,7 +18,7 @@ import {
 
 export async function generateMetadata(): Promise<Metadata> {
     const m = pickMessages(toolsMessages, await getLocale()).index;
-    return { title: m.metaTitle, description: m.metaDescription };
+    return { title: await tenantPageTitle(m.metaTitle), description: m.metaDescription };
 }
 
 interface ToolItem {

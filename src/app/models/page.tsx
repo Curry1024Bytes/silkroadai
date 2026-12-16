@@ -3,6 +3,7 @@ import { getLocale } from '@/lib/i18n/server';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { pickMessages } from '@/lib/i18n';
 import { ModelsCatalog } from './models-catalog';
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 
 export const dynamic = 'force-dynamic';
 const metadata = {
@@ -12,12 +13,14 @@ const metadata = {
 
 export async function generateMetadata() {
     const locale = await getLocale();
-    return locale === 'zh'
-        ? metadata
-        : {
-              title: pickMessages(commonMessages, locale).models.pageTitle,
-              description: pickMessages(commonMessages, locale).models.pageDescription,
-          };
+    const pageMetadata =
+        locale === 'zh'
+            ? metadata
+            : {
+                  title: pickMessages(commonMessages, locale).models.pageTitle,
+                  description: pickMessages(commonMessages, locale).models.pageDescription,
+              };
+    return { ...pageMetadata, title: await tenantPageTitle(pageMetadata.title) };
 }
 
 export default async function ModelsPage() {

@@ -71,9 +71,12 @@ describe('BrandLogo', () => {
         expect(img.props.src).toBe('https://cdn/acme.png');
         expect(img.props.alt).toBe('Acme');
         expect(img.props.height).toBe(28);
+        expect(img.props.style.width).toContain('188px');
+        expect(img.props.style.height).toBe(28);
+        expect(img.props.style.objectFit).toBe('contain');
     });
 
-    it('allows a larger bounded tenant logo without changing the platform fallback size', async () => {
+    it('scales small source images into the bounded navigation logo box without cropping', async () => {
         mockGetCurrentTenant.mockResolvedValue({
             id: 'tenant-acme',
             logo_url: 'https://cdn/acme.png',
@@ -82,8 +85,10 @@ describe('BrandLogo', () => {
         const el: El = await BrandLogo({ size: 30, imageSize: 42, imageMaxWidth: 188 });
         const img: El = el.props.children;
         expect(img.props.height).toBe(42);
-        expect(img.props.style.maxHeight).toBe(42);
-        expect(img.props.style.maxWidth).toContain('188px');
+        expect(img.props.width).toBe(188);
+        expect(img.props.style.height).toBe(42);
+        expect(img.props.style.width).toContain('188px');
+        expect(img.props.style.objectFit).toBe('contain');
     });
 
     it('logo_url + linkHome=false → bare <img>, no link wrapper', async () => {

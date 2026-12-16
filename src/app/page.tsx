@@ -28,6 +28,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
 import { getCustomerMenuSettings } from '@/lib/partner-programs';
 import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 
 // Inter is loaded globally via `next/font/google` in `src/app/layout.tsx`
 // (W7 P3) so the @theme `--font-sans` token resolves on every page. We
@@ -36,11 +37,11 @@ import { getCurrentTenant } from '@/lib/tenant/resolve';
 export async function generateMetadata(): Promise<Metadata> {
     const m = pickMessages(landingMessages, await getLocale());
     return {
-        title: m.meta.title,
+        title: await tenantPageTitle(m.meta.title),
         description: m.meta.description,
         keywords: m.meta.keywords,
         openGraph: {
-            title: m.meta.ogTitle,
+            title: await tenantPageTitle(m.meta.ogTitle),
             description: m.meta.ogDescription,
             url: 'https://llmroute.club',
             type: 'website',

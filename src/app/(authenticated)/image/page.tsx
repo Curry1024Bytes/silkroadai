@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /image — AI image generation studio (PR-T2).
  *
@@ -25,7 +26,7 @@ import { imageMessages } from '@/lib/i18n/messages/image';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = pickMessages(imageMessages, await getLocale());
-    return { title: m.page.metaTitle };
+    return { title: await tenantPageTitle(m.page.metaTitle) };
 }
 
 async function getSessionUser() {

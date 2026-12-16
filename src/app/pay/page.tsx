@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * Portal /pay page — replaces the W1 Sub2API iframe-embedded UI (now at
  * page.legacy.tsx, kept for reference). Server-side gate: must have a valid
@@ -33,7 +34,7 @@ import { FirstRechargeBonusBanner } from './first-recharge-bonus-banner';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = pickMessages(payMessages, await getLocale());
-    return { title: m.pay.pageTitle };
+    return { title: await tenantPageTitle(m.pay.pageTitle) };
 }
 
 /** Preserve the host for white-label session checks. */

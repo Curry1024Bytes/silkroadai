@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
 import Link from 'next/link';
@@ -17,7 +18,7 @@ import { prisma } from '@/lib/db';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
     const m = await getMessages(partnerMessages);
-    return { title: m.earnings.title };
+    return { title: await tenantPageTitle(m.earnings.title) };
 }
 
 const inputClass = 'mt-1 h-9 w-full rounded-lg border border-portal-line bg-portal-canvas px-2 text-portal-ink';

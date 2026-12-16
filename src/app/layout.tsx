@@ -10,6 +10,8 @@ import { commonMessages } from '@/lib/i18n/messages/common';
 import { BRAND_NAME } from '@/lib/public-config';
 import { getCurrentTenant, tenantBrand } from '@/lib/tenant/resolve';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { headers } from 'next/headers';
+import { tenantIconUrl } from '@/lib/tenant/metadata';
 
 /**
  * Inter loaded once at the root layout — applies to every route in the
@@ -42,7 +44,7 @@ const manrope = Manrope({
 export async function generateMetadata(): Promise<Metadata> {
     // W5 D5: was "Sub2API Recharge" (W1 sub2apipay legacy). Pages override
     // their own titles in their `metadata` exports; this is just the fallback.
-    const [locale, tenant] = await Promise.all([getLocale(), getCurrentTenant()]);
+    const [locale, tenant, requestHeaders] = await Promise.all([getLocale(), getCurrentTenant(), headers()]);
     const m = pickMessages(commonMessages, locale);
     const brandName = tenant.id === PLATFORM_TENANT_ID ? BRAND_NAME : tenant.brand_name;
     return {
@@ -50,6 +52,10 @@ export async function generateMetadata(): Promise<Metadata> {
         title: brandName,
         description: m.brand.siteDescription,
         applicationName: brandName,
+        icons: {
+            icon: [{ url: tenantIconUrl(tenant, requestHeaders, 64), type: 'image/png', sizes: '64x64' }],
+            apple: [{ url: tenantIconUrl(tenant, requestHeaders, 180), type: 'image/png', sizes: '180x180' }],
+        },
     };
 }
 

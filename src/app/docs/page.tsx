@@ -2,9 +2,11 @@
 import { docsDisplay } from '@/lib/partner/display-api';
 import { getLocale } from '@/lib/i18n/server';
 import { DocsContent, docsMetadata } from './docs-content';
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 
 export async function generateMetadata() {
-    return docsMetadata(await getLocale());
+    const metadata = docsMetadata(await getLocale());
+    return { ...metadata, title: await tenantPageTitle(metadata.title) };
 }
 
 export default async function DocsPage() {

@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -13,7 +14,7 @@ import { getToonflowConfig, getToonflowEntry, studioPortalOrigin, studioTenantId
 
 export async function generateMetadata(): Promise<Metadata> {
     const { nav } = await getMessages(commonMessages);
-    return { title: nav.studio };
+    return { title: await tenantPageTitle(nav.studio) };
 }
 
 export default async function StudioPage() {

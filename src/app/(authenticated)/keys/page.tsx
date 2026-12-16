@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * /keys — API Keys list + create + revoke + reveal.
  *
@@ -34,7 +35,7 @@ import { KeysSnippetsPanel } from './keys-snippets-panel';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
-    return { title: pickMessages(keysMessages, await getLocale()).pageTitle };
+    return { title: await tenantPageTitle(pickMessages(keysMessages, await getLocale()).pageTitle) };
 }
 
 async function getSessionUser() {

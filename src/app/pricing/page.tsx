@@ -1,3 +1,4 @@
+import { tenantPageTitle } from '@/lib/tenant/metadata';
 /**
  * Public /pricing page — the model price sheet, read live from the catalog
  * (catalog_models / catalog_prices), grouped VENDOR-first like /models.
@@ -62,7 +63,7 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export async function generateMetadata() {
     const m = pickMessages(pricingMessages, await getLocale());
-    return { title: m.meta.title, description: m.meta.description };
+    return { title: await tenantPageTitle(m.meta.title), description: m.meta.description };
 }
 
 async function getPricingSheetViewer(): Promise<{ userId?: string; tenantId: string }> {
