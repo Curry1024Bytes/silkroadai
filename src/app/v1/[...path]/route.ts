@@ -79,6 +79,7 @@ import { getTokenUsageWithCache } from '@/lib/newapi/token-usage';
 import { uploadImage } from '@/lib/r2/client';
 import { objectExistsInOss, ossPublicUrl, uploadToCustomerOss } from '@/lib/oss/client';
 import { getOssConfig, resolveUserIdFromAuthHeader } from '@/lib/oss/store';
+import { readCustomerVideoTasks } from '@/lib/customer-video-tasks';
 import { getFile } from '@/lib/batch/store';
 import {
     type CaptureCtx,
@@ -3271,6 +3272,29 @@ function rewriteLocalVideoCacheReferences(value: unknown, taskId: string, origin
     }
 }
 
+/** Return the AIGAS source URL only to the authenticated owner of a completed SD 特惠 task. */
+async function sdSpecialSourceUrl(req: NextRequest, taskId: string, model: unknown): Promise<string | null> {
+    if (typeof model !== 'string' || !isSdSpecialPublicModel(model) || !/^task_[A-Za-z0-9]{32}$/.test(taskId))
+        return null;
+    try {
+        const portalUserId = await resolveUserIdFromAuthHeader(req.headers.get('authorization'));
+        if (!portalUserId) return null;
+        const user = await prisma.user.findUnique({
+            where: { id: portalUserId },
+            select: { newapi_user_id: true },
+        });
+        const ownerId = user?.newapi_user_id;
+        if (typeof ownerId !== 'number' || !Number.isSafeInteger(ownerId) || ownerId <= 0) return null;
+
+        const task = (await readCustomerVideoTasks(ownerId, [taskId])).get(taskId);
+        if (task?.display.status !== 'completed' || task.model !== model) return null;
+        return task.sourceUrl?.href ?? null;
+    } catch {
+        // The provider URL is optional; never fail task polling if lookup is unavailable.
+        return null;
+    }
+}
+
 /**
  * 视频轮询(GET /video/generations/{id} 或 /videos/{id}):转发 new-api,若任务已完成且 video_url 是我们平台 R2、
  * 且该客户配了自定义 OSS,则把成片转存到客户 bucket 并改写 video_url 为客户域名。
@@ -3303,6 +3327,17 @@ async function handleVideoPoll(req: NextRequest, path: string, search: string): 
     }
 
     exposeSdSpecialTaskModel(body);
+    if (path.startsWith('/videos/') && String(body.status).toLowerCase() === 'completed') {
+        const taskId = path.slice(path.lastIndexOf('/') + 1);
+        const sourceUrl = await sdSpecialSourceUrl(req, taskId, body.model);
+        if (sourceUrl) {
+            const metadata =
+                body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+                    ? (body.metadata as JsonRecord)
+                    : {};
+            body.metadata = { ...metadata, url: sourceUrl };
+        }
+    }
     try {
         const data = path.startsWith('/videos/') ? body : (body.data as JsonRecord | undefined);
         const inner = data?.data as JsonRecord | undefined;
