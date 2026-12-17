@@ -86,15 +86,15 @@ describe('Portal plaza data boundary', () => {
             null,
         );
         expect(data.group_ratio).toEqual({});
-        expect(data.portal_tiers).toEqual([{ ...tier, multipliers: [0.414, 0.528], billingUnits: ['token'] }]);
-        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×0.414–×0.528 · 按 Token');
+        expect(data.portal_tiers).toEqual([{ ...tier, multipliers: [0.414, 0.528, 1], billingUnits: ['token'] }]);
+        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×0.414–×1 · 按 Token');
         const tiers = new Map(data.data.map((m) => [m.model_name, m.portal!.tiers]));
         expect(tiers.get('gpt-5.0')).toEqual([{ ...tier, multiplier: 0.528 }]);
-        expect(tiers.get('gpt-5.3')).toEqual([{ ...tier, billingUnits: ['token'] }]);
+        expect(tiers.get('gpt-5.3')).toEqual([{ ...tier, multiplier: 1 }]);
         expect(tiers.get('gpt-5.4')).toEqual([{ ...tier, billingUnits: ['token'] }]);
         expect(tiers.get('gpt-5.5')).toEqual([tier]);
     });
-    it('replaces a neutral platform group multiplier with model units, including conditional video tokens and SD seconds', () => {
+    it('keeps a neutral group multiplier visible while model details retain their actual billing units', () => {
         const tier = catalog.tiers[0];
         const empty = { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: null };
         const data = adaptPlazaCatalog(
@@ -137,17 +137,17 @@ describe('Portal plaza data boundary', () => {
             },
             null,
         );
-        expect(data.portal_tiers).toEqual([{ ...tier, billingUnits: ['call', 'image', 'second', 'token'] }]);
-        expect(tariffLabel(data.portal_tiers![0], false)).toBe('按模型计费');
-        expect(tariffLabel(data.portal_tiers![0], true)).toBe('Priced per model');
+        expect(data.portal_tiers).toEqual([{ ...tier, multiplier: 1 }]);
+        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×1');
+        expect(tariffLabel(data.portal_tiers![0], true)).toBe('×1');
         expect(
             Object.fromEntries(data.data.map((v) => [v.model_name, tariffLabel(v.portal!.tiers[0], false)])),
         ).toEqual({
-            'gpt-5.5': '按 Token',
-            'sd-2-mini': '按秒',
-            'seedance2.0-pro-720p': '按 Token',
-            'dall-e': '按张',
-            audio: '按次',
+            'gpt-5.5': '×1',
+            'sd-2-mini': '×1',
+            'seedance2.0-pro-720p': '×1',
+            'dall-e': '×1',
+            audio: '×1',
         });
     });
     it('keeps owner and retail queries separate for the same viewer', async () => {

@@ -43,6 +43,8 @@ export function tariffUnits(price: TierPricing, type: TypeName): ChannelGroupBil
 
 /** Fixed partner amounts are converted to internal coefficients for publication, not customer discounts. */
 export function partnerDisplayMultiplier(price: TierPricing, ratio?: number): number | undefined {
+    // Keep an explicit neutral group rate, but never infer one from a missing quote.
+    if (ratio === 1) return ratio;
     if (
         price.per_image_cny != null ||
         price.billing_details?.mode === 'media' ||
@@ -53,7 +55,7 @@ export function partnerDisplayMultiplier(price: TierPricing, ratio?: number): nu
 }
 
 export function displayMultiplier(value?: number | null): value is number {
-    return value != null && Number.isFinite(value) && value > 0 && value !== 1;
+    return value != null && Number.isFinite(value) && value > 0;
 }
 
 function unitLabel(unit: ChannelGroupBillingUnit, en: boolean): string {

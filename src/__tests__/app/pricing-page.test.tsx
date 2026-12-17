@@ -145,7 +145,7 @@ describe('<PricingPage /> SSR', () => {
             expect(html).not.toMatch(/0\.9132|¥32|¥99|¥0\.25 \/ 张/);
         },
     );
-    it('labels a neutral platform tariff by each model’s unit, not a 1x discount', async () => {
+    it('keeps the neutral group multiplier visible alongside model-specific billing details', async () => {
         mockGetOption.mockResolvedValue('{"standard":1}');
         mockFindManyGroups.mockResolvedValue([{ ...GROUPS[0], newapi_group: 'standard' }]);
         mockFindManyCatalog.mockResolvedValue([
@@ -165,9 +165,9 @@ describe('<PricingPage /> SSR', () => {
             ]),
         ]);
         const html = renderToString(await PricingPage());
-        for (const text of ['按 Token', '按张', '按次', '按秒']) expect(html).toContain(text);
+        expect(html).toMatch(/>1x</);
         for (const text of ['¥0.2 / 张', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
-        expect(html).not.toMatch(/>1x<|生图 ¥\/张/);
+        expect(html).not.toContain('生图 ¥/张');
     });
     it('hides Seedance 2.5 4K while retaining Seedance 2.0 4K', async () => {
         mockFindManyCatalog.mockResolvedValue([

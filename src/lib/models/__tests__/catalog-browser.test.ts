@@ -362,21 +362,37 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         });
     });
 
-    it('preserves different token rates in one tier, without exposing fixed-price coefficients or a neutral ratio', async () => {
+    it('shows viewer-specific partner coefficients including ×1 without substituting platform ratios', async () => {
         const token = { input_cny_per_1m: 3, output_cny_per_1m: 5, per_image_cny: null };
         const fixed = { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: 0.25 };
-        const amounts = { 'claude-a': 0.414, 'claude-b': 0.528, 'claude-c': 1, 'gpt-image': 0.931 };
+        const amounts = {
+            'claude-a': 0.414,
+            'claude-b': 0.528,
+            'claude-c': 1,
+            'gpt-image': 0.931,
+            'audio-call': 1,
+        };
         catalogFixture(
             Object.keys(amounts).map((slug) => model(slug, { sale: route(1) })),
             [group('sale', 1, { billing_unit: 'call' })],
         );
         const display = partnerDisplay(
             ['sale'],
-            Object.keys(amounts).map((slug) => [slug, 'sale', slug === 'gpt-image' ? fixed : token]),
+            Object.keys(amounts).map((slug) => [
+                slug,
+                'sale',
+                slug.startsWith('gpt-image') || slug.startsWith('audio-') ? fixed : token,
+            ]),
         );
         for (const [slug, ratio] of Object.entries(amounts)) display.models.ratios.set(slug + '\u0000sale', ratio);
         const result = await loadBrowserCatalog(undefined, { partner: display, includePriceBreakdown: true });
-        expect(result.models.map((m) => m.multipliersByTier)).toEqual([{ sale: 0.414 }, { sale: 0.528 }, {}, {}]);
+        expect(result.models.map((m) => m.multipliersByTier)).toEqual([
+            { sale: 0.414 },
+            { sale: 0.528 },
+            { sale: 1 },
+            {},
+            { sale: 1 },
+        ]);
         expect(result.models[3].pricesByTier.sale?.billing_details).toMatchObject({
             unit: 'cny_per_request',
             default_price: 0.25,
