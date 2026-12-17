@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '../route';
@@ -215,7 +216,10 @@ beforeEach(() => {
     vi.mocked(requestWorkspaceCheckpoint).mockResolvedValue({ state: 'pending' });
     vi.mocked(getWorkspaceCheckpoint).mockResolvedValue({ state: 'pending' });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+});
 describe('studio shell route', () => {
     it('reuses shared gateway probes but checks routing and issues a fresh ticket on each open', async () => {
         vi.stubEnv('TOONFLOW_LIVE_CHECKPOINTS_ENABLED', 'true');
@@ -319,15 +323,22 @@ describe('studio shell route', () => {
     });
     it('does not issue a frame ticket when exact workspace DNS provisioning fails', async () => {
         vi.mocked(ensureWorkspaceDns).mockRejectedValueOnce(new WorkspaceDnsError('workspace_dns_unavailable'));
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         const response = await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
 
         expect(await response.json()).toEqual({ state: 'dns_failed' });
         expect(issueWorkspaceTicket).not.toHaveBeenCalled();
         expect(verifyWorkspaceGateway).not.toHaveBeenCalled();
+        const workspaceRef = createHash('sha256').update(host).digest('hex').slice(0, 16);
+        expect(warning).toHaveBeenCalledWith('[toonflow/shell] workspace connectivity check failed', {
+            reason: 'workspace_dns_unavailable',
+            workspaceRef,
+        });
     });
     it('does not issue a frame ticket until the public DNS and gateway probe passes', async () => {
-        vi.mocked(verifyWorkspaceGateway).mockRejectedValueOnce(new WorkspaceGatewayError());
+        vi.mocked(verifyWorkspaceGateway).mockRejectedValueOnce(new WorkspaceGatewayError('dns_unavailable'));
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         const response = await POST(request('status', 'POST', { 'x-toonflow-frame-needed': '1' }), ctx('status'));
 
@@ -335,6 +346,16 @@ describe('studio shell route', () => {
         expect(ensureWorkspaceDns).toHaveBeenCalledWith(host, expect.any(AbortSignal));
         expect(verifyWorkspaceGateway).toHaveBeenCalledWith(host, expect.any(AbortSignal));
         expect(issueWorkspaceTicket).not.toHaveBeenCalled();
+        const workspaceRef = createHash('sha256').update(host).digest('hex').slice(0, 16);
+        expect(warning).toHaveBeenCalledWith('[toonflow/shell] workspace connectivity check failed', {
+            reason: 'dns_unavailable',
+            workspaceRef,
+        });
+        const loggedFields = JSON.stringify(warning.mock.calls);
+        for (const sensitiveValue of [host, tenantId, userId, secret]) {
+            expect(loggedFields).not.toContain(sensitiveValue);
+        }
+        warning.mockRestore();
     });
     it('does not restart or republish a retired legacy pilot workspace', async () => {
         const pilotHost = 'studio-u' + 'd'.repeat(32) + '.llmroute.club';

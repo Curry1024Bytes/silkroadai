@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getToonflowConfig, trustedGatewayHost } from '@/lib/toonflow/access';
 import {
@@ -33,6 +33,11 @@ function shellOrigin(request: NextRequest) {
     return config?.selfService && trustedGatewayHost(request.headers, config) === config.baseDomain
         ? 'https://' + config.baseDomain
         : null;
+}
+
+function logWorkspaceCheckFailure(host: string, reason: string) {
+    const workspaceRef = createHash('sha256').update(host).digest('hex').slice(0, 16);
+    console.warn('[toonflow/shell] workspace connectivity check failed', { reason, workspaceRef });
 }
 
 export async function GET(request: NextRequest, context: Context) {
@@ -492,6 +497,7 @@ export async function POST(request: NextRequest, context: Context) {
             if (shouldProbe) await ensureWorkspaceDns(workspace.host, launchDeadline);
         } catch (error) {
             if (error instanceof WorkspaceDnsError) {
+                logWorkspaceCheckFailure(workspace.host, error.code);
                 return NextResponse.json(
                     { state: error.code === 'workspace_dns_legacy_host' ? 'migration_required' : 'dns_failed' },
                     { headers },
@@ -509,6 +515,7 @@ export async function POST(request: NextRequest, context: Context) {
             }
         } catch (error) {
             if (error instanceof WorkspaceGatewayError) {
+                logWorkspaceCheckFailure(workspace.host, error.reason);
                 return NextResponse.json({ state: 'gateway_failed' }, { headers });
             }
             throw error;
