@@ -1,7 +1,7 @@
 /** Model plaza: Portal-authored tariffs and allowlisted, read-only performance metadata. */
 import { NextRequest, NextResponse } from 'next/server';
-import { getPricingViewer, loadPartnerPriceDisplay, resolveDisplayTenant } from '@/lib/partner/display-pricing';
-import { loadPlazaData } from '@/lib/models/plaza-data';
+import { loadPartnerPriceDisplay, resolveDisplayTenant } from '@/lib/partner/display-pricing';
+import { loadPlazaForRequest } from '@/lib/models/plaza-request';
 import { loadBrowserCatalog } from '@/lib/models/catalog-browser';
 import {
     filterPlazaPerformance,
@@ -46,9 +46,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
     if (sub === 'pricing') {
         try {
             // Identity and dedicated-price failures must not silently become anonymous prices.
-            const { user, tenantId, forOwner } = await getPricingViewer(req);
-            const data = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId, { forOwner }));
-            return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
+            const { catalog } = await loadPlazaForRequest(req);
+            return NextResponse.json(catalog, { headers: { 'Cache-Control': 'private, no-store' } });
         } catch {
             return NextResponse.json(
                 { success: false, message: '当前无法获取模型清单与价格，请稍后重试。' },

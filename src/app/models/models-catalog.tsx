@@ -7,9 +7,8 @@ import { commonMessages } from '@/lib/i18n/messages/common';
 import { BackButton } from '@/components/BackButton';
 import { Logo } from '@/components/brand/Logo';
 import { FormError } from '@/components/ui/FormError';
-import { loadPlazaData } from '@/lib/models/plaza-data';
+import { loadPlazaForRequest } from '@/lib/models/plaza-request';
 import { readQualityBoardVisibility } from '@/lib/model-quality/settings';
-import { getPricingViewer, loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { PlazaLoader } from './plaza-loader';
@@ -30,30 +29,28 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
             {pickMessages(qualityMessages, locale).nav}
         </Link>
     ) : null;
-    let displayTenant: string | undefined;
-    let catalog: Awaited<ReturnType<typeof loadPlazaData>> | null = null;
+    let plaza: Awaited<ReturnType<typeof loadPlazaForRequest>> | null = null;
     try {
-        const { user, tenantId, forOwner } = await getPricingViewer(
-            new NextRequest('http://internal/models', { headers: await headers() }),
-        );
-        displayTenant = tenantId;
-        catalog = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId, { forOwner }));
+        plaza = await loadPlazaForRequest(new NextRequest('http://internal/models', { headers: await headers() }));
     } catch (err) {
-        console.warn('[models] loadPlazaData failed:', err);
+        console.warn('[models] loadPlazaForRequest failed:', err);
     }
 
-    const content = !catalog ? (
+    const content = !plaza ? (
         <>
             <h1 className="m-0 mb-4 text-3xl font-semibold text-navy">{m.catalog.heading}</h1>
             <FormError severity="banner">{m.catalog.loadFailed}</FormError>
         </>
     ) : (
-        <PlazaLoader
-            key={`${catalog.portal_viewer_key}:${catalog.portal_snapshot}`}
-            runtime={await loadPlazaRuntime(displayTenant)}
-            initialData={catalog}
-            embedded={embedded}
-        />
+        <>
+            {plaza.isOwner && <p className="m-0 mb-3 text-sm text-muted-ink">{m.catalog.ownerRetailHint}</p>}
+            <PlazaLoader
+                key={`${plaza.catalog.portal_viewer_key}:${plaza.catalog.portal_snapshot}`}
+                runtime={await loadPlazaRuntime(plaza.tenantId)}
+                initialData={plaza.catalog}
+                embedded={embedded}
+            />
+        </>
     );
 
     if (embedded) {

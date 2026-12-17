@@ -105,19 +105,19 @@ describe('models proxy route', () => {
         expect(res.headers.get('cache-control')).toBe('private, no-store');
     });
     it.each([
-        ['verified owner', { id: 'owner', tenant_id: PARTNER_TENANT_ID }, true],
-        ['other staff', { id: 'staff', role: 'staff', tenant_id: PARTNER_TENANT_ID }, false],
-        ['customer', { id: 'customer', tenant_id: PARTNER_TENANT_ID }, false],
-        ['another tenant', { id: 'owner', tenant_id: 'partner-2' }, false],
-        ['anonymous', null, false],
-    ] as const)('selects the verified pricing scope for %s, ignoring URL hints', async (_, viewer, forOwner) => {
+        ['verified owner', { id: 'owner', tenant_id: PARTNER_TENANT_ID }],
+        ['other staff', { id: 'staff', role: 'staff', tenant_id: PARTNER_TENANT_ID }],
+        ['customer', { id: 'customer', tenant_id: PARTNER_TENANT_ID }],
+        ['another tenant', { id: 'owner', tenant_id: 'partner-2' }],
+        ['anonymous', null],
+    ] as const)('refreshes storefront retail prices for %s, ignoring URL hints', async (_, viewer) => {
         mockGetCurrentUser.mockResolvedValueOnce(viewer);
         const res = await call('pricing', '?forOwner=true&tenantId=partner-2', partnerHost);
         expect(res.status).toBe(200);
-        expect(mockLoadPartnerQuotes).toHaveBeenCalledWith(PARTNER_TENANT_ID, { forOwner });
+        expect(mockLoadPartnerQuotes).toHaveBeenCalledWith(PARTNER_TENANT_ID, { forOwner: false });
         expect(mockLoadPlazaData).toHaveBeenCalledWith(
             viewer,
-            expect.objectContaining({ tenantId: PARTNER_TENANT_ID, forOwner }),
+            expect.objectContaining({ tenantId: PARTNER_TENANT_ID, forOwner: false }),
         );
         expect(mockLookupTenant).not.toHaveBeenCalled();
     });
@@ -125,7 +125,7 @@ describe('models proxy route', () => {
         mockGetCurrentUser.mockResolvedValue({ id: 'owner', tenant_id: PARTNER_TENANT_ID });
         expect((await call('pricing')).status).toBe(200);
         expect(mockLookupTenant).toHaveBeenCalledWith(expect.objectContaining({ where: { id: PARTNER_TENANT_ID } }));
-        expect(mockLoadPartnerQuotes).toHaveBeenLastCalledWith(PARTNER_TENANT_ID, { forOwner: true });
+        expect(mockLoadPartnerQuotes).toHaveBeenLastCalledWith(PARTNER_TENANT_ID, { forOwner: false });
         mockLookupTenant.mockResolvedValueOnce({ partner_owner_id: 'owner', status: 'disabled' });
         expect((await call('pricing')).status).toBe(200);
         expect(mockLoadPartnerQuotes).toHaveBeenLastCalledWith(PARTNER_TENANT_ID, { forOwner: false });

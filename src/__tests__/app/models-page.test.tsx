@@ -113,21 +113,29 @@ describe('/models page shell', () => {
         expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(partner.tenantId, { forOwner: false });
         expect(mockLoadPlazaData).toHaveBeenCalledWith(null, partner);
         expect(html).not.toContain('gpt-5.5');
+        expect(html).not.toContain('自用价');
     });
-    it('renders the verified site owner’s own quotes on the first request', async () => {
-        const user = { id: 'owner', tenant_id: 'partner-1' };
-        const partner = { tenantId: user.tenant_id, forOwner: true };
-        mockHeaders.mockResolvedValueOnce(new Headers({ host: 'partner.test' }));
-        mockCurrentUser.mockResolvedValueOnce(user);
-        mockResolveDisplayTenant.mockResolvedValueOnce({
-            id: user.tenant_id,
-            partner_owner_id: user.id,
+    it.each([
+        ['public', ModelsPage],
+        ['workspace', WorkspaceModelsPage],
+    ] as const)('renders the same retail quotes for owners and customers in the %s plaza', async (_, page) => {
+        const partner = { tenantId: 'partner-1', forOwner: false };
+        mockHeaders.mockResolvedValue(new Headers({ host: 'partner.test' }));
+        mockResolveDisplayTenant.mockResolvedValue({
+            id: partner.tenantId,
+            partner_owner_id: 'owner',
             status: 'active',
         });
-        mockLoadPartnerPriceDisplay.mockResolvedValueOnce(partner);
-        await ModelsPage();
-        expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(user.tenant_id, { forOwner: true });
-        expect(mockLoadPlazaData).toHaveBeenCalledWith(user, partner);
+        mockLoadPartnerPriceDisplay.mockResolvedValue(partner);
+        for (const id of ['owner', 'customer']) {
+            const user = { id, tenant_id: partner.tenantId };
+            mockCurrentUser.mockResolvedValueOnce(user);
+            const html = renderToString(await page());
+            expect(mockLoadPartnerPriceDisplay).toHaveBeenLastCalledWith(user.tenant_id, { forOwner: false });
+            expect(mockLoadPlazaData).toHaveBeenLastCalledWith(user, partner);
+            if (id === 'owner') expect(html).toContain('当前展示店铺零售价');
+            else expect(html).not.toContain('自用价');
+        }
     });
     it('does not mount an old public quote after the dedicated price loader fails', async () => {
         mockLoadPlazaData.mockRejectedValueOnce(new Error('Cannot verify dedicated customer price'));

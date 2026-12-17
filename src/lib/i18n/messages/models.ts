@@ -16,6 +16,7 @@ export const modelsMessages = defineMessages(
     {
         catalog: {
             heading: '模型广场',
+            ownerRetailHint: '当前展示店铺零售价，您本人调用仍按自用价计费。',
             loadFailed: '当前无法获取模型清单与价格，请稍后重试。',
         },
         prices: {
@@ -56,6 +57,8 @@ export const modelsMessages = defineMessages(
     {
         catalog: {
             heading: 'Model Plaza',
+            ownerRetailHint:
+                'These are your store’s retail prices. Your own calls are still billed at your self-use rates.',
             loadFailed: 'Models and prices are unavailable right now. Please try again later.',
         },
         prices: {
