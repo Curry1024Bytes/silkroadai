@@ -539,6 +539,30 @@ export function PartnerModelPrices({
         wholesalePricesByGroup.set(row.group_key, amounts);
     }
 
+    const ownerPricesByGroup = new Map<
+        string,
+        Array<{
+            ratio: number | null;
+            secondBase: number | null;
+            basis: PartnerModelPricingRow['basis'];
+            unit?: PriceUnit;
+        }>
+    >();
+    for (const row of rows) {
+        const amounts = ownerPricesByGroup.get(row.group_key) ?? [];
+        const unit = priceAmountUnit(row, 'wholesale_ratio');
+        for (const cell of row.cells) {
+            if (!cell.condition && usesConditionPrices(row)) continue;
+            amounts.push({
+                ratio: cell.effective_owner_ratio,
+                secondBase: unit ? priceAmountBase(row, cell) : fixedCellBase(row, cell),
+                basis: row.basis,
+                unit,
+            });
+        }
+        ownerPricesByGroup.set(row.group_key, amounts);
+    }
+
     const pricesByGroup = new Map<
         string,
         Array<{
@@ -1676,8 +1700,13 @@ export function PartnerModelPrices({
                                                                     setSaved(false);
                                                                 }}
                                                             />
-                                                        ) : (
+                                                        ) : selfUse != null || wholesale != null ? (
                                                             <GroupRatio value={selfUse ?? wholesale} />
+                                                        ) : (
+                                                            <ModelPriceSummary
+                                                                prices={ownerPricesByGroup.get(key) ?? []}
+                                                                en={en}
+                                                            />
                                                         )}
                                                     </td>
                                                 )}

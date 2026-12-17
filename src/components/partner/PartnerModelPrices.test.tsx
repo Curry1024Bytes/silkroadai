@@ -103,6 +103,16 @@ function collectControls(node: ReactNode, type: string): ControlProps[] {
     return [...(node.type === type ? [node.props] : []), ...collectControls(node.props.children, type)];
 }
 
+function collectModelPriceSummaries(node: ReactNode): Array<Array<number | null>> {
+    if (Array.isArray(node)) return node.flatMap(collectModelPriceSummaries);
+    if (!isValidElement<{ children?: ReactNode; prices?: Array<{ ratio: number | null }> }>(node)) return [];
+    const isSummary = typeof node.type === 'function' && (node.type as { name?: string }).name === 'ModelPriceSummary';
+    return [
+        ...(isSummary ? [node.props.prices?.map(({ ratio }) => ratio) ?? []] : []),
+        ...collectModelPriceSummaries(node.props.children),
+    ];
+}
+
 function render(
     side: 'wholesale' | 'retail' = 'wholesale',
     options: { allowOwnerPriceEdit?: boolean; allowWholesalePriceEdit?: boolean } = {},
@@ -151,6 +161,41 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared wholesale pricing editor', () => {
+    it('summarizes effective self-use prices when the group has no explicit default', () => {
+        load(
+            [
+                model('Markup model', undefined, {
+                    cells: [
+                        cell('', null, {
+                            effective_wholesale_ratio: 0.345,
+                            effective_retail_ratio: 0.414,
+                            retail_markup_ratio: 0.414,
+                            effective_owner_ratio: 0.345,
+                        }),
+                    ],
+                }),
+            ],
+            {
+                group_defaults: [
+                    {
+                        group_key: 'group',
+                        group_name: 'Group',
+                        billing_group: 'Group',
+                        wholesale_ratio: null,
+                        retail_ratio: null,
+                        owner_ratio: null,
+                    },
+                ],
+                group_retail_markups: [
+                    { group_key: 'group', group_name: 'Group', billing_group: 'Group', markup_percent: 20 },
+                ],
+            },
+        );
+
+        const summaries = collectModelPriceSummaries(render('retail'));
+        expect(summaries.filter((ratios) => ratios.includes(0.345))).toHaveLength(2);
+    });
+
     it.each(['wholesale', 'retail'] as const)(
         'restores only the selected %s override at the new markup',
         async (side) => {
