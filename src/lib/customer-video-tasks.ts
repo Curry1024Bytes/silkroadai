@@ -42,7 +42,12 @@ type TaskRow = {
     result_url: string | null;
 };
 
-export type ReadCustomerVideoTask = { model: string; display: CustomerVideoTask; mediaUrl: URL | null };
+export type ReadCustomerVideoTask = {
+    model: string;
+    display: CustomerVideoTask;
+    mediaUrl: URL | null;
+    sourceUrl: URL | null;
+};
 
 function mediaUrl(raw: string | null, taskId: string): URL | null {
     if (!raw || !taskIdPattern.test(taskId)) return null;
@@ -109,6 +114,7 @@ export async function readCustomerVideoTasks(ownerId: number, taskIds: string[])
                 status === 'completed'
                     ? (mediaUrl(row.result_url, row.task_id) ?? mediaUrl(row.media_url, row.task_id))
                     : null;
+            const source = status === 'completed' ? mediaUrl(row.media_url, row.task_id) : null;
             result.set(row.task_id, {
                 model: sdSpecialPublicModelForSku(row.model) ?? row.model,
                 display: {
@@ -127,6 +133,7 @@ export async function readCustomerVideoTasks(ownerId: number, taskIds: string[])
                     mediaAvailable: url !== null,
                 },
                 mediaUrl: url,
+                sourceUrl: source && mediaOrigins.has(source.origin) ? source : null,
             });
         }
     }
