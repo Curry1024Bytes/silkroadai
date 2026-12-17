@@ -160,11 +160,16 @@ class Workspace {
         }
       }
     };
+    const started = performance.now();
     await visit(this.root);
+    const scanned = performance.now();
+    if (scanned - started > 1000) console.warn("studio scan ms", Math.round(scanned - started), "entries", current.size);
     const removed = [...this.known.keys()].filter(path => !current.has(path));
     if (!changes.length && !removed.length) return;
     const response = await storage(this.key, "commit", { revision: this.revision, changes, removed });
     const result = await response.json() as {revision: number; media: [string, string][]};
+    const elapsed = Math.round(performance.now() - scanned);
+    if (elapsed > 1000) console.warn("studio storage commit ms", elapsed, "changes", changes.length, "removed", removed.length);
     if (result.revision !== this.revision + 1) throw unavailable();
     this.revision = result.revision;
     for (const path of removed) { this.known.delete(path); this.pending.delete(join(this.root, path)); }
@@ -177,7 +182,10 @@ class Workspace {
     const previous = this.writes;
     let release!: () => void;
     this.writes = new Promise<void>(done => { release = done; });
+    const started = performance.now();
     await previous;
+    const elapsed = Math.round(performance.now() - started);
+    if (elapsed > 1000) console.warn("studio write lock wait ms", elapsed);
     return release;
   }
 }

@@ -28,7 +28,7 @@ const catalogSchema = z.object({ data: z.array(z.object({
   inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
 })).max(2000) });
 type CatalogItem = z.infer<typeof catalogSchema>["data"][number] & { originalId: string };
-type Catalog = { items: CatalogItem[]; expiresAt: number; pending?: Promise<void> };
+type Catalog = { items: CatalogItem[]; expiresAt: number; pending?: Promise<void>; failure?: number };
 const catalogs = new Map<string, Catalog>();
 function scopedCatalog() {
   const key = catalogKey();
@@ -50,12 +50,16 @@ export async function refreshHostedCatalog(fresh = false) {
   const cache = scopedCatalog();
   if (!fresh && Date.now() < cache.expiresAt) return;
   cache.pending ??= (async () => {
+    cache.failure = undefined;
     try {
       const response = await fetch(`${apiUrl}/models`, {
         redirect: "error", headers: { Authorization: `Bearer ${marker}`, Accept: "application/json" },
         signal: AbortSignal.timeout(5000),
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        cache.failure = response.status;
+        throw new Error("请求模型目录失败");
+      }
       const parsed = catalogSchema.parse(await response.json());
       const available = parsed.data.filter(item => {
         if (item.modality === "video") return !!item.video_options && !mediaIds.has(item.id) && !!item.id.trim() && item.id.length <= 200;
@@ -70,10 +74,22 @@ export async function refreshHostedCatalog(fresh = false) {
     } catch {
       // A failed refresh never invents availability for models absent from the catalog.
       cache.items = [];
-      cache.expiresAt = Date.now() + 5000;
+      cache.failure ??= 503;
+      cache.expiresAt = Date.now() + 300;
     }
   })().finally(() => { cache.pending = undefined; });
   await cache.pending;
+}
+
+// Only the picker reports a failed refresh. Settings can still open for editing.
+export function checkHostedCatalog() {
+  if (!hostedEnabled()) return;
+  const status = scopedCatalog().failure;
+  if (!status) return;
+  let message = "模型列表暂时无法加载，请重新打开模型选择器";
+  if (status === 401 || status === 403) message = "模型目录访问受限，请从账户门户重新进入";
+  if (status === 429) message = "模型目录请求过于频繁，请稍后重试";
+  throw Object.assign(new Error(message), { status });
 }
 
 export function hostedSelection(id: string) {
@@ -97,7 +113,7 @@ export function hostedProviders() {
 export async function hostedSettings(settings: Record<string, unknown>) {
   if (!hostedEnabled()) return settings;
   await refreshHostedCatalog();
-  return { ...settings, llmrouteHosted: true, llmrouteCatalog: scopedCatalog().items, helloCompleted: true, customProviders: hostedProviders(),
+  return { ...settings, llmrouteHosted: true, llmrouteCatalog: scopedCatalog().items.map(({ id, group_name, price_label }) => ({ id, group_name, price_label })), helloCompleted: true, customProviders: hostedProviders(),
     mediaProviderConfigs: {}, toonflowAccount: null, toonflowProvider: null };
 }
 

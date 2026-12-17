@@ -1,0 +1,1077 @@
+diff --git a/apps/server/scripts/buildStandalone.ts b/apps/server/scripts/buildStandalone.ts
+index 246d015..f813014 100644
+--- a/apps/server/scripts/buildStandalone.ts
++++ b/apps/server/scripts/buildStandalone.ts
+@@ -1,5 +1,7 @@
+ import { $ } from "bun";
+-import { readdir, rm } from "@toonflow/file";
++import { createHash } from "node:crypto";
++import { readPluginCatalogs } from "@toonflow/i18n/plugin";
++import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "@toonflow/file";
+ import { resolve } from "node:path";
+
+ const projectDir = resolve(import.meta.dirname, "../../..");
+@@ -12,9 +14,36 @@ for (const group of ["nodes", "tools", "ext"]) {
+     if (!entry.isDirectory()) continue;
+     await $`${process.execPath} run build`
+       .cwd(resolve(groupDirectory, entry.name))
+-      .env({ ...process.env, NODE_ENV: "production" });
++      .env({ ...process.env, NODE_ENV: "production", TOONFLOW_NODE_LOCALES: group === "nodes" ? "external" : "" });
+   }
+ }
+
++// Preserve each node's translations, including overrides of shared messages.
++const nodeRoot = resolve(projectDir, "build/nodes");
++const localeRoot = resolve(projectDir, "build/nodeLocales");
++await rm(localeRoot, { recursive: true, force: true });
++await mkdir(localeRoot, { recursive: true });
++const translations = new Map<string, Record<string, Record<string, string>>>();
++const assets: Record<string, { hash: string; tiptap: boolean }> = {};
++for (const file of (await readdir(nodeRoot)).sort()) {
++  if (!/^[a-z][a-zA-Z0-9]*\.umd\.js$/.test(file)) continue;
++  const name = file.slice(0, -7);
++  const code = await readFile(resolve(nodeRoot, file));
++  assets[name] = { hash: createHash("sha256").update(code).digest("hex"), tiptap: code.includes("toonflowTiptapHost") };
++  const plugin = await readPluginCatalogs(resolve(projectDir, "packages/nodes", name));
++  for (const [language, messages] of Object.entries(plugin?.catalogs ?? {})) {
++    const pack = translations.get(language) ?? {};
++    pack[name] = messages;
++    translations.set(language, pack);
++  }
++}
++for (const [language, pack] of translations) {
++  await writeFile(resolve(localeRoot, `${language}.json`), JSON.stringify(pack));
++}
++await writeFile(resolve(nodeRoot, "assets.json"), JSON.stringify(assets));
+ await $`${process.execPath} run build`.cwd(resolve(projectDir, "apps/web"));
++for (const [name, { hash }] of Object.entries(assets)) {
++  const target = `node-${name}-${hash.slice(0, 16)}-${hash.slice(16, 24)}.js`;
++  await copyFile(resolve(nodeRoot, `${name}.umd.js`), resolve(projectDir, "build/web/assets", target));
++}
+ await $`${process.execPath} run build`.cwd(resolve(projectDir, "apps/server"));
+diff --git a/apps/server/src/app.ts b/apps/server/src/app.ts
+index 8165322..c2eac70 100644
+--- a/apps/server/src/app.ts
++++ b/apps/server/src/app.ts
+@@ -2,7 +2,8 @@ import logger from "morgan";
+ import express from "express";
+ import cors from "cors";
+ import { dirname, resolve } from "node:path";
+-import { lstat, readdir, unlink } from "@toonflow/file";
++import { createHash } from "node:crypto";
++import { lstat, readFile, readdir, unlink } from "@toonflow/file";
+ import type { Request, Response, NextFunction } from "express";
+ import buildRoute from "@/core";
+ import { errorFromCause } from "@/lib/responseFormat";
+@@ -59,7 +60,14 @@ export async function createApp({
+     ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
+   if (dataDirectory && toolsRoot)
+     await initializePlugins(resolve(dataDirectory, "tools"), toolsRoot, /^[a-z][a-zA-Z0-9]*\.tool\.js$/, pluginRevision);
+-  if (dataDirectory && nodesRoot) await initializePlugins(resolve(dataDirectory, "nodes"), nodesRoot, /^[a-z][a-zA-Z0-9]*\.umd\.js$/, pluginRevision);
++  const nodeManifest = nodesRoot ? await readFile(resolve(nodesRoot, "assets.json"), "utf8").catch((err: NodeJS.ErrnoException) => {
++    if (err.code !== "ENOENT") throw err;
++    return undefined;
++  }) : undefined;
++  if (dataDirectory && nodesRoot) {
++    const revision = pluginRevision && nodeManifest ? createHash("sha256").update(nodeManifest).digest("hex") : pluginRevision;
++    await initializePlugins(resolve(dataDirectory, "nodes"), nodesRoot, /^[a-z][a-zA-Z0-9]*\.umd\.js$/, revision);
++  }
+   if (dataDirectory && extRoot) {
+     const { default: initializeExt } = await import("@/utils/plugins/initializeExt");
+     await initializeExt(resolve(dataDirectory, "ext"), extRoot, pluginRevision);
+@@ -69,6 +77,7 @@ export async function createApp({
+   if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
+   const app = express();
+   app.locals.appVersion = appVersion;
++  app.locals.nodeAssets = nodeManifest ? JSON.parse(nodeManifest) : {};
+   // ACT: 内置身份取自当前发行包的目录，不依赖作者或安装记录；更新后的同名插件仍属于内置插件。
+   app.locals.builtinPlugins = Object.fromEntries(await Promise.all(
+     Object.entries({ tool: toolsRoot, node: nodesRoot, ext: extRoot, skill: skillsRoot, agent: agentsRoot }).map(async ([type, root]) => {
+diff --git a/apps/server/src/routes/ai/media/models.ts b/apps/server/src/routes/ai/media/models.ts
+index 06e8d01..f3cdead 100644
+--- a/apps/server/src/routes/ai/media/models.ts
++++ b/apps/server/src/routes/ai/media/models.ts
+@@ -1,7 +1,10 @@
+ import { Router } from "express";
+ import { success } from "@/lib/responseFormat";
+ import u from "@/utils";
++import { checkHostedCatalog } from "@/utils/llmroute/hosted";
+
+ export default Router().get("/", async (_req, res) => {
+-  res.json(success(await u.mediaGeneration.listMediaModels()));
++  const models = await u.mediaGeneration.listMediaModels();
++  checkHostedCatalog();
++  res.json(success(models));
+ });
+diff --git a/apps/server/src/routes/ai/models.ts b/apps/server/src/routes/ai/models.ts
+index d675104..6565591 100644
+--- a/apps/server/src/routes/ai/models.ts
++++ b/apps/server/src/routes/ai/models.ts
+@@ -1,7 +1,10 @@
+ import { Router } from "express";
+ import { success } from "@/lib/responseFormat";
+ import u from "@/utils";
++import { checkHostedCatalog } from "@/utils/llmroute/hosted";
+
+ export default Router().get("/", async (_req, res) => {
+-  res.json(success(await u.ai.listAiModels()));
++  const models = await u.ai.listAiModels();
++  checkHostedCatalog();
++  res.json(success(models));
+ });
+diff --git a/apps/server/src/routes/nodes/get.ts b/apps/server/src/routes/nodes/get.ts
+index 47291cb..6ebc539 100644
+--- a/apps/server/src/routes/nodes/get.ts
++++ b/apps/server/src/routes/nodes/get.ts
+@@ -18,7 +18,7 @@ export default router.get("/", async (req, res) => {
+     .sort((left, right) => left.name.localeCompare(right.name))
+     .map(async (file) => {
+       const name = file.name.slice(0, -7);
+-      const metadata = await u.nodePlugins.readNode(name).catch((err: NodeJS.ErrnoException) => {
++      const metadata = await u.nodePlugins.readNode(name, req.app.locals.nodeAssets?.[name]).catch((err: NodeJS.ErrnoException) => {
+         if (err.code === "ENOENT") return null;
+         return { name, displayName: name, version: "", author: "", readme: "", github: "", configRules: [], installedAt: u.conf.get("pluginInstalledAt", {})[`node:${name}`] ?? 0, loadError: translateMessage(err instanceof Error ? err.message : "节点文件无法读取") };
+       });
+diff --git a/apps/server/src/utils/media/tasks.ts b/apps/server/src/utils/media/tasks.ts
+index e829e61..bf101a6 100644
+--- a/apps/server/src/utils/media/tasks.ts
++++ b/apps/server/src/utils/media/tasks.ts
+@@ -77,6 +77,7 @@ type MediaTask = {
+   settledAt?: number;
+   persistenceError?: unknown;
+   completion?: Promise<void>;
++  saving?: boolean;
+   chargeFinalized?: boolean;
+ };
+ type TaskOwner = { nodeId?: string; canvasPath?: string };
+@@ -201,7 +202,10 @@ async function restoreBlobs(task: MediaTask) {
+ }
+
+ async function persist(task: MediaTask, exclusive = false) {
+-  return sharedWrite(() => persistRecord(task, exclusive));
++  task.saving = true;
++  try { await sharedWrite(() => persistRecord(task, exclusive)); }
++  catch (cause) { task.persistenceError = cause; throw cause; }
++  finally { task.saving = false; }
+ }
+
+ async function persistRecord(task: MediaTask, exclusive: boolean) {
+@@ -438,6 +442,7 @@ async function launch(task: MediaTask, resume: boolean, exclusive = false) {
+     }
+     invalid("生成任务过多，请稍后重试", 429);
+   }
++  task.completion = undefined;
+   task.active = true;
+   activeCount++;
+   const previousState = task.record.state;
+@@ -517,6 +522,17 @@ export async function status(cwd: string, taskIds: string[], resume = false, own
+   cwd = await realpath(cwd);
+   return Promise.all(taskIds.map(taskId => {
+     const key = taskPath(cwd, taskId);
++    const active = tasks.get(key);
++    // Do not queue polls behind a checkpoint or expose a result before its commit.
++    // Launch and recovery must still take the lock and reconcile the charge.
++    if (!resume && active?.active && active.completion && active.saving && !active.persistenceError) {
++      assertOwner(active, owner);
++      const record = active.record;
++      if (identity(record.cwd) !== identity(cwd) || record.taskId.toLowerCase() !== taskId.toLowerCase()) {
++        invalid("任务不属于当前工作区", 403);
++      }
++      return { taskId, state: "running" as const, nodeId: record.nodeId, canvasPath: record.canvasPath };
++    }
+     return locked(key, async () => {
+       const task = await load(cwd, taskId, key, owner);
+       if (!task) return { taskId, state: "interrupted" as const, resumable: false, result: error<GeneratedMedia[]>("生成任务不存在", null, 404) };
+diff --git a/apps/server/src/utils/plugins/nodes.ts b/apps/server/src/utils/plugins/nodes.ts
+index 567bbfa..425321b 100644
+--- a/apps/server/src/utils/plugins/nodes.ts
++++ b/apps/server/src/utils/plugins/nodes.ts
+@@ -20,7 +20,7 @@ function parseNodeMetadata(source: string): Record<string, unknown> {
+   } catch { return {}; }
+ }
+
+-async function readNodePackage(name: string) {
++async function nodeFile(name: string) {
+   nodeNameSchema.parse(name);
+   const path = resolve(nodesDirectory, `${name}.umd.js`);
+   const file = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+@@ -29,7 +29,11 @@ async function readNodePackage(name: string) {
+   });
+   if (!file.isFile()) throw Object.assign(new Error("节点文件无效"), { status: 400 });
+   if (file.size > 20 * 1024 * 1024) throw Object.assign(new Error(t`节点文件不能超过 20 MB`), { status: 400 });
+-  // ACT: 当前整包读取，内存开销随节点总体积增长；节点变多或包变大时改为只读首行。
++  return { path, file };
++}
++
++async function readNodePackage(name: string, info?: Awaited<ReturnType<typeof nodeFile>>) {
++  const { path, file } = info ?? await nodeFile(name);
+   const source = await readFile(path, "utf8");
+   if (Buffer.byteLength(source, "utf8") > 20 * 1024 * 1024) throw Object.assign(new Error(t`节点文件不能超过 20 MB`), { status: 400 });
+   return { source, metadata: parseNodeMetadata(source), file };
+@@ -55,9 +59,20 @@ function nodeDetails(name: string, metadata: Record<string, unknown>, installedA
+   };
+ }
+
+-export async function readNode(name: string) {
+-  const { metadata, file } = await readNodePackage(name);
+-  return nodeDetails(name, metadata, file.mtimeMs);
++// A same-name plugin can be replaced independently of a server upgrade.
++const verified = new Map<string, { stamp: string; metadata: Record<string, unknown> }>();
++
++export async function readNode(name: string, asset?: { hash: string; tiptap: boolean }) {
++  const info = await nodeFile(name);
++  const { ino, size, ctimeMs, mtimeMs } = info.file;
++  const stamp = [ino, size, ctimeMs, mtimeMs, asset?.hash].join(":");
++  const cached = verified.get(name);
++  if (asset && cached?.stamp === stamp) return { ...nodeDetails(name, cached.metadata, mtimeMs), asset };
++  const { source, metadata } = await readNodePackage(name, info);
++  const details = nodeDetails(name, metadata, mtimeMs);
++  if (!asset || createHash("sha256").update(source).digest("hex") !== asset.hash) return details;
++  verified.set(name, { stamp, metadata });
++  return { ...details, asset };
+ }
+
+ export function parseNodeModels(source: string) {
+diff --git a/apps/web/src/bootstrap/creation.ts b/apps/web/src/bootstrap/creation.ts
+index 30fa1f9..7c3e1d3 100644
+--- a/apps/web/src/bootstrap/creation.ts
++++ b/apps/web/src/bootstrap/creation.ts
+@@ -9,13 +9,14 @@ import { createPluginServerHost } from "@/lib/pluginServer";
+ export async function createCreationApp(session: UserSession): Promise<App<Element>> {
+   // ACT: 创作端的模块会注册设备轮询和 MCP 等能力；确认身份后才加载，登录页不接触全局设置。
+   const [
+-    { default: appRoot }, { default: router }, { loadSettings, settingsStorage, multiTenantEnabled, settings }, { registerLanguage },
++    { default: appRoot }, { default: router }, { loadSettings, settingsStorage, multiTenantEnabled, settings }, { registerLanguage, applyLanguage },
+     { registerAnonymousData }, { registerDownloads }, { registerDesktopProtocol }, { registerDesktopAutoUpdate },
+   ] = await Promise.all([
+     import("@/App.vue"), import("@/router"), import("@/stores/settings"), import("@/lib/i18n"),
+     import("@/lib/anonymousData"), import("@/lib/saveFile"), import("@/lib/desktopProtocol"), import("@/stores/desktopUpdate"),
+   ]);
+   await loadSettings();
++  await applyLanguage();
+   const app = createApp(appRoot);
+   const pluginServer = createPluginServerHost();
+   app.provide(pluginServerKey, pluginServer.createServer);
+diff --git a/apps/web/src/lib/browserCatalogs.ts b/apps/web/src/lib/browserCatalogs.ts
+new file mode 100644
+index 0000000..4706ced
+--- /dev/null
++++ b/apps/web/src/lib/browserCatalogs.ts
+@@ -0,0 +1,20 @@
++import type { Catalogs, Locale } from "@toonflow/i18n";
++
++type Dictionary = Record<string, string>;
++export const catalogs: Catalogs = {};
++export const nodeCatalogs: Record<string, Catalogs> = Object.create(null);
++const hostFiles = import.meta.glob<Dictionary>("../../../../packages/i18n/src/locales/*.json", { import: "default" });
++const nodeFiles = import.meta.glob<Record<string, Dictionary>>("../../../../build/nodeLocales/*.json", { import: "default" });
++
++export async function loadLanguage(language: Locale) {
++  if (language === "zh-CN" || catalogs[language]) return;
++  const file = language === "zh-TW" ? "zhTw" : language;
++  const host = hostFiles[`../../../../packages/i18n/src/locales/${file}.json`];
++  const nodes = nodeFiles[`../../../../build/nodeLocales/${language}.json`];
++  if (!host) throw new Error("Missing language pack");
++  const [dictionary, plugins] = await Promise.all([host(), nodes?.()]);
++  catalogs[language] = dictionary;
++  for (const [name, translations] of Object.entries(plugins ?? {})) {
++    (nodeCatalogs[name] ??= {})[language] = translations;
++  }
++}
+diff --git a/apps/web/src/lib/i18n.ts b/apps/web/src/lib/i18n.ts
+index 79b8a56..1a0db19 100644
+--- a/apps/web/src/lib/i18n.ts
++++ b/apps/web/src/lib/i18n.ts
+@@ -1,6 +1,7 @@
+ import axios, { type AxiosInstance } from "axios";
+ import { computed, watch } from "vue";
+ import { detectLocale, isRtlLocale } from "@toonflow/i18n";
++import { loadLanguage } from "./browserCatalogs";
+ import { locale, setLocale, translate } from "@toonflow/i18n/vue";
+ import { uiSettings } from "@/stores/settings";
+ import type { LocaleConfig } from "vue-stream-markdown";
+@@ -36,8 +37,19 @@ export function registerApiLanguage(client: AxiosInstance) {
+   return () => client.interceptors.request.eject(interceptor);
+ }
+
++let languageRequest = 0;
++export async function applyLanguage() {
++  const request = ++languageRequest;
++  const language = uiSettings.value.language === "system" ? detectLocale(navigator.languages) : uiSettings.value.language;
++  try {
++    await loadLanguage(language);
++    if (request === languageRequest) setLocale(language);
++  } catch {
++    if (request === languageRequest) console.warn("语言包加载失败，请重新选择语言");
++  }
++}
++
+ export function registerLanguage() {
+-  const applyLanguage = () => setLocale(uiSettings.value.language === "system" ? detectLocale(navigator.languages) : uiSettings.value.language);
+   const stopSettings = watch(() => uiSettings.value.language, applyLanguage, { immediate: true, flush: "sync" });
+   const stopDocument = watch(locale, value => {
+     document.documentElement.lang = value;
+diff --git a/apps/web/src/main.ts b/apps/web/src/main.ts
+index 1e65d42..002420e 100644
+--- a/apps/web/src/main.ts
++++ b/apps/web/src/main.ts
+@@ -12,12 +12,11 @@ import { createCreationApp } from "@/bootstrap/creation";
+ import { actualPlatform } from "@/lib/platform";
+ import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
+ import { publicWeb } from "@/stores/multiTenant";
++import { loadLanguage } from "@/lib/browserCatalogs";
+ import { detectLocale, locale, setLocale, translate } from "@toonflow/i18n/vue";
+
+-setLocale(detectLocale(navigator.languages));
++const initialLanguage = detectLocale(navigator.languages);
+ document.documentElement.classList.toggle("dark", window.matchMedia("(prefers-color-scheme: dark)").matches);
+-document.documentElement.lang = locale.value;
+-document.documentElement.dir = isRtlLocale(locale.value) ? "rtl" : "ltr";
+ let app: App<Element> | undefined;
+ const requiresWebView2Update = actualPlatform.isDesktop && actualPlatform.isWindows
+   && [Map.groupBy, URL.canParse, Promise.withResolvers].some(method => typeof method !== "function");
+@@ -36,6 +35,12 @@ async function notifyDesktopReady(failed = false) {
+
+ // ACT: 已安装客户端的自动更新不经过 NSIS；启动时阻止缺少所需 API 的旧 WebView2 进入业务页面。
+ async function initialize() {
++  try {
++    await loadLanguage(initialLanguage);
++    setLocale(initialLanguage);
++  } catch { console.warn("语言包加载失败，请重新选择语言"); }
++  document.documentElement.lang = locale.value;
++  document.documentElement.dir = isRtlLocale(locale.value) ? "rtl" : "ltr";
+   if (requiresWebView2Update) throw new Error("当前 Microsoft Edge WebView2 Runtime 版本过旧。请以管理员身份运行微软最新版安装器；若仍提示已安装，请修复 WebView2 或联系管理员检查更新服务。更新完成后，请完全退出 Toonflow 再重新打开。");
+   if (requiresMobileWebViewUpdate) throw new Error("当前移动端浏览器内核缺少 Toonflow 所需能力。请更新 Toonflow 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Toonflow。");
+   const { session, app: tenantApp } = await initializeMultiTenant();
+diff --git a/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue b/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
+index e50d901..465ef7b 100644
+--- a/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
++++ b/apps/web/src/pages/home/pages/trumanMap/sceneProject.vue
+@@ -22,7 +22,7 @@ import { registerHostedStudioEditor, requestHostedStudioCheckpoint } from "@/lib
+ import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { currentUser } from "@/stores/multiTenant";
+ import { useWorkspaceStore } from "@/stores/workspace";
+-import { loadNodeComponent } from "@/pages/workspace/panels/canvas/loadNodeComponent";
++import { loadNodeComponent, type NodeAsset } from "@/pages/workspace/panels/canvas/loadNodeComponent";
+ import assetLibrary from "@/pages/workspace/panels/canvas/components/assetLibrary.vue";
+
+ type ProjectFile = { toonflowCanvas: true; nodes: Node[]; edges: unknown[]; viewport: { x: number; y: number; zoom: number } };
+@@ -193,12 +193,12 @@ watch(() => flow.findNode(nodeId.value)?.data, (data, previous) => {
+
+ onMounted(async () => {
+   try {
+-    const { data } = await axios.get<{ data: { name: string; url: string; enabled?: boolean }[] }>("/api/nodes/get", { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" } });
++    const { data } = await axios.get<{ data: { name: string; url: string; asset?: NodeAsset; enabled?: boolean }[] }>("/api/nodes/get", { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" } });
+     const plugin = data.data.find(item => item.name === nodeName && item.enabled !== false && item.url === `/api/nodes/files?name=${nodeName}`);
+     if (!plugin) throw new Error("远程节点未加载，请确认插件已安装并启用");
+     // 不支持独立项目的旧版插件挂上去不会打开编辑器，只会一直等：先查声明；页面里缓存的可能是更新前的脚本，重新拉一次最新安装的再判断。
+     const supportsProject = (value: unknown) => (value as { nodeProject?: unknown }).nodeProject === true;
+-    let component = await loadNodeComponent(nodeName, plugin.url);
++    let component = await loadNodeComponent(nodeName, plugin.url, false, plugin.asset);
+     if (!supportsProject(component)) component = await loadNodeComponent(nodeName, plugin.url, true);
+     if (!supportsProject(component)) throw new Error("TrumanMap 插件版本过旧，不支持白模预演，请更新插件后重试");
+     const listing = await useWorkspaceFiles(props.directory).list();
+diff --git a/apps/web/src/pages/workspace/components/floatingAgent.vue b/apps/web/src/pages/workspace/components/floatingAgent.vue
+index ef0fa9f..513bb90 100644
+--- a/apps/web/src/pages/workspace/components/floatingAgent.vue
++++ b/apps/web/src/pages/workspace/components/floatingAgent.vue
+@@ -50,7 +50,7 @@ import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-
+ import agent from "@/components/agent/index.vue";
+
+ const visible = defineModel<boolean>({ default: false });
+-const emit = defineEmits<{ resize: [width: number] }>();
++const emit = defineEmits<{ resize: [width: number]; floatingInset: [inset: number] }>();
+ const docked = ref(false);
+ const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
+ const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));
+@@ -185,6 +185,12 @@ watch(
+   (value) => emit("resize", value),
+   { immediate: true }
+ );
++// Leave room for the empty-canvas actions beside the floating chat.
++watch(
++  () => visible.value && !docked.value && left.value >= 280 ? viewport.width - left.value : 0,
++  value => emit("floatingInset", value),
++  { immediate: true }
++);
+ window.addEventListener("resize", resizeViewport);
+ onBeforeUnmount(() => {
+   stopInteraction();
+diff --git a/apps/web/src/pages/workspace/index.vue b/apps/web/src/pages/workspace/index.vue
+index d6c06b8..b8837ba 100644
+--- a/apps/web/src/pages/workspace/index.vue
++++ b/apps/web/src/pages/workspace/index.vue
+@@ -2,7 +2,7 @@
+   <main class="workspacePage" :class="{ sideToolbar: activePanel === 'canvas' && canvasLayout.side }"
+     :data-canvas-layout="activePanel === 'canvas' ? generalSettings.canvasLayoutMode : undefined"
+     :data-agent-position="activePanel === 'canvas' ? canvasLayout.agent : undefined"
+-    :inert="workspaceStore.projectLoadingVisible || hostedRouteLeaving" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
++    :inert="workspaceStore.projectLoadingVisible || hostedRouteLeaving" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px`, '--floatingInset': `${floatingInset}px` }">
+     <canvasPanel
+       :key="workspaceStore.project?.directory"
+       v-model:selectedTool="selectedTool"
+@@ -67,7 +67,7 @@
+         </el-tooltip>
+       </div>
+     </div>
+-    <floatingAgent v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
++    <floatingAgent v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" @floatingInset="floatingInset = $event" />
+     <settings ref="settingsDialog" v-model="settingsVisible" />
+     <modelInstallDialog ref="modelInstaller" />
+   </main>
+@@ -122,6 +122,7 @@ const panelOptions = [
+ ];
+ const agentVisible = ref(true);
+ const agentWidth = ref(0);
++const floatingInset = ref(0);
+ const settingsVisible = ref(false);
+ const settingsDialog = ref<InstanceType<typeof settings>>();
+ const modelInstaller = ref<InstanceType<typeof modelInstallDialog>>();
+diff --git a/apps/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue b/apps/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue
+index 08a77f1..a36c73b 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/components/canvasEmpty.vue
+@@ -38,7 +38,7 @@ const actions = [
+ <style scoped lang="scss">
+ .canvasEmpty {
+   position: absolute;
+-  inset: 0;
++  inset: 0 var(--floatingInset, 0px) 0 0;
+   z-index: 4;
+   display: flex;
+   flex-direction: column;
+diff --git a/apps/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue b/apps/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue
+index 319f87a..bd88ee5 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/components/nodeMenu.vue
+@@ -120,8 +120,9 @@ import {
+   IconLayoutGrid,
+ } from "@tabler/icons-vue";
+
+-const { remoteNodes = [], disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, batchHistory } = defineProps<{
++const { remoteNodes = [], prepareNode, disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, batchHistory } = defineProps<{
+   remoteNodes?: { type: string; label: string }[];
++  prepareNode(type: string): Promise<void>;
+   disabled?: boolean;
+   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
+   uploadFiles?: (position: { x: number; y: number }) => void;
+@@ -369,10 +370,12 @@ async function runCommand(command: unknown) {
+   if (!node) return;
+   const handle = pendingHandle.value;
+   const group = pendingGroup.value;
++  const position = { ...nodePosition };
++  await prepareNode(node.type);
+   if (handle && flow.findNode(handle.node.id) !== handle.node) return;
+   if (group.some(source => flow.findNode(source.id) !== source)) return;
+   const id = crypto.randomUUID();
+-  addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label: node.label } });
++  addNodes({ id, type: node.type, position, data: { label: node.label } });
+   if (!handle && !group.length) {
+     flow.removeSelectedElements();
+     flow.nodesSelectionActive.value = false;
+diff --git a/apps/web/src/pages/workspace/panels/canvas/index.vue b/apps/web/src/pages/workspace/panels/canvas/index.vue
+index 85105b6..c6c8ac3 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/index.vue
++++ b/apps/web/src/pages/workspace/panels/canvas/index.vue
+@@ -58,7 +58,7 @@
+       <template v-for="type in remoteNodeTypes" :key="type" #[`node-${type}`]="nodeProps">
+         <remoteNode
+           v-bind="nodeProps"
+-          :component="nodeTypes[type]"
++          :component="nodeTypes[type] === sceneMenu ? undefined : nodeTypes[type]"
+           :error="nodeErrors[type]"
+           :loading="nodeLoads.has(type) || (nodeListLoading && !nodeTypes[type] && !nodeErrors[type])" />
+       </template>
+@@ -92,6 +92,7 @@
+         :key="JSON.stringify(['nodeMenu', project?.directory, canvasId])"
+         ref="nodeMenuRef"
+         :remoteNodes="availableNodes"
++        :prepareNode="prepareNode"
+         :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
+         :pasteNode="pasteClipboardNode"
+         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
+@@ -153,7 +154,7 @@ import { debounce } from "lodash-es";
+ import { ElMessage } from "element-plus";
+ import { actualPlatform, isMobile } from "@/lib/platform";
+ import { storeToRefs } from "pinia";
+-import { IconUnlink } from "@tabler/icons-vue";
++import { IconCube3dSphere, IconUnlink } from "@tabler/icons-vue";
+ import "element-plus/dist/index.css";
+ import {
+   VueFlow,
+@@ -173,7 +174,7 @@ import {
+ import { Background } from "@vue-flow/background";
+ import { useCanvasTools } from "./useCanvasTools";
+ import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
+-import { loadNodeComponent } from "./loadNodeComponent";
++import { loadNodeComponent, type NodeAsset, verifiedAsset } from "./loadNodeComponent";
+ import { useCanvasHistory } from "./useCanvasHistory";
+ import { useMediaToolResults } from "./useMediaToolResults";
+ import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
+@@ -234,7 +235,16 @@ const nodeLoads = shallowReactive(new Map<string, Promise<void>>());
+ const nodeReloads = new Set<string>();
+ const handledPluginEvents = new WeakSet<Event>();
+ const nodeErrors = ref<Record<string, string>>({});
+-const availableNodes = computed(() => nodeOptions.value.filter(node => nodeTypes.value[node.type] && !nodeErrors.value[node.type]));
++const sceneType = "remote-trumanMap";
++let sceneAsset: NodeAsset | undefined;
++const sceneMenu = markRaw({
++  icon: IconCube3dSphere,
++  handles: [{ id: "in", type: "target", dataType: "STRING", label: "剧本、说明文字" }] satisfies NodeHandle[],
++  nodeProject: true,
++  render: () => null,
++});
++const availableNodes = computed(() => nodeOptions.value.filter(node =>
++  nodeTypes.value[node.type] === sceneMenu || (nodeTypes.value[node.type] && !nodeErrors.value[node.type])));
+ const nodeListLoading = ref(true);
+ const remoteNodeTypes = computed(() => [
+   ...new Set((flowData.value as { type?: string }[]).map((item) => item.type).filter((type): type is string => !!type?.startsWith("remote-"))),
+@@ -487,7 +497,24 @@ async function selectAsset(entry: PickedEntry) {
+     if (assetSelection.value === selection) assetSelecting.value = false;
+   }
+ }
++// The menu needs port metadata immediately. Wait for the real component before
++// creating a node so the next render exposes its tools and connection handles.
++async function prepareNode(type: string) {
++  if (type !== sceneType || nodeTypes.value[type] !== sceneMenu) return;
++  const signal = canvasController.signal;
++  await loadNode("trumanMap", "/api/nodes/files?name=trumanMap", false, sceneAsset);
++  signal.throwIfAborted();
++  if (!availableNodes.value.some(item => item.type === type)) throw new Error("白模预演已停用");
++}
++
++watch([remoteNodeTypes, nodeOptions], ([types, options]) => {
++  if (types.includes(sceneType) && options.some(item => item.type === sceneType)) {
++    void prepareNode(sceneType).catch(() => { /* remoteNode shows the error and retry button. */ });
++  }
++});
++
+ const { createCanvasContext, getNodeRevision } = useCanvasTools({
++  prepareNode,
+   availableNodes,
+   nodes: persistentNodes,
+   findNode: findPersistentNode,
+@@ -1161,6 +1188,10 @@ async function pasteClipboardNode(position: { x: number; y: number }, command?:
+       if (snapshot.nodes.some(node => node.type !== "canvasGroup" && !availableNodes.value.some(item => item.type === node.type))) {
+         throw new Error("请先安装并启用对应的节点插件");
+       }
++      if (snapshot.nodes.some(node => node.type === sceneType)) {
++        await prepareNode(sceneType);
++        if (canvasSignal.aborted) return false;
++      }
+       const ids = new Map(snapshot.nodes.map(node => [node.id, crypto.randomUUID()]));
+       for (const node of snapshot.nodes) remapNodeReferences(node, ids);
+       const roots = snapshot.nodes.filter(node => !node.parentNode);
+@@ -1399,7 +1430,7 @@ provide("reloadRemoteNode", (type: string) => {
+   return loadNode(name, `/api/nodes/files?name=${name}`, true);
+ });
+
+-async function loadNode(name: string, url: string, force = false): Promise<void> {
++async function loadNode(name: string, url: string, force = false, asset?: NodeAsset): Promise<void> {
+   const nodeType = `remote-${name}`;
+   const signal = canvasController.signal;
+   const pending = nodeLoads.get(nodeType);
+@@ -1407,7 +1438,7 @@ async function loadNode(name: string, url: string, force = false): Promise<void>
+     if (!force) return pending;
+     await pending.catch(() => {});
+   }
+-  if (!force && nodeTypes.value[nodeType] && !nodeErrors.value[nodeType]) return;
++  if (!force && nodeTypes.value[nodeType] && nodeTypes.value[nodeType] !== sceneMenu && !nodeErrors.value[nodeType]) return;
+   if (force) {
+     signal.throwIfAborted();
+     // ACT: 复用画布修订号收敛等待期间的编辑；持续修改画布时延后刷新，不额外维护节点修订状态。
+@@ -1426,7 +1457,7 @@ async function loadNode(name: string, url: string, force = false): Promise<void>
+     if (loading) return loading;
+   }
+   delete nodeErrors.value[nodeType];
+-  const nodeLoad = loadNodeComponent(name, url, force)
++  const nodeLoad = loadNodeComponent(name, url, force, asset)
+     .then((remoteNode) => {
+       // 同类型节点共享组件，运行错误由每个节点自己的边界显示。
+       nodeTypes.value = { ...nodeTypes.value, [nodeType]: markRaw(remoteNode) };
+@@ -1446,7 +1477,7 @@ async function loadRemoteNodes(reloadName?: string, requireReload = false) {
+   const signal = canvasController.signal;
+   nodeListLoading.value = true;
+   try {
+-    const { data } = await axios.get<{ code: number; data: { name: string; displayName: string; url: string; enabled?: boolean; config?: Record<string, unknown> }[] }>(
++    const { data } = await axios.get<{ code: number; data: { name: string; displayName: string; url: string; asset?: NodeAsset; enabled?: boolean; config?: Record<string, unknown> }[] }>(
+       "/api/nodes/get",
+       { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" } }
+     );
+@@ -1475,8 +1506,15 @@ async function loadRemoteNodes(reloadName?: string, requireReload = false) {
+       enabledNodes.map(async (node) => {
+         const nodeType = `remote-${node.name}`;
+         try {
+-          if (nodeTypes.value[nodeType] && !nodeErrors.value[nodeType] && !reloadNames.has(node.name)) return;
+-          await loadNode(node.name, node.url, reloadNames.has(node.name));
++          const force = reloadNames.has(node.name);
++          if (!force && nodeType === sceneType && (!nodeTypes.value[nodeType] || nodeTypes.value[nodeType] === sceneMenu)) {
++            sceneAsset = verifiedAsset(node.asset);
++            if (sceneAsset && !remoteNodeTypes.value.includes(sceneType)) {
++              nodeTypes.value = { ...nodeTypes.value, [nodeType]: sceneMenu };
++              return;
++            }
++          }
++          await loadNode(node.name, node.url, force, node.asset);
+         } catch (error) {
+           if (requireReload && node.name === reloadName) throw error;
+           console.error("加载远端节点失败", node, error);
+diff --git a/apps/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts b/apps/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts
+index 5239267..9c9a4a2 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts
++++ b/apps/web/src/pages/workspace/panels/canvas/loadNodeComponent.ts
+@@ -10,6 +10,8 @@ import * as threeRuntime from "three";
+ import * as modelIcons from "@toonflow/model-icons";
+ import { runAgentLoop } from "@earendil-works/pi-agent-core";
+ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
++import { nodeCatalogs } from "@/lib/browserCatalogs";
++import { IconCube3dSphere } from "@tabler/icons-vue";
+ import { createTranslator } from "@toonflow/i18n/vue";
+
+ type NodeComponent = Exclude<NodeTypesObject[string], string>;
+@@ -19,15 +21,22 @@ const requests = new Map<string, Promise<NodeComponent>>();
+ // 节点 UMD 脚本从这里取宿主共享的运行时；画布与白模预演都经此加载节点。
+ (window as typeof window & { toonflowNodeHost?: unknown }).toonflowNodeHost = {
+   vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons, ai: { runAgentLoop, createAssistantMessageEventStream },
+-  i18n: { createTranslator },
++  i18n: { createTranslator, nodeCatalogs },
+ };
+
+ export function getNodeIcon(type?: string): Component | undefined {
+   if (!type?.startsWith("remote-")) return;
+-  return (components.get(type.slice(7)) as { icon?: Component } | undefined)?.icon;
++  return (components.get(type.slice(7)) as { icon?: Component } | undefined)?.icon
++    ?? (type === "remote-trumanMap" ? IconCube3dSphere : undefined);
+ }
+
+-export function loadNodeComponent(name: string, url: string, force = false): Promise<NodeComponent> {
++export type NodeAsset = { hash: string; tiptap: boolean };
++
++export function verifiedAsset(asset?: NodeAsset) {
++  return asset && typeof asset.hash === "string" && /^[a-f0-9]{64}$/.test(asset.hash) && typeof asset.tiptap === "boolean" ? asset : undefined;
++}
++
++export function loadNodeComponent(name: string, url: string, force = false, asset?: NodeAsset): Promise<NodeComponent> {
+   const pending = requests.get(name);
+   if (pending) return pending;
+   const nodeWindow = window as typeof window & { toonflowNodes?: NodeTypesObject };
+@@ -39,11 +48,16 @@ export function loadNodeComponent(name: string, url: string, force = false): Pro
+   components.delete(name);
+   // ACT: 同名节点只加载一份脚本，所有画布共享进行中的重载，避免互相清除全局导出。
+   const request = (async () => {
+-    const scriptUrl = force ? `${url}${url.includes("?") ? "&" : "?"}reload=${crypto.randomUUID()}` : url;
+-    const response = await fetch(scriptUrl);
+-    if (!response.ok) throw new Error(`节点脚本加载失败（HTTP ${response.status}）`);
+-    const code = await response.text();
+-    if (code.includes("toonflowTiptapHost")) await import("@/lib/tiptapHost");
++    const builtin = force ? undefined : verifiedAsset(asset);
++    let scriptUrl = force ? `${url}${url.includes("?") ? "&" : "?"}reload=${crypto.randomUUID()}` : url;
++    if (builtin) {
++      scriptUrl = `/assets/node-${name}-${builtin.hash.slice(0, 16)}-${builtin.hash.slice(16, 24)}.js`;
++      if (builtin.tiptap) await import("@/lib/tiptapHost");
++    } else {
++      const response = await fetch(scriptUrl);
++      if (!response.ok) throw new Error(`节点脚本加载失败（HTTP ${response.status}）`);
++      if ((await response.text()).includes("toonflowTiptapHost")) await import("@/lib/tiptapHost");
++    }
+     return new Promise<NodeComponent>((resolve, reject) => {
+       delete nodeWindow.toonflowNodes?.[name];
+       const script = document.createElement("script");
+diff --git a/apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts b/apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts
+index 84b2b9f..bb250b1 100644
+--- a/apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts
++++ b/apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts
+@@ -15,6 +15,7 @@ import { arrangeCanvas } from "./arrangeCanvas";
+ import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
+
+ export function useCanvasTools(options: {
++  prepareNode(type: string): Promise<void>;
+   availableNodes: Ref<{ type: string; label: string }[]>;
+   nodes: Ref<GraphNode[]>;
+   findNode(id: string): GraphNode | undefined;
+@@ -229,6 +230,8 @@ export function useCanvasTools(options: {
+         const args = canvasSchemas.addNode.parse(request.args);
+         const type = options.availableNodes.value.find(node => node.type === args.type);
+         if (!type) throw new Error("节点类型未启用或尚未加载，请先查询 getCanvas");
++        await options.prepareNode(type.type);
++        signal.throwIfAborted();
+         const id = crypto.randomUUID();
+         flow.addNodes({ id, type: type.type, position: nodePosition(args.position), data: { label: args.label ?? type.label } });
+         await nextTick();
+diff --git a/apps/web/src/stores/settings.ts b/apps/web/src/stores/settings.ts
+index d78e984..9d1c86e 100644
+--- a/apps/web/src/stores/settings.ts
++++ b/apps/web/src/stores/settings.ts
+@@ -223,7 +223,11 @@ export async function loadSettings() {
+   }
+   settings.value = data.data;
+   settingsRevision = headers["x-toonflow-settings-revision"] === undefined ? undefined : Number(headers["x-toonflow-settings-revision"]);
+-  await refreshModelChoices();
++  try { await refreshModelChoices(); }
++  catch (error) {
++    if (settings.value.llmrouteHosted !== true) throw error;
++    ElMessage.error(error instanceof Error ? error.message : "模型列表加载失败，请重新打开模型选择器");
++  }
+   // 等初始化引发的监听执行完，再允许自动保存。
+   await nextTick();
+   settingsReady = true;
+@@ -237,12 +241,17 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
+     const patch = update?.(settings.value);
+     if (update && !patch) return false;
+     const requestedSettings = { ...settings.value, ...patch };
++    const shared = settings.value.llmrouteHosted === true && settingsRevision !== undefined;
++    const personalFields = ["ui", "general", "privacy", "stores", "helloCompleted", "mediaCostReminders", "personalization"];
++    const payload = shared
++      ? Object.fromEntries(personalFields.filter(key => Object.hasOwn(requestedSettings, key)).map(key => [key, requestedSettings[key]]))
++      : requestedSettings;
+     const requestedMultiTenantVersion = multiTenantVersion;
+     const providerFields = ["customProviders", "mediaProviderConfigs", "toonflowProvider"] as const;
+-    const requestedProviders = providerFields.map(field => JSON.stringify(requestedSettings[field]));
++    const requestedProviders = shared ? [] : providerFields.map(field => JSON.stringify(requestedSettings[field]));
+     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
+     const { data, headers } = await axios.put<{ code: number; data: { customProviders?: CustomProvider[]; mediaProviderConfigs?: Record<string, unknown>; toonflowProvider?: CustomProvider | null; nodeMenu?: StoredNodeMenuItem[] | null; aiModels?: ResolvedAiModel[]; multiTenantEnabled?: boolean } | null }>(
+-      "/api/settings/save", { settings: requestedSettings, ...(settingsRevision === undefined ? {} : { expectedRevision: settingsRevision }) }, { signal, headers: { "x-toonflow-workspace": "1" } },
++      "/api/settings/save", { settings: payload, ...(settingsRevision === undefined ? {} : { expectedRevision: settingsRevision }) }, { signal, headers: { "x-toonflow-workspace": "1" } },
+     );
+     signal?.throwIfAborted();
+     if (data.code !== 200) throw new Error("保存设置失败");
+@@ -254,6 +263,7 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
+     delete savedPatch.multiTenantEnabled;
+     providerFields.forEach((field, index) => {
+       const value = data.data?.[field];
++      if (shared) return;
+       const current = JSON.stringify(settings.value[field]);
+       const changed = Object.hasOwn(savedPatch, field);
+       if (value !== undefined && (changed || current === requestedProviders[index])
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index d07d94b..17049f8 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -32,6 +32,8 @@ export default defineConfig(({ command }) => ({
+   },
+   resolve: {
+     alias: [
++      // Only the browser splits dictionaries. Server translators stay synchronous.
++      { find: /^\.\/toonflowCatalogs\.ts$/, replacement: fileURLToPath(new URL("./src/lib/browserCatalogs.ts", import.meta.url)) },
+       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+       { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
+     ],
+diff --git a/packages/i18n/src/index.ts b/packages/i18n/src/index.ts
+index 72b5ca4..d82e251 100644
+--- a/packages/i18n/src/index.ts
++++ b/packages/i18n/src/index.ts
+@@ -1,27 +1,7 @@
+ import { IntlMessageFormat } from "intl-messageformat";
+ import { escapeMessageText } from "./messageText.ts";
+ export { escapeMessageText } from "./messageText.ts";
+-import zhTw from "./locales/zhTw.json" with { type: "json" };
+-import en from "./locales/en.json" with { type: "json" };
+-import ja from "./locales/ja.json" with { type: "json" };
+-import ru from "./locales/ru.json" with { type: "json" };
+-import vi from "./locales/vi.json" with { type: "json" };
+-import th from "./locales/th.json" with { type: "json" };
+-import ko from "./locales/ko.json" with { type: "json" };
+-import hi from "./locales/hi.json" with { type: "json" };
+-import id from "./locales/id.json" with { type: "json" };
+-import ms from "./locales/ms.json" with { type: "json" };
+-import fil from "./locales/fil.json" with { type: "json" };
+-import bn from "./locales/bn.json" with { type: "json" };
+-import ur from "./locales/ur.json" with { type: "json" };
+-import ta from "./locales/ta.json" with { type: "json" };
+-import te from "./locales/te.json" with { type: "json" };
+-import mr from "./locales/mr.json" with { type: "json" };
+-import pa from "./locales/pa.json" with { type: "json" };
+-import ar from "./locales/ar.json" with { type: "json" };
+-import fa from "./locales/fa.json" with { type: "json" };
+-import tr from "./locales/tr.json" with { type: "json" };
+-import pt from "./locales/pt.json" with { type: "json" };
++import { catalogs } from "./toonflowCatalogs.ts";
+
+ export type Locale = "zh-CN" | "zh-TW" | "en" | "ja" | "ru" | "vi" | "th" | "ko" | "hi"
+   | "id" | "ms" | "fil" | "bn" | "ur" | "ta" | "te" | "mr" | "pa" | "ar" | "fa" | "tr" | "pt";
+@@ -38,7 +18,6 @@ export const supportedLocales: { code: Locale; name: string }[] = [
+   { code: "ar", name: "العربية" }, { code: "fa", name: "فارسی" }, { code: "tr", name: "Türkçe" },
+   { code: "pt", name: "Português (Brasil)" },
+ ];
+-const catalogs: Catalogs = { "zh-TW": zhTw, en, ja, ru, vi, th, ko, hi, id, ms, fil, bn, ur, ta, te, mr, pa, ar, fa, tr, pt };
+ let activeLocale: Locale = "zh-CN";
+ const listeners = new Set<(locale: Locale) => void>();
+ const formatters = new Map<string, IntlMessageFormat>();
+diff --git a/packages/i18n/src/plugin.ts b/packages/i18n/src/plugin.ts
+index a93e452..96fc1d6 100644
+--- a/packages/i18n/src/plugin.ts
++++ b/packages/i18n/src/plugin.ts
+@@ -71,7 +71,7 @@ async function readCatalogDirectory(root: string, watch?: (path: string) => void
+  * 插件 Vite 构建使用：把 `@toonflow/i18n/vue` 换成插件自带字典的翻译器，语言与格式化取自宿主的 `toonflow:i18n`；
+  * 插件存在 i18n 目录时，对插件及带 i18n 目录的工作区依赖源码执行与宿主相同的编译期文案转换。
+  */
+-export function pluginI18n(root: string): Plugin {
++export function pluginI18n(root: string, builtinNode?: string): Plugin {
+   const virtualId = "\0toonflowPluginI18n";
+   let catalogs: Catalogs | undefined;
+   let sourceRoots: string[] = [];
+@@ -90,7 +90,10 @@ export function pluginI18n(root: string): Plugin {
+     load(id) {
+       if (id !== virtualId) return;
+       // createTranslator 原样转出宿主实现，供随插件打包的宿主加载器（如 toolScaffold/client）使用。
+-      return `import { createTranslator } from "toonflow:i18n";\nexport { createTranslator };\nexport const markMessages = value => value;\nexport const { locale, msg, translate, t } = createTranslator(${JSON.stringify(catalogs ?? {})});\n`;
++      const dictionaries = builtinNode
++        ? `((globalThis.toonflowNodeHost.i18n.nodeCatalogs ??= Object.create(null))[${JSON.stringify(builtinNode)}] ??= {})`
++        : JSON.stringify(catalogs ?? {});
++      return `import { createTranslator } from "toonflow:i18n";\nexport { createTranslator };\nexport const markMessages = value => value;\nexport const { locale, msg, translate, t } = createTranslator(${dictionaries});\n`;
+     },
+     transform(source, id) {
+       const path = id.replaceAll("\\", "/");
+diff --git a/packages/i18n/src/toonflowCatalogs.ts b/packages/i18n/src/toonflowCatalogs.ts
+new file mode 100644
+index 0000000..2ea74a9
+--- /dev/null
++++ b/packages/i18n/src/toonflowCatalogs.ts
+@@ -0,0 +1,24 @@
++import type { Catalogs } from "./index.ts";
++import zhTw from "./locales/zhTw.json" with { type: "json" };
++import en from "./locales/en.json" with { type: "json" };
++import ja from "./locales/ja.json" with { type: "json" };
++import ru from "./locales/ru.json" with { type: "json" };
++import vi from "./locales/vi.json" with { type: "json" };
++import th from "./locales/th.json" with { type: "json" };
++import ko from "./locales/ko.json" with { type: "json" };
++import hi from "./locales/hi.json" with { type: "json" };
++import id from "./locales/id.json" with { type: "json" };
++import ms from "./locales/ms.json" with { type: "json" };
++import fil from "./locales/fil.json" with { type: "json" };
++import bn from "./locales/bn.json" with { type: "json" };
++import ur from "./locales/ur.json" with { type: "json" };
++import ta from "./locales/ta.json" with { type: "json" };
++import te from "./locales/te.json" with { type: "json" };
++import mr from "./locales/mr.json" with { type: "json" };
++import pa from "./locales/pa.json" with { type: "json" };
++import ar from "./locales/ar.json" with { type: "json" };
++import fa from "./locales/fa.json" with { type: "json" };
++import tr from "./locales/tr.json" with { type: "json" };
++import pt from "./locales/pt.json" with { type: "json" };
++
++export const catalogs: Catalogs = { "zh-TW": zhTw, en, ja, ru, vi, th, ko, hi, id, ms, fil, bn, ur, ta, te, mr, pa, ar, fa, tr, pt };
+diff --git a/packages/nodeScaffold/index.ts b/packages/nodeScaffold/index.ts
+index 1f18984..c2f4732 100644
+--- a/packages/nodeScaffold/index.ts
++++ b/packages/nodeScaffold/index.ts
+@@ -64,7 +64,7 @@ export function createNodeConfig(config: NodeConfig, configUrl: string, options:
+     root,
+     css: { postcss: postcssConfig },
+     plugins: [
+-      pluginI18n(root),
++      pluginI18n(root, process.env.TOONFLOW_NODE_LOCALES === "external" ? nodeName : undefined),
+       vue({ features: {
+         // 每个节点都独立构建，同名相对路径的组件在同一张画布上也要隔离样式。
+         componentIdGenerator: (path, source, isProduction, getHash) => getHash(`node:${nodeName}/${path}${isProduction ? source : ""}`),
+diff --git a/packages/nodeScaffold/src/modelCatalog.ts b/packages/nodeScaffold/src/modelCatalog.ts
+index 7890e58..5c4e574 100644
+--- a/packages/nodeScaffold/src/modelCatalog.ts
++++ b/packages/nodeScaffold/src/modelCatalog.ts
+@@ -44,6 +44,34 @@ export function invalidateNodeModels(type: ModelType) {
+   announce(type);
+ }
+
++// Retry only catalog reads. Multiple nodes share both attempts.
++async function fetchCatalog(type: ModelType, entry: CatalogEntry): Promise<unknown[]> {
++  const path = type === "language" ? "/api/ai/models" : "/api/ai/media/models";
++  for (let attempt = 0; ; attempt++) {
++    const timeout = AbortSignal.timeout(15000);
++    let response: Response | undefined;
++    try {
++      response = await fetch(path, {
++        cache: "no-store", headers: { "x-toonflow-workspace": "1" }, signal: timeout,
++      });
++      if (!response.ok) {
++        if (response.status === 401 || response.status === 403) throw new Error("模型目录访问受限，请从账户门户重新进入");
++        throw new Error(`读取模型列表失败（HTTP ${response.status}），请重新打开模型选择器`);
++      }
++      const result = await response.json();
++      if (result.code !== 200 || !Array.isArray(result.data)) throw new Error(result.message || "读取模型列表失败，请稍后重试");
++      return result.data;
++    } catch (error) {
++      const transient = timeout.aborted || error instanceof TypeError || [408, 502, 503, 504].includes(response?.status ?? 0);
++      if (!transient) throw error;
++      if (catalog.entries.get(type) !== entry) return [];
++      if (attempt) throw new Error("模型列表暂时无法加载，请重新打开模型选择器");
++      await new Promise(resolve => setTimeout(resolve, 500));
++      if (catalog.entries.get(type) !== entry) return [];
++    }
++  }
++}
++
+ export async function readNodeModels<T>(type: ModelType, signal?: AbortSignal, fresh = false): Promise<T[]> {
+   signal?.throwIfAborted();
+   let entry = catalog.entries.get(type);
+@@ -52,13 +80,7 @@ export async function readNodeModels<T>(type: ModelType, signal?: AbortSignal, f
+     const expired = !!entry && entry.expires <= Date.now();
+     const next: CatalogEntry = { models: previous, expires: Infinity };
+     catalog.entries.set(type, next);
+-    next.pending = fetch(type === "language" ? "/api/ai/models" : "/api/ai/media/models", {
+-      cache: "no-store", headers: { "x-toonflow-workspace": "1" }, signal: AbortSignal.timeout(15000),
+-    }).then(async response => {
+-      const result = await response.json();
+-      if (!response.ok || result.code !== 200 || !Array.isArray(result.data)) throw new Error(result.message || "读取模型失败，请稍后重试");
+-      return result.data as unknown[];
+-    }).then(models => {
++    next.pending = fetchCatalog(type, next).then(models => {
+       next.models = models;
+       next.pending = undefined;
+       next.expires = Date.now() + catalogLifetime;
+@@ -82,6 +104,6 @@ export async function readNodeModels<T>(type: ModelType, signal?: AbortSignal, f
+       signal.addEventListener("abort", abort, { once: true });
+     })]) : await result;
+     signal?.throwIfAborted();
+-    return catalog.entries.get(type) === waiting ? models as T[] : readNodeModels(type, signal, fresh);
++    return catalog.entries.get(type) === waiting ? models as T[] : readNodeModels(type, signal);
+   } finally { signal?.removeEventListener("abort", abort); }
+ }
+diff --git a/packages/nodeShared/src/showNodeError.ts b/packages/nodeShared/src/showNodeError.ts
+index 3d4d595..21e0878 100644
+--- a/packages/nodeShared/src/showNodeError.ts
++++ b/packages/nodeShared/src/showNodeError.ts
+@@ -2,7 +2,7 @@ import { h } from "vue";
+ import { ElNotification } from "element-plus";
+ import nodeError from "./components/nodeError.vue";
+
+-export function showNodeError(error: unknown, title: string) {
++export function showNodeError(error: unknown, title: string, duration = 0) {
+   if (error instanceof Error && error.name === "AbortError") return;
+   const failure = error as { code?: unknown; data?: { code?: unknown }; response?: { data?: { message?: unknown; data?: { code?: unknown } } } } | null;
+   const response = failure?.response?.data;
+@@ -15,7 +15,7 @@ export function showNodeError(error: unknown, title: string) {
+   ElNotification({
+     title,
+     type: "error",
+-    duration: missingFfmpeg ? 5000 : 0,
++    duration: missingFfmpeg ? 5000 : duration,
+     customClass: "nodeErrorNotification",
+     message: h(nodeError, { message: message || title, context: title, signal: controller.signal }),
+     onClose: () => controller.abort(),
+diff --git a/packages/nodes/audioGenerationNode/src/index.vue b/packages/nodes/audioGenerationNode/src/index.vue
+index c411313..61b50d9 100644
+--- a/packages/nodes/audioGenerationNode/src/index.vue
++++ b/packages/nodes/audioGenerationNode/src/index.vue
+@@ -39,7 +39,7 @@
+             noDataText="请先在设置中添加音频模型"
+             placement="top-start"
+             @update:modelValue="selectModel"
+-            @visibleChange="(visible: boolean) => visible && loadModels().catch(error => showNodeError(error, '模型读取失败'))">
++            @visibleChange="(visible: boolean) => visible && loadModels().catch(error => showNodeError(error, '模型列表加载失败', 6000))">
+             <template v-if="!selectedModel" #prefix><icon-music-bolt :size="17" /></template>
+             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+@@ -183,7 +183,7 @@ async function refreshProviderModels(event?: Event) {
+     modelsRefreshPending = false;
+     await loadModels();
+   } catch (error) {
+-    if (!disposed) showNodeError(error, "模型读取失败");
++    if (!disposed) showNodeError(error, "模型列表加载失败", 6000);
+   }
+ }
+
+diff --git a/packages/nodes/imageGenerationNode/src/index.vue b/packages/nodes/imageGenerationNode/src/index.vue
+index 97e747c..72508df 100644
+--- a/packages/nodes/imageGenerationNode/src/index.vue
++++ b/packages/nodes/imageGenerationNode/src/index.vue
+@@ -69,7 +69,7 @@
+             noDataText="请先在设置中添加图片模型"
+             placement="top-start"
+             @update:modelValue="selectModel"
+-            @visibleChange="(visible: boolean) => visible && loadModels().catch((error) => showNodeError(error, '模型读取失败'))">
++            @visibleChange="(visible: boolean) => visible && loadModels().catch((error) => showNodeError(error, '模型列表加载失败', 6000))">
+             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
+             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+@@ -252,7 +252,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
+   },
+ });
+ const { generating, running, costBlocked, pendingRecovery, cancelling } = generationState;
+-watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型读取失败")); });
++watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型列表加载失败", 6000)); });
+ const outputFile = computed(() => outputs.value.image?.dataType === "IMAGE" ? outputs.value.image.value : undefined);
+ const inpaintGuideUrl = files.useFileUrl(
+   () => data.value.inpaint?.guide ? { url: data.value.inpaint.guide, mimeType: "image/png" } : undefined,
+@@ -267,7 +267,7 @@ const imagePreviewUrl = computed(() => editor.value?.previewSrc || previewUrl.va
+ onMounted(() => {
+   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
+   window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
+-  void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
++  void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型列表加载失败", 6000); });
+ });
+ onScopeDispose(() => {
+   disposed = true;
+@@ -278,11 +278,11 @@ onScopeDispose(() => {
+
+ async function refreshProviderModels(event?: Event) {
+   if (event?.type === "toonflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
++  await generation;
+   try {
+-    await generation;
+     if (!disposed && !deleting.value) await loadModels();
+   } catch (error) {
+-    if (!disposed) showNodeError(error, "模型读取失败");
++    if (!disposed) showNodeError(error, "模型列表加载失败", 6000);
+   }
+ }
+
+diff --git a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
+index 6a1ee11..f5597c0 100644
+--- a/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
++++ b/packages/nodes/imageNode/src/components/imageVariationGenerator.vue
+@@ -96,7 +96,7 @@ async function refreshModels() {
+       const choice = (models.value.some(item => "groupId" in item) ? undefined : modelGroups.value[0]?.models[0]);
+       props.settings.model = choice ? getNodeModelKey(choice) : "";
+     }
+-  } catch (error) { if (!disposed) showNodeError(error, "模型读取失败"); }
++  } catch (error) { if (!disposed) showNodeError(error, "模型列表加载失败", 6000); }
+   finally { modelsLoading.value = false; }
+ }
+
+diff --git a/packages/nodes/videoGenerationNode/src/index.vue b/packages/nodes/videoGenerationNode/src/index.vue
+index bfe2e2d..9fc1c14 100644
+--- a/packages/nodes/videoGenerationNode/src/index.vue
++++ b/packages/nodes/videoGenerationNode/src/index.vue
+@@ -94,7 +94,7 @@
+             noDataText="请先在设置中添加视频模型"
+             placement="top-start"
+             @update:modelValue="selectModel"
+-            @visibleChange="(visible: boolean) => visible && loadModels().catch((error) => showNodeError(error, '模型读取失败'))">
++            @visibleChange="(visible: boolean) => visible && loadModels().catch((error) => showNodeError(error, '模型列表加载失败', 6000))">
+             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
+             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
+             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+@@ -551,7 +551,7 @@ const nodeProcessing = computed(() => !data.value.retake || !generating.value ?
+   cancelling: cancelling.value,
+   cancel: () => void generationState.cancel().catch(error => showNodeError(error, "停止生成失败")),
+ });
+-watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型读取失败")); });
++watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型列表加载失败", 6000)); });
+
+ function getGenerationInput(prompt: string, duration = data.value.duration): Omit<NodeVideoRequest, "directory"> | undefined {
+   const choice = selectedModel.value;
+@@ -640,7 +640,7 @@ async function togglePreview(mode: PreviewMode) {
+ onMounted(() => {
+   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
+   window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
+-  void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
++  void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型列表加载失败", 6000); });
+ });
+ onScopeDispose(() => {
+   disposed = true;
+@@ -651,12 +651,12 @@ onScopeDispose(() => {
+
+ async function refreshProviderModels(event?: Event) {
+   if (event?.type === "toonflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
++  await generation;
+   try {
+-    await generation;
+     if (!disposed && !deleting.value) await loadModels();
+   } catch (error) {
+-    if (!disposed) showNodeError(error, "模型读取失败");
++    if (!disposed) showNodeError(error, "模型列表加载失败", 6000);
+   }
+ }
+
+ async function setVideoFile(file: File, canCommit?: () => boolean): Promise<string | void> {

@@ -1,0 +1,64 @@
+// Run in the built Toonflow image, with the network disabled.
+import assert from "node:assert/strict";
+import { invalidateNodeModels, readNodeModels } from "./packages/nodeScaffold/src/modelCatalog";
+
+let calls = 0;
+const response = (status: number, data: string[] = []) => Response.json({ code: status, data }, { status });
+let reply: () => Promise<Response> = async () => calls === 1 ? response(503) : response(200, ["video"]);
+globalThis.fetch = Object.assign(async (path: RequestInfo | URL, options?: RequestInit) => {
+  assert.equal(path, "/api/ai/media/models");
+  assert.equal(options?.method ?? "GET", "GET");
+  calls++;
+  return reply();
+}, { preconnect: fetch.preconnect });
+
+function reset() {
+  calls = 0;
+  invalidateNodeModels("media");
+}
+const read = (signal?: AbortSignal) => readNodeModels<string>("media", signal);
+
+// Disposing one node must not interrupt other nodes sharing the same retry.
+const controller = new AbortController();
+const cancelled = read(controller.signal);
+const pending = [read(), read()];
+controller.abort();
+await assert.rejects(cancelled, { name: "AbortError" });
+assert.deepEqual(await Promise.all(pending), [["video"], ["video"]]);
+assert.equal(calls, 2);
+
+for (const status of [400, 401, 403, 429, 408, 502, 503, 504]) {
+  reset();
+  reply = async () => response(status);
+  await assert.rejects(read(), [401, 403].includes(status) ? /访问受限/ : /模型列表/);
+  assert.equal(calls, [408, 502, 503, 504].includes(status) ? 2 : 1);
+  reply = async () => response(200, ["recovered"]);
+  assert.deepEqual(await read(), ["recovered"]);
+}
+
+reset();
+reply = async () => {
+  if (calls === 1) throw new TypeError("Network request failed");
+  return response(200, ["online"]);
+};
+assert.deepEqual(await read(), ["online"]);
+assert.equal(calls, 2);
+
+// A late response or retry from a previous configuration must not overwrite a new one.
+for (const duringRetry of [false, true]) {
+  reset();
+  const previous = Promise.withResolvers<Response>();
+  reply = () => previous.promise;
+  const inFlight = read();
+  if (duringRetry) {
+    previous.resolve(response(503));
+    await Bun.sleep(30);
+  }
+  invalidateNodeModels("media");
+  reply = async () => response(200, ["new"]);
+  assert.deepEqual(await read(), ["new"]);
+  if (!duringRetry) previous.resolve(response(200, ["stale"]));
+  assert.deepEqual(await inFlight, ["new"]);
+  assert.equal(calls, 2);
+}
+console.log("Catalog retry, cancellation, recovery and invalidation checks passed");

@@ -20,7 +20,7 @@ def request(account, path, method='GET', body=None, expected=200):
     key = 'w' + account * 32
     client = Studio('studio-' + key + '.example.test')
     headers = {'X-Llmroute-Workspace': key, 'X-Toonflow-Workspace': '1', 'Origin': 'https://' + client.host,
-               'Content-Type': 'application/octet-stream'}
+               'Accept-Language': 'zh-CN', 'Content-Type': 'application/octet-stream'}
     if isinstance(body, dict):
         headers['Content-Type'] = 'application/json'
         body = json.dumps(body)
@@ -70,9 +70,10 @@ def exercise(account, phase, run):
         request(account, 'singleAgent/control', 'POST', {'sessionId': session_id, 'action': 'close'})
         request(account, 'singleAgent/control', 'POST', {'sessionId': session_id, 'action': 'close'}, expected=404)
         request(account, 'singleAgent/create', 'POST', {'tools': []}, expected=400)
-        request(account, 'workspaces/files/importImage', 'POST', {
+        _, blocked = request(account, 'workspaces/files/importImage', 'POST', {
             'directory': root, 'url': 'http://127.0.0.1/blocked-by-remote-address'
-        }, expected=400)
+        }, expected=403)
+        assert '不能下载本机、内网或特殊网络地址的文件' in json.loads(blocked)['message']
     files = 'workspaces/files/'
     filename = f'{run}.png'
     payload = (account + run).encode()

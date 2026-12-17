@@ -346,7 +346,7 @@ if (shared) {
     const saved = { ...u.multiTenant.userSettings(settings), personalization: personalSettings(settings) };
     const revision = await writeSettings(saved, req.body.expectedRevision);
     res.set("X-Toonflow-Settings-Revision", String(revision));
-    return res.json(success(await hostedSettings({ ...saved, multiTenantEnabled: false, aiModels: await u.ai.listAiModels() }), "设置已保存"));
+    return res.json(success({ multiTenantEnabled: false }, "设置已保存"));
   }
   const user = u.multiTenant.requestIdentity(req);'''),
     ])
