@@ -139,6 +139,7 @@ describe('<PricingPage /> SSR', () => {
             expect(mockMultipliers).not.toHaveBeenCalled();
             expect(html).toContain(forOwner ? '¥3.8' : '¥4.14');
             expect(html).toContain(forOwner ? '0.38x' : '0.414x');
+            expect(html).toContain('>按 Token<');
             expect(html).not.toContain(forOwner ? '¥4.14' : '¥3.8');
             expect(html).toContain('按次');
             expect(html).toContain('¥0.25 / 次');
@@ -165,7 +166,8 @@ describe('<PricingPage /> SSR', () => {
             ]),
         ]);
         const html = renderToString(await PricingPage());
-        expect(html).toMatch(/>1x</);
+        expect(html.match(/>1x</g)).toHaveLength(4);
+        for (const unit of ['按 Token', '按张', '按次', '按秒']) expect(html).toContain('>' + unit + '<');
         for (const text of ['¥0.2 / 张', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
         expect(html).not.toContain('生图 ¥/张');
     });

@@ -64,24 +64,22 @@ function unitLabel(unit: ChannelGroupBillingUnit, en: boolean): string {
 }
 
 export function billingLabel(units: ChannelGroupBillingUnit[], en: boolean): string {
-    if (units.length > 1) return en ? 'Priced per model' : '按模型计费';
-    return units.length ? unitLabel(units[0], en) : '';
+    return units.map((unit) => unitLabel(unit, en)).join(' / ');
 }
 
 export function tierMultipliers(tier: BrowserTier): number[] {
     return tier.multipliers ?? (displayMultiplier(tier.multiplier) ? [tier.multiplier] : []);
 }
 
-export function tariffLabel(tier: BrowserTier, en: boolean): string {
+export function multiplierLabel(tier: BrowserTier): string {
     const values = tierMultipliers(tier);
-    const billing = billingLabel(tier.billingUnits ?? [], en);
-    const ratio =
-        values.length > 1
-            ? `×${formatTieredPrice(values[0])}–×${formatTieredPrice(values[values.length - 1])}`
-            : values.length
-              ? `×${formatTieredPrice(values[0])}`
-              : '';
-    return [ratio, billing].filter(Boolean).join(' · ');
+    if (!values.length) return '';
+    const first = `×${formatTieredPrice(values[0])}`;
+    return values.length > 1 ? `${first}–×${formatTieredPrice(values[values.length - 1])}` : first;
+}
+
+export function tariffLabel(tier: BrowserTier, en: boolean): string {
+    return [multiplierLabel(tier), billingLabel(tier.billingUnits ?? [], en)].filter(Boolean).join(' · ');
 }
 
 /** Aggregate exact memberships only. Reset any broader summary before narrowing to one vendor. */
@@ -99,7 +97,7 @@ export function summarizeTariffs(tiers: BrowserTier[], memberships: BrowserTier[
         const ratios = [...bucket.ratios].sort((a, b) => a - b);
         const units = [...bucket.units].sort();
         const tier: BrowserTier = { key, label, isDefault, ...(description && { description }) };
-        if (ratios.length === 1 && !units.length) tier.multiplier = ratios[0];
+        if (ratios.length === 1) tier.multiplier = ratios[0];
         else if (ratios.length) tier.multipliers = ratios;
         if (units.length) tier.billingUnits = units;
         return [tier];

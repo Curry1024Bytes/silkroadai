@@ -10,7 +10,7 @@ export interface BrowserTier {
     /** A uniform multiplier, or the exact values present in a mixed group (never a continuous interval). */
     multiplier?: number;
     multipliers?: number[];
-    /** Model-priced tariffs that do not have a meaningful group multiplier. */
+    /** Actual quote units, independent of whether a displayable multiplier exists. */
     billingUnits?: ChannelGroupBillingUnit[];
 }
 

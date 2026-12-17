@@ -64,7 +64,7 @@ export function filterByVendor(
 }
 
 /** The catalog contains every public tier. Only offer memberships of this vendor. */
-export function vendorFacets(models: PricingModel[], tiers: BrowserTier[], vendor: string) {
+export function vendorFacets(models: PricingModel[], tiers: BrowserTier[], vendor: string, multiplier?: string) {
   const counts = new Map<string, number>()
   const memberships: BrowserTier[] = []
   for (const model of models) {
@@ -78,7 +78,13 @@ export function vendorFacets(models: PricingModel[], tiers: BrowserTier[], vendo
   }
   const groups = summarizeTariffs(tiers, memberships)
   const ratios = new Set(groups.flatMap(tierMultipliers))
-  return { counts, groups, multipliers: [...ratios].sort((a, b) => a - b) }
+  const target = Number(multiplier)
+  const multiplierFilter = ratios.has(target) ? String(target) : FILTER_ALL
+  // A group can mix units at different prices. Only summarize the matching quotes.
+  const visibleGroups = multiplierFilter === FILTER_ALL
+    ? groups
+    : summarizeTariffs(groups, memberships.filter((tier) => tier.multiplier === target))
+  return { counts, groups, multipliers: [...ratios].sort((a, b) => a - b), multiplierFilter, visibleGroups }
 }
 
 /** Keep the matched tariffs for sorting, previews and details, without mutating the catalog. */

@@ -75,20 +75,12 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
   const searchInput = filterState.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
   const sortBy = filterState.sort || SORT_OPTIONS.NAME
-  const { counts: vendorCounts, groups, multipliers } = useMemo(
-    () => vendorFacets(models, tiers, filterState.vendor || FILTER_ALL),
-    [models, tiers, filterState.vendor]
+  const { counts: vendorCounts, groups, multipliers, multiplierFilter, visibleGroups } = useMemo(
+    () => vendorFacets(models, tiers, filterState.vendor || FILTER_ALL, filterState.multiplier),
+    [models, tiers, filterState.vendor, filterState.multiplier]
   )
   // URL filters and refreshed catalogs must obey the same hierarchy as clicks.
   const vendorFilter = filterState.vendor && vendorCounts.has(filterState.vendor) ? filterState.vendor : FILTER_ALL
-  const multiplierFilter = multipliers.find((ratio) => ratio === Number(filterState.multiplier))?.toString() ?? FILTER_ALL
-  const visibleGroups = multiplierFilter === FILTER_ALL
-    ? groups
-    : groups.flatMap((tier) =>
-        tierMultipliers(tier).includes(Number(multiplierFilter))
-          ? [{ ...tier, multiplier: Number(multiplierFilter), multipliers: undefined, billingUnits: undefined }]
-          : []
-      )
   const selectedTier = visibleGroups.find((tier) => tier.key === filterState.group)
   const groupFilter = selectedTier?.key ?? FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL

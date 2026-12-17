@@ -217,11 +217,32 @@ describe('model plaza exact Portal tariffs', () => {
     it('shows the neutral Anthropic group in both the vendor facets and the multiplier filter', () => {
         const value = model('claude-fable-5', { retail: regular });
         value.vendor_name = 'Anthropic';
-        value.portal!.tiers = [{ ...tiers[0], multiplier: 1 }];
+        value.portal!.tiers = [{ ...tiers[0], multiplier: 1, billingUnits: ['token'] }];
         const facets = vendorFacets([value], tiers, 'Anthropic');
         expect(facets.multipliers).toEqual([1]);
-        expect(tariffLabel(facets.groups[0], false)).toBe('×1');
-        expect(renderModelViews(value, 'retail').card).not.toContain('按 Token');
+        expect(tariffLabel(facets.groups[0], false)).toBe('×1 · 按 Token');
+        expect(renderModelViews(value, 'retail').card).toContain('按 Token');
+    });
+
+    it('summarizes only the units of the selected vendor and exact multiplier, without narrowing other options', () => {
+        const token = model('gpt-5.5', { retail: regular });
+        token.vendor_name = 'OpenAI';
+        token.portal!.tiers = [{ ...tiers[0], multiplier: 1, billingUnits: ['token'] }];
+        const image = model('dall-e', {
+            retail: { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: 0.24 },
+        });
+        image.vendor_name = 'OpenAI';
+        image.portal!.tiers = [{ ...tiers[0], multiplier: 0.8, billingUnits: ['image'] }];
+        const other = model('audio');
+        other.vendor_name = 'Other';
+        other.portal!.tiers = [{ ...tiers[0], multiplier: 1, billingUnits: ['call'] }];
+        const facets = (ratio: string) => vendorFacets([token, image, other], tiers, 'OpenAI', ratio);
+        const selected = facets('1');
+        expect(selected.multipliers).toEqual([0.8, 1]);
+        expect(tariffLabel(selected.groups[0], false)).toBe('×0.8–×1 · 按张 / 按 Token');
+        expect(tariffLabel(selected.visibleGroups[0], false)).toBe('×1 · 按 Token');
+        expect(tariffLabel(facets('0.8').visibleGroups[0], false)).toBe('×0.8 · 按张');
+        expect(facets('0.9')).toMatchObject({ multiplierFilter: 'all', visibleGroups: selected.groups });
     });
 
     it('displays a range but matches only actual model rates in the selected vendor and group', () => {
@@ -271,16 +292,17 @@ describe('model plaza exact Portal tariffs', () => {
             expect(html).toContain(label);
             expect(html).not.toMatch(/分组倍率|×1</);
         }
-        value.portal!.tiers = [{ ...tiers[0], multiplier: 1 }];
+        value.portal!.tiers = [{ ...value.portal!.tiers[0], multiplier: 1 }];
         const views = renderModelViews(value);
         for (const html of Object.values(views)) {
             expect(html).toMatch(/×(?:<!-- -->)?1/);
+            expect(html).toContain(label);
         }
         expect(views.details).toContain(detail);
     });
     it('does not erase separate verified or dedicated prices when showing the unit', () => {
         const value = model();
-        value.portal!.tiers = [{ ...tiers[0], billingUnits: ['token'] }];
+        value.portal!.tiers = [{ ...tiers[0], multiplier: 0.8, billingUnits: ['token'] }];
         value.portal!.breakdownByTier = { retail: { base: regular, dynamic: false, groupMultiplier: 0.6 } };
         const card = renderModelViews(value).card;
         expect(card).toContain('按 Token');
@@ -298,6 +320,7 @@ describe('model plaza exact Portal tariffs', () => {
         };
         for (const html of Object.values(renderModelViews(value))) {
             expect(html).toContain('按 Token');
+            expect(html).toContain('×0.8');
             expect(html).toContain('专属倍率:0.75x');
         }
     });

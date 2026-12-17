@@ -209,7 +209,7 @@ export function PlazaMultiplierBadge({
         }
     }
 
-    const unit = !hasGroupMultiplier && billingUnits ? billingLabel(billingUnits, !zh) : '';
+    const unit = billingLabel(billingUnits ?? [], !zh);
     if (!pricingBadge && !hasGroupMultiplier && !unit) {
         pricingBadge = (
             <span
@@ -241,7 +241,7 @@ export function PlazaMultiplierBadge({
                 </span>
             )}
             {unit && (
-                <span className="inline-flex shrink-0 items-center rounded-md border bg-muted/50 px-2 py-1 text-xs font-medium text-muted-foreground">
+                <span className="inline-flex max-w-full items-center rounded-md border bg-muted/50 px-2 py-1 text-xs font-medium text-muted-foreground">
                     {unit}
                 </span>
             )}

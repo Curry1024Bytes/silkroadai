@@ -88,12 +88,24 @@ interface PriceCell {
     special: boolean;
 }
 
-function sheetTariff(row: PriceCell, slug: string, en: boolean): string {
+function sheetTariff(row: PriceCell, slug: string, en: boolean) {
     const customer = row.price.customer_pricing;
-    if (customer?.condition_overrides) return en ? 'By condition' : '按规格';
     const ratio = customer?.multiplier ?? row.effectiveMultiplier;
-    if (displayMultiplier(ratio)) return `${formatTieredPrice(ratio)}x`;
-    return billingLabel(tariffUnits(row.price, categorizeByType(slug)), en) || '—';
+    const label = customer?.condition_overrides
+        ? en
+            ? 'By condition'
+            : '按规格'
+        : displayMultiplier(ratio)
+          ? `${formatTieredPrice(ratio)}x`
+          : '';
+    const unit = billingLabel(tariffUnits(row.price, categorizeByType(slug)), en);
+    if (!label && !unit) return '—';
+    return (
+        <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+            {label && <span>{label}</span>}
+            {unit && <span className="rounded-md bg-paper-muted px-2 py-1 text-xs text-muted-ink">{unit}</span>}
+        </span>
+    );
 }
 
 function fixedPriceLabel(price: TierPricing, slug: string, en: boolean): string {

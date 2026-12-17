@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe2, Info } from 'lucide-react'
-import { tariffLabel } from '@/lib/models/tariff-display'
+import { billingLabel, multiplierLabel, tariffLabel } from '@/lib/models/tariff-display'
+import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details'
 
 import { PublicLayout } from '@newapi/components/layout'
@@ -71,6 +72,26 @@ function CatalogFilterChip({
       {suffix}
       {count != null && <span className='text-[11px] tabular-nums opacity-75 max-[360px]:sr-only'>{count}</span>}
     </button>
+  )
+}
+
+function GroupTariffBadges({ tier, selected, en }: { tier: BrowserTier; selected: boolean; en: boolean }) {
+  const ratio = multiplierLabel(tier)
+  const unit = billingLabel(tier.billingUnits ?? [], en)
+  if (!ratio && !unit) return null
+  return (
+    <span className='inline-flex min-w-0 flex-wrap items-center justify-end gap-1 text-xs'>
+      {ratio && (
+        <span className={`rounded px-1.5 py-0.5 tabular-nums [overflow-wrap:anywhere] ${selected ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
+          {ratio}
+        </span>
+      )}
+      {unit && (
+        <span className={`rounded px-1.5 py-0.5 ${selected ? 'bg-background/10' : 'bg-muted text-muted-foreground'}`}>
+          {unit}
+        </span>
+      )}
+    </span>
   )
 }
 
@@ -302,17 +323,13 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                         <CatalogFilterChip
                           key={tier.key}
                           label={tier.label}
-                          title={tier.description ? `${tier.label} · ${tier.description}` : tier.label}
+                          title={[tier.label, tariffLabel(tier, i18n.language === 'en'), tier.description].filter(Boolean).join(' · ')}
                           selected={groupFilter === tier.key}
                           onClick={() => setGroupFilter(tier.key)}
                           suffix={
                             <>
                               {tier.isDefault && <span className='shrink-0 text-[11px] opacity-80'>{t('Default')}</span>}
-                              {(tier.multiplier != null || tier.multipliers?.length || tier.billingUnits?.length) ? (
-                                <span className={`min-w-0 rounded px-1.5 py-0.5 text-xs tabular-nums [overflow-wrap:anywhere] ${groupFilter === tier.key ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
-                                  {tariffLabel(tier, i18n.language === 'en')}
-                                </span>
-                              ) : null}
+                              <GroupTariffBadges tier={tier} selected={groupFilter === tier.key} en={i18n.language === 'en'} />
                             </>
                           }
                         />
