@@ -28,6 +28,7 @@ import { resolveVideoPriceEvidence, type PriceProvenanceVerification } from './p
 import { loadCustomerOfficialQuotes } from '@/lib/customer-pricing/presentation';
 import { verifiedPlazaBreakdown } from './plaza-detail-pricing';
 import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
+import { partnerDisplayMultiplier, withFixedBillingUnit } from './tariff-display';
 import type { PlazaPriceBreakdown } from './plaza-types';
 
 export type { BrowserCatalog, BrowserModelPricing, BrowserTier } from '@/lib/models/catalog-browser-types';
@@ -209,7 +210,7 @@ export async function loadBrowserCatalog(
     } = {},
 ): Promise<BrowserCatalog> {
     if (partner && partner.models.prices.size === 0) return { tiers: [], models: [] };
-    // 代理站点按代理零售率显示，不套平台客户专属价。
+    // 代理自用价和零售价均为已核验的最终报价，不套平台客户专属价。
     const officialQuotes =
         userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map<string, TierPricing>();
     const [models, groups, overrides, displayOptions, references] = await Promise.all([
@@ -272,13 +273,11 @@ export async function loadBrowserCatalog(
     );
     const scales = partner ? new Map<string, number>() : await customerScales(topology, overrides);
 
-    // GroupRatio is display-only metadata for every plaza, including partner catalogs.
-    // Partner prices are already their own final quotes; never apply this ratio to them.
-    // Read it independently when the optional pricing snapshot is unavailable.
+    // GroupRatio is a platform-only display hint, never a fallback for a partner quote.
     const groupRatioOption =
         typeof displayOptions?.GroupRatio === 'string'
             ? displayOptions.GroupRatio
-            : partner || includePriceBreakdown
+            : !partner && includePriceBreakdown
               ? await getOption('GroupRatio').catch(() => null)
               : null;
     const publicGroupRatios = parsePublicGroupRatios(groupRatioOption);
@@ -331,18 +330,24 @@ export async function loadBrowserCatalog(
         const memberships = currentMemberships(model.upstream_map, topology);
         if (memberships.length === 0) continue;
         if (partner) {
+            const multipliersByTier: Record<string, number> = {};
             const quotedTiers = memberships.flatMap((tier): Array<[string, TierPricing]> => {
-                const quote = partner.models.prices.get(`${model.slug}\u0000${tier}`);
+                const key = `${model.slug}\u0000${tier}`;
+                const quote = partner.models.prices.get(key);
                 if (!quote) return [];
                 const details = sanitizeCatalogDisplayDetails(model.slug, quote.billing_details ?? null);
                 if (details?.mode === 'video_token' && details.cells.length === 0) return [];
-                return [[tier, details ? { ...quote, billing_details: details } : quote]];
+                const ratio = partnerDisplayMultiplier(quote, partner.models.ratios.get(key));
+                if (ratio !== undefined) multipliersByTier[tier] = ratio;
+                const displayPrice = details ? { ...quote, billing_details: details } : quote;
+                return [[tier, withFixedBillingUnit(displayPrice, billingUnitByTier.get(tier))]];
             });
             if (quotedTiers.length) {
                 visibleModels.push({
                     slug: model.slug,
                     ...descriptionFields(model),
                     pricesByTier: Object.fromEntries(quotedTiers),
+                    multipliersByTier,
                 });
             }
             continue;
@@ -388,7 +393,11 @@ export async function loadBrowserCatalog(
                             reference,
                             billingUnitByTier.get(tier) ?? null,
                         );
-                        if (breakdown) breakdownByTier[tier] = breakdown;
+                        if (breakdown) {
+                            if (breakdown.base)
+                                breakdown.base = withFixedBillingUnit(breakdown.base, billingUnitByTier.get(tier));
+                            breakdownByTier[tier] = breakdown;
+                        }
                     }
                 }
                 let pricing: TierPricing = {
@@ -450,7 +459,8 @@ export async function loadBrowserCatalog(
                     };
                 }
                 const displayDetails = sanitizeCatalogDisplayDetails(model.slug, pricing.billing_details ?? null);
-                return [tier, displayDetails ? { ...pricing, billing_details: displayDetails } : pricing];
+                if (displayDetails) pricing = { ...pricing, billing_details: displayDetails };
+                return [tier, withFixedBillingUnit(pricing, billingUnitByTier.get(tier))];
             }),
         );
         visibleModels.push({
@@ -478,6 +488,7 @@ export async function loadBrowserCatalog(
                     slug,
                     description: sdSpecialDescription(slug, sdTier, bySlug),
                     pricesByTier: { [sdTier]: pricing },
+                    ...(partner && { multipliersByTier: {} }),
                 });
         }
     }

@@ -9,7 +9,8 @@ import type {
     PricingModel,
     PricingVendor,
 } from '@newapi/features/pricing/types';
-import type { BrowserCatalog } from './catalog-browser-types';
+import type { BrowserCatalog, BrowserTier } from './catalog-browser-types';
+import { displayMultiplier, summarizeTariffs, tariffUnits } from './tariff-display';
 import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { loadBrowserCatalog } from './catalog-browser';
 import { classifyModels, TYPE_BADGE } from './categorize';
@@ -149,6 +150,17 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                         (value): value is string => typeof value === 'string' && Object.hasOwn(endpoints, value),
                     )
                   : [];
+        const tiers = catalog.tiers.flatMap(({ key, label, isDefault, description, multiplier }): BrowserTier[] => {
+            if (!Object.hasOwn(model.pricesByTier, key)) return [];
+            const tier: BrowserTier = { key, label, isDefault, ...(description && { description }) };
+            const price = model.pricesByTier[key];
+            if (!price) return [tier];
+            // Presence of this map, even empty, marks partner-final quotes; never inherit platform ratios.
+            const ratio = model.multipliersByTier !== undefined ? model.multipliersByTier[key] : multiplier;
+            if (displayMultiplier(ratio)) tier.multiplier = ratio;
+            else tier.billingUnits = tariffUnits(price, entry.type);
+            return [tier];
+        });
         const result: PricingModel = {
             id: index + 1,
             model_name: model.slug,
@@ -167,7 +179,7 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             supported_endpoint_types: endpointTypes,
             portal: {
                 type: entry.type,
-                tiers: catalog.tiers,
+                tiers,
                 pricesByTier: model.pricesByTier,
                 ...(model.breakdownByTier ? { breakdownByTier: model.breakdownByTier } : {}),
                 ...(zone
@@ -205,7 +217,10 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
         usable_group: Object.fromEntries(catalog.tiers.map((tier) => [tier.key, { desc: tier.label }])),
         supported_endpoint: endpoints,
         auto_groups: [],
-        portal_tiers: catalog.tiers,
+        portal_tiers: summarizeTariffs(
+            catalog.tiers,
+            data.flatMap((model) => model.portal?.tiers ?? []),
+        ),
     };
 }
 
@@ -258,7 +273,9 @@ export async function loadPlazaData(
         }
     return {
         ...data,
-        portal_viewer_key: partner ? `${partner.tenantId}:${viewer?.id ?? 'anonymous'}` : (viewer?.id ?? 'anonymous'),
+        portal_viewer_key: partner
+            ? `${partner.tenantId}:${viewer?.id ?? 'anonymous'}${partner.forOwner ? ':owner' : ''}`
+            : (viewer?.id ?? 'anonymous'),
         portal_snapshot: Date.now(),
     };
 }

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe2, Info } from 'lucide-react'
+import { tariffLabel } from '@/lib/models/tariff-display'
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details'
 
 import { PublicLayout } from '@newapi/components/layout'
@@ -94,7 +95,7 @@ function FilterRow({
 
 export function Pricing({ initialData, embedded = false }: { initialData?: PricingData; embedded?: boolean }) {
   const { server_address, system_name } = usePlazaRuntime((s) => s.config)
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -151,7 +152,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
   const showRechargePrice = false
   const groupLabels = Object.fromEntries(Object.entries(usableGroup).map(([key, value]) => [key, value.desc]))
   const portalGroupRatios = Object.fromEntries(
-    portalGroups.flatMap((tier) => tier.multiplier == null ? [] : [[tier.key, tier.multiplier]])
+    visibleGroups.flatMap((tier) => tier.multiplier == null ? [] : [[tier.key, tier.multiplier]])
   )
   const groupDescriptions = Object.fromEntries(portalGroups.map((tier) => [tier.key, tier.description]))
 
@@ -307,11 +308,11 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                           suffix={
                             <>
                               {tier.isDefault && <span className='shrink-0 text-[11px] opacity-80'>{t('Default')}</span>}
-                              {tier.multiplier != null && (
-                                <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs ${groupFilter === tier.key ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
-                                  {`×${formatTieredPrice(tier.multiplier)}`}
+                              {(tier.multiplier != null || tier.multipliers?.length || tier.billingUnits?.length) ? (
+                                <span className={`min-w-0 rounded px-1.5 py-0.5 text-xs tabular-nums [overflow-wrap:anywhere] ${groupFilter === tier.key ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
+                                  {tariffLabel(tier, i18n.language === 'en')}
                                 </span>
-                              )}
+                              ) : null}
                             </>
                           }
                         />

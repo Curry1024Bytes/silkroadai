@@ -179,8 +179,8 @@ describe('loadBrowserCatalog partner quotes', () => {
             ],
         );
         expect(await loadBrowserCatalog('partner-customer', { partner })).toEqual({
-            models: [{ slug: 'claude-opus', pricesByTier: { sale: quote } }],
-            tiers: [{ key: 'sale', label: 'Label sale', isDefault: true, multiplier: 0.16 }],
+            models: [{ slug: 'claude-opus', pricesByTier: { sale: quote }, multipliersByTier: {} }],
+            tiers: [{ key: 'sale', label: 'Label sale', isDefault: true }],
         });
         expect(mockMultipliers).not.toHaveBeenCalled();
     });
@@ -327,7 +327,7 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         expect(JSON.stringify(catalog)).not.toContain('内部备注');
     });
 
-    it('exposes configured group ratios to both public and partner plazas without changing partner quotes', async () => {
+    it('keeps platform group ratios separate from verified partner multipliers and never rescales partner quotes', async () => {
         catalogFixture(
             [model('claude-opus', { sale: route(1), premium: route(2) }, [price('sale'), price('premium')])],
             [group('sale', 1), group('premium', 2)],
@@ -345,18 +345,77 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
             ['premium', 0.5],
         ]);
 
-        const partner = await loadBrowserCatalog(undefined, {
-            partner: partnerDisplay(
-                ['sale'],
-                [['claude-opus', 'sale', { input_cny_per_1m: 1, output_cny_per_1m: 5, per_image_cny: null }]],
-            ),
-        });
-        expect(partner.tiers).toEqual([{ key: 'sale', label: 'Label sale', isDefault: true, multiplier: 0.16 }]);
+        const display = partnerDisplay(
+            ['sale'],
+            [['claude-opus', 'sale', { input_cny_per_1m: 1, output_cny_per_1m: 5, per_image_cny: null }]],
+        );
+        display.models.ratios.set('claude-opus\u0000sale', 0.414);
+        const partner = await loadBrowserCatalog(undefined, { partner: display, includePriceBreakdown: true });
+        expect(partner.tiers).toEqual([{ key: 'sale', label: 'Label sale', isDefault: true }]);
+        expect(partner.models[0].multipliersByTier).toEqual({ sale: 0.414 });
+        expect(mockGetOption).not.toHaveBeenCalled();
+        expect(mockGetPricingPublishOptions).toHaveBeenCalledTimes(1);
         expect(partner.models[0].pricesByTier.sale).toEqual({
             input_cny_per_1m: 1,
             output_cny_per_1m: 5,
             per_image_cny: null,
         });
+    });
+
+    it('preserves different token rates in one tier, without exposing fixed-price coefficients or a neutral ratio', async () => {
+        const token = { input_cny_per_1m: 3, output_cny_per_1m: 5, per_image_cny: null };
+        const fixed = { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: 0.25 };
+        const amounts = { 'claude-a': 0.414, 'claude-b': 0.528, 'claude-c': 1, 'gpt-image': 0.931 };
+        catalogFixture(
+            Object.keys(amounts).map((slug) => model(slug, { sale: route(1) })),
+            [group('sale', 1, { billing_unit: 'call' })],
+        );
+        const display = partnerDisplay(
+            ['sale'],
+            Object.keys(amounts).map((slug) => [slug, 'sale', slug === 'gpt-image' ? fixed : token]),
+        );
+        for (const [slug, ratio] of Object.entries(amounts)) display.models.ratios.set(slug + '\u0000sale', ratio);
+        const result = await loadBrowserCatalog(undefined, { partner: display, includePriceBreakdown: true });
+        expect(result.models.map((m) => m.multipliersByTier)).toEqual([{ sale: 0.414 }, { sale: 0.528 }, {}, {}]);
+        expect(result.models[3].pricesByTier.sale?.billing_details).toMatchObject({
+            unit: 'cny_per_request',
+            default_price: 0.25,
+        });
+        expect(result.models[2].pricesByTier.sale).toEqual(token);
+        expect(display.models.prices.get('gpt-image\u0000sale')).toEqual(fixed);
+        expect(mockGetOption).not.toHaveBeenCalled();
+        expect(mockGetPricingPublishOptions).not.toHaveBeenCalled();
+    });
+    it('uses configured call/image units on old scalar rows, never inventing a duration or overriding structured rates', async () => {
+        const fixed = { ...price('sale', null, null), per_image_cny: 0.24 };
+        catalogFixture(
+            [
+                model('gpt-image', { sale: route(1), other: route(3) }, [fixed, { ...fixed, tier: 'other' }]),
+                model('chat', { premium: route(2) }, [{ ...fixed, tier: 'premium' }]),
+                model('video', { sale: route(1) }, [
+                    {
+                        ...fixed,
+                        billing_details: {
+                            version: 1,
+                            mode: 'media',
+                            unit: 'cny_per_second',
+                            default_price: 0.24,
+                            resolution_prices: {},
+                        },
+                    },
+                ]),
+            ],
+            [
+                group('sale', 1, { billing_unit: 'call' }),
+                group('premium', 2, { billing_unit: 'image' }),
+                group('other', 3, { billing_unit: 'second' }),
+            ],
+        );
+        const { models } = await loadBrowserCatalog(undefined, { includePriceBreakdown: true });
+        expect(models[0].pricesByTier.sale?.billing_details?.unit).toBe('cny_per_request');
+        expect(models[0].pricesByTier.other?.billing_details).toBeUndefined();
+        expect(models[1].pricesByTier.premium?.billing_details?.unit).toBe('cny_per_image');
+        expect(models[2].pricesByTier.sale?.billing_details?.unit).toBe('cny_per_second');
     });
 
     it('keeps the group multiplier visible when the optional pricing snapshot is unavailable', async () => {
@@ -862,6 +921,7 @@ it('only folds priced SD special conditions into the partner model and hides an 
     const catalog = await loadBrowserCatalog(undefined, { partner });
     expect(catalog.tiers.map((tier) => tier.key)).toEqual(['sd']);
     expect(catalog.models.map((entry) => entry.slug)).toEqual(['sd-2-mini']);
+    expect(catalog.models[0].multipliersByTier).toEqual({});
     expect(catalog.models[0].pricesByTier.sd?.billing_details).toMatchObject({
         resolution_prices: { '480p': 0.5 },
         reference_video_prices: {},

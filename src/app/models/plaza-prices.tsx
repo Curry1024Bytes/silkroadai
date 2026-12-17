@@ -9,6 +9,8 @@ import type { TieredPricingDetails } from '@/lib/admin/pricing-publish-types';
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
 import type { PricingModel, TokenUnit } from '@newapi/features/pricing/types';
 import { formatPlazaTokenAmount, plazaQuote } from '@/lib/models/plaza-pricing';
+import { billingLabel, displayMultiplier } from '@/lib/models/tariff-display';
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import { formatTieredPrice, tieredPricingConditionLabel } from '@/lib/models/tiered-pricing-details';
 import {
     catalogRequestMultiplierLines,
@@ -70,6 +72,7 @@ export function PlazaPriceSummary({
                         price={quote.price ?? null}
                         breakdown={breakdown}
                         groupMultiplier={quote.tier.multiplier}
+                        billingUnits={quote.tier.billingUnits}
                         locale={locale}
                     />
                     {groupNote && (
@@ -117,16 +120,19 @@ export function PlazaMultiplierBadge({
     price,
     breakdown,
     groupMultiplier,
+    billingUnits,
     locale,
 }: {
     price: TierPricing | null;
     breakdown?: PlazaPriceBreakdown;
     groupMultiplier?: number;
+    billingUnits?: ChannelGroupBillingUnit[];
     locale: string;
 }) {
     const zh = locale === 'zh';
-    const customer = price?.customer_pricing;
-    const hasGroupMultiplier = groupMultiplier != null && Number.isFinite(groupMultiplier) && groupMultiplier > 0;
+    if (!price) return null;
+    const customer = price.customer_pricing;
+    const hasGroupMultiplier = displayMultiplier(groupMultiplier);
     let pricingBadge: ReactNode = null;
 
     if (customer?.condition_overrides) {
@@ -203,7 +209,8 @@ export function PlazaMultiplierBadge({
         }
     }
 
-    if (!pricingBadge && !hasGroupMultiplier) {
+    const unit = !hasGroupMultiplier && billingUnits ? billingLabel(billingUnits, !zh) : '';
+    if (!pricingBadge && !hasGroupMultiplier && !unit) {
         pricingBadge = (
             <span
                 className="inline-flex shrink-0 items-center rounded-md bg-muted px-2 py-1 text-[10px] text-muted-foreground"
@@ -231,6 +238,11 @@ export function PlazaMultiplierBadge({
                 >
                     <span className="text-[10px] text-muted-ink">{zh ? '分组倍率' : 'Group ratio'}</span>
                     <strong className="font-mono tabular-nums">{`×${formatTieredPrice(groupMultiplier)}`}</strong>
+                </span>
+            )}
+            {unit && (
+                <span className="inline-flex shrink-0 items-center rounded-md border bg-muted/50 px-2 py-1 text-xs font-medium text-muted-foreground">
+                    {unit}
                 </span>
             )}
             {pricingBadge}
@@ -431,11 +443,12 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                                             </span>
                                         )}
                                     </h3>
-                                    {(price || tier.multiplier != null) && (
+                                    {price && (
                                         <PlazaMultiplierBadge
                                             price={price}
                                             breakdown={sameBase ? groupBreakdown : undefined}
                                             groupMultiplier={tier.multiplier}
+                                            billingUnits={tier.billingUnits}
                                             locale={locale}
                                         />
                                     )}

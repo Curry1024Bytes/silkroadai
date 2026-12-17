@@ -15,6 +15,10 @@ const mockFindManyGroups = vi.fn();
 const mockCurrentUser = vi.fn();
 const mockMultipliers = vi.fn();
 const mockGetOption = vi.fn();
+const mockQuotes = vi.fn();
+const mockHostTenant = vi.fn();
+vi.mock('@/lib/tenant/resolve', () => ({ resolveTenantByHost: () => mockHostTenant() }));
+vi.mock('@/lib/partner/model-pricing', () => ({ loadPartnerModelQuotes: (...args: unknown[]) => mockQuotes(...args) }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
 vi.mock('@/lib/auth/session', () => ({ getCurrentUser: (...args: unknown[]) => mockCurrentUser(...args) }));
 vi.mock('@/lib/newapi/client', () => ({ getOption: (...args: unknown[]) => mockGetOption(...args) }));
@@ -71,6 +75,8 @@ const GROUPS = [
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockHostTenant.mockReset().mockResolvedValue({ id: '00000000-0000-0000-0000-000000000001' });
+    mockQuotes.mockReset();
     mockFindManyGroups.mockResolvedValue(GROUPS);
     mockCurrentUser.mockReset().mockResolvedValue(null);
     mockMultipliers.mockReset().mockResolvedValue([]);
@@ -106,6 +112,63 @@ const tieredPrice = (): ReturnType<typeof price> & { billing_details: TieredPric
 });
 
 describe('<PricingPage /> SSR', () => {
+    it.each([true, false])(
+        'uses the verified partner scope (owner: %s) without multiplying a final price or displaying fixed conversion ratios',
+        async (forOwner) => {
+            mockHostTenant.mockResolvedValue({ id: 'partner', partner_owner_id: 'owner', status: 'active' });
+            mockCurrentUser.mockResolvedValue({ id: forOwner ? 'owner' : 'customer', tenant_id: 'partner' });
+            mockFindManyGroups.mockResolvedValue([{ ...GROUPS[0], newapi_group: 'standard', billing_unit: 'call' }]);
+            mockFindManyCatalog.mockResolvedValue([
+                model('gpt-5.5', 'Chat', [price('pool', { in: 32 })]),
+                model('gpt-image', 'Image', [price('pool', { img: 99 })]),
+            ]);
+            mockQuotes.mockImplementation(async (_tenant, options) => ({
+                openTiers: new Set(['pool']),
+                prices: new Map([
+                    ['gpt-5.5\u0000pool', price('pool', { in: options.forOwner ? 3.8 : 4.14 })],
+                    ['gpt-image\u0000pool', price('pool', { img: 0.25 })],
+                ]),
+                ratios: new Map([
+                    ['gpt-5.5\u0000pool', options.forOwner ? 0.38 : 0.414],
+                    ['gpt-image\u0000pool', 0.9132],
+                ]),
+            }));
+            const html = renderToString(await PricingPage());
+            expect(mockQuotes).toHaveBeenCalledWith('partner', { forOwner });
+            expect(mockGetOption).not.toHaveBeenCalled();
+            expect(mockMultipliers).not.toHaveBeenCalled();
+            expect(html).toContain(forOwner ? '¥3.8' : '¥4.14');
+            expect(html).toContain(forOwner ? '0.38x' : '0.414x');
+            expect(html).not.toContain(forOwner ? '¥4.14' : '¥3.8');
+            expect(html).toContain('按次');
+            expect(html).toContain('¥0.25 / 次');
+            expect(html).not.toMatch(/0\.9132|¥32|¥99|¥0\.25 \/ 张/);
+        },
+    );
+    it('labels a neutral platform tariff by each model’s unit, not a 1x discount', async () => {
+        mockGetOption.mockResolvedValue('{"standard":1}');
+        mockFindManyGroups.mockResolvedValue([{ ...GROUPS[0], newapi_group: 'standard' }]);
+        mockFindManyCatalog.mockResolvedValue([
+            model('gpt-5.5', 'Chat', [price('pool', { in: 3 })]),
+            model('dall-e', 'Image', [price('pool', { img: 0.2 })]),
+            model('audio', 'Audio', [price('pool', { img: 0.1 })]),
+            model('wan-video', 'Video', [
+                Object.assign(price('pool'), {
+                    billing_details: {
+                        version: 1,
+                        mode: 'media',
+                        unit: 'cny_per_second',
+                        default_price: 0.5,
+                        resolution_prices: {},
+                    },
+                }),
+            ]),
+        ]);
+        const html = renderToString(await PricingPage());
+        for (const text of ['按 Token', '按张', '按次', '按秒']) expect(html).toContain(text);
+        for (const text of ['¥0.2 / 张', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
+        expect(html).not.toMatch(/>1x<|生图 ¥\/张/);
+    });
     it('hides Seedance 2.5 4K while retaining Seedance 2.0 4K', async () => {
         mockFindManyCatalog.mockResolvedValue([
             model('doubao-seedance-2-5-260628', 'Seedance 2.5', [

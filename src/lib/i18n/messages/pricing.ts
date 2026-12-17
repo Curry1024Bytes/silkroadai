@@ -11,17 +11,17 @@ export const pricingMessages = defineMessages(
     {
         meta: {
             title: `模型价格 — ${BRAND_NAME}`,
-            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,生图模型按张计费,全部人民币标价,按档次(号池 / 官方稳定 / 专属)分列。`,
+            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,其他模型按次、按张或按秒等方式计费,全部人民币标价,按档次(号池 / 官方稳定 / 专属)分列。`,
         },
         back: '返回',
         title: '模型价格',
         /** Parts of one sentence around two <strong> and two links; spaces live inside the parts. */
         intro: {
-            a: '全部为人民币标价:对话模型按 ',
+            a: '价格均以人民币标示。Token 计费单位为 ',
             perToken: '¥ / 百万 token',
-            b: '(输入 / 输出分列)计费,生图模型按 ',
-            perImage: '¥ / 张',
-            c: ' 计费。 同一模型的不同「档次」对应不同上游线路(号池 / 官方稳定 / 专属等),在 ',
+            b: '（输入、输出分列）。其他模型按 ',
+            perImage: '次、张或秒',
+            c: ' 计费，具体以各模型报价为准。同一模型的不同「档次」对应不同上游线路(号池 / 官方稳定 / 专属等),在 ',
             keysLink: '密钥管理',
             d: ' 创建 API Key 时选择。这里展示已保存的目录价格；完整模型清单见 ',
             modelsLink: '/models',
@@ -54,8 +54,8 @@ export const pricingMessages = defineMessages(
             tier: '档次',
             input: '输入 ¥/1M',
             output: '输出 ¥/1M',
-            image: '生图 ¥/张',
-            multiplier: '有效倍率',
+            image: '固定单价 ¥',
+            multiplier: '倍率 / 计费方式',
             specialBadge: '专属价',
         },
         /** Second line in the tier cell when a row carries structured billing details. */
@@ -82,15 +82,15 @@ export const pricingMessages = defineMessages(
     {
         meta: {
             title: `Model Pricing — ${BRAND_NAME}`,
-            description: `${BRAND_NAME} price sheet: Claude / GPT / Gemini and more billed per million tokens, image models billed per image, all prices in CNY, listed per tier (pool / official stable / custom).`,
+            description: `${BRAND_NAME} price sheet: Claude / GPT / Gemini and more billed per million tokens, other models priced per request, image or second, all prices in CNY, listed per tier (pool / official stable / custom).`,
         },
         back: 'Back',
         title: 'Model pricing',
         intro: {
-            a: 'All prices are in CNY: chat models are billed in ',
+            a: 'All prices are in CNY. Token rates are shown in ',
             perToken: '¥ per 1M tokens',
-            b: ' (input / output listed separately), image models in ',
-            perImage: '¥ per image',
+            b: ' (input and output separately). Other rates are listed ',
+            perImage: 'per request, image or second',
             c: '. Different tiers of the same model map to different upstream routes (pool / official stable / custom); pick one when creating an API key under ',
             keysLink: 'API Keys',
             d: '. Prices shown here are the saved catalog prices; the full model list is at ',
@@ -123,8 +123,8 @@ export const pricingMessages = defineMessages(
             tier: 'Tier',
             input: 'Input ¥/1M',
             output: 'Output ¥/1M',
-            image: 'Image ¥/each',
-            multiplier: 'Effective multiplier',
+            image: 'Fixed rate ¥',
+            multiplier: 'Multiplier / billing',
             specialBadge: 'Custom rate',
         },
         billingHint: {

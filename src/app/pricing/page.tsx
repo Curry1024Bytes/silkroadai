@@ -32,7 +32,14 @@ import { Logo } from '@/components/brand/Logo';
 import { FormError } from '@/components/ui/FormError';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { categorizeByVendor, HIDDEN_MODELS, VENDOR_META, VENDOR_ORDER, type VendorName } from '@/lib/models/categorize';
+import {
+    categorizeByType,
+    categorizeByVendor,
+    HIDDEN_MODELS,
+    VENDOR_META,
+    VENDOR_ORDER,
+    type VendorName,
+} from '@/lib/models/categorize';
 import { getOption } from '@/lib/newapi/client';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { getPricingViewer, loadPartnerPriceDisplay, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';
@@ -49,7 +56,6 @@ import {
     primaryTokenRates,
     sanitizeCatalogDisplayDetails,
     scaleCatalogBillingDetails,
-    type CatalogBillingDetails,
 } from '@/lib/models/catalog-pricing-details';
 import CatalogMediaPriceDetails from '@/components/CatalogMediaPriceDetails';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
@@ -57,7 +63,14 @@ import { pickMessages, type Locale } from '@/lib/i18n';
 import { getLocale } from '@/lib/i18n/server';
 import { pricingMessages, type PricingMessages } from '@/lib/i18n/messages/pricing';
 import { loadCustomerOfficialQuotes } from '@/lib/customer-pricing/presentation';
-import type { CustomerPriceDisplay } from '@/lib/customer-pricing/types';
+import type { TierPricing } from '@/lib/models/machine-catalog';
+import {
+    billingLabel,
+    displayMultiplier,
+    partnerDisplayMultiplier,
+    tariffUnits,
+    withFixedBillingUnit,
+} from '@/lib/models/tariff-display';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -66,25 +79,32 @@ export async function generateMetadata() {
     return { title: await tenantPageTitle(m.meta.title), description: m.meta.description };
 }
 
-async function getPricingSheetViewer(): Promise<{ userId?: string; tenantId: string }> {
-    const { user, tenantId } = await getPricingViewer(
-        new NextRequest('http://internal/pricing', { headers: await headers() }),
-    );
-    return { userId: user?.id, tenantId };
-}
-
 interface PriceCell {
     tierKey: string;
     tierLabel: string;
     tierDescription: string;
-    inputCny: number | null;
-    outputCny: number | null;
-    perImageCny: number | null;
-    publicMultiplier: number | null;
+    price: TierPricing;
     effectiveMultiplier: number | null;
-    billingDetails: CatalogBillingDetails | null;
     special: boolean;
-    customerPricing?: CustomerPriceDisplay;
+}
+
+function sheetTariff(row: PriceCell, slug: string, en: boolean): string {
+    const customer = row.price.customer_pricing;
+    if (customer?.condition_overrides) return en ? 'By condition' : '按规格';
+    const ratio = customer?.multiplier ?? row.effectiveMultiplier;
+    if (displayMultiplier(ratio)) return `${formatTieredPrice(ratio)}x`;
+    return billingLabel(tariffUnits(row.price, categorizeByType(slug)), en) || '—';
+}
+
+function fixedPriceLabel(price: TierPricing, slug: string, en: boolean): string {
+    const details = price.billing_details;
+    const amount = details?.mode === 'media' ? details.default_price : price.per_image_cny;
+    if (amount == null) return '—';
+    const [unit] = tariffUnits(price, categorizeByType(slug));
+    if (unit === 'second') return `¥${fmtCny(amount)} / ${en ? 'second' : '秒'}`;
+    if (unit === 'image') return `¥${fmtCny(amount)} / ${en ? 'image' : '张'}`;
+    if (unit === 'call') return `¥${fmtCny(amount)} / ${en ? 'request' : '次'}`;
+    return '—';
 }
 
 interface ModelBlock {
@@ -117,7 +137,8 @@ async function loadPricingSheet(
     partner?: PartnerPriceDisplay | null,
 ): Promise<{ vendors: VendorBlock[]; modelCount: number }> {
     // 代理客户的专属价在代理分组里，平台这一套专属倍率/官方价不适用于代理站。
-    const officialQuotes = userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map();
+    const officialQuotes =
+        userId && !partner ? await loadCustomerOfficialQuotes(userId) : new Map<string, TierPricing>();
     const [models, groups, groupRatioRaw, overrides] = await Promise.all([
         prisma.catalogModel.findMany({
             // 锁平台主体 —— slug 仅在 tenant 内唯一,与 machine-catalog / billing meter 同标准。
@@ -135,7 +156,7 @@ async function loadPricingSheet(
             where: { enabled: true, tenant_id: PLATFORM_TENANT_ID },
             orderBy: [{ tier_level: 'asc' }, { key: 'asc' }],
         }),
-        getGroupRatioSafe(),
+        partner ? null : getGroupRatioSafe(),
         // Never silently display public prices as a logged-in customer's dedicated quote on lookup failure.
         userId && !partner ? listUserTierMultipliers(userId) : Promise.resolve([]),
     ]);
@@ -156,14 +177,9 @@ async function loadPricingSheet(
     const overridesByGroup = new Map(
         overrides.map((override) => [override.newapi_billing_group, Number(override.multiplier)]),
     );
-    const groupByTier = new Map(groups.map((group) => [group.key, group.newapi_group]));
+    const groupByTier = new Map(groups.map((group) => [group.key, group]));
 
-    const tierLabel = new Map<string, string>();
-    const tierRank = new Map<string, number>();
-    groups.forEach((g, i) => {
-        tierLabel.set(g.key, g.display_name);
-        tierRank.set(g.key, i);
-    });
+    const tierRank = new Map(groups.map((group, index) => [group.key, index]));
 
     const byVendor = new Map<VendorName, ModelBlock[]>();
     let modelCount = 0;
@@ -180,16 +196,15 @@ async function loadPricingSheet(
                 const key = `${m.slug}\u0000${group.key}`;
                 const partnerQuote = partner.models.prices.get(key);
                 if (!partnerQuote) continue;
+                const details = sanitizeCatalogDisplayDetails(m.slug, partnerQuote.billing_details ?? null);
+                if (details?.mode === 'video_token' && !details.cells.length) continue;
+                const quote = details ? { ...partnerQuote, billing_details: details } : partnerQuote;
                 rows.push({
                     tierKey: group.key,
                     tierLabel: group.newapi_group,
                     tierDescription: group.display_name,
-                    inputCny: partnerQuote.input_cny_per_1m,
-                    outputCny: partnerQuote.output_cny_per_1m,
-                    perImageCny: partnerQuote.per_image_cny,
-                    publicMultiplier: null,
-                    effectiveMultiplier: partner.models.ratios.get(key) ?? null,
-                    billingDetails: sanitizeCatalogDisplayDetails(m.slug, partnerQuote.billing_details ?? null),
+                    price: withFixedBillingUnit(quote, group.billing_unit),
+                    effectiveMultiplier: partnerDisplayMultiplier(quote, partner.models.ratios.get(key)) ?? null,
                     special: false,
                 });
             }
@@ -198,8 +213,9 @@ async function loadPricingSheet(
             if (seen.has(p.tier)) continue; // 降序首条 = 现行价
             seen.add(p.tier);
             if (!Object.hasOwn(upstreamMap, p.tier)) continue; // 旧价只留审计,不能冒充当前可售档
-            if (!tierLabel.has(p.tier)) continue; // 档次已停用 → 不挂公开价
-            const billingGroup = groupByTier.get(p.tier) ?? '';
+            const group = groupByTier.get(p.tier);
+            if (!group) continue; // 档次已停用 → 不挂公开价
+            const billingGroup = group.newapi_group ?? '';
             const publicMultiplier = groupRatios[billingGroup] ?? null;
             const dedicatedMultiplier = overridesByGroup.get(billingGroup);
             let multiplierScale = 1;
@@ -218,37 +234,35 @@ async function loadPricingSheet(
             const billingDetails = sanitizeCatalogDisplayDetails(m.slug, scaledDetails);
             const tokenRates = primaryTokenRates(billingDetails);
             const personal = officialQuotes.get(`${m.slug}\u0000${p.tier}`);
-            rows.push({
-                tierKey: p.tier,
-                tierLabel: billingGroup,
-                tierDescription: tierLabel.get(p.tier)!,
-                inputCny:
+            const quote: TierPricing = personal ?? {
+                input_cny_per_1m:
                     tokenRates?.input ??
                     (p.input_cny_per_1m == null
                         ? null
                         : scalePricingAmount(Number(p.input_cny_per_1m), multiplierScale)),
-                outputCny:
+                output_cny_per_1m:
                     tokenRates?.output ??
                     (p.output_cny_per_1m == null
                         ? null
                         : scalePricingAmount(Number(p.output_cny_per_1m), multiplierScale)),
-                perImageCny:
+                per_image_cny:
                     p.per_image_cny == null ? null : scalePricingAmount(Number(p.per_image_cny), multiplierScale),
-                publicMultiplier,
+                ...(billingDetails && { billing_details: billingDetails }),
+            };
+            if (
+                !quote.billing_details &&
+                quote.input_cny_per_1m == null &&
+                quote.output_cny_per_1m == null &&
+                quote.per_image_cny == null
+            )
+                continue;
+            rows.push({
+                tierKey: p.tier,
+                tierLabel: billingGroup,
+                tierDescription: group.display_name,
+                price: withFixedBillingUnit(quote, group.billing_unit),
                 effectiveMultiplier: dedicatedMultiplier ?? publicMultiplier,
-                billingDetails,
-                special:
-                    !partner &&
-                    (!!personal || (dedicatedMultiplier !== undefined && dedicatedMultiplier !== publicMultiplier)),
-                ...(personal
-                    ? {
-                          inputCny: personal.input_cny_per_1m,
-                          outputCny: personal.output_cny_per_1m,
-                          perImageCny: personal.per_image_cny,
-                          billingDetails: personal.billing_details ?? null,
-                          customerPricing: personal.customer_pricing,
-                      }
-                    : {}),
+                special: !!personal || (dedicatedMultiplier !== undefined && dedicatedMultiplier !== publicMultiplier),
             });
         }
         if (rows.length === 0) continue; // 无任何可展示价 → 不上表
@@ -273,8 +287,10 @@ export default async function PricingPage() {
     let sheet: Awaited<ReturnType<typeof loadPricingSheet>> | null = null;
     let fetchErr = false;
     try {
-        const viewer = await getPricingSheetViewer();
-        sheet = await loadPricingSheet(viewer.userId, await loadPartnerPriceDisplay(viewer.tenantId));
+        const { user, tenantId, forOwner } = await getPricingViewer(
+            new NextRequest('http://internal/pricing', { headers: await headers() }),
+        );
+        sheet = await loadPricingSheet(user?.id, await loadPartnerPriceDisplay(tenantId, { forOwner }));
     } catch (err) {
         // 与 /models 同哲学:DB 抖动不炸公开页,渲染 chrome + 错误横幅。
         fetchErr = true;
@@ -376,7 +392,7 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                             <td
                                                 className="py-2.5 pr-4 align-top"
                                                 rowSpan={mb.rows.reduce(
-                                                    (total, item) => total + (item.billingDetails ? 2 : 1),
+                                                    (total, item) => total + (item.price.billing_details ? 2 : 1),
                                                     0,
                                                 )}
                                             >
@@ -389,59 +405,58 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                                 description={row.tierDescription}
                                                 className="text-navy"
                                             />
-                                            {row.special && !row.customerPricing && (
+                                            {row.special && !row.price.customer_pricing && (
                                                 <span className="ml-2 text-xs">{m.table.specialBadge}</span>
                                             )}
-                                            {row.customerPricing && (
+                                            {row.price.customer_pricing && (
                                                 <span className="mt-1 block rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800">
-                                                    {row.customerPricing.condition_overrides
+                                                    {row.price.customer_pricing.condition_overrides
                                                         ? en
                                                             ? 'Condition-specific pricing'
                                                             : '规格专属定价'
                                                         : en
-                                                          ? `Exclusive multiplier: ${formatTieredPrice(row.customerPricing.multiplier)}x`
-                                                          : `专属倍率:${formatTieredPrice(row.customerPricing.multiplier)}x`}
+                                                          ? `Exclusive multiplier: ${formatTieredPrice(row.price.customer_pricing.multiplier)}x`
+                                                          : `专属倍率:${formatTieredPrice(row.price.customer_pricing.multiplier)}x`}
                                                 </span>
                                             )}
-                                            {row.billingDetails && (
+                                            {row.price.billing_details && (
                                                 <span className="block mt-1 text-xs">
-                                                    {row.billingDetails.mode !== 'tiered_token'
+                                                    {row.price.billing_details.mode !== 'tiered_token'
                                                         ? m.billingHint.media
-                                                        : isUniformPricingDetails(row.billingDetails)
+                                                        : isUniformPricingDetails(row.price.billing_details)
                                                           ? m.billingHint.uniform
                                                           : m.billingHint.tiered}
                                                 </span>
                                             )}
                                         </td>
                                         <td className="py-2.5 pr-4 text-right text-navy tabular-nums">
-                                            {row.inputCny != null ? `¥${fmtCny(row.inputCny)}` : '—'}
+                                            {row.price.input_cny_per_1m != null
+                                                ? `¥${fmtCny(row.price.input_cny_per_1m)}`
+                                                : '—'}
                                         </td>
                                         <td className="py-2.5 pr-4 text-right text-navy tabular-nums">
-                                            {row.outputCny != null ? `¥${fmtCny(row.outputCny)}` : '—'}
+                                            {row.price.output_cny_per_1m != null
+                                                ? `¥${fmtCny(row.price.output_cny_per_1m)}`
+                                                : '—'}
                                         </td>
                                         <td className="py-2.5 text-right text-navy tabular-nums">
-                                            {row.perImageCny != null ? `¥${fmtCny(row.perImageCny)}` : '—'}
+                                            {fixedPriceLabel(row.price, mb.slug, en)}
                                         </td>
                                         <td className="py-2.5 pl-4 text-right text-navy tabular-nums">
-                                            {row.customerPricing?.condition_overrides
-                                                ? en
-                                                    ? 'By condition'
-                                                    : '按规格'
-                                                : row.customerPricing
-                                                  ? `${formatTieredPrice(row.customerPricing.multiplier)}x`
-                                                  : row.effectiveMultiplier != null
-                                                    ? `${row.effectiveMultiplier}x`
-                                                    : '—'}
+                                            {sheetTariff(row, mb.slug, en)}
                                         </td>
                                     </tr>
-                                    {row.billingDetails && (
+                                    {row.price.billing_details && (
                                         <tr className="border-b border-brand-border/60">
                                             <td colSpan={5} className="py-3 text-muted-ink">
-                                                {row.billingDetails.mode !== 'tiered_token' ? (
-                                                    <CatalogMediaPriceDetails details={row.billingDetails} en={en} />
+                                                {row.price.billing_details.mode !== 'tiered_token' ? (
+                                                    <CatalogMediaPriceDetails
+                                                        details={row.price.billing_details}
+                                                        en={en}
+                                                    />
                                                 ) : (
                                                     <TieredPriceTable
-                                                        details={row.billingDetails}
+                                                        details={row.price.billing_details}
                                                         tierLabel={row.tierLabel}
                                                         t={m.tiered}
                                                         en={en}

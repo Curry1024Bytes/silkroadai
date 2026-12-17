@@ -25,6 +25,7 @@ import {
 } from '../constants'
 import type { PricingModel } from '../types'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
+import { displayMultiplier, summarizeTariffs, tierMultipliers } from '@/lib/models/tariff-display'
 import { hasTaskUsageSchema } from './dynamic-price'
 import { comparePlazaPrices, plazaBillingKind } from '@/lib/models/plaza-pricing'
 
@@ -65,16 +66,18 @@ export function filterByVendor(
 /** The catalog contains every public tier. Only offer memberships of this vendor. */
 export function vendorFacets(models: PricingModel[], tiers: BrowserTier[], vendor: string) {
   const counts = new Map<string, number>()
-  const memberships = new Set<string>()
+  const memberships: BrowserTier[] = []
   for (const model of models) {
     if (!model.vendor_name) continue
     counts.set(model.vendor_name, (counts.get(model.vendor_name) ?? 0) + 1)
     if (vendor !== FILTER_ALL && model.vendor_name === vendor) {
-      for (const key of model.enable_groups ?? []) memberships.add(key)
+      for (const tier of model.portal?.tiers ?? []) {
+        if (model.enable_groups?.includes(tier.key)) memberships.push(tier)
+      }
     }
   }
-  const groups = tiers.filter((tier) => memberships.has(tier.key))
-  const ratios = new Set(groups.flatMap(({ multiplier }) => multiplier == null ? [] : [multiplier]))
+  const groups = summarizeTariffs(tiers, memberships)
+  const ratios = new Set(groups.flatMap(tierMultipliers))
   return { counts, groups, multipliers: [...ratios].sort((a, b) => a - b) }
 }
 
@@ -86,11 +89,11 @@ export function filterByMultiplier(
 ): PricingModel[] {
   if (multiplier === FILTER_ALL) return models
   const target = Number(multiplier)
-  if (!Number.isFinite(target) || target <= 0) return []
+  if (!displayMultiplier(target)) return []
   return models.flatMap((model) => {
     if (!model.portal) return []
     const tiers = model.portal.tiers.filter((tier) =>
-      tier.multiplier === target &&
+      tier.multiplier === target && model.portal?.pricesByTier[tier.key] != null &&
       (group === FILTER_ALL || tier.key === group) &&
       model.enable_groups?.includes(tier.key)
     )

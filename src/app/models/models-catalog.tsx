@@ -33,11 +33,11 @@ export async function ModelsCatalog({ embedded = false }: { embedded?: boolean }
     let displayTenant: string | undefined;
     let catalog: Awaited<ReturnType<typeof loadPlazaData>> | null = null;
     try {
-        const { user, tenantId } = await getPricingViewer(
+        const { user, tenantId, forOwner } = await getPricingViewer(
             new NextRequest('http://internal/models', { headers: await headers() }),
         );
         displayTenant = tenantId;
-        catalog = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId));
+        catalog = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId, { forOwner }));
     } catch (err) {
         console.warn('[models] loadPlazaData failed:', err);
     }

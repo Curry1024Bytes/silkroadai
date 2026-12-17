@@ -10,6 +10,7 @@ const mockGetCurrentUser = vi.fn();
 const mockLoadPlazaData = vi.fn();
 const mockLoadCatalog = vi.fn();
 const mockResolveHost = vi.fn();
+const mockLookupTenant = vi.fn();
 const mockLoadPartnerQuotes = vi.fn();
 vi.mock('@/lib/tenant/resolve', () => ({ resolveTenantByHost: (...args: unknown[]) => mockResolveHost(...args) }));
 vi.mock('@/lib/partner/model-pricing', () => ({
@@ -21,7 +22,10 @@ vi.mock('@/lib/models/catalog-browser', () => ({
     loadBrowserCatalog: (...args: unknown[]) => mockLoadCatalog(...args),
 }));
 vi.mock('@/lib/db', () => ({
-    prisma: { channelGroup: { findMany: async () => [{ key: 'retail', newapi_group: 'internal-group' }] } },
+    prisma: {
+        tenant: { findUniqueOrThrow: (...args: unknown[]) => mockLookupTenant(...args) },
+        channelGroup: { findMany: async () => [{ key: 'retail', newapi_group: 'internal-group' }] },
+    },
 }));
 const names = ['gpt-5.4', 'claude-opus-4-8', 'never-seen', 'a', 'b'];
 const catalog = {
@@ -56,8 +60,11 @@ beforeEach(() => {
     mockLoadPlazaData.mockReset();
     mockLoadCatalog.mockReset();
     mockGetCurrentUser.mockResolvedValue(null);
+    mockLookupTenant.mockReset().mockResolvedValue({ partner_owner_id: 'owner', status: 'active' });
     mockResolveHost.mockReset().mockImplementation(async (host: string) => ({
         id: host === partnerHost ? PARTNER_TENANT_ID : PLATFORM_TENANT_ID,
+        status: 'active',
+        partner_owner_id: host === partnerHost ? 'owner' : null,
     }));
     mockLoadPartnerQuotes.mockReset().mockResolvedValue({
         openTiers: new Set(),
@@ -96,6 +103,35 @@ describe('models proxy route', () => {
             expect.objectContaining({ tenantId: PARTNER_TENANT_ID, openTiers: new Set() }),
         );
         expect(res.headers.get('cache-control')).toBe('private, no-store');
+    });
+    it.each([
+        ['verified owner', { id: 'owner', tenant_id: PARTNER_TENANT_ID }, true],
+        ['other staff', { id: 'staff', role: 'staff', tenant_id: PARTNER_TENANT_ID }, false],
+        ['customer', { id: 'customer', tenant_id: PARTNER_TENANT_ID }, false],
+        ['another tenant', { id: 'owner', tenant_id: 'partner-2' }, false],
+        ['anonymous', null, false],
+    ] as const)('selects the verified pricing scope for %s, ignoring URL hints', async (_, viewer, forOwner) => {
+        mockGetCurrentUser.mockResolvedValueOnce(viewer);
+        const res = await call('pricing', '?forOwner=true&tenantId=partner-2', partnerHost);
+        expect(res.status).toBe(200);
+        expect(mockLoadPartnerQuotes).toHaveBeenCalledWith(PARTNER_TENANT_ID, { forOwner });
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(
+            viewer,
+            expect.objectContaining({ tenantId: PARTNER_TENANT_ID, forOwner }),
+        );
+        expect(mockLookupTenant).not.toHaveBeenCalled();
+    });
+    it('verifies owner membership on the platform and fails closed when it cannot be checked', async () => {
+        mockGetCurrentUser.mockResolvedValue({ id: 'owner', tenant_id: PARTNER_TENANT_ID });
+        expect((await call('pricing')).status).toBe(200);
+        expect(mockLookupTenant).toHaveBeenCalledWith(expect.objectContaining({ where: { id: PARTNER_TENANT_ID } }));
+        expect(mockLoadPartnerQuotes).toHaveBeenLastCalledWith(PARTNER_TENANT_ID, { forOwner: true });
+        mockLookupTenant.mockResolvedValueOnce({ partner_owner_id: 'owner', status: 'disabled' });
+        expect((await call('pricing')).status).toBe(200);
+        expect(mockLoadPartnerQuotes).toHaveBeenLastCalledWith(PARTNER_TENANT_ID, { forOwner: false });
+        mockLookupTenant.mockRejectedValueOnce(new Error('tenant unavailable'));
+        expect((await call('pricing')).status).toBe(503);
+        expect(mockLoadPartnerQuotes).toHaveBeenCalledTimes(2);
     });
     it('refuses to return platform prices if the domain lookup fails', async () => {
         mockResolveHost.mockRejectedValueOnce(new Error('domain lookup failed'));

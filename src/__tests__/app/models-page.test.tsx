@@ -110,9 +110,24 @@ describe('/models page shell', () => {
         mockLoadPlazaData.mockResolvedValueOnce({ data: [], portal_tiers: [] });
         const html = renderToString(await ModelsPage());
         expect(mockCurrentUser.mock.calls[0][0].headers.get('host')).toBe('partner.test');
-        expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(partner.tenantId);
+        expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(partner.tenantId, { forOwner: false });
         expect(mockLoadPlazaData).toHaveBeenCalledWith(null, partner);
         expect(html).not.toContain('gpt-5.5');
+    });
+    it('renders the verified site owner’s own quotes on the first request', async () => {
+        const user = { id: 'owner', tenant_id: 'partner-1' };
+        const partner = { tenantId: user.tenant_id, forOwner: true };
+        mockHeaders.mockResolvedValueOnce(new Headers({ host: 'partner.test' }));
+        mockCurrentUser.mockResolvedValueOnce(user);
+        mockResolveDisplayTenant.mockResolvedValueOnce({
+            id: user.tenant_id,
+            partner_owner_id: user.id,
+            status: 'active',
+        });
+        mockLoadPartnerPriceDisplay.mockResolvedValueOnce(partner);
+        await ModelsPage();
+        expect(mockLoadPartnerPriceDisplay).toHaveBeenCalledWith(user.tenant_id, { forOwner: true });
+        expect(mockLoadPlazaData).toHaveBeenCalledWith(user, partner);
     });
     it('does not mount an old public quote after the dedicated price loader fails', async () => {
         mockLoadPlazaData.mockRejectedValueOnce(new Error('Cannot verify dedicated customer price'));

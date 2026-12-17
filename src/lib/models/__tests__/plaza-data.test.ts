@@ -8,6 +8,7 @@ vi.mock('@/lib/price-library/store', () => ({ publicEditions: (...args: unknown[
 const fetchMock = vi.fn();
 vi.mock('../catalog-browser', () => ({ loadBrowserCatalog: (...args: unknown[]) => loadCatalog(...args) }));
 import { adaptPlazaCatalog, loadPlazaData } from '../plaza-data';
+import { tariffLabel } from '../tariff-display';
 const catalog: BrowserCatalog = {
     tiers: [{ key: 'retail', label: '标准档', isDefault: true }],
     models: [
@@ -66,6 +67,99 @@ describe('Portal plaza data boundary', () => {
         expect(JSON.stringify(data)).not.toContain('secret');
         expect(JSON.stringify(data)).not.toContain('hidden-model');
         expect(data.supported_endpoint).toEqual({ openai: { path: '/v1/chat/completions', method: 'POST' } });
+    });
+    it('summarizes only exact per-model partner rates and never inherits a platform ratio or prices an absent quote', () => {
+        const tier = catalog.tiers[0];
+        const rates = [0.528, 0.414, 0.414, 1, undefined, undefined];
+        const data = adaptPlazaCatalog(
+            {
+                tiers: [
+                    { ...tier, multiplier: 0.16 },
+                    { key: 'hidden', label: 'unused', isDefault: false, multiplier: 0.32 },
+                ],
+                models: rates.map((ratio, i): BrowserCatalog['models'][number] => ({
+                    slug: 'gpt-5.' + i,
+                    pricesByTier: i === 5 ? { retail: null } : catalog.models[0].pricesByTier,
+                    multipliersByTier: ratio == null ? {} : { retail: ratio },
+                })),
+            },
+            null,
+        );
+        expect(data.group_ratio).toEqual({});
+        expect(data.portal_tiers).toEqual([{ ...tier, multipliers: [0.414, 0.528], billingUnits: ['token'] }]);
+        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×0.414–×0.528 · 按 Token');
+        const tiers = new Map(data.data.map((m) => [m.model_name, m.portal!.tiers]));
+        expect(tiers.get('gpt-5.0')).toEqual([{ ...tier, multiplier: 0.528 }]);
+        expect(tiers.get('gpt-5.3')).toEqual([{ ...tier, billingUnits: ['token'] }]);
+        expect(tiers.get('gpt-5.4')).toEqual([{ ...tier, billingUnits: ['token'] }]);
+        expect(tiers.get('gpt-5.5')).toEqual([tier]);
+    });
+    it('replaces a neutral platform group multiplier with model units, including conditional video tokens and SD seconds', () => {
+        const tier = catalog.tiers[0];
+        const empty = { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: null };
+        const data = adaptPlazaCatalog(
+            {
+                tiers: [{ ...tier, multiplier: 1 }],
+                models: [
+                    catalog.models[0],
+                    {
+                        slug: 'sd-2-mini',
+                        pricesByTier: {
+                            retail: {
+                                ...empty,
+                                billing_details: {
+                                    version: 1,
+                                    mode: 'media',
+                                    unit: 'cny_per_second',
+                                    default_price: null,
+                                    resolution_prices: { '480p': 0.5 },
+                                },
+                            },
+                        },
+                    },
+                    {
+                        slug: 'seedance2.0-pro-720p',
+                        pricesByTier: {
+                            retail: {
+                                ...empty,
+                                billing_details: {
+                                    version: 1,
+                                    mode: 'video_token',
+                                    unit: 'cny_per_million_tokens',
+                                    cells: [{ resolution: '720p', video_input: 'none', price: 12 }],
+                                },
+                            },
+                        },
+                    },
+                    { slug: 'dall-e', pricesByTier: { retail: { ...empty, per_image_cny: 0.2 } } },
+                    { slug: 'audio', pricesByTier: { retail: { ...empty, per_image_cny: 0.04 } } },
+                ],
+            },
+            null,
+        );
+        expect(data.portal_tiers).toEqual([{ ...tier, billingUnits: ['call', 'image', 'second', 'token'] }]);
+        expect(tariffLabel(data.portal_tiers![0], false)).toBe('按模型计费');
+        expect(tariffLabel(data.portal_tiers![0], true)).toBe('Priced per model');
+        expect(
+            Object.fromEntries(data.data.map((v) => [v.model_name, tariffLabel(v.portal!.tiers[0], false)])),
+        ).toEqual({
+            'gpt-5.5': '按 Token',
+            'sd-2-mini': '按秒',
+            'seedance2.0-pro-720p': '按 Token',
+            'dall-e': '按张',
+            audio: '按次',
+        });
+    });
+    it('keeps owner and retail queries separate for the same viewer', async () => {
+        const site = { tenantId: 'partner-a' } as NonNullable<Parameters<typeof loadPlazaData>[1]>;
+        const viewer = { id: 'viewer' };
+        const retail = await loadPlazaData(viewer, site);
+        const owner = await loadPlazaData(viewer, { ...site, forOwner: true });
+        expect(owner.portal_viewer_key).not.toEqual(retail.portal_viewer_key);
+        expect(loadCatalog).toHaveBeenLastCalledWith(
+            'viewer',
+            expect.objectContaining({ partner: { ...site, forOwner: true } }),
+        );
     });
     it('preserves missing prices and rejects metadata endpoint URLs outside customer paths', () => {
         const missing = { ...catalog, models: [{ slug: 'gpt-5.5', pricesByTier: { retail: null } }] };

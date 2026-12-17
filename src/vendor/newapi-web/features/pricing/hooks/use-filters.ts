@@ -32,6 +32,7 @@ import {
 } from '../constants'
 import { filterAndSortModels, extractAllTags, vendorFacets } from '../lib/filters'
 import type { PricingModel, TokenUnit } from '../types'
+import { tierMultipliers } from '@/lib/models/tariff-display'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 
 type FilterState = {
@@ -83,7 +84,11 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
   const multiplierFilter = multipliers.find((ratio) => ratio === Number(filterState.multiplier))?.toString() ?? FILTER_ALL
   const visibleGroups = multiplierFilter === FILTER_ALL
     ? groups
-    : groups.filter((tier) => tier.multiplier === Number(multiplierFilter))
+    : groups.flatMap((tier) =>
+        tierMultipliers(tier).includes(Number(multiplierFilter))
+          ? [{ ...tier, multiplier: Number(multiplierFilter), multipliers: undefined, billingUnits: undefined }]
+          : []
+      )
   const selectedTier = visibleGroups.find((tier) => tier.key === filterState.group)
   const groupFilter = selectedTier?.key ?? FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
@@ -130,7 +135,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
   const setMultiplierFilter = useCallback(
     (v: string) => updateFilters({
       multiplier: v === FILTER_ALL ? undefined : v,
-      group: v === FILTER_ALL || groups.some((tier) => tier.key === groupFilter && tier.multiplier === Number(v))
+      group: v === FILTER_ALL || groups.some((tier) => tier.key === groupFilter && tierMultipliers(tier).includes(Number(v)))
         ? groupFilter
         : undefined,
     }),

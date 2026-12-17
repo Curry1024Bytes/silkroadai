@@ -1,3 +1,4 @@
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import type { PlazaPriceBreakdown } from './plaza-types';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 
@@ -6,8 +7,11 @@ export interface BrowserTier {
     label: string;
     description?: string;
     isDefault: boolean;
-    /** Configured new-api GroupRatio for the platform's public billing group. */
+    /** A uniform multiplier, or the exact values present in a mixed group (never a continuous interval). */
     multiplier?: number;
+    multipliers?: number[];
+    /** Model-priced tariffs that do not have a meaningful group multiplier. */
+    billingUnits?: ChannelGroupBillingUnit[];
 }
 
 export interface BrowserModelPricing {
@@ -18,6 +22,8 @@ export interface BrowserModelPricing {
     description?: string;
     /** Keys are current, validated memberships. A null value means that tier has no published price. */
     pricesByTier: Record<string, TierPricing | null>;
+    /** Present even when empty for partner quotes: never fall back to the platform tariff. */
+    multipliersByTier?: Record<string, number>;
     breakdownByTier?: Record<string, PlazaPriceBreakdown>;
     /** Review-only guard, including local references whose shape cannot currently be verified. */
     hasLocalReference?: boolean;

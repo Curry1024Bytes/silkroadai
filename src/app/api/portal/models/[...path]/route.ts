@@ -46,8 +46,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ path: strin
     if (sub === 'pricing') {
         try {
             // Identity and dedicated-price failures must not silently become anonymous prices.
-            const { user, tenantId } = await getPricingViewer(req);
-            const data = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId));
+            const { user, tenantId, forOwner } = await getPricingViewer(req);
+            const data = await loadPlazaData(user, await loadPartnerPriceDisplay(tenantId, { forOwner }));
             return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
         } catch {
             return NextResponse.json(
