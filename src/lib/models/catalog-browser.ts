@@ -272,11 +272,16 @@ export async function loadBrowserCatalog(
     );
     const scales = partner ? new Map<string, number>() : await customerScales(topology, overrides);
 
-    // Only expose configured group metadata from the plaza snapshot. It is separate from
-    // the verified official-price comparison, and never applied to the stored quotes.
-    const publicGroupRatios = parsePublicGroupRatios(
-        typeof displayOptions?.GroupRatio === 'string' ? displayOptions.GroupRatio : null,
-    );
+    // GroupRatio is display-only metadata for every plaza, including partner catalogs.
+    // Partner prices are already their own final quotes; never apply this ratio to them.
+    // Read it independently when the optional pricing snapshot is unavailable.
+    const groupRatioOption =
+        typeof displayOptions?.GroupRatio === 'string'
+            ? displayOptions.GroupRatio
+            : partner || includePriceBreakdown
+              ? await getOption('GroupRatio').catch(() => null)
+              : null;
+    const publicGroupRatios = parsePublicGroupRatios(groupRatioOption);
     const videoSlugs = [
         ...new Set(
             models

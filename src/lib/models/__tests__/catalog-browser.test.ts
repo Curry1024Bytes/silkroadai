@@ -180,7 +180,7 @@ describe('loadBrowserCatalog partner quotes', () => {
         );
         expect(await loadBrowserCatalog('partner-customer', { partner })).toEqual({
             models: [{ slug: 'claude-opus', pricesByTier: { sale: quote } }],
-            tiers: [{ key: 'sale', label: 'Label sale', isDefault: true }],
+            tiers: [{ key: 'sale', label: 'Label sale', isDefault: true, multiplier: 0.16 }],
         });
         expect(mockMultipliers).not.toHaveBeenCalled();
     });
@@ -327,7 +327,7 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
         expect(JSON.stringify(catalog)).not.toContain('内部备注');
     });
 
-    it('exposes configured platform group ratios for the public plaza but not partner catalogs', async () => {
+    it('exposes configured group ratios to both public and partner plazas without changing partner quotes', async () => {
         catalogFixture(
             [model('claude-opus', { sale: route(1), premium: route(2) }, [price('sale'), price('premium')])],
             [group('sale', 1), group('premium', 2)],
@@ -351,7 +351,27 @@ describe('loadBrowserCatalog memberships and retail prices', () => {
                 [['claude-opus', 'sale', { input_cny_per_1m: 1, output_cny_per_1m: 5, per_image_cny: null }]],
             ),
         });
-        expect(partner.tiers).toEqual([{ key: 'sale', label: 'Label sale', isDefault: true }]);
+        expect(partner.tiers).toEqual([{ key: 'sale', label: 'Label sale', isDefault: true, multiplier: 0.16 }]);
+        expect(partner.models[0].pricesByTier.sale).toEqual({
+            input_cny_per_1m: 1,
+            output_cny_per_1m: 5,
+            per_image_cny: null,
+        });
+    });
+
+    it('keeps the group multiplier visible when the optional pricing snapshot is unavailable', async () => {
+        catalogFixture([model('claude-opus', { sale: route(1) }, [price('sale')])], [group('sale', 1)]);
+        mockGetPricingPublishOptions.mockResolvedValue(null);
+        mockGetOption.mockResolvedValue('{"billing-sale":0.16}');
+
+        const catalog = await loadBrowserCatalog(undefined, {
+            includePriceBreakdown: true,
+            useNewApiGroupNames: true,
+        });
+
+        expect(catalog.tiers).toEqual([
+            { key: 'sale', label: 'billing-sale', description: 'Label sale', isDefault: true, multiplier: 0.16 },
+        ]);
     });
 
     it('keeps exact prices isolated for a shared slug and includes linked but unpriced tiers', async () => {
