@@ -143,7 +143,8 @@ export const partnerMessages = defineMessages(
             alreadyBound: '该域名已绑定，无需重复验证。',
             bound: '域名已绑定。平台完成 HTTPS 配置后，即可访问代理站。',
             httpsReady: 'HTTPS 已接通，可访问代理站。',
-            httpsPending: 'HTTPS 尚未接通。请确认域名已指向平台，并联系平台完成证书配置。',
+            httpsPending:
+                'HTTPS 尚未接通。TXT 验证成功后平台会自动配置证书；请确认域名已指向平台并允许公网访问 80/443 端口，稍后重试。',
             checkHttps: '检查 HTTPS',
             checkingHttps: '检查中…',
             visitSite: '访问代理站',
@@ -151,7 +152,7 @@ export const partnerMessages = defineMessages(
             domainPlaceholder: 'partner.example.com',
             bind: '生成验证记录',
             binding: '生成中…',
-            note: '重复生成同一待验证域名时会保留原 TXT 值。TXT 归属验证通过后可删除；Cloudflare 代理模式下查不到 CNAME 也可以通过归属验证。',
+            note: '重复生成同一待验证域名时会保留原 TXT 值。TXT 归属验证通过后可删除；Cloudflare 代理模式下查不到 CNAME 也可以通过归属验证。若使用 Cloudflare，首次签发证书前请先关闭橙云（DNS-only），HTTPS 接通后再按需开启橙云并使用 Full (strict)。',
         },
         brand: {
             title: '品牌设置',
@@ -370,7 +371,7 @@ export const partnerMessages = defineMessages(
             bound: 'Your domain is bound. Complete HTTPS setup with the platform to launch your site.',
             httpsReady: 'HTTPS is ready. You can visit your partner site.',
             httpsPending:
-                'HTTPS is not ready yet. Confirm the domain points to the platform, then contact the platform to finish certificate setup.',
+                'HTTPS is not ready yet. The platform will configure the certificate after TXT ownership verification. Confirm the domain points to the platform and public ports 80/443 are reachable, then retry shortly.',
             checkHttps: 'Check HTTPS',
             checkingHttps: 'Checking…',
             visitSite: 'Visit partner site',
@@ -378,7 +379,7 @@ export const partnerMessages = defineMessages(
             domainPlaceholder: 'partner.example.com',
             bind: 'Generate verification record',
             binding: 'Generating…',
-            note: 'Requesting the same pending domain again keeps its TXT value. You may remove TXT after verification. A CNAME hidden by Cloudflare proxying does not block ownership verification.',
+            note: 'Requesting the same pending domain again keeps its TXT value. You may remove TXT after verification. A CNAME hidden by Cloudflare proxying does not block ownership verification. If using Cloudflare, set the record to DNS-only for the initial certificate; after HTTPS is ready, you may enable the proxy with Full (strict).',
         },
         brand: {
             title: 'Brand',

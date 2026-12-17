@@ -54,15 +54,16 @@ describe('partner onboarding page', () => {
         expect(getPartnerOnboarding).not.toHaveBeenCalled();
     });
 
-    it('shows site and model setup immediately for an active owner', async () => {
+    it('puts website domain connection before model preparation for an active owner', async () => {
         const html = renderToStaticMarkup(await PartnerOnboardingPage());
 
         expect(getPartnerOnboarding).toHaveBeenCalledWith('tenant');
         expect(html).toContain('代理资格已开通');
         expect(html).toContain('站点设置');
         expect(html).toMatch(/<details[^>]* open=""/);
-        expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?准备可售模型/);
-        expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>管理域名/);
+        expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?接入网站域名/);
+        expect(html).toMatch(/接入网站域名[\s\S]*?准备可售模型[\s\S]*?设置零售价/);
+        expect(html).toMatch(/<button[^>]*aria-expanded="true"[^>]*>管理域名/);
         expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>编辑品牌/);
         expect(html).not.toContain('href="/partner/domain"');
         expect(html).not.toContain('href="/partner/brand"');
@@ -71,7 +72,7 @@ describe('partner onboarding page', () => {
         expect(html).toMatch(/<button[^>]*disabled=""[^>]*>开放注册<\/button>/);
     });
 
-    it('allows retail setup while the platform prepares HTTPS', async () => {
+    it('keeps the website domain as the current step while HTTPS is pending', async () => {
         getPartnerOnboarding.mockResolvedValue({
             ...newSetup,
             domain: 'partner.example.com',
@@ -82,6 +83,7 @@ describe('partner onboarding page', () => {
         const html = renderToStaticMarkup(await PartnerOnboardingPage());
 
         expect(html).toContain('域名已绑定，等待平台接通 HTTPS');
+        expect(html).toMatch(/aria-current="step"[^>]*>[\s\S]*?接入网站域名/);
         expect(html).toContain('href="/partner/pricing"');
         expect(html).not.toContain('href="https://partner.example.com"');
         expect(html).toMatch(/<button[^>]*disabled=""[^>]*>开放注册<\/button>/);

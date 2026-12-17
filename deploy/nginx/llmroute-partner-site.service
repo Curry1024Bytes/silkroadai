@@ -1,0 +1,11 @@
+[Unit]
+Description=Synchronize verified partner website domains and HTTPS certificates
+After=network-online.target nginx.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=llmroute-partner-site
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /opt/llmroute-partner-site/partner-site.py --sync
+TimeoutStartSec=15min

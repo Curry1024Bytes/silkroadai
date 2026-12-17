@@ -46,7 +46,7 @@ server {
         try_files $uri =404;
     }
 
-    location ~* ^/(image-adapter|image-adapter25|gemini-adapter|minimax-adapter|seedream-adapter|seedance-adapter|seedance-cn-adapter|seedance-reverse-adapter|admin|enterprise-admin|api/admin)(/|$) {
+    location ~* ^/(image-adapter|image-adapter25|gemini-adapter|minimax-adapter|seedream-adapter|seedance-adapter|seedance-cn-adapter|seedance-reverse-adapter|admin|enterprise-admin|api/admin|api/internal)(/|$) {
         return 404;
     }
 

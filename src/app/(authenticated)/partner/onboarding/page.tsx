@@ -25,6 +25,9 @@ const copy = {
         activation: '开通代理',
         activationDone: '代理资格已开通，开通款已计入运营余额。',
         wallet: '查看运营余额',
+        domainStep: '接入网站域名',
+        domainStepReady: 'HTTPS 已自动接通，代理网站可以访问。',
+        domainStepPending: '先绑定网站域名并添加 DNS 记录；归属验证后平台会自动配置 HTTPS。',
         setup: '准备可售模型',
         domain: '域名与 HTTPS',
         domainMissing: '绑定自有域名并验证 DNS 记录。',
@@ -61,6 +64,10 @@ const copy = {
         activationDone:
             'Your partnership is active and the activation payment has been added to your operating balance.',
         wallet: 'View operating balance',
+        domainStep: 'Connect your website domain',
+        domainStepReady: 'HTTPS is ready and your partner site is reachable.',
+        domainStepPending:
+            'Add your domain and DNS records first. The platform will configure HTTPS after ownership is verified.',
         setup: 'Prepare models for sale',
         domain: 'Domain and HTTPS',
         domainMissing: 'Connect your own domain and verify its DNS records.',
@@ -131,13 +138,17 @@ function WorkflowStep({
 }
 
 function SetupItem({
+    id,
     title,
     detail,
     editor,
+    defaultOpen = false,
 }: {
+    id?: string;
     title: string;
     detail: ReactNode;
     editor: { label: string; content: ReactNode };
+    defaultOpen?: boolean;
 }) {
     const heading = (
         <div className="min-w-0 flex-1 basis-56">
@@ -147,8 +158,8 @@ function SetupItem({
     );
 
     return (
-        <li className="py-4 first:pt-0 last:pb-0">
-            <SetupDisclosure label={editor.label} heading={heading}>
+        <li id={id} className="py-4 first:pt-0 last:pb-0">
+            <SetupDisclosure label={editor.label} heading={heading} defaultOpen={defaultOpen}>
                 {editor.content}
             </SetupDisclosure>
         </li>
@@ -195,7 +206,9 @@ export default async function PartnerOnboardingPage() {
 
             <ul className="divide-y divide-portal-line rounded-xl border border-portal-line bg-portal-panel p-4 sm:p-5">
                 <SetupItem
+                    id="site-domain"
                     title={t.domain}
+                    defaultOpen={!state.domainReady}
                     detail={
                         <>
                             {state.domain && (
@@ -262,21 +275,47 @@ export default async function PartnerOnboardingPage() {
                         </WorkflowStep>
                         <WorkflowStep
                             number={2}
+                            title={t.domainStep}
+                            done={state.domainReady}
+                            current={!state.domainReady}
+                            status={state.domainReady ? t.done : t.current}
+                        >
+                            <p className="text-sm text-portal-muted">
+                                {state.domainReady ? t.domainStepReady : t.domainStepPending}
+                            </p>
+                            <a href="#site-domain" className={actionClass}>
+                                {t.editDomain}
+                            </a>
+                        </WorkflowStep>
+                        <WorkflowStep
+                            number={3}
                             title={t.setup}
-                            done={state.modelsReady}
-                            current={!state.modelsReady}
-                            status={state.modelsReady ? t.done : t.current}
+                            done={state.domainReady && state.modelsReady}
+                            current={state.domainReady && !state.modelsReady}
+                            status={
+                                state.domainReady && state.modelsReady
+                                    ? t.done
+                                    : state.domainReady
+                                      ? t.current
+                                      : t.waiting
+                            }
                         >
                             <p className="text-sm text-portal-muted">
                                 {state.modelsReady ? t.modelsReady : t.modelsMissing}
                             </p>
                         </WorkflowStep>
                         <WorkflowStep
-                            number={3}
+                            number={4}
                             title={t.retail}
-                            done={state.retailReady}
-                            current={state.modelsReady && !state.retailReady}
-                            status={state.retailReady ? t.done : state.modelsReady ? t.current : t.waiting}
+                            done={state.domainReady && state.modelsReady && state.retailReady}
+                            current={state.domainReady && state.modelsReady && !state.retailReady}
+                            status={
+                                state.domainReady && state.modelsReady && state.retailReady
+                                    ? t.done
+                                    : state.domainReady && state.modelsReady
+                                      ? t.current
+                                      : t.waiting
+                            }
                         >
                             <p className="text-sm text-portal-muted">{retailStatus}</p>
                             {(state.modelsReady || state.retailReady) && (

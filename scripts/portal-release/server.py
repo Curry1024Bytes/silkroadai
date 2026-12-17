@@ -435,13 +435,15 @@ def health_public() -> dict[str, str]:
 
 def upstream_files():
     yield from NGINX_FILES
-    for path in sorted(NGINX_ROOT.glob('partner-api-*.conf')):
-        require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid(),
-                'Invalid partner vhost: ' + path.name)
-        data = path.read_bytes()
-        # A webroot-only ACME challenge vhost has no Portal upstream yet.
-        if data.startswith(b'# managed by partner-api.py\n') and b'proxy_pass ' in data:
-            yield path.name
+    for pattern, marker in [('partner-api-*.conf', b'# managed by partner-api.py\n'),
+                            ('partner-site-*.conf', b'# managed by partner-site.py\n')]:
+        for path in sorted(NGINX_ROOT.glob(pattern)):
+            require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid(),
+                    'Invalid partner vhost: ' + path.name)
+            data = path.read_bytes()
+            # A webroot-only ACME challenge vhost has no Portal upstream yet.
+            if data.startswith(marker) and b'proxy_pass ' in data:
+                yield path.name
 
 
 def switch_nginx(to_candidate: bool) -> None:

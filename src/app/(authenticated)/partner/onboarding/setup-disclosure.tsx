@@ -7,13 +7,15 @@ export function SetupDisclosure({
     label,
     heading,
     children,
+    defaultOpen = false,
 }: {
     label: string;
     heading: ReactNode;
     children: ReactNode;
+    defaultOpen?: boolean;
 }) {
     const panelId = useId();
-    const [state, setState] = useState<'initial' | 'open' | 'closed'>('initial');
+    const [state, setState] = useState<'initial' | 'open' | 'closed'>(defaultOpen ? 'open' : 'initial');
     const open = state === 'open';
 
     return (

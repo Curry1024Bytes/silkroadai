@@ -50,8 +50,8 @@ export default async function BecomePartnerPage() {
     const en = locale === 'en';
     const heading = en ? 'Become a white-label partner' : '开通白标代理';
     const steps = en
-        ? ['Activate partnership', 'Prepare your site and models', 'Set retail prices']
-        : ['开通代理', '准备站点和模型', '设置零售价'];
+        ? ['Activate partnership', 'Connect your website domain', 'Prepare models and retail prices']
+        : ['付款开通代理', '接入网站域名', '准备模型并设置零售价'];
     const linkClass = 'font-medium text-navy underline underline-offset-4';
     const offline = applicantOrder?.paymentType === PARTNER_OFFLINE_PAYMENT;
     const pending = applicantOrder?.status === 'PENDING';
