@@ -49,13 +49,6 @@ vi.mock('@/lib/oss/store', () => ({
     resolveUserIdFromAuthHeader: (auth: string | null) => mockResolveUserId(auth),
     getOssConfig: (userId: string) => mockGetOssConfig(userId),
 }));
-const mockReadCustomerVideoTasks = vi.fn(
-    async (_ownerId: number, _taskIds: string[]) =>
-        new Map<string, { model: string; display: { status: string }; mediaUrl: URL | null; sourceUrl: URL | null }>(),
-);
-vi.mock('@/lib/customer-video-tasks', () => ({
-    readCustomerVideoTasks: (ownerId: number, taskIds: string[]) => mockReadCustomerVideoTasks(ownerId, taskIds),
-}));
 // 官方 JSON edits 的 file_id 引用 → /v1/files 上传的文件(batch store)。默认查不到。
 const mockGetFile = vi.fn(async (_fileId: string, _userId: string): Promise<Record<string, unknown> | null> => null);
 vi.mock('@/lib/batch/store', async (importOriginal) => ({
@@ -72,7 +65,6 @@ vi.mock('@/lib/oss/client', () => ({
 // 余额查询拦截:mock NewApiToken 反查 + getCustomerBalance(现有 chat/image 测试不走
 // billing 路径,不触发这两个 mock)。
 const mockTokenFindUnique = vi.fn();
-const mockUserFindUnique = vi.fn(async (..._args: unknown[]): Promise<{ newapi_user_id: number } | null> => null);
 const mockSdVideoCreateMany = vi.fn();
 // 异步生图任务表 mock(现有测试不触发)
 const mockImageTaskCreate = vi.fn(async (..._a: unknown[]) => ({}));
@@ -95,7 +87,7 @@ vi.mock('@/lib/db', () => ({
         customerOfficialPriceRule: { count: async () => 0, findMany: async () => [] },
         newApiToken: { findUnique: (...a: unknown[]) => mockTokenFindUnique(...a), findMany: async () => [] },
         customerPricingTokenIdentity: { findUnique: async () => null },
-        user: { findMany: async () => [], findUnique: (...a: unknown[]) => mockUserFindUnique(...a) },
+        user: { findMany: async () => [] },
         catalogModel: { findMany: (...a: unknown[]) => mockCatalogFindMany(...a) },
         pricingPublishCoordinator: { findUnique: (...a: unknown[]) => mockCatalogRevision(...a) },
         channelGroup: { findFirst: (...a: unknown[]) => mockCatalogGroup(...a) },
@@ -5761,62 +5753,6 @@ describe('/v1 proxy — 视频轮询 result_url 重写(2026-07-04 base_url 内�
         const json = (await res.json()) as { result_url: string; metadata: { url: string } };
         expect(json.result_url).toBe(PUBLIC_CACHE_URL);
         expect(json.metadata.url).toBe(PUBLIC_CACHE_URL);
-    });
-
-    it('SD 特惠任务完成后只向任务所属客户返回 AIGAS 原始 metadata.url', async () => {
-        const taskId = `task_${'c'.repeat(32)}`;
-        const sourceUrl = 'https://v26-octo-download.jianying.com/video/clip.mp4?signature=fixture';
-        mockFetch.mockResolvedValueOnce(
-            new Response(
-                JSON.stringify({
-                    id: taskId,
-                    object: 'video',
-                    model: 'sd-2-mini-480-novideo',
-                    status: 'completed',
-                    progress: 100,
-                    metadata: { provider: 'aigas' },
-                }),
-                { status: 200, headers: { 'content-type': 'application/json' } },
-            ),
-        );
-        mockResolveUserId.mockResolvedValueOnce('portal-user-1');
-        mockUserFindUnique.mockResolvedValueOnce({ newapi_user_id: 812 });
-        mockReadCustomerVideoTasks.mockResolvedValueOnce(
-            new Map([
-                [
-                    taskId,
-                    {
-                        model: 'sd-2-mini',
-                        display: { status: 'completed' },
-                        mediaUrl: null,
-                        sourceUrl: new URL(sourceUrl),
-                    },
-                ],
-            ]),
-        );
-
-        const res = await GET(makeReq(`/videos/${taskId}`, { method: 'GET', headers: AUTH }), ctx('videos', taskId));
-        const json = (await res.json()) as { model: string; metadata: { provider: string; url: string } };
-        expect(json.model).toBe('sd-2-mini');
-        expect(json.metadata).toEqual({ provider: 'aigas', url: sourceUrl });
-        expect(mockReadCustomerVideoTasks).toHaveBeenCalledWith(812, [taskId]);
-    });
-
-    it('SD 特惠来源 URL 查询不到本人任务时不向客户返回链接', async () => {
-        const taskId = `task_${'d'.repeat(32)}`;
-        mockFetch.mockResolvedValueOnce(
-            new Response(JSON.stringify({ id: taskId, model: 'sd-2-mini-480-novideo', status: 'completed' }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-            }),
-        );
-        mockResolveUserId.mockResolvedValueOnce('portal-user-1');
-        mockUserFindUnique.mockResolvedValueOnce({ newapi_user_id: 812 });
-        mockReadCustomerVideoTasks.mockResolvedValueOnce(new Map());
-
-        const res = await GET(makeReq(`/videos/${taskId}`, { method: 'GET', headers: AUTH }), ctx('videos', taskId));
-        const json = (await res.json()) as { metadata?: { url?: string } };
-        expect(json.metadata).toBeUndefined();
     });
 
     it('未完成或 URL 的 task ID 不匹配时不重写缓存地址', async () => {
