@@ -87,7 +87,7 @@ describe('Portal plaza data boundary', () => {
         );
         expect(data.group_ratio).toEqual({});
         expect(data.portal_tiers).toEqual([{ ...tier, multipliers: [0.414, 0.528, 1], billingUnits: ['token'] }]);
-        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×0.414–×1 · 按 Token');
+        expect(tariffLabel(data.portal_tiers![0])).toBe('×0.414–×1');
         const tiers = new Map(data.data.map((m) => [m.model_name, m.portal!.tiers]));
         expect(tiers.get('gpt-5.0')).toEqual([{ ...tier, multiplier: 0.528, billingUnits: ['token'] }]);
         expect(tiers.get('gpt-5.3')).toEqual([{ ...tier, multiplier: 1, billingUnits: ['token'] }]);
@@ -140,16 +140,13 @@ describe('Portal plaza data boundary', () => {
         expect(data.portal_tiers).toEqual([
             { ...tier, multiplier: 1, billingUnits: ['call', 'image', 'second', 'token'] },
         ]);
-        expect(tariffLabel(data.portal_tiers![0], false)).toBe('×1 · 按次 / 按张 / 按秒 / 按 Token');
-        expect(tariffLabel(data.portal_tiers![0], true)).toBe('×1 · Per request / Per image / Per second / Per token');
-        expect(
-            Object.fromEntries(data.data.map((v) => [v.model_name, tariffLabel(v.portal!.tiers[0], false)])),
-        ).toEqual({
-            'gpt-5.5': '×1 · 按 Token',
-            'sd-2-mini': '×1 · 按秒',
-            'seedance2.0-pro-720p': '×1 · 按 Token',
-            'dall-e': '×1 · 按张',
-            audio: '×1 · 按次',
+        expect(tariffLabel(data.portal_tiers![0])).toBe('×1');
+        expect(Object.fromEntries(data.data.map((v) => [v.model_name, tariffLabel(v.portal!.tiers[0])]))).toEqual({
+            'gpt-5.5': '×1',
+            'sd-2-mini': '×1',
+            'seedance2.0-pro-720p': '×1',
+            'dall-e': '×1',
+            audio: '×1',
         });
     });
     it('keeps owner and retail queries separate for the same viewer', async () => {

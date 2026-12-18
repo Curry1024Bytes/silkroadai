@@ -30,10 +30,12 @@ import {
   VIEW_MODES,
   type ViewMode,
 } from '../constants'
-import { filterAndSortModels, extractAllTags, vendorFacets } from '../lib/filters'
+import { billingUnitCounts, filterAndSortModels, extractAllTags, vendorFacets } from '../lib/filters'
 import type { PricingModel, TokenUnit } from '../types'
 import { tierMultipliers } from '@/lib/models/tariff-display'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
+import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
 
 type FilterState = {
   search?: string
@@ -41,6 +43,7 @@ type FilterState = {
   vendor?: string
   group?: string
   multiplier?: string
+  billingUnit?: ChannelGroupBillingUnit
   quotaType?: string
   endpointType?: string
   tag?: string
@@ -64,6 +67,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     vendor: search.vendor,
     group: search.group,
     multiplier: search.multiplier,
+    billingUnit: parseChannelGroupBillingUnit(search.billingUnit) ?? undefined,
     quotaType: search.quotaType,
     endpointType: search.endpointType,
     tag: search.tag,
@@ -90,6 +94,11 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
   const viewMode = normalizeViewMode(filterState.view)
   const showRechargePrice = filterState.rechargePrice === true
+  const billingUnitFilter = parseChannelGroupBillingUnit(filterState.billingUnit) ?? FILTER_ALL
+  const availableBillingUnitCounts = useMemo(
+    () => billingUnitCounts(models, vendorFilter, groupFilter, multiplierFilter),
+    [models, vendorFilter, groupFilter, multiplierFilter]
+  )
 
   const updateFilters = useCallback((updates: Record<string, unknown>) => {
     setFilterState((prev) => {
@@ -132,6 +141,10 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
         : undefined,
     }),
     [updateFilters, groups, groupFilter]
+  )
+  const setBillingUnitFilter = useCallback(
+    (v: string) => updateFilters({ billingUnit: parseChannelGroupBillingUnit(v) ?? undefined }),
+    [updateFilters]
   )
   const setQuotaTypeFilter = useCallback(
     (v: string) =>
@@ -177,6 +190,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
       vendor: vendorFilter,
       group: groupFilter,
       multiplier: multiplierFilter,
+      billingUnit: billingUnitFilter,
       quotaType: quotaTypeFilter,
       endpointType: endpointTypeFilter,
       tag: tagFilter,
@@ -188,6 +202,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     vendorFilter,
     groupFilter,
     multiplierFilter,
+    billingUnitFilter,
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
@@ -198,6 +213,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     vendorFilter !== FILTER_ALL,
     groupFilter !== FILTER_ALL,
     multiplierFilter !== FILTER_ALL,
+    billingUnitFilter !== FILTER_ALL,
     quotaTypeFilter !== QUOTA_TYPES.ALL,
     endpointTypeFilter !== ENDPOINT_TYPES.ALL,
     tagFilter !== FILTER_ALL,
@@ -208,6 +224,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
       vendor: undefined,
       group: undefined,
       multiplier: undefined,
+      billingUnit: undefined,
       quotaType: undefined,
       endpointType: undefined,
       tag: undefined,
@@ -224,6 +241,8 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     vendorFilter,
     groupFilter,
     multiplierFilter,
+    billingUnitFilter,
+    availableBillingUnitCounts,
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
@@ -235,6 +254,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     setVendorFilter,
     setGroupFilter,
     setMultiplierFilter,
+    setBillingUnitFilter,
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,

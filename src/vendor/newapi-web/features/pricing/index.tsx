@@ -20,6 +20,7 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe2, Info } from 'lucide-react'
 import { billingLabel, multiplierLabel, tariffLabel } from '@/lib/models/tariff-display'
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details'
 
@@ -41,6 +42,8 @@ import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import type { PricingData } from './types'
 import { usePlazaRuntime } from '@newapi/lib/plaza-runtime'
+
+const BILLING_UNIT_FILTERS: ChannelGroupBillingUnit[] = ['token', 'call', 'image', 'second']
 
 function CatalogFilterChip({
   label,
@@ -75,20 +78,14 @@ function CatalogFilterChip({
   )
 }
 
-function GroupTariffBadges({ tier, selected, en }: { tier: BrowserTier; selected: boolean; en: boolean }) {
+function GroupTariffBadges({ tier, selected }: { tier: BrowserTier; selected: boolean }) {
   const ratio = multiplierLabel(tier)
-  const unit = billingLabel(tier.billingUnits ?? [], en)
-  if (!ratio && !unit) return null
+  if (!ratio) return null
   return (
     <span className='inline-flex min-w-0 flex-wrap items-center justify-end gap-1 text-xs'>
       {ratio && (
         <span className={`rounded px-1.5 py-0.5 tabular-nums [overflow-wrap:anywhere] ${selected ? 'bg-background/15' : 'bg-accent text-secondary-foreground'}`}>
           {ratio}
-        </span>
-      )}
-      {unit && (
-        <span className={`rounded px-1.5 py-0.5 ${selected ? 'bg-background/10' : 'bg-muted text-muted-foreground'}`}>
-          {unit}
         </span>
       )}
     </span>
@@ -142,6 +139,8 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     vendorFilter,
     groupFilter,
     multiplierFilter,
+    billingUnitFilter,
+    availableBillingUnitCounts,
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
@@ -152,6 +151,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     setVendorFilter,
     setGroupFilter,
     setMultiplierFilter,
+    setBillingUnitFilter,
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
@@ -307,6 +307,26 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                     />
                   ))}
                 </FilterRow>
+                {portalTariffs && (availableBillingUnitCounts.size > 0 || billingUnitFilter !== FILTER_ALL) && (
+                  <FilterRow label={t('Billing Method')}>
+                    <CatalogFilterChip
+                      label={t('All Billing Methods')}
+                      selected={billingUnitFilter === FILTER_ALL}
+                      onClick={() => setBillingUnitFilter(FILTER_ALL)}
+                    />
+                    {BILLING_UNIT_FILTERS.filter((unit) =>
+                      (availableBillingUnitCounts.get(unit) ?? 0) > 0 || billingUnitFilter === unit
+                    ).map((unit) => (
+                      <CatalogFilterChip
+                        key={unit}
+                        label={billingLabel([unit], i18n.language === 'en')}
+                        selected={billingUnitFilter === unit}
+                        onClick={() => setBillingUnitFilter(unit)}
+                        count={availableBillingUnitCounts.get(unit) ?? 0}
+                      />
+                    ))}
+                  </FilterRow>
+                )}
                 {vendorFilter === FILTER_ALL ? (
                   <p className='text-muted-foreground m-0 text-xs leading-5 sm:pl-[5.75rem]'>
                     {t('Choose a vendor to see its groups.')}
@@ -323,13 +343,13 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                         <CatalogFilterChip
                           key={tier.key}
                           label={tier.label}
-                          title={[tier.label, tariffLabel(tier, i18n.language === 'en'), tier.description].filter(Boolean).join(' · ')}
+                          title={[tier.label, tariffLabel(tier), tier.description].filter(Boolean).join(' · ')}
                           selected={groupFilter === tier.key}
                           onClick={() => setGroupFilter(tier.key)}
                           suffix={
                             <>
                               {tier.isDefault && <span className='shrink-0 text-[11px] opacity-80'>{t('Default')}</span>}
-                              <GroupTariffBadges tier={tier} selected={groupFilter === tier.key} en={i18n.language === 'en'} />
+                              <GroupTariffBadges tier={tier} selected={groupFilter === tier.key} />
                             </>
                           }
                         />

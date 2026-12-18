@@ -23,6 +23,7 @@ For commercial licensing, please contact support@quantumnous.com
 'use client'
 import { useMemo } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { parseChannelGroupBillingUnit, type ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
 
 export interface PricingSearch {
   search?: string
@@ -30,6 +31,7 @@ export interface PricingSearch {
   vendor?: string
   group?: string
   multiplier?: string
+  billingUnit?: ChannelGroupBillingUnit
   quotaType?: string
   endpointType?: string
   tag?: string
@@ -50,6 +52,7 @@ export function useSearch(_opts?: { from?: string }): PricingSearch {
       vendor: str('vendor'),
       group: str('group'),
       multiplier: str('multiplier'),
+      billingUnit: parseChannelGroupBillingUnit(str('billingUnit')) ?? undefined,
       quotaType: str('quotaType'),
       endpointType: str('endpointType'),
       tag: str('tag'),

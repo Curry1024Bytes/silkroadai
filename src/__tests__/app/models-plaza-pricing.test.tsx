@@ -5,7 +5,12 @@ import { renderToString } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { PricingData, PricingModel } from '@newapi/features/pricing/types';
 import type { PerformanceSummary } from '@newapi/features/performance-metrics/types';
-import { filterAndSortModels, vendorFacets } from '@newapi/features/pricing/lib/filters';
+import {
+    billingUnitCounts,
+    filterAndSortModels,
+    filterByBillingUnit,
+    vendorFacets,
+} from '@newapi/features/pricing/lib/filters';
 import { usePricingData } from '@newapi/features/pricing/hooks/use-pricing-data';
 import '@newapi/i18n/config';
 import { ModelCard } from '@newapi/features/pricing/components/model-card';
@@ -210,7 +215,7 @@ describe('model plaza exact Portal tariffs', () => {
         expect(selected.counts.get('Anthropic')).toBe(2);
         expect(selected.groups.map((tier) => tier.key)).toEqual(['retail', 'deal', 'fast']);
         expect(selected.multipliers).toEqual([0.5]);
-        expect(tariffLabel(selected.groups[0], false)).toBe('按 Token');
+        expect(tariffLabel(selected.groups[0])).toBe('');
         expect(vendorFacets(models, catalogTiers, 'OpenAI').multipliers).toEqual([0.1, 0.2]);
     });
 
@@ -220,11 +225,11 @@ describe('model plaza exact Portal tariffs', () => {
         value.portal!.tiers = [{ ...tiers[0], multiplier: 1, billingUnits: ['token'] }];
         const facets = vendorFacets([value], tiers, 'Anthropic');
         expect(facets.multipliers).toEqual([1]);
-        expect(tariffLabel(facets.groups[0], false)).toBe('×1 · 按 Token');
-        expect(renderModelViews(value, 'retail').card).toContain('按 Token');
+        expect(tariffLabel(facets.groups[0])).toBe('×1');
+        expect(renderModelViews(value, 'retail').card).not.toContain('按 Token');
     });
 
-    it('summarizes only the units of the selected vendor and exact multiplier, without narrowing other options', () => {
+    it('summarizes the exact multiplier while retaining unit metadata and other options', () => {
         const token = model('gpt-5.5', { retail: regular });
         token.vendor_name = 'OpenAI';
         token.portal!.tiers = [{ ...tiers[0], multiplier: 1, billingUnits: ['token'] }];
@@ -239,9 +244,9 @@ describe('model plaza exact Portal tariffs', () => {
         const facets = (ratio: string) => vendorFacets([token, image, other], tiers, 'OpenAI', ratio);
         const selected = facets('1');
         expect(selected.multipliers).toEqual([0.8, 1]);
-        expect(tariffLabel(selected.groups[0], false)).toBe('×0.8–×1 · 按张 / 按 Token');
-        expect(tariffLabel(selected.visibleGroups[0], false)).toBe('×1 · 按 Token');
-        expect(tariffLabel(facets('0.8').visibleGroups[0], false)).toBe('×0.8 · 按张');
+        expect(tariffLabel(selected.groups[0])).toBe('×0.8–×1');
+        expect(tariffLabel(selected.visibleGroups[0])).toBe('×1');
+        expect(tariffLabel(facets('0.8').visibleGroups[0])).toBe('×0.8');
         expect(facets('0.9')).toMatchObject({ multiplierFilter: 'all', visibleGroups: selected.groups });
     });
 
@@ -254,13 +259,47 @@ describe('model plaza exact Portal tariffs', () => {
         });
         const facets = vendorFacets(values, tiers, 'Anthropic');
         expect(facets.multipliers).toEqual([0.414, 0.528, 1]);
-        expect(tariffLabel(facets.groups[0], false)).toBe('×0.414–×1');
+        expect(tariffLabel(facets.groups[0])).toBe('×0.414–×1');
         const matched = (multiplier: string) =>
             filterAndSortModels(values, { ...filters, vendor: 'Anthropic', group: 'retail', multiplier });
         expect(matched('0.45')).toEqual([]);
         expect(matched('1').map((m) => m.model_name)).toEqual(['claude-0']);
         expect(matched('0.414').map((m) => m.model_name)).toEqual(['claude-2']);
         expect(matched('0.528')).toHaveLength(2);
+    });
+    it('filters by one billing unit using the selected quote or the default quote for all groups', () => {
+        const tokenDefault = model('token-default');
+        tokenDefault.vendor_name = 'OpenAI';
+        tokenDefault.portal!.tiers = [
+            { ...tiers[0], multiplier: 1, billingUnits: ['token'] },
+            { ...tiers[1], multiplier: 0.8, billingUnits: ['image'] },
+        ];
+        const imageDefault = model('image-default');
+        imageDefault.vendor_name = 'OpenAI';
+        imageDefault.portal!.tiers = [
+            { ...tiers[0], multiplier: 1, billingUnits: ['image'] },
+            { ...tiers[1], multiplier: 0.8, billingUnits: ['token'] },
+        ];
+
+        expect(filterByBillingUnit([tokenDefault, imageDefault], 'token').map((row) => row.model_name)).toEqual([
+            'token-default',
+        ]);
+        expect(filterByBillingUnit([tokenDefault, imageDefault], 'image').map((row) => row.model_name)).toEqual([
+            'image-default',
+        ]);
+        expect(filterByBillingUnit([tokenDefault], 'image', 'deal')).toEqual([tokenDefault]);
+        expect(filterByBillingUnit([tokenDefault], 'invalid')).toEqual([]);
+        expect(billingUnitCounts([tokenDefault, imageDefault], 'OpenAI', 'all')).toEqual(
+            new Map([
+                ['token', 1],
+                ['image', 1],
+            ]),
+        );
+        expect(
+            filterAndSortModels([tokenDefault, imageDefault], { ...filters, billingUnit: 'image' }).map(
+                (row) => row.model_name,
+            ),
+        ).toEqual(['image-default']);
     });
     it.each([
         ['token', '按 Token', '百万 token'],
@@ -289,14 +328,14 @@ describe('model plaza exact Portal tariffs', () => {
         value.portal!.type = 'image-gen';
         value.portal!.tiers = [{ ...tiers[0], billingUnits: tariffUnits(price, 'image-gen') }];
         for (const html of Object.values(renderModelViews(value))) {
-            expect(html).toContain(label);
+            expect(html).not.toContain(label);
             expect(html).not.toMatch(/分组倍率|×1</);
         }
         value.portal!.tiers = [{ ...value.portal!.tiers[0], multiplier: 1 }];
         const views = renderModelViews(value);
         for (const html of Object.values(views)) {
             expect(html).toMatch(/×(?:<!-- -->)?1/);
-            expect(html).toContain(label);
+            expect(html).not.toContain(label);
         }
         expect(views.details).toContain(detail);
     });
@@ -305,7 +344,7 @@ describe('model plaza exact Portal tariffs', () => {
         value.portal!.tiers = [{ ...tiers[0], multiplier: 0.8, billingUnits: ['token'] }];
         value.portal!.breakdownByTier = { retail: { base: regular, dynamic: false, groupMultiplier: 0.6 } };
         const card = renderModelViews(value).card;
-        expect(card).toContain('按 Token');
+        expect(card).not.toContain('按 Token');
         expect(card).toContain('标准售价倍率');
         expect(card).toMatch(/×(?:<!-- -->)?0\.6<\/strong>/);
         value.portal!.pricesByTier.retail = {
@@ -319,7 +358,7 @@ describe('model plaza exact Portal tariffs', () => {
             },
         };
         for (const html of Object.values(renderModelViews(value))) {
-            expect(html).toContain('按 Token');
+            expect(html).not.toContain('按 Token');
             expect(html).toContain('×0.8');
             expect(html).toContain('专属倍率:0.75x');
         }

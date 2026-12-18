@@ -25,9 +25,11 @@ import {
 } from '../constants'
 import type { PricingModel } from '../types'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
+import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
+import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
 import { displayMultiplier, summarizeTariffs, tierMultipliers } from '@/lib/models/tariff-display'
 import { hasTaskUsageSchema } from './dynamic-price'
-import { comparePlazaPrices, plazaBillingKind } from '@/lib/models/plaza-pricing'
+import { comparePlazaPrices, plazaBillingKind, plazaQuote } from '@/lib/models/plaza-pricing'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
@@ -119,6 +121,38 @@ export function filterByGroup(
   return models.filter((m) => m.enable_groups?.includes(group))
 }
 
+/** Count exact billing units for the quote currently shown in each model. */
+export function billingUnitCounts(
+  models: PricingModel[],
+  vendor: string,
+  group: string,
+  multiplier: string = FILTER_ALL
+): Map<ChannelGroupBillingUnit, number> {
+  const scoped = filterByMultiplier(
+    filterByGroup(filterByVendor(models, vendor), group),
+    multiplier,
+    group
+  )
+  const counts = new Map<ChannelGroupBillingUnit, number>()
+  for (const model of scoped) {
+    const units = new Set(plazaQuote(model, group)?.tier?.billingUnits ?? [])
+    for (const unit of units) counts.set(unit, (counts.get(unit) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** Billing-unit filters follow the exact group quote shown (default group when all are selected). */
+export function filterByBillingUnit(
+  models: PricingModel[],
+  billingUnit: string,
+  group: string = FILTER_ALL
+): PricingModel[] {
+  if (billingUnit === FILTER_ALL) return models
+  const target = parseChannelGroupBillingUnit(billingUnit)
+  if (!target) return []
+  return models.filter((model) => plazaQuote(model, group)?.tier?.billingUnits?.includes(target))
+}
+
 /**
  * Filter models by quota type
  */
@@ -202,6 +236,7 @@ export function filterAndSortModels(
     vendor: string
     group: string
     multiplier?: string
+    billingUnit?: string
     quotaType: string
     endpointType: string
     tag: string
@@ -212,6 +247,7 @@ export function filterAndSortModels(
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
   result = filterByMultiplier(result, filters.multiplier ?? FILTER_ALL, filters.group)
+  result = filterByBillingUnit(result, filters.billingUnit ?? FILTER_ALL, filters.group)
   result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)

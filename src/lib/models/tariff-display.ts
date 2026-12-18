@@ -78,8 +78,8 @@ export function multiplierLabel(tier: BrowserTier): string {
     return values.length > 1 ? `${first}–×${formatTieredPrice(values[values.length - 1])}` : first;
 }
 
-export function tariffLabel(tier: BrowserTier, en: boolean): string {
-    return [multiplierLabel(tier), billingLabel(tier.billingUnits ?? [], en)].filter(Boolean).join(' · ');
+export function tariffLabel(tier: BrowserTier): string {
+    return multiplierLabel(tier);
 }
 
 /** Aggregate exact memberships only. Reset any broader summary before narrowing to one vendor. */
