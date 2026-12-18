@@ -58,13 +58,24 @@ def matching_hotfix_branch(sha, ci_runs, build_runs):
     return eligible[0] if eligible else None
 
 
+def operator_ssh_args(action, sha):
+    config = call(['ssh', '-G', HOST])
+    settings = dict(line.split(None, 1) for line in config.splitlines() if len(line.split(None, 1)) == 2)
+    hostname, username, port = settings.get('hostname', ''), settings.get('user', ''), settings.get('port', '')
+    if (not re.fullmatch(r'[A-Za-z0-9.-]+', hostname)
+            or not re.fullmatch(r'[A-Za-z0-9._-]+', username)
+            or not port.isdecimal() or not 0 < int(port) <= 65535):
+        raise RuntimeError('The release SSH alias did not resolve to a safe host, user and port')
+    return ['ssh', '-F', '/dev/null', '-T', '-i', str(KEY), '-S', 'none', '-p', port,
+            '-o', 'ControlMaster=no', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
+            '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes',
+            '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10', f'{username}@{hostname}', f'{action} {sha}']
+
+
 def remote(action, sha):
     if not KEY.is_file() or KEY.stat().st_mode & 0o077:
         raise RuntimeError('Dedicated release key is missing or has unsafe permissions')
-    args = ['ssh', '-T', '-i', str(KEY), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
-            '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes',
-            '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10', HOST, f'{action} {sha}']
-    return json.loads(call(args))
+    return json.loads(call(operator_ssh_args(action, sha)))
 
 
 def main():

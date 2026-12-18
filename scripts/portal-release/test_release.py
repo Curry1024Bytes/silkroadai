@@ -35,6 +35,18 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(release.matching_hotfix_branch(
             self.sha, [self.run_record(branch)], [self.run_record(branch)]), branch)
 
+    def test_operator_ssh_uses_dedicated_key_without_reusing_control_master(self):
+        config = 'hostname 103.214.172.38\nuser root\nport 22\nidentityfile ~/.ssh/llmroute_ed25519\n'
+        with patch.object(release, 'call', return_value=config):
+            args = release.operator_ssh_args('status', self.sha)
+        self.assertEqual(args[args.index('-F') + 1], '/dev/null')
+        self.assertEqual(args[args.index('-S') + 1], 'none')
+        self.assertIn('ControlMaster=no', args)
+        self.assertIn('IdentityAgent=none', args)
+        self.assertEqual(args[args.index('-i') + 1], str(release.KEY))
+        self.assertEqual(args[-2], 'root@103.214.172.38')
+        self.assertEqual(args[-1], f'status {self.sha}')
+
     def test_hotfix_rejects_ci_and_image_from_different_branches(self):
         self.assertIsNone(release.matching_hotfix_branch(
             self.sha, [self.run_record('codex/hotfix/claude-probe')],
