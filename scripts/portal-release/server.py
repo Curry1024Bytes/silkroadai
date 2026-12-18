@@ -143,10 +143,25 @@ def active() -> dict:
     require(re.fullmatch(r'[0-9a-f]{40}', revision) is not None, 'Active Portal has no release revision')
     config_label = state['Config']['Labels'].get('com.docker.compose.project.config_files') or ''
     files = [Path(item.strip()) for item in config_label.split(',')]
-    require(len(files) == 3 and files[:2] == [APP / name for name in COMPOSE_FILES]
-            and files[2].is_relative_to(ROOT) and files[2].name == 'release.yml'
+    require(len(files) >= 3 and files[:2] == [APP / name for name in COMPOSE_FILES]
+            and len(set(files)) == len(files)
             and all(path.resolve() == path and path.is_file() for path in files),
             'Active Compose files differ from the supported release layout')
+    release_images = []
+    for path in files[2:]:
+        require(path.is_relative_to(ROOT) and path.name == 'release.yml' and not path.is_symlink()
+                and path.stat().st_uid == os.geteuid() and path.stat().st_mode & 0o077 == 0,
+                'Active release override has unsafe ownership or permissions')
+        match = re.fullmatch(
+            r'services:\n  portal:\n    image: (llmroute-portal:[0-9a-f]{40})\n',
+            path.read_text(),
+        )
+        require(match is not None, 'Active release override contains unsupported settings')
+        release_images.append(match.group(1))
+    effective_image = inspect(release_images[-1], 'image')
+    require(effective_image.get('Id') == state['Image']
+            and release_images[-1] == image_ref(revision),
+            'Active Compose image differs from the running Portal image')
     return {'state': state, 'revision': revision, 'compose_files': files}
 
 

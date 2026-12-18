@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import types
 import unittest
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,27 +19,63 @@ spec.loader.exec_module(server)
 class ReleaseArtifactTests(unittest.TestCase):
     sha = 'a' * 40
 
-    def test_active_uses_compose_docker_label_configuration_order(self):
+    def test_active_accepts_verified_release_override_history(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             app = root / 'app'
             releases = root / 'releases'
             app.mkdir()
             releases.mkdir()
-            files = [app / name for name in server.COMPOSE_FILES] + [releases / 'release.yml']
-            for path in files:
+            files = [app / name for name in server.COMPOSE_FILES] + [
+                releases / f'release-{index}' / 'release.yml' for index in range(1, 4)
+            ]
+            for path in files[:2]:
                 path.touch()
+            for index, path in enumerate(files[2:], start=1):
+                path.parent.mkdir()
+                os.chmod(path.parent, 0o700)
+                path.write_text(
+                    f'services:\n  portal:\n    image: llmroute-portal:{index:040x}\n'
+                )
+                path.chmod(0o600)
             label = 'com.docker.compose.project.config_files'
             state = {
                 'State': {'Running': True, 'OOMKilled': False},
                 'RestartCount': 0,
-                'Config': {'Labels': {server.REVISION: self.sha, label: ','.join(map(str, files))}},
+                'Image': 'sha256:running-image',
+                'Config': {'Labels': {server.REVISION: f'{3:040x}', label: ','.join(map(str, files))}},
             }
             with patch.object(server, 'APP', app), patch.object(server, 'ROOT', releases), \
-                    patch.object(server, 'inspect', return_value=state):
+                    patch.object(server, 'inspect', side_effect=[state, {'Id': 'sha256:running-image'}]):
                 self.assertEqual(server.active()['compose_files'], files)
+            with patch.object(server, 'APP', app), patch.object(server, 'ROOT', releases), \
+                    patch.object(server, 'inspect', side_effect=[state, {'Id': 'sha256:running-image'}]):
                 state['Config']['Labels'][label] += ',' + str(files[-1])
                 with self.assertRaisesRegex(server.ReleaseError, 'supported release layout'):
+                    server.active()
+
+    def test_active_rejects_release_history_that_does_not_match_running_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            app, releases = root / 'app', root / 'releases'
+            app.mkdir()
+            release = releases / 'release'
+            release.mkdir(parents=True)
+            os.chmod(release, 0o700)
+            files = [app / name for name in server.COMPOSE_FILES] + [release / 'release.yml']
+            for path in files[:2]:
+                path.touch()
+            files[-1].write_text(f'services:\n  portal:\n    image: llmroute-portal:{self.sha}\n')
+            files[-1].chmod(0o600)
+            state = {
+                'State': {'Running': True, 'OOMKilled': False}, 'RestartCount': 0,
+                'Image': 'sha256:running-image',
+                'Config': {'Labels': {server.REVISION: self.sha,
+                                      'com.docker.compose.project.config_files': ','.join(map(str, files))}},
+            }
+            with patch.object(server, 'APP', app), patch.object(server, 'ROOT', releases), \
+                    patch.object(server, 'inspect', side_effect=[state, {'Id': 'sha256:other-image'}]):
+                with self.assertRaisesRegex(server.ReleaseError, 'Compose image differs'):
                     server.active()
 
     def test_formal_wait_checks_required_revision_before_probing(self):
