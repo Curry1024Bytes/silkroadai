@@ -43,7 +43,7 @@ async function dispatchProbe(
         if (!qualitySchedulersAvailable()) return;
         if (!(await markSending(id, lease.portal_user_id, credential.newapiTokenId, now))) return;
         const result = await executeProbe(
-            { origin, protocol: target.protocol, model: target.modelSlug, key: credential.key },
+            { id, origin, protocol: target.protocol, model: target.modelSlug, key: credential.key },
             async (receipt) => {
                 await prisma.modelPlatformProbe.updateMany({
                     where: { id, state: 'sending' },

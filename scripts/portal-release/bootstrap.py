@@ -32,10 +32,20 @@ def ensure_environment():
          '--input', '-'], stdin=json.dumps({'can_admins_bypass': False, 'deployment_branch_policy': {
              'protected_branches': False, 'custom_branch_policies': True}}))
     policies = json.loads(run(['gh', 'api', f'repos/{REPO}/environments/{ENVIRONMENT}/deployment-branch-policies']).stdout)
-    if not any(item.get('name') == 'dev' for item in policies.get('branch_policies', [])):
-        run(['gh', 'api', '--method', 'POST',
-             f'repos/{REPO}/environments/{ENVIRONMENT}/deployment-branch-policies',
-             '--input', '-'], stdin=json.dumps({'name': 'dev'}))
+    existing = {(item.get('name'), item.get('type')) for item in policies.get('branch_policies', [])}
+    allowed = (('dev', 'branch'), ('codex/hotfix/*', 'branch'))
+    endpoint = f'repos/{REPO}/environments/{ENVIRONMENT}/deployment-branch-policies'
+    for item in policies.get('branch_policies', []):
+        if (item.get('name'), item.get('type')) not in allowed:
+            policy_id = item.get('id')
+            if not isinstance(policy_id, int):
+                raise RuntimeError('Unexpected environment branch policy has no valid ID')
+            run(['gh', 'api', '--method', 'DELETE', f'{endpoint}/{policy_id}'])
+    for pattern, policy_type in allowed:
+        if (pattern, policy_type) not in existing:
+            run(['gh', 'api', '--method', 'POST',
+                 endpoint,
+                 '--input', '-'], stdin=json.dumps({'name': pattern, 'type': policy_type}))
 
 
 
@@ -144,7 +154,7 @@ def main():
         if remote_created:
             sp.run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', HOST_ALIAS,
                     'rm -rf /tmp/' + remote_tmp], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-    print(json.dumps({'host': 'DS7898', 'ci_key': 'environment-scoped to portal-candidate/dev; no local copy retained',
+    print(json.dumps({'host': 'DS7898', 'ci_key': 'environment-scoped to portal-candidate/dev and codex/hotfix/*; no local copy retained',
                       'operator_key': 'status/deploy only; local operator machine',
                       'host_key_pinned': True}))
 

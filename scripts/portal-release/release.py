@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPO = 'Curry1024Bytes/silkroadai'
 SHA_RE = re.compile(r'[0-9a-f]{40}')
+HOTFIX_BRANCH_RE = re.compile(r'codex/hotfix/[a-z0-9]+(?:-[a-z0-9]+)*')
 KEY = Path.home() / '.ssh/llmroute-release-operator'
 HOST = os.environ.get('DS7898_RELEASE_HOST', 'llmroute-new')
 
@@ -21,6 +22,40 @@ def call(args, *, capture=True):
 
 def gh_json(path):
     return json.loads(call(['gh', 'api', f'repos/{REPO}/{path}']))
+
+
+def latest_push_run(runs, sha, branch):
+    matching = [run for run in runs if run.get('head_sha') == sha and run.get('head_branch') == branch
+                and run.get('event') == 'push']
+    if not matching:
+        return None
+    return max(matching, key=lambda run: (
+        run.get('run_number', 0), run.get('run_attempt', 1), run.get('id', 0)))
+
+
+def run_succeeded(runs, sha, branch):
+    run = latest_push_run(runs, sha, branch)
+    return run is not None and run.get('status') == 'completed' and run.get('conclusion') == 'success'
+
+
+def matching_hotfix_branch(sha, ci_runs, build_runs):
+    ci_branches = {
+        run.get('head_branch') for run in ci_runs
+        if run.get('head_sha') == sha and run.get('event') == 'push'
+        and isinstance(run.get('head_branch'), str) and HOTFIX_BRANCH_RE.fullmatch(run['head_branch'])
+    }
+    build_branches = {
+        run.get('head_branch') for run in build_runs
+        if run.get('head_sha') == sha and run.get('event') == 'push'
+        and isinstance(run.get('head_branch'), str) and HOTFIX_BRANCH_RE.fullmatch(run['head_branch'])
+    }
+    eligible = sorted(
+        branch for branch in ci_branches & build_branches
+        if run_succeeded(ci_runs, sha, branch) and run_succeeded(build_runs, sha, branch))
+    if len(eligible) > 1:
+        raise RuntimeError(
+            'The hotfix SHA has successful runs on multiple hotfix branches; refusing ambiguous provenance')
+    return eligible[0] if eligible else None
 
 
 def remote(action, sha):
@@ -36,10 +71,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('status', 'deploy'))
     parser.add_argument('sha', nargs='?')
+    parser.add_argument('--channel', choices=('auto', 'dev', 'hotfix'), default='auto')
     parser.add_argument('--enable-experimental', action='store_true')
     args = parser.parse_args()
     if args.action == 'deploy' and not args.enable_experimental:
         parser.error('deploy requires --enable-experimental')
+    if args.action == 'deploy' and args.channel == 'hotfix' and args.sha is None:
+        parser.error('hotfix deploy requires an explicit full candidate SHA')
     dev = gh_json('git/ref/heads/dev')['object']['sha']
     sha = args.sha if args.sha is not None else dev
     if not SHA_RE.fullmatch(sha):
@@ -47,16 +85,27 @@ def main():
     if args.action == 'status':
         print(json.dumps(remote('status', sha), indent=2))
         return
-    if sha != dev:
-        raise RuntimeError('Refusing a stale candidate; deploy only the current dev SHA')
-    runs = gh_json('actions/workflows/ci.yml/runs?branch=dev&per_page=100')['workflow_runs']
-    ci = [run for run in runs if run['head_sha'] == sha and run['event'] == 'push']
-    if not ci or max(ci, key=lambda r: r['run_number'])['conclusion'] != 'success':
-        raise RuntimeError('The exact dev SHA does not have a successful push CI run')
-    images = gh_json('actions/workflows/build-native-amd64.yml/runs?branch=dev&per_page=100')['workflow_runs']
-    builds = [run for run in images if run['head_sha'] == sha and run['event'] == 'push']
-    if not builds or max(builds, key=lambda r: r['run_number'])['conclusion'] != 'success':
-        raise RuntimeError('The exact dev SHA does not have a successful image preparation run')
+    prod = gh_json('git/ref/heads/prod')['object']['sha']
+    if prod != sha:
+        raise RuntimeError('Fast-forward the exact approved candidate to prod before deploying')
+    ci_runs = gh_json(f'actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100')['workflow_runs']
+    build_runs = gh_json(f'actions/workflows/build-native-amd64.yml/runs?head_sha={sha}&per_page=100')['workflow_runs']
+    channel = args.channel
+    if channel == 'auto':
+        channel = 'dev' if sha == dev else 'hotfix'
+    if channel == 'dev':
+        if sha != dev:
+            raise RuntimeError('A dev release must be the exact current dev SHA')
+        if not run_succeeded(ci_runs, sha, 'dev'):
+            raise RuntimeError('The exact dev SHA does not have a successful push CI run')
+        if not run_succeeded(build_runs, sha, 'dev'):
+            raise RuntimeError('The exact dev SHA does not have a successful native image build run')
+    else:
+        branch = matching_hotfix_branch(sha, ci_runs, build_runs)
+        if branch is None:
+            raise RuntimeError(
+                'The exact prod SHA lacks successful CI and native image runs on the same '
+                'codex/hotfix/<slug> branch')
     staged = remote('status', sha)
     if staged.get('state') != 'ready':
         raise RuntimeError('The automatic candidate preparation is not ready')

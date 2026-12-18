@@ -1,11 +1,10 @@
 name: Build Portal release candidate (native amd64)
 
-# The default branch remains upstream-only main. Every dev push starts a
-# candidate build alongside CI for exactly the same commit. Use a dev push
-# or rerun that push's workflow to rebuild a candidate.
+# The default branch remains upstream-only main. Dev and controlled hotfix
+# pushes start candidate builds alongside CI for exactly the same commit.
 on:
     push:
-        branches: [dev]
+        branches: [dev, 'codex/hotfix/**']
     workflow_dispatch:
 
 permissions:
@@ -18,7 +17,9 @@ concurrency:
 
 jobs:
     image:
-        if: github.repository == 'Curry1024Bytes/silkroadai' && github.ref == 'refs/heads/dev'
+        if: >-
+            github.repository == 'Curry1024Bytes/silkroadai'
+            && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/codex/hotfix/'))
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         defaults:
@@ -28,17 +29,23 @@ jobs:
             DOCKER_BUILDKIT: '1'
 
         steps:
-            - name: Select the exact dev application commit
+            - name: Select the exact dev or hotfix application commit
               id: source
               env:
                   SOURCE_SHA: ${{ github.sha }}
+                  SOURCE_BRANCH: ${{ github.ref_name }}
               run: |
                   set -euo pipefail
                   if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
                     echo 'An exact 40-character application SHA is required.' >&2
                     exit 1
                   fi
+                  if [[ "$SOURCE_BRANCH" != dev && ! "$SOURCE_BRANCH" =~ ^codex/hotfix/[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+                    echo 'Only dev and codex/hotfix/<slug> refs may build release candidates.' >&2
+                    exit 1
+                  fi
                   printf 'sha=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+                  printf 'branch=%s\n' "$SOURCE_BRANCH" >> "$GITHUB_OUTPUT"
                   printf 'image=llmroute-portal:%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
             # actions/checkout v7.0.1, pinned to the official release commit.
@@ -59,6 +66,7 @@ jobs:
             - name: Verify native runner and release ancestry
               env:
                   SOURCE_SHA: ${{ steps.source.outputs.sha }}
+                  SOURCE_BRANCH: ${{ steps.source.outputs.branch }}
               run: |
                   set -euo pipefail
                   [[ "$(uname -s)" == 'Linux' && "$(uname -m)" == 'x86_64' ]]
@@ -68,11 +76,18 @@ jobs:
                     *) echo 'A native amd64 Docker daemon is required; no QEMU fallback.' >&2; exit 1 ;;
                   esac
                   [[ "$(git -C source rev-parse HEAD)" == "$SOURCE_SHA" ]]
-                  git -C source show-ref --verify --quiet refs/remotes/origin/dev
                   git -C source show-ref --verify --quiet refs/remotes/origin/prod
-                  git -C source merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/dev
                   git -C source merge-base --is-ancestor refs/remotes/origin/prod "$SOURCE_SHA"
+                  if [[ "$SOURCE_BRANCH" == dev ]]; then
+                    git -C source show-ref --verify --quiet refs/remotes/origin/dev
+                    git -C source merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/dev
+                  else
+                    branch_ref="refs/remotes/origin/$SOURCE_BRANCH"
+                    git -C source show-ref --verify --quiet "$branch_ref"
+                    [[ "$(git -C source rev-parse "$branch_ref")" == "$SOURCE_SHA" ]]
+                  fi
                   printf 'Application source: %s\n' "$SOURCE_SHA"
+                  printf 'Release channel: %s\n' "$SOURCE_BRANCH"
                   docker version --format 'Docker server: {{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
                   df -h "$RUNNER_TEMP"
 
@@ -189,17 +204,18 @@ jobs:
               timeout-minutes: 6
               env:
                   SOURCE_SHA: ${{ steps.source.outputs.sha }}
+                  SOURCE_BRANCH: ${{ steps.source.outputs.branch }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
                   # CI and the image build run concurrently. Candidate artifacts
-                  # are eligible for preparation only after the same dev SHA passes CI.
+                  # are eligible only after this exact branch/SHA push passes CI.
                   for attempt in {1..60}; do
                     ci_run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-                      -f branch=dev -f event=push -f head_sha="$SOURCE_SHA" \
-                      | jq -c --arg sha "$SOURCE_SHA" '[.workflow_runs[]
-                          | select(.head_branch == "dev" and .event == "push" and .head_sha == $sha)]
-                          | sort_by(.run_number) | last // empty')
+                      -f branch="$SOURCE_BRANCH" -f event=push -f head_sha="$SOURCE_SHA" \
+                      | jq -c --arg sha "$SOURCE_SHA" --arg branch "$SOURCE_BRANCH" '[.workflow_runs[]
+                          | select(.head_branch == $branch and .event == "push" and .head_sha == $sha)]
+                          | sort_by([.run_number, .run_attempt, .id]) | last // empty')
                     if [[ -n "$ci_run" ]]; then
                       ci_status=$(jq -r '.status' <<< "$ci_run")
                       if [[ "$ci_status" == 'completed' ]]; then
@@ -247,7 +263,7 @@ jobs:
             vars.DS7898_AUTO_PREPARE_ENABLED == 'true'
             && github.event_name == 'push'
             && github.repository == 'Curry1024Bytes/silkroadai'
-            && github.ref == 'refs/heads/dev'
+            && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/codex/hotfix/'))
         runs-on: ubuntu-24.04
         environment: portal-candidate
         timeout-minutes: 35

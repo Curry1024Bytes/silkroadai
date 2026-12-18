@@ -36,7 +36,8 @@ describe('platform sampling', () => {
         expect(protocolFor({ slug: 'claude-opus', vendor: 'anthropic', modality: 'chat' })).toBe('messages');
         expect(probeRequest('images', 'gpt-image-2').body).toMatchObject({ n: 1, size: '1024x1024', quality: 'low' });
         expect(probeRequest('responses', 'gpt-4o').body).toMatchObject({ max_output_tokens: 32 });
-        expect(probeRequest('messages', 'claude').body).toMatchObject({ max_tokens: 32 });
+        expect(probeRequest('chat', 'sample').body).toMatchObject({ max_tokens: 32 });
+        expect(probeRequest('messages', 'claude').body).toMatchObject({ max_tokens: 256 });
         expect(probeSettingsSchema.safeParse({ enabled: true, budget: 16, accountId: null }).success).toBe(false);
     });
     it('staggered, stable Beijing-hour slots and four image slots per day', () => {
@@ -70,7 +71,14 @@ describe('platform sampling', () => {
         expect(nextProbe(target, new Date(now.getTime() + 3600000), { ...old, actual_cny: null })).toBeNull();
     });
 });
-const args = { origin: 'https://test.invalid', key: 'fixture', model: 'example', protocol: 'responses' as const };
+const args = {
+    id: 'probe-1',
+    origin: 'https://test.invalid',
+    key: 'fixture',
+    model: 'example',
+    protocol: 'responses' as const,
+};
+const claude = { ...args, protocol: 'messages' as const, model: 'claude-fable-5' };
 function sse(events: unknown[]) {
     const response = new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
         headers: { 'content-type': 'text/event-stream', 'x-oneapi-request-id': 'rid-1' },
@@ -105,20 +113,97 @@ describe('lightweight protocol', () => {
         expect(receipt).toHaveBeenCalledWith({ requestId: 'rid-1', proxyRetried: false });
         expect(JSON.stringify(result)).not.toContain('one two');
     });
-    it('does not invent throughput for a single text chunk', async () => {
+    it('allows headroom for Claude and does not invent throughput for a single text chunk', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         sse([
             { type: 'message_start', message: { id: 'msg-abc' } },
             { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-            { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'one' } },
+            {
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'text_delta', text: 'one two three four five six seven eight nine ten' },
+            },
             { type: 'content_block_stop', index: 0 },
-            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } },
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 16 } },
             { type: 'message_stop' },
         ]);
-        expect(await executeProbe({ ...args, protocol: 'messages' }, async () => {})).toMatchObject({
+        expect(await executeProbe(claude, async () => {})).toMatchObject({
             state: 'passed',
             tps: null,
         });
+        expect(fetch).toHaveBeenCalledWith(
+            'https://test.invalid/v1/messages',
+            expect.objectContaining({
+                body: JSON.stringify(probeRequest('messages', claude.model).body),
+            }),
+        );
+        expect(warn).not.toHaveBeenCalled();
     });
+    it('rejects an HTTP 200 Claude stream stopped at max_tokens before any content', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const receipt = vi.fn().mockResolvedValue(undefined);
+        sse([
+            { type: 'message_start', message: { id: 'msg-abc' } },
+            { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 1 } },
+            { type: 'message_stop' },
+        ]);
+        expect(await executeProbe(claude, receipt)).toMatchObject({
+            state: 'failed',
+            reason: 'response_incomplete',
+            ttft_ms: null,
+            tps: null,
+        });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(receipt).toHaveBeenCalledWith({ requestId: 'rid-1', proxyRetried: false });
+        expect(warn).toHaveBeenCalledWith('[platform-probes] incomplete messages stream', {
+            id: 'probe-1',
+            reason: 'response_incomplete',
+            messageStarted: true,
+            messageStopped: true,
+            stopReason: 'max_tokens',
+            openBlocks: 0,
+            visibleChars: 0,
+            outputTokens: 1,
+        });
+    });
+    it.each([
+        ['end_turn', '', true, true, 'failed', 'no_answer'],
+        ['end_turn', 'partial', false, true, 'failed', 'response_incomplete'],
+        ['end_turn', 'partial', true, false, 'unknown', 'stream_interrupted'],
+        ['max_tokens', 'partial', true, true, 'failed', 'response_incomplete'],
+        ['unexpected-secret', 'partial', true, true, 'failed', 'response_incomplete'],
+    ] as const)(
+        'keeps incomplete Claude replies out of passed samples: %s, text=%s, blockStop=%s, messageStop=%s',
+        async (stop, text, blockStop, messageStop, state, reason) => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            sse([
+                { type: 'message_start', message: { id: 'private-msg-id' } },
+                {
+                    type: 'content_block_start',
+                    index: 0,
+                    content_block: { type: 'thinking', thinking: 'private-thinking' },
+                },
+                { type: 'content_block_stop', index: 0 },
+                { type: 'content_block_start', index: 1, content_block: { type: 'text', text } },
+                ...(blockStop ? [{ type: 'content_block_stop', index: 1 }] : []),
+                { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 3 } },
+                ...(messageStop ? [{ type: 'message_stop' }] : []),
+            ]);
+            const result = await executeProbe(claude, async () => {});
+            expect(result).toMatchObject({ state, reason });
+            expect(warn).toHaveBeenCalledWith('[platform-probes] incomplete messages stream', {
+                id: 'probe-1',
+                reason,
+                messageStarted: true,
+                messageStopped: messageStop,
+                stopReason: stop === 'unexpected-secret' ? 'other' : stop,
+                openBlocks: blockStop ? 0 : 1,
+                visibleChars: text.length,
+                outputTokens: 3,
+            });
+            expect(JSON.stringify([result, warn.mock.calls])).not.toMatch(/fixture|partial|private-|unexpected-secret/);
+        },
+    );
     it('does not follow image links or accept an empty success envelope', async () => {
         const send = vi
             .fn()
