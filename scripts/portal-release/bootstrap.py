@@ -49,6 +49,15 @@ def ensure_environment():
 
 
 
+def select_ed25519_host_key(output, hostname):
+    keys = [line.split() for line in output.splitlines()
+            if line and not line.startswith('#') and len(line.split()) >= 3
+            and line.split()[1] == 'ssh-ed25519']
+    if len(keys) != 1:
+        raise RuntimeError('A unique pinned ED25519 host key is required for llmroute-new')
+    return hostname + ' ' + ' '.join(keys[0][1:3])
+
+
 def ssh_string(value: bytes) -> bytes:
     return struct.pack('>I', len(value)) + value
 
@@ -97,11 +106,8 @@ def main():
     username = next((line.split(maxsplit=1)[1] for line in ssh_config if line.startswith('user ')), '')
     if not hostname or username != 'root' or any(char.isspace() for char in hostname):
         raise RuntimeError('The llmroute-new SSH alias must resolve to the root release host')
-    known_hosts = run(['ssh-keygen', '-F', hostname, '-f', str(KNOWN)]).stdout.splitlines()
-    lines = [line.split() for line in known_hosts if line and not line.startswith('#')]
-    if len(lines) != 1 or not lines[0][1].startswith('ssh-ed25519'):
-        raise RuntimeError('A unique pinned ED25519 host key is required for llmroute-new')
-    hostkey = hostname + ' ' + ' '.join(lines[0][1:])
+    known_hosts = run(['ssh-keygen', '-F', hostname, '-f', str(KNOWN)]).stdout
+    hostkey = select_ed25519_host_key(known_hosts, hostname)
     release_host = 'root@' + hostname
     SSH.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SSH, 0o700)
