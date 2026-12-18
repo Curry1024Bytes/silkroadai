@@ -278,17 +278,20 @@ jobs:
         steps:
             - name: Load the restricted SSH identity into an ephemeral agent
               env:
-                  DEPLOY_KEY: ${{ secrets.DS7898_RELEASE_KEY }}
+                  DEPLOY_KEY_B64: ${{ secrets.DS7898_RELEASE_KEY_B64 }}
                   DEPLOY_HOST_KEY: ${{ vars.DS7898_RELEASE_HOSTKEY }}
               run: |
                   set -euo pipefail
-                  [[ -n "$DEPLOY_KEY" && -n "$DEPLOY_HOST_KEY" ]]
+                  [[ -n "$DEPLOY_KEY_B64" && -n "$DEPLOY_HOST_KEY" ]]
                   [[ "$DEPLOY_HOST" =~ ^root@[A-Za-z0-9.-]+$ ]]
                   [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
                   install -d -m 700 "$RUNNER_TEMP/release-ssh"
                   eval "$(ssh-agent -s)" > /dev/null
-                  printf '%s' "$DEPLOY_KEY" | ssh-add - > /dev/null
-                  unset DEPLOY_KEY
+                  if ! printf '%s' "$DEPLOY_KEY_B64" | base64 --decode | ssh-add - > /dev/null; then
+                    echo 'The restricted release identity could not be decoded or loaded.' >&2
+                    exit 1
+                  fi
+                  unset DEPLOY_KEY_B64
                   printf 'SSH_AUTH_SOCK=%s\n' "$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
                   printf 'SSH_AGENT_PID=%s\n' "$SSH_AGENT_PID" >> "$GITHUB_ENV"
                   printf '%s\n' "$DEPLOY_HOST_KEY" > "$RUNNER_TEMP/release-ssh/known_hosts"

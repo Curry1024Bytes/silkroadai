@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One-time setup of stage-only GitHub and operator-only SSH release keys."""
+import base64
 import json
 import os
 import re
@@ -18,6 +19,7 @@ KNOWN = SSH / 'known_hosts'
 HOST_ALIAS = 'llmroute-new'
 ENVIRONMENT = 'portal-candidate'
 SECRET = 'DS7898_RELEASE_KEY'
+SECRET_B64 = 'DS7898_RELEASE_KEY_B64'
 
 
 def run(args, *, stdin=None, capture=True, check=True):
@@ -56,7 +58,7 @@ def select_ed25519_host_key(output, hostname):
     return hostname + ' ' + ' '.join(keys[0][1:3])
 
 
-def generate_ci_key_in_memory() -> tuple[str, str]:
+def generate_ci_key_ephemerally() -> tuple[str, str]:
     # Use OpenSSH's own serializer and keep its temporary key file private and short-lived.
     with tempfile.TemporaryDirectory(prefix='llmroute-release-key-') as directory:
         os.chmod(directory, 0o700)
@@ -67,6 +69,10 @@ def generate_ci_key_in_memory() -> tuple[str, str]:
         public_path = private_path.with_suffix('.pub')
         os.chmod(public_path, 0o600)
         return private_path.read_text(), public_path.read_text().strip()
+
+
+def encode_ci_key_secret(private_key):
+    return base64.b64encode(private_key.encode('utf-8')).decode('ascii')
 
 def main():
     if sys.argv[1:] != ['--enable-experimental']:
@@ -98,15 +104,21 @@ def main():
     operator_public = OPERATOR_KEY.with_suffix('.pub').read_text().strip()
 
     ensure_environment()
-    ci_private, ci_public = generate_ci_key_in_memory()
-    run(['gh', 'secret', 'set', SECRET, '--repo', REPO, '--env', ENVIRONMENT],
-        stdin=ci_private, capture=False)
+    ci_private, ci_public = generate_ci_key_ephemerally()
+    run(['gh', 'secret', 'set', SECRET_B64, '--repo', REPO, '--env', ENVIRONMENT],
+        stdin=encode_ci_key_secret(ci_private), capture=False)
     del ci_private
 
-    # Remove the old repository-wide secret as soon as the narrower replacement exists.
+    # Keep only the environment-scoped single-line secret, avoiding multiline transport.
     existing = run(['gh', 'api', f'repos/{REPO}/actions/secrets', '--jq', '.secrets[].name']).stdout.splitlines()
-    if SECRET in existing:
-        run(['gh', 'secret', 'delete', SECRET, '--repo', REPO], capture=False)
+    for legacy in (SECRET, SECRET_B64):
+        if legacy in existing:
+            run(['gh', 'secret', 'delete', legacy, '--repo', REPO], capture=False)
+    env_existing = run(['gh', 'secret', 'list', '--repo', REPO, '--env', ENVIRONMENT,
+                        '--json', 'name']).stdout
+    env_names = {item['name'] for item in json.loads(env_existing)}
+    if SECRET in env_names:
+        run(['gh', 'secret', 'delete', SECRET, '--repo', REPO, '--env', ENVIRONMENT], capture=False)
     for legacy in (CI_KEY, CI_KEY.with_suffix('.pub')):
         if legacy.exists():
             if legacy.is_symlink() or not legacy.is_file() or legacy.stat().st_uid != os.getuid():

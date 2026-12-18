@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import unittest
 from pathlib import Path
@@ -32,6 +33,16 @@ class SelectEd25519HostKeyTests(unittest.TestCase):
                 RuntimeError, 'unique pinned ED25519 host key'
             ):
                 BOOTSTRAP.select_ed25519_host_key(output, '103.214.172.38')
+
+
+class EncodeCiKeySecretTests(unittest.TestCase):
+    def test_encodes_multiline_private_key_as_single_line_base64(self):
+        private_key = '-----BEGIN OPENSSH PRIVATE KEY-----\nprivate\n-----END OPENSSH PRIVATE KEY-----\n'
+
+        encoded = BOOTSTRAP.encode_ci_key_secret(private_key)
+
+        self.assertNotIn('\n', encoded)
+        self.assertEqual(base64.b64decode(encoded).decode('utf-8'), private_key)
 
 
 if __name__ == '__main__':
