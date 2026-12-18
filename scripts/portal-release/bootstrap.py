@@ -3,11 +3,9 @@
 import json
 import os
 import re
-import secrets
-import shutil
-import struct
 import subprocess as sp
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -58,40 +56,17 @@ def select_ed25519_host_key(output, hostname):
     return hostname + ' ' + ' '.join(keys[0][1:3])
 
 
-def ssh_string(value: bytes) -> bytes:
-    return struct.pack('>I', len(value)) + value
-
-
 def generate_ci_key_in_memory() -> tuple[str, str]:
-    node = shutil.which('node')
-    if not node:
-        raise RuntimeError('Node.js is required to create the CI key without a disk copy')
-    script = ("const{generateKeyPairSync}=require('node:crypto');"
-              "const k=generateKeyPairSync('ed25519');"
-              "process.stdout.write(JSON.stringify({priv:k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64'),"
-              "pub:k.publicKey.export({format:'der',type:'spki'}).toString('base64')}));")
-    generated = json.loads(run([node, '-e', script]).stdout)
-    private_der = __import__('base64').b64decode(generated['priv'], validate=True)
-    public_der = __import__('base64').b64decode(generated['pub'], validate=True)
-    if len(private_der) < 32 or len(public_der) < 32:
-        raise RuntimeError('Node.js returned an invalid Ed25519 key')
-    seed, public = private_der[-32:], public_der[-32:]
-    key_type = b'ssh-ed25519'
-    public_blob = ssh_string(key_type) + ssh_string(public)
-    check = secrets.token_bytes(4)
-    private_block = (check + check + ssh_string(key_type) + ssh_string(public)
-                     + ssh_string(seed + public) + ssh_string(b'llmroute-release-ci'))
-    padding = 8 - len(private_block) % 8
-    private_block += bytes(range(1, padding + 1))
-    openssh = (b'openssh-key-v1\0' + ssh_string(b'none') + ssh_string(b'none')
-               + ssh_string(b'') + struct.pack('>I', 1) + ssh_string(public_blob)
-               + ssh_string(private_block))
-    encoded = __import__('base64').b64encode(openssh).decode('ascii')
-    private_key = ('-----BEGIN OPENSSH PRIVATE KEY-----\n'
-                   + '\n'.join(encoded[index:index + 70] for index in range(0, len(encoded), 70))
-                   + '\n-----END OPENSSH PRIVATE KEY-----\n')
-    public_key = 'ssh-ed25519 ' + __import__('base64').b64encode(public_blob).decode('ascii') + ' llmroute-release-ci'
-    return private_key, public_key
+    # Use OpenSSH's own serializer and keep its temporary key file private and short-lived.
+    with tempfile.TemporaryDirectory(prefix='llmroute-release-key-') as directory:
+        os.chmod(directory, 0o700)
+        private_path = Path(directory) / 'ci'
+        run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'llmroute-release-ci',
+             '-f', str(private_path)])
+        os.chmod(private_path, 0o600)
+        public_path = private_path.with_suffix('.pub')
+        os.chmod(public_path, 0o600)
+        return private_path.read_text(), public_path.read_text().strip()
 
 def main():
     if sys.argv[1:] != ['--enable-experimental']:

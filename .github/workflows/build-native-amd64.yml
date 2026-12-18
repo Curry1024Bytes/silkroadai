@@ -287,7 +287,7 @@ jobs:
                   [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
                   install -d -m 700 "$RUNNER_TEMP/release-ssh"
                   eval "$(ssh-agent -s)" > /dev/null
-                  printf '%s' "$DEPLOY_KEY" | ssh-add - > /dev/null 2>&1
+                  printf '%s' "$DEPLOY_KEY" | ssh-add - > /dev/null
                   unset DEPLOY_KEY
                   printf 'SSH_AUTH_SOCK=%s\n' "$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
                   printf 'SSH_AGENT_PID=%s\n' "$SSH_AGENT_PID" >> "$GITHUB_ENV"
