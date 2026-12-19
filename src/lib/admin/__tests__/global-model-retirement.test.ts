@@ -44,7 +44,7 @@ function channel(id: number, models: unknown = 'portal-model,vendor-model,keep')
         status: 1,
         key: `secret-${id}`,
         models,
-        model_mapping: JSON.stringify({ 'portal-model': 'vendor-model', keep: 'vendor-keep' }),
+        model_mapping: JSON.stringify({ 'portal-model': 'vendor-model', keep: 'vendor-keep' }) as unknown,
         model_ratio: { 'vendor-model': 1 },
     };
 }
@@ -102,7 +102,7 @@ describe('global model retirement', () => {
             model_ratio: { 'vendor-model': 1 },
             key: 'secret-10',
         });
-        expect(liveChannels.get(20)?.models).toEqual(['keep']);
+        expect(liveChannels.get(20)?.models).toBe('keep');
         expect(mocks.db.catalogModel.update).toHaveBeenCalledWith({
             where: { id: model.id, tenant_id: PLATFORM_TENANT_ID, updated_at: model.updated_at },
             data: {
@@ -112,6 +112,21 @@ describe('global model retirement', () => {
                 pending_upstream_map: {},
             },
         });
+    });
+
+    it('writes null model mappings back as the new-api string format', async () => {
+        liveChannels = new Map([[10, { ...channel(10), model_mapping: null }]]);
+        mocks.listChannels.mockImplementation(async () => [...liveChannels.values()]);
+        mocks.getChannel.mockImplementation(async (id: number) => structuredClone(liveChannels.get(id)));
+        mocks.updateChannel.mockImplementation(async (updated: ReturnType<typeof channel>) => {
+            liveChannels.set(updated.id, updated);
+        });
+
+        const preview = await previewGlobalModelRetirement(model.id);
+        await applyGlobalModelRetirement(model.id, preview.preview_token);
+
+        expect(liveChannels.get(10)).toMatchObject({ models: 'keep', model_mapping: '{}' });
+        expect(typeof liveChannels.get(10)?.model_mapping).toBe('string');
     });
 
     it('does not modify Portal when a channel write is only partially verified and can resume from a fresh preview', async () => {

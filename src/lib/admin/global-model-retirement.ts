@@ -216,12 +216,17 @@ function channelMatchesSnapshot(current: NewApiChannel, expected: NewApiChannel)
     return canonical(relevantChannel(current)) === canonical(relevantChannel(expected));
 }
 
-function modelsValue(format: 'string' | 'array', models: string[]): string | string[] {
-    return format === 'array' ? models : models.join(',');
+function modelsValue(_format: 'string' | 'array', models: string[]): string {
+    // new-api's Channel.Models is a Go string, so always use its wire format
+    // even if the planner accepted an array-shaped source for compatibility.
+    return models.join(',');
 }
 
-function mappingValue(format: 'string' | 'object', mapping: Record<string, string>): string | Record<string, string> {
-    return format === 'string' ? JSON.stringify(mapping) : mapping;
+function mappingValue(_format: 'string' | 'object', mapping: Record<string, string>): string {
+    // new-api's Channel.ModelMapping is *string. A null read is valid and is
+    // parsed by the planner as an empty object, but sending `{}` back is an
+    // invalid JSON type and the API rejects the channel update with HTTP 200.
+    return JSON.stringify(mapping);
 }
 
 function channelStateMatches(channel: NewApiChannel, change: GlobalRetirementChannelChange): boolean {
