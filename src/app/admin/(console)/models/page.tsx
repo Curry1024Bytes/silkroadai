@@ -6,6 +6,9 @@ import PayPageLayout from '@/components/PayPageLayout';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import ModelPublishDialog from '@/components/admin/ModelPublishDialog';
 import type { ModelPublishPreview, ModelPublishSelection } from '@/lib/admin/model-publish';
+import GlobalModelRetirementDialog, {
+    type GlobalModelRetirementPreview,
+} from '@/components/admin/GlobalModelRetirementDialog';
 import { StudioCell, StudioDialog, useStudioSettings } from '@/components/admin/StudioModelSettings';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import PaginationBar from '@/components/PaginationBar';
@@ -122,6 +125,11 @@ function getTexts(locale: Locale) {
               archiveFailed: 'Failed to update archive status',
               edit: 'Edit',
               delete: 'Delete',
+              globalRetire: 'Retire globally',
+              globalRetiring: 'Loading preview…',
+              globalRetireFailed: 'Failed to prepare global retirement',
+              globalRetireSuccess:
+                  'The model was removed from Portal routing and affected new-api channels. Pricing history was preserved.',
               deleteConfirm: (slug: string) => `Are you sure you want to delete the model "${slug}"?`,
               fieldSlug: 'Slug',
               fieldSlugHint: 'Unique identifier, cannot be changed after creation.',
@@ -198,6 +206,10 @@ function getTexts(locale: Locale) {
               archiveFailed: '更新归档状态失败',
               edit: '编辑',
               delete: '删除',
+              globalRetire: '全局下架',
+              globalRetiring: '正在读取影响…',
+              globalRetireFailed: '无法准备全局下架预览',
+              globalRetireSuccess: '模型已从 Portal 路由和受影响的 new-api 渠道下架，价格历史已保留。',
               deleteConfirm: (slug: string) => `确定要删除模型「${slug}」吗？`,
               fieldSlug: 'Slug',
               fieldSlugHint: '唯一标识,创建后不可修改。',
@@ -307,6 +319,10 @@ function ModelsContent() {
     const [publishApplying, setPublishApplying] = useState(false);
     const [descriptionSyncing, setDescriptionSyncing] = useState(false);
     const [publishError, setPublishError] = useState('');
+    const [retirementPreview, setRetirementPreview] = useState<GlobalModelRetirementPreview | null>(null);
+    const [retirementLoadingId, setRetirementLoadingId] = useState<string | null>(null);
+    const [retirementApplying, setRetirementApplying] = useState(false);
+    const [retirementError, setRetirementError] = useState('');
     const [notice, setNotice] = useState('');
 
     // ── Fetch models ──
@@ -578,6 +594,65 @@ function ModelsContent() {
             fetchModels();
         } catch {
             setError(t.archiveFailed);
+        }
+    };
+
+    const previewGlobalRetirement = async (model: CatalogModel) => {
+        setRetirementLoadingId(model.id);
+        setRetirementError('');
+        setError('');
+        setNotice('');
+        try {
+            const response = await fetch(`/api/admin/models/${model.id}/global-retire`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+            });
+            const data = (await response.json().catch(() => ({}))) as {
+                preview?: GlobalModelRetirementPreview;
+                message?: string;
+                error?: string;
+            };
+            if (!response.ok || !data.preview) {
+                const message = data.message || data.error || t.globalRetireFailed;
+                if (retirementPreview?.model.id === model.id) setRetirementError(message);
+                else setError(message);
+                return;
+            }
+            setRetirementPreview(data.preview);
+        } catch {
+            if (retirementPreview?.model.id === model.id) setRetirementError(t.globalRetireFailed);
+            else setError(t.globalRetireFailed);
+        } finally {
+            setRetirementLoadingId(null);
+        }
+    };
+
+    const applyGlobalRetirement = async (previewToken: string) => {
+        if (!retirementPreview || retirementApplying || retirementPreview.blockers.length > 0) return;
+        setRetirementApplying(true);
+        setRetirementError('');
+        try {
+            const response = await fetch(`/api/admin/models/${retirementPreview.model.id}/global-retire?dryRun=false`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ preview_token: previewToken }),
+            });
+            const data = (await response.json().catch(() => ({}))) as { message?: string; error?: string };
+            if (!response.ok) {
+                setRetirementError(data.message || data.error || t.globalRetireFailed);
+                return;
+            }
+            setRetirementPreview(null);
+            setRetirementError('');
+            setNotice(t.globalRetireSuccess);
+            await fetchModels();
+        } catch {
+            setRetirementError(t.globalRetireFailed);
+        } finally {
+            setRetirementApplying(false);
         }
     };
 
@@ -1000,6 +1075,23 @@ function ModelsContent() {
                                                 >
                                                     {t.delete}
                                                 </button>
+                                                {model.tenant_id === PLATFORM_TENANT_ID && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={retirementLoadingId === model.id}
+                                                        onClick={() => void previewGlobalRetirement(model)}
+                                                        className={[
+                                                            'rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-50',
+                                                            isDark
+                                                                ? 'text-orange-300 hover:bg-orange-500/20'
+                                                                : 'text-orange-700 hover:bg-orange-50',
+                                                        ].join(' ')}
+                                                    >
+                                                        {retirementLoadingId === model.id
+                                                            ? t.globalRetiring
+                                                            : t.globalRetire}
+                                                    </button>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
@@ -1037,6 +1129,24 @@ function ModelsContent() {
                     error={publishError}
                     onCancel={() => setPublishPreview(null)}
                     onConfirm={applyPublish}
+                />
+            )}
+
+            {retirementPreview && (
+                <GlobalModelRetirementDialog
+                    key={retirementPreview.preview_token}
+                    preview={retirementPreview}
+                    locale={locale}
+                    isDark={isDark}
+                    applying={retirementApplying}
+                    refreshing={retirementLoadingId === retirementPreview.model.id}
+                    error={retirementError}
+                    onCancel={() => setRetirementPreview(null)}
+                    onRefresh={() => {
+                        const model = models.find((item) => item.id === retirementPreview.model.id);
+                        if (model) void previewGlobalRetirement(model);
+                    }}
+                    onConfirm={(previewToken) => void applyGlobalRetirement(previewToken)}
                 />
             )}
 
