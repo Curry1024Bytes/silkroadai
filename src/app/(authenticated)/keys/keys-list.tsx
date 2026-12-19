@@ -28,6 +28,7 @@ import { Check, Clipboard, Eye, KeyRound, Pencil, Plus, Trash2 } from 'lucide-re
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { formatTieredPrice } from '@/lib/models/tiered-pricing-details';
+import { copyTextWithAsyncValue } from '@/lib/copy-text';
 
 export interface OfficialKeyPricing {
     /** null means only individual models have a dedicated official-price rule. */
@@ -694,13 +695,15 @@ export function KeysList({
         if (actionsDisabled || busyId) return;
         setBusyId(id);
         setGlobalError(null);
-        const sk = await fetchFullKey(id);
-        if (!sk) {
-            setBusyId(null);
-            return;
-        }
         try {
-            await navigator.clipboard.writeText(sk);
+            // Begin the clipboard operation synchronously with the user's click,
+            // before fetchFullKey performs its network request.
+            const { text: sk, copied: copySucceeded } = await copyTextWithAsyncValue(() => fetchFullKey(id));
+            if (!sk) return;
+            if (!copySucceeded) {
+                setGlobalError(t.copyFailed);
+                return;
+            }
             setCopied((prev) => ({ ...prev, [id]: true }));
             setTimeout(() => {
                 setCopied((prev) => {
@@ -711,8 +714,9 @@ export function KeysList({
             }, COPIED_TOAST_MS);
         } catch {
             setGlobalError(t.copyFailed);
+        } finally {
+            setBusyId(null);
         }
-        setBusyId(null);
     }
 
     async function handleRevoke(id: string) {
