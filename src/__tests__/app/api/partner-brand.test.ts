@@ -109,7 +109,7 @@ describe('partner brand', () => {
         },
     );
 
-    it('trims solid-color whitespace around an uploaded logo before publishing it', async () => {
+    it('preserves the full frame of an uploaded logo with solid-color margins', async () => {
         const logo = await sharp({
             create: { width: 800, height: 400, channels: 3, background: '#ffffff' },
         })
@@ -132,7 +132,7 @@ describe('partner brand', () => {
         expect(response.status).toBe(200);
         const stored = await asset(brand.logo_url!);
         const metadata = await sharp(await stored.arrayBuffer()).metadata();
-        expect(metadata).toMatchObject({ width: 320, height: 80 });
+        expect(metadata).toMatchObject({ width: 800, height: 400 });
     });
 
     it('rejects invalid files, mismatched types, oversized dimensions, malformed forms and conflicting fields before writing', async () => {

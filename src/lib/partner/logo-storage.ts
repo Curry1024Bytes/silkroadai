@@ -48,7 +48,6 @@ export async function encodePartnerLogo(file: File) {
         if (`image/${metadata.format}` !== signature || (metadata.pages ?? 1) > 1) return null;
         return await image
             .rotate()
-            .trim({ threshold: 20 })
             .resize(1024, 512, { fit: 'inside', withoutEnlargement: true })
             .webp({ quality: 88 })
             .toBuffer();
