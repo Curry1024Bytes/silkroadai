@@ -1,4 +1,5 @@
 import 'server-only';
+import { AIGAS_SEEDANCE_CALL_GROUP } from '@/lib/aigas-seedance-call';
 import type { ChannelGroup, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
@@ -144,7 +145,8 @@ async function pauseStaleInternalSources(source: MirrorSource): Promise<void> {
 /** Keys and financial history are stable; a removed group becomes an archived registry entry. */
 export function planGroupMirror(rows: MirrorRow[], source: MirrorSource) {
     const updates: { row: MirrorRow; data: MirrorValues }[] = [];
-    const creates: (MirrorValues & { key: string; newapi_group: string; tier_level: number })[] = [];
+    const creates: (MirrorValues & { key: string; newapi_group: string; tier_level: number; billing_unit?: 'call' })[] =
+        [];
     const used = new Set(rows.map((row) => row.key));
     const covered = new Set<string>();
     const live = new Map(source.groups.map((group) => [group.name, group]));
@@ -183,6 +185,7 @@ export function planGroupMirror(rows: MirrorRow[], source: MirrorSource) {
         creates.push({
             key,
             newapi_group: group.name,
+            ...(group.name === AIGAS_SEEDANCE_CALL_GROUP && { billing_unit: 'call' as const }),
             display_name: group.label,
             enabled: group.selectable,
             newapi_channel_ids: group.channels,

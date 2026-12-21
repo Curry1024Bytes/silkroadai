@@ -7,6 +7,11 @@ import { VIDEO_TOKEN_COMBOS } from '@/lib/admin/pricing-video-token-expression';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 
+const mockCallRetail = vi.fn();
+vi.mock('@/lib/admin/aigas-seedance-call-retail', () => ({
+    loadAigasSeedanceCallRetail: (...args: unknown[]) => mockCallRetail(...args),
+}));
+
 const mockModels = vi.fn();
 const mockGroups = vi.fn();
 const mockCostRules = vi.fn();
@@ -942,4 +947,32 @@ it('only folds priced SD special conditions into the partner model and hides an 
         resolution_prices: { '480p': 0.5 },
         reference_video_prices: {},
     });
+});
+it('shows only matched, active call-video prices in the dedicated platform group', async () => {
+    const sku = 'sd-2.5-480-fixed';
+    const membership = { sale: { channel_id: 1, upstream_model: sku } };
+    const details = { version: 1, mode: 'media', unit: 'cny_per_request', default_price: 2.4, resolution_prices: {} };
+    const callPrice = { ...price('sale', null, null), billing_details: details };
+    const owner = group('sale', 1, { newapi_group: 'SD特惠-按次', billing_unit: 'call' });
+    const item = model(sku, membership, [callPrice]);
+    mockCallRetail.mockResolvedValue([{ sku, ready: true, price: 2.4, channel_id: 1 }]);
+    catalogFixture([item], [owner]);
+    expect((await loadBrowserCatalog()).models).toMatchObject([
+        { slug: sku, pricesByTier: { sale: { billing_details: details } } },
+    ]);
+    expect((await loadBrowserCatalog('user', { partner: partnerDisplay(['sale']) })).models).toEqual([]);
+    for (const row of [
+        { ...item, archived: true },
+        model(sku, membership, []),
+        model(sku, { sale: route(1) }, [callPrice]),
+        model(sku, membership, [{ ...callPrice, billing_details: { ...details, default_price: 1 } }]),
+        model(sku, membership, [{ ...callPrice, billing_details: { ...details, unit: 'cny_per_second' } }]),
+    ]) {
+        catalogFixture([row], [owner]);
+        expect((await loadBrowserCatalog()).models).toEqual([]);
+    }
+    for (const invalid of [{ billing_unit: 'second' }, { newapi_group: 'SD特惠' }]) {
+        catalogFixture([item], [{ ...owner, ...invalid }]);
+        expect((await loadBrowserCatalog()).models).toEqual([]);
+    }
 });

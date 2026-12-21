@@ -1,4 +1,9 @@
 import 'server-only';
+import {
+    AIGAS_SEEDANCE_CALL_GROUP,
+    isAigasSeedanceCallModel,
+    isolatedSeedanceCallChannel,
+} from '@/lib/aigas-seedance-call';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { inferVendor, isImageModel, toDisplayName } from '@/lib/newapi/import-catalog';
 import { readSyncPrice } from '@/lib/newapi/catalog-sync-prices';
@@ -329,7 +334,7 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
                 newapi_channel_ids: ids,
                 enabled: false,
                 is_default: false,
-                billing_unit: null,
+                billing_unit: name === AIGAS_SEEDANCE_CALL_GROUP ? 'call' : null,
                 tier_level: level++,
                 updated_at: '',
             };
@@ -409,9 +414,25 @@ export function buildNewApiSyncPlan(state: SyncState, source: NewApiSyncSource, 
         group.newapi_channel_ids.find((id) => sellable(group.key, { channel_id: id, upstream_model: upstream }));
 
     // 3. Models: sold while any tier sells them, published once a tier also has a valid price.
+    const callChannel = isolatedSeedanceCallChannel(source.channels);
     const priceStatus = (model: SyncModel, tier: string, mapping: UpstreamMapLike[string]): PriceStatus => {
         const group = byKey.get(tier)!;
         const { channel_id: channelId, upstream_model: upstream } = mapping;
+        if (
+            isAigasSeedanceCallModel(model.slug) ||
+            isAigasSeedanceCallModel(upstream) ||
+            group.newapi_group === AIGAS_SEEDANCE_CALL_GROUP
+        ) {
+            if (
+                model.slug !== upstream ||
+                !isAigasSeedanceCallModel(upstream) ||
+                group.newapi_group !== AIGAS_SEEDANCE_CALL_GROUP ||
+                group.billing_unit !== 'call' ||
+                callChannel?.id !== channelId ||
+                group.newapi_channel_ids.length !== 1
+            )
+                return { ok: false, issue: 'unsupported', reason: '按次视频需独立渠道、固定分组与同名映射' };
+        }
         const current = model.id ? currentSyncPrice(state, model.id, tier, now) : null;
         if (PROTECTED_SKU.test(model.slug))
             return current && validSyncPrice(current, group.billing_unit)

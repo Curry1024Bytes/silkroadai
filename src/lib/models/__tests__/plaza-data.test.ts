@@ -407,4 +407,47 @@ describe('Portal plaza data boundary', () => {
         expect(data.data[0].capabilities).toBeUndefined();
         expect(data.data[0].supported_endpoint_types).toEqual([]);
     });
+    it('shows the exact Seedance call SKU on the video endpoint with per-request pricing', () => {
+        const slug = 'sd-2.5-480-fixed';
+        const pricesByTier = {
+            retail: {
+                input_cny_per_1m: null,
+                output_cny_per_1m: null,
+                per_image_cny: null,
+                billing_details: {
+                    version: 1,
+                    mode: 'media',
+                    unit: 'cny_per_request',
+                    default_price: 2.4,
+                    resolution_prices: {},
+                },
+            },
+        } as const;
+        const data = adaptPlazaCatalog(
+            { ...catalog, models: [{ slug, pricesByTier }] },
+            {
+                success: true,
+                data: [{ model_name: slug, supported_endpoint_types: ['openai'] }],
+                supported_endpoint: { openai: { path: '/v1/chat/completions' } },
+            },
+        );
+        expect(data.supported_endpoint['openai-video']).toEqual({ path: '/v1/videos', method: 'POST' });
+        expect(data.data).toMatchObject([
+            {
+                model_name: slug,
+                tags: '视频',
+                supported_endpoint_types: ['openai-video'],
+                portal: { type: 'video', pricesByTier, sdVideoRequest: { resolution: '480p', duration: 4 } },
+            },
+        ]);
+        const requiredImage = adaptPlazaCatalog(
+            { ...catalog, models: [{ slug: 'sd-2.0-720-900', pricesByTier }] },
+            null,
+        );
+        expect(requiredImage.data[0].portal?.sdVideoRequest).toMatchObject({
+            resolution: '720p',
+            duration: 15,
+            images: [expect.stringMatching(/^https:/)],
+        });
+    });
 });

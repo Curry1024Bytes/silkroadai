@@ -183,6 +183,20 @@ describe('SD特惠 model registry', () => {
         expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-限时特价' } });
     });
 
+    it('keeps the six per-request Seedance SKUs out of the per-second SD route', () => {
+        for (const sku of [
+            'sd-2.0-720-900',
+            'sd-2.0-720P-官转版',
+            'sd-2.5-480-fixed',
+            'sd-2.5-720-301010vip',
+            'sd-2.5-flash-720anci',
+            'sd-2.6-flash-720-fixed',
+        ]) {
+            expect(isSdSpecialLegacyModel(sku)).toBe(true);
+            expect(isActiveSdSpecialSku(sku)).toBe(false);
+        }
+    });
+
     it('normalizes legacy supplier fields before selecting a billable SKU', () => {
         vi.stubEnv(flag, 'true');
         const image = 'https://example.com/image.jpg';

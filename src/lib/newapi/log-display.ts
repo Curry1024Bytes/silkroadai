@@ -8,6 +8,7 @@
  * 折叠后只保留最终结果;并把错误文案脱敏(隐藏 adobe / we-token 等上游来源)成友好中文。
  * 纯函数、client-safe、无副作用 —— dashboard 页 + /logs 页 + /api/portal/logs 都复用。
  */
+import { isAigasSeedanceCallModel, pluginCallPrice } from '@/lib/aigas-seedance-call';
 import { pickMessages, type Locale } from '@/lib/i18n';
 import { logsMessages } from '@/lib/i18n/messages/logs';
 
@@ -234,7 +235,7 @@ export function isPerImageBilled(other: string | null | undefined, model: string
 }
 
 /**
- * 视频任务(new-api Task Plugin,按 tokens 或按秒计费)的客户可见计费明细。
+ * 视频任务(new-api Task Plugin,按 tokens、按秒或按次计费)的客户可见计费明细。
  *
  * 一个视频任务在 new-api 记两行,同一个 `task_id`、各自一个 request_id:
  *   - 提交时按插件预估的 tokens 预扣(type=2,无 `pre_consumed_quota`);
@@ -253,7 +254,8 @@ export type VideoTaskPhase = 'estimate' | 'charge' | 'settle_extra' | 'settle_re
 export interface VideoTaskBilling {
     taskId: string | null;
     phase: VideoTaskPhase;
-    billingUnit: 'tokens' | 'seconds';
+    billingUnit: 'tokens' | 'seconds' | 'calls';
+    unitCnyPerCall?: number | null;
     /** 本行计费所用 tokens:预扣行是预估值,结算行是实际值。 */
     tokens: number;
     seconds: number | null;
@@ -331,7 +333,9 @@ export function parseVideoTaskBilling(
     const facts = record(other.usage_facts);
     const tokens = finiteNumber(facts?.tokens);
     const seconds = finiteNumber(facts?.seconds);
-    if (!(tokens !== null && tokens > 0) && !(seconds !== null && seconds > 0)) return null;
+    const perCall = isAigasSeedanceCallModel(log.model_name ?? '');
+    if (perCall && (facts?.calls !== 1 || tokens !== null || seconds !== null)) return null;
+    if (!perCall && !(tokens !== null && tokens > 0) && !(seconds !== null && seconds > 0)) return null;
 
     const preConsumedQuota = finiteNumber(other.pre_consumed_quota);
     const actualQuota = finiteNumber(other.actual_quota);
@@ -347,20 +351,30 @@ export function parseVideoTaskBilling(
     const expr = typeof other.expr_b64 === 'string' ? decodeBase64Utf8(other.expr_b64) : null;
     const tokenCoefficient = expr && tier ? tierTokenCoefficient(expr, tier) : null;
     const secondCoefficient = expr && tier ? tierSecondCoefficient(expr, tier) : null;
-    const billingUnit =
-        seconds !== null && seconds > 0 && (secondCoefficient !== null || !(tokens && tokens > 0))
-            ? 'seconds'
-            : 'tokens';
+    let callCoefficient: number | null = null;
+    if (perCall && expr && tier === 'base') {
+        try {
+            callCoefficient = pluginCallPrice(expr);
+        } catch {
+            // A nonstandard expression cannot verify the billed unit price.
+        }
+    }
+    let unitCnyPerCall: number | null = null;
+    const billingUnit = perCall
+        ? 'calls'
+        : seconds !== null && seconds > 0 && (secondCoefficient !== null || !(tokens && tokens > 0))
+          ? 'seconds'
+          : 'tokens';
     const phase: VideoTaskPhase = !settled
-        ? billingUnit === 'seconds'
+        ? billingUnit !== 'tokens'
             ? 'charge'
             : 'estimate'
         : log.type === 6
           ? 'settle_refund'
           : 'settle_extra';
-    const coefficient = billingUnit === 'seconds' ? secondCoefficient : tokenCoefficient;
-    const quantity = billingUnit === 'seconds' ? seconds! : tokens!;
-    const divisor = billingUnit === 'seconds' ? 1 : 1_000_000;
+    const coefficient = perCall ? callCoefficient : billingUnit === 'seconds' ? secondCoefficient : tokenCoefficient;
+    const quantity = perCall ? 1 : billingUnit === 'seconds' ? seconds! : tokens!;
+    const divisor = billingUnit === 'tokens' ? 1_000_000 : 1;
     const settlementMatches =
         !settled ||
         Math.abs((log.type === 6 ? preConsumedQuota - actualQuota : actualQuota - preConsumedQuota) - log.quota) <= 1;
@@ -368,7 +382,8 @@ export function parseVideoTaskBilling(
         // 表达式结果按 new-api 计费单位计:quota = 结果 × quotaPerUsd × 分组倍率。
         const unit = Number(((coefficient * ratio * quotaPerUsd) / quotaPerCny).toFixed(6));
         if (Number.isFinite(unit) && Math.abs((quantity * unit * quotaPerCny) / divisor - totalQuota) <= 1) {
-            if (billingUnit === 'seconds') unitCnyPerSecond = unit;
+            if (perCall) unitCnyPerCall = unit;
+            else if (billingUnit === 'seconds') unitCnyPerSecond = unit;
             else unitCnyPer1M = unit;
         }
     }
@@ -393,12 +408,13 @@ export function parseVideoTaskBilling(
     const aspect = facts?.ratio ?? facts?.aspect_ratio;
     const requestPath =
         typeof other.request_path === 'string' &&
-        /^\/(?:v1\/videos|api\/v3\/contents\/generations\/tasks)$/.test(other.request_path)
+        /^\/(?:v1\/videos|v1\/video\/generations|api\/v3\/contents\/generations\/tasks)$/.test(other.request_path)
             ? other.request_path
             : null;
-    // Seconds are also used by audio tasks. Only accept video request paths, or
+    // Calls and seconds are also used by audio tasks. Only accept video request paths, or
     // known historic SD SKUs when their old log has no request path at all.
     if (billingUnit === 'seconds' && !requestPath && (!sku || typeof other.request_path === 'string')) return null;
+    if (perCall && !requestPath && typeof other.request_path === 'string') return null;
     return {
         taskId: typeof other.task_id === 'string' && /^task_[A-Za-z0-9]+$/.test(other.task_id) ? other.task_id : null,
         phase,
@@ -411,6 +427,7 @@ export function parseVideoTaskBilling(
         requestPath,
         unitCnyPer1M,
         unitCnyPerSecond,
+        ...(perCall && { unitCnyPerCall }),
         preConsumedCny: settled ? preConsumedQuota / quotaPerCny : null,
         actualCny: settled ? actualQuota / quotaPerCny : null,
     };

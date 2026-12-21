@@ -95,6 +95,25 @@ beforeEach(() => {
 });
 
 describe('GET /api/portal/logs/export', () => {
+    it('SD特惠-按次 CSV 保留同名型号，按次计费不输出 tokens 或计费秒数', async () => {
+        mockGetCurrentUser.mockResolvedValue(provisioned);
+        mockQueryLogs.mockResolvedValue({
+            items: [
+                makeLog({
+                    model_name: 'sd-2.5-480-fixed',
+                    other: JSON.stringify({
+                        is_task: true,
+                        billing_mode: 'tiered_expr',
+                        usage_facts: { calls: 1 },
+                        request_path: '/v1/videos',
+                    }),
+                }),
+            ],
+            total: 1,
+        });
+        const line = (await (await GET(req())).text()).trimEnd().split('\r\n')[1];
+        expect(line).toContain(',sd-2.5-480-fixed,k,REQ1,,,,,,1.000000,成功,,按次计费,,,,,');
+    });
     it('SD简名CSV包含规格和真实任务耗时,按秒不输出tokens', async () => {
         const taskId = `task_${'x'.repeat(32)}`;
         mockGetCurrentUser.mockResolvedValue(provisioned);

@@ -1,4 +1,5 @@
 import 'server-only';
+import { isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import { getCatalogSyncOptions, listChannelsForCatalogSync } from '@/lib/newapi/client';
 import { readTaskPluginKey } from '@/lib/newapi/catalog-sync-advanced';
 import { replacementChannel } from './channel-replacement';
@@ -11,11 +12,29 @@ export interface SyncChannel {
     groups: string[];
     models: string[];
     taskPluginKey?: string;
+    conflictsWithSeedanceCall?: boolean;
 }
 export interface NewApiSyncSource {
     channels: SyncChannel[];
     groups: Record<string, string>;
     prices: RawSyncPrices;
+}
+
+// Only retain a conflict flag, never raw channel settings or credential data.
+function conflictsWithSeedanceCall(raw: unknown, models: string[]) {
+    if (raw == null || raw === '') return false;
+    try {
+        const mapping: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping))
+            return models.some(isAigasSeedanceCallModel);
+        return Object.entries(mapping).some(
+            ([from, to]) =>
+                from !== to &&
+                (isAigasSeedanceCallModel(from) || (typeof to === 'string' && isAigasSeedanceCallModel(to))),
+        );
+    } catch {
+        return models.some(isAigasSeedanceCallModel);
+    }
 }
 
 export async function readNewApiSyncChannels(): Promise<SyncChannel[]> {
@@ -32,6 +51,9 @@ export async function readNewApiSyncChannels(): Promise<SyncChannel[]> {
                 status: channel.status!,
                 groups: channel.groups,
                 models: channel.models,
+                ...(conflictsWithSeedanceCall(row.model_mapping, channel.models) && {
+                    conflictsWithSeedanceCall: true,
+                }),
                 ...(taskPluginKey ? { taskPluginKey } : {}),
             };
         })

@@ -24,6 +24,23 @@ afterEach(() => {
 });
 
 describe('catalog sync full source', () => {
+    it('flags call-video aliases in either direction without retaining raw mappings', async () => {
+        const sku = 'sd-2.5-480-fixed';
+        const items = [{ alias: sku }, { [sku]: 'other' }, { [sku]: sku }].map((mapping, index) => ({
+            ...channel(index + 1),
+            model_mapping: JSON.stringify(mapping),
+        }));
+        fetchMock.mockImplementation((url) =>
+            Promise.resolve(
+                new URL(url).pathname === '/api/channel/'
+                    ? envelope({ items, total: items.length })
+                    : envelope({ UserUsableGroups: '{"public":"Public"}' }),
+            ),
+        );
+        const source = await readNewApiSyncSource();
+        expect(source.channels.map((row) => row.conflictsWithSeedanceCall)).toEqual([true, true, undefined]);
+        expect(JSON.stringify(source)).not.toMatch(/SECRET|alias|model_mapping/);
+    });
     it('extracts only the task plugin key from typed channel settings', async () => {
         fetchMock.mockImplementation((url) =>
             Promise.resolve(

@@ -17,6 +17,7 @@
  * parseRatioDict)→ 整体视为 server-only(见 src/__tests__/lib/server-only-guards.test.ts)。
  */
 import 'server-only';
+import { isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import { retailFromRatios, parseRatioDict } from './pricing-sync';
 
 /** new-api getChannel 结果里我们关心的子集(放宽以兼容真实对象的其余字段)。 */
@@ -73,6 +74,7 @@ export interface ImportCandidate {
  * OpenAI 家族取宽口径(对齐 W6 D3 categorize.ts 的 F3/F4 经验:含 dall-e/sora/whisper 等)。
  */
 export function inferVendor(slug: string): string {
+    if (isAigasSeedanceCallModel(slug)) return 'bytedance';
     const s = slug.toLowerCase();
     if (s.startsWith('claude')) return 'anthropic';
     if (s.startsWith('gemini') || s.startsWith('imagen')) return 'google';

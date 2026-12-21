@@ -153,6 +153,8 @@ function toCsvRow(log: CsvSourceLog, failedConsume = false, display?: VideoLogDi
     const perImage = isPerImageBilled(log.other, log.model_name);
     const video = failedConsume ? null : display?.video;
     const perSecond = video?.billingUnit === 'seconds';
+    const perCall = video?.billingUnit === 'calls';
+    const omitTokens = perImage || perSecond || perCall;
     const cache = parseCacheTokens(log.other);
     const cost = quotaToCny(log.quota);
     // 退款行为负;配上失败退款的预扣行已退还,计 0
@@ -165,15 +167,15 @@ function toCsvRow(log: CsvSourceLog, failedConsume = false, display?: VideoLogDi
         log.request_id || '',
         video ? (video.elapsedSec ?? '') : log.use_time,
         // 按张计费(生图 ModelPrice)时 token 是噪声,与日志页 "—" 同语义 → 留空
-        perImage || perSecond ? '' : log.prompt_tokens,
-        perImage || perSecond ? '' : log.completion_tokens,
+        omitTokens ? '' : log.prompt_tokens,
+        omitTokens ? '' : log.completion_tokens,
         // 缓存读写与页面同语义:按张计费留空;0 也如实写 0(CSV 是对账口径,不藏)
-        perImage || perSecond ? '' : cache.read,
-        perImage || perSecond ? '' : cache.write,
+        omitTokens ? '' : cache.read,
+        omitTokens ? '' : cache.write,
         costCny.toFixed(6),
         result,
         detail,
-        video ? (perSecond ? '按秒计费' : '按 tokens 计费') : '',
+        video ? (perCall ? '按次计费' : perSecond ? '按秒计费' : '按 tokens 计费') : '',
         video?.resolution ?? '',
         video?.videoInput === 'video' ? '有参考视频' : video?.videoInput === 'none' ? '无参考视频' : '',
         video?.ratio ?? '',

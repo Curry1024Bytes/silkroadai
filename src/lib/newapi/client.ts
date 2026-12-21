@@ -1454,6 +1454,7 @@ const modelPricingPluginVariantSchema = z.object({
     plugin_key: z.string().min(1),
     usage_schema: z.record(z.string(), z.unknown()),
     compatible: z.boolean(),
+    effective: z.string().optional(),
     stale: z.boolean().optional(),
 });
 const modelPricingSnapshotSchema = z.object({

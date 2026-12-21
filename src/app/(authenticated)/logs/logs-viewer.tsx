@@ -500,9 +500,9 @@ function LogRowItem({
                     {row.model || '<unknown>'}
                     {row.video && (
                         <span className="mt-0.5 block font-sans text-[11px] leading-tight text-minor-ink">
-                            {videoSpec(row.video, copy.video)}
-                            {' · '}
-                            {videoPhaseLabel(row.video.phase, copy.video)}
+                            {[videoSpec(row.video, copy.video), videoPhaseLabel(row.video, copy.video)]
+                                .filter(Boolean)
+                                .join(' · ')}
                         </span>
                     )}
                 </td>
@@ -524,7 +524,7 @@ function LogRowItem({
                 </td>
                 <td className={`${CELL} text-right tabular-nums text-portal-muted`}>
                     {row.video
-                        ? row.video.billingUnit === 'seconds'
+                        ? row.video.billingUnit !== 'tokens'
                             ? '—'
                             : formatTokens(0, row.video.tokens)
                         : formatTokens(row.promptTokens, row.completionTokens, row.perImageBilled)}

@@ -1,3 +1,4 @@
+import { AIGAS_SEEDANCE_CALL_MODELS } from '@/lib/aigas-seedance-call';
 import type { TierPricing } from '@/lib/models/machine-catalog';
 
 export const SD_SPECIAL_GROUP = 'SD特惠';
@@ -122,6 +123,7 @@ export function getActiveSdSpecialModels(): SdSpecialModel[] {
 
 export function isSdSpecialLegacyModel(id: string): boolean {
     return (
+        AIGAS_SEEDANCE_CALL_MODELS.some((sku) => sku === id) ||
         publicModelBySku.has(id) ||
         /^(?:sd-2-(?:mini|fast|vip)|sd-2\.5(?:-flash)?)-(?:480|720|1080)p?(?:-novideo|-限时特价)?$/i.test(id) ||
         /^sd-2\.(?:0(?:-fast|-mini)?|5)-官方版-(?:480|720|1080)p?$/i.test(id)

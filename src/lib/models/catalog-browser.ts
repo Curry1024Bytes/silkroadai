@@ -29,6 +29,8 @@ import { loadCustomerOfficialQuotes } from '@/lib/customer-pricing/presentation'
 import { verifiedPlazaBreakdown } from './plaza-detail-pricing';
 import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
 import { partnerDisplayMultiplier, withFixedBillingUnit } from './tariff-display';
+import { loadAigasSeedanceCallRetail } from '@/lib/admin/aigas-seedance-call-retail';
+import { AIGAS_SEEDANCE_CALL_GROUP, isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import type { PlazaPriceBreakdown } from './plaza-types';
 
 export type { BrowserCatalog, BrowserModelPricing, BrowserTier } from '@/lib/models/catalog-browser-types';
@@ -220,6 +222,7 @@ export async function loadBrowserCatalog(
             select: {
                 id: true,
                 slug: true,
+                archived: true,
                 upstream_description: true,
                 description_override: true,
                 upstream_map: true,
@@ -324,10 +327,32 @@ export async function loadBrowserCatalog(
         }
     }
     const videoRulesByKey = new Map(videoRules.map((rule) => [`${rule.model.slug}\u0000${rule.tier}`, rule] as const));
+    const callModels = models.map((model) => model.slug).filter(isAigasSeedanceCallModel);
+    const callRetail =
+        !partner && callModels.length
+            ? await loadAigasSeedanceCallRetail(AIGAS_SEEDANCE_CALL_GROUP, callModels).catch(() => [])
+            : [];
     const visibleModels: BrowserModelPricing[] = [];
     for (const model of models) {
         if (HIDDEN_MODELS.has(model.slug)) continue;
-        const memberships = currentMemberships(model.upstream_map, topology);
+        let memberships = currentMemberships(model.upstream_map, topology);
+        if (isAigasSeedanceCallModel(model.slug)) {
+            const retail = callRetail.find((row) => row.sku === model.slug && row.ready && row.price);
+            if (!retail || partner || model.archived) continue;
+            memberships = memberships.filter((tier) => {
+                const mapping = currentMapping(model.upstream_map, tier, topology);
+                const group = topology.byTier.get(tier);
+                return (
+                    group?.newapi_group === AIGAS_SEEDANCE_CALL_GROUP &&
+                    group.newapi_channel_ids.length === 1 &&
+                    billingUnitByTier.get(tier) === 'call' &&
+                    mapping?.upstream_model === model.slug &&
+                    mapping.channel_id === retail.channel_id &&
+                    (scales.get(tier) ?? 1) === 1 &&
+                    !officialQuotes.has(`${model.slug}\u0000${tier}`)
+                );
+            });
+        }
         if (memberships.length === 0) continue;
         if (partner) {
             const multipliersByTier: Record<string, number> = {};
@@ -463,6 +488,20 @@ export async function loadBrowserCatalog(
                 return [tier, withFixedBillingUnit(pricing, billingUnitByTier.get(tier))];
             }),
         );
+        if (
+            isAigasSeedanceCallModel(model.slug) &&
+            !Object.values(pricesByTier).some(
+                (pricing) =>
+                    pricing?.billing_details?.mode === 'media' &&
+                    pricing.billing_details.unit === 'cny_per_request' &&
+                    pricing.billing_details.default_price !== null &&
+                    pricing.billing_details.default_price > 0 &&
+                    !pricing.billing_details.scheduled_discount &&
+                    !Object.keys(pricing.billing_details.resolution_prices).length &&
+                    pricing.billing_details.default_price === callRetail.find((row) => row.sku === model.slug)?.price,
+            )
+        )
+            continue;
         visibleModels.push({
             slug: model.slug,
             ...descriptionFields(model),
@@ -478,7 +517,9 @@ export async function loadBrowserCatalog(
     const sdTier = groups.find((group) => group.newapi_group === SD_SPECIAL_GROUP)?.key;
     const bySlug = new Map(visibleModels.map((model) => [model.slug, model]));
     const publicModels = visibleModels.filter(
-        (model) => !isSdSpecialLegacyModel(model.slug) && !isSdSpecialPublicModel(model.slug),
+        (model) =>
+            (isAigasSeedanceCallModel(model.slug) && !partner) ||
+            (!isSdSpecialLegacyModel(model.slug) && !isSdSpecialPublicModel(model.slug)),
     );
     if (sdTier) {
         for (const slug of getActiveSdSpecialModels()) {

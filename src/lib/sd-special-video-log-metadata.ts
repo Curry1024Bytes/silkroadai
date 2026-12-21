@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import { prisma } from '@/lib/db';
 import { resolveLogIdentity } from '@/lib/reqlog/identity';
 import { readSdSpecialTaskTimings } from '@/lib/sd-special-video-delivery';
@@ -11,7 +12,10 @@ const aspectRatios = new Set(['16:9', '9:16', '4:3', '3:4', '1:1', '21:9']);
 const officialModel = /^(?:doubao-seedance|artsdance)-[A-Za-z0-9.-]+$/;
 
 export function recordsVideoMetadata(model: unknown): model is string {
-    return typeof model === 'string' && (isSdSpecialPublicModel(model) || officialModel.test(model));
+    return (
+        typeof model === 'string' &&
+        (isSdSpecialPublicModel(model) || isAigasSeedanceCallModel(model) || officialModel.test(model))
+    );
 }
 
 export type VideoLogDisplay = {
@@ -29,12 +33,15 @@ export async function recordSdSpecialVideoMetadata(
     const summary = safeVideoRequestSummary(request);
     const special = isSdSpecialPublicModel(model);
     if (special && !summary.resolution) return;
-    const references = special ? request.references : request.content;
+    const call = isAigasSeedanceCallModel(model);
+    const references = special || call ? request.references : request.content;
     const hasVideo = Array.isArray(references)
         ? references.some((item) => item?.type === 'video' || item?.type === 'video_url')
-        : special
-          ? false
-          : undefined;
+        : call
+          ? Array.isArray(request.videos) && request.videos.length > 0
+          : special
+            ? false
+            : undefined;
     if (hasVideo !== undefined) summary.hasVideo = hasVideo;
     const envelope = response as Record<string, unknown> | null;
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return;

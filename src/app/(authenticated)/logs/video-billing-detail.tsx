@@ -21,7 +21,9 @@ export function videoSpec(video: RowVideo, copy: VideoCopy): string {
     return parts.join(' · ');
 }
 
-export function videoPhaseLabel(phase: RowVideo['phase'], copy: VideoCopy): string {
+export function videoPhaseLabel(video: RowVideo, copy: VideoCopy): string {
+    const { phase } = video;
+    if (phase === 'charge' && video.billingUnit === 'calls') return copy.byCall;
     return phase === 'estimate'
         ? copy.estimate
         : phase === 'charge'
@@ -350,8 +352,10 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
         video.actualCny !== null;
     const total = settled ? video.actualCny! : row.costCny;
     const perSecond = video.billingUnit === 'seconds';
-    const quantity = (perSecond ? video.seconds! : video.tokens).toLocaleString('en-US');
-    const unit = perSecond ? video.unitCnyPerSecond : video.unitCnyPer1M;
+    const perCall = video.billingUnit === 'calls';
+    const billingMode = perCall ? v.byCall : perSecond ? v.bySeconds : v.byTokens;
+    const quantity = perCall ? v.singleCall : (perSecond ? video.seconds! : video.tokens).toLocaleString('en-US');
+    const unit = perCall ? (video.unitCnyPerCall ?? null) : perSecond ? video.unitCnyPerSecond : video.unitCnyPer1M;
     const taskItems: Array<[string, ReactNode]> = [
         [
             copy.table.colModel,
@@ -373,26 +377,32 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
         ]);
 
     const billingItems: Array<[string, ReactNode]> = [
-        [v.billingMode, perSecond ? v.bySeconds : v.byTokens],
+        [v.billingMode, billingMode],
         [v.resolution, video.resolution ?? v.unknown],
         [v.reference, video.videoInput === 'video' ? v.withVideo : video.videoInput === 'none' ? v.noVideo : v.unknown],
     ];
-    if (video.ratio) billingItems.push([perSecond ? v.requestedRatio : v.ratio, video.ratio]);
+    if (video.ratio) billingItems.push([perSecond || perCall ? v.requestedRatio : v.ratio, video.ratio]);
     billingItems.push([
-        perSecond ? v.billedDuration : v.tokens,
+        perCall ? v.billedCalls : perSecond ? v.billedDuration : v.tokens,
         <span key="quantity" className="font-mono tabular-nums">
-            {perSecond
-                ? v.seconds(quantity)
-                : video.phase === 'estimate'
-                  ? v.estimatedTokens(quantity)
-                  : v.actualTokens(quantity)}
+            {perCall
+                ? quantity
+                : perSecond
+                  ? v.seconds(quantity)
+                  : video.phase === 'estimate'
+                    ? v.estimatedTokens(quantity)
+                    : v.actualTokens(quantity)}
         </span>,
     ]);
     if (unit !== null)
         billingItems.push([
             v.unitPrice,
             <span key="unit" className="font-mono tabular-nums">
-                {perSecond ? v.perSecond(unitMoney(unit)) : v.perMillion(unitMoney(unit))}
+                {perCall
+                    ? v.perCall(unitMoney(unit))
+                    : perSecond
+                      ? v.perSecond(unitMoney(unit))
+                      : v.perMillion(unitMoney(unit))}
             </span>,
         ]);
 
@@ -401,11 +411,9 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
             <div className="flex flex-wrap items-start justify-between gap-4 rounded-lg border border-portal-line bg-portal-panel p-4 sm:p-5">
                 <div className="min-w-0 space-y-2">
                     <span className="inline-block whitespace-nowrap rounded-md bg-portal-soft px-2 py-1 text-xs font-medium text-portal-muted">
-                        {videoPhaseLabel(video.phase, v)}
+                        {videoPhaseLabel(video, v)}
                     </span>
-                    <p className="m-0 text-sm text-portal-muted">
-                        {videoSpec(video, v) || (perSecond ? v.bySeconds : v.byTokens)}
-                    </p>
+                    <p className="m-0 text-sm text-portal-muted">{videoSpec(video, v) || billingMode}</p>
                 </div>
                 <div className="shrink-0 text-right">
                     <p className="m-0 text-xs text-portal-muted">
@@ -416,7 +424,7 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
                     </p>
                     {settled && (
                         <p className="m-0 mt-1 text-xs text-portal-muted">
-                            {v.recordCharge} · {videoPhaseLabel(video.phase, v)} {money(Math.abs(row.costCny))}
+                            {v.recordCharge} · {videoPhaseLabel(video, v)} {money(Math.abs(row.costCny))}
                         </p>
                     )}
                 </div>
@@ -434,7 +442,7 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
                         <p className="m-0 break-words font-mono text-sm leading-relaxed tabular-nums text-portal-ink [overflow-wrap:anywhere]">
                             {unit === null
                                 ? v.priceUnavailable
-                                : `${perSecond ? v.seconds(quantity) : quantity} × ${unitMoney(unit)}${perSecond ? '' : ' / 1,000,000'} = ${money(total)}`}
+                                : `${perSecond ? v.seconds(quantity) : quantity} × ${unitMoney(unit)}${perSecond || perCall ? '' : ' / 1,000,000'} = ${money(total)}`}
                         </p>
                     </div>
                 </div>
@@ -463,7 +471,13 @@ export function VideoBillingDetail({ row }: { row: VideoDetailRow }) {
                 </div>
             )}
             <p className="m-0 text-xs leading-relaxed text-portal-muted">
-                {video.phase === 'estimate' ? v.estimateNote : video.phase === 'charge' ? v.secondsNote : v.sameTask}
+                {video.phase === 'estimate'
+                    ? v.estimateNote
+                    : video.phase === 'charge'
+                      ? perCall
+                          ? v.callNote
+                          : v.secondsNote
+                      : v.sameTask}
             </p>
         </section>
     );

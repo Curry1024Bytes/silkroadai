@@ -6,9 +6,16 @@ import { withPlatformMediaPartnerReprice } from '@/lib/partner/platform-media-pu
 import { fingerprint } from '@/lib/customer-pricing/math';
 import { pricingCategoryForUnit, type PricingCategory } from '@/lib/pricing-categories';
 import { SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
+import {
+    AIGAS_SEEDANCE_CALL_GROUP,
+    AIGAS_SEEDANCE_CALL_MODELS,
+    isAigasSeedanceCallModel,
+} from '@/lib/aigas-seedance-call';
 import { getPricingPublishOptions } from '@/lib/newapi/client';
 import { AIGAS_AUDIO_MODEL, catalogScheduledDiscount } from '@/lib/newapi/catalog-sync-advanced';
+import { promotePendingCatalogModels } from './newapi-sync';
 import { loadAudioCallRetail, saveAudioCallRetail } from './audio-call-retail';
+import { loadAigasSeedanceCallRetail, saveAigasSeedanceCallRetail } from './aigas-seedance-call-retail';
 import { assertPricingCatalogWritable, PricingPublishError, pricingPublishErrorResponse } from './pricing-publish-lock';
 import { PLATFORM_TENANT_ID } from './tenant-scope';
 import { costMapping, listCostRules } from './pricing-cost-store';
@@ -52,6 +59,8 @@ type Row = {
     whole: FixedRule | undefined;
     second?: SdSpecialRetailRow;
     audioVersion?: string;
+    callVersion?: string;
+    callPending?: boolean;
     sd?: Awaited<ReturnType<typeof loadSdSpecialPrices>>[number];
 };
 type Group = { public: ClassifiedGroup; tier: SimpleTier; unit?: ClassifiedUnit; rows: Row[] };
@@ -99,7 +108,13 @@ function sourceCells(base: BasePrice | null, ratio: number | null, modality: str
 async function loadState(admin: AdminPrincipal) {
     const [view, catalog, topology, costRules, fixedRules, markupRules, options] = await Promise.all([
         loadSimplePricing(admin),
-        prisma.catalogModel.findMany({ where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, archived: false } }),
+        prisma.catalogModel.findMany({
+            where: {
+                tenant_id: PLATFORM_TENANT_ID,
+                archived: false,
+                OR: [{ enabled: true }, { pricing_draft: true, slug: { in: [...AIGAS_SEEDANCE_CALL_MODELS] } }],
+            },
+        }),
         prisma.channelGroup.findMany({ where: { tenant_id: PLATFORM_TENANT_ID, enabled: true } }),
         listCostRules(admin),
         prisma.platformMediaPricingRule.findMany({ where: { model: { tenant_id: PLATFORM_TENANT_ID } } }),
@@ -128,6 +143,17 @@ async function loadState(admin: AdminPrincipal) {
         }),
     );
     const wanByTier = new Map(wanRows.map(([tier, rows]) => [tier, new Map(rows.map((row) => [row.sku, row]))]));
+    const callTier = view.tiers.find((tier) => tier.newapi_group === AIGAS_SEEDANCE_CALL_GROUP);
+    const callModels = [
+        ...new Set(
+            view.upstream_models.filter((model) => isAigasSeedanceCallModel(model.name)).map((model) => model.name),
+        ),
+    ];
+    const callRetail =
+        callTier && callModels.length
+            ? await loadAigasSeedanceCallRetail(AIGAS_SEEDANCE_CALL_GROUP, callModels).catch(() => [])
+            : [];
+    const callBySku = new Map<string, (typeof callRetail)[number]>(callRetail.map((row) => [row.sku, row]));
 
     function classified(tier: SimpleTier, category: PricingCategory, unit?: ClassifiedUnit) {
         const id = groupId(tier.key, category);
@@ -168,9 +194,18 @@ async function loadState(admin: AdminPrincipal) {
             const model = catalogById.get(use.model_id);
             const tier = tierByKey.get(use.tier);
             if (!model || !tier) continue;
+            const isCall = isAigasSeedanceCallModel(source.name);
+            if (
+                (isCall || isAigasSeedanceCallModel(model.slug) || tier.newapi_group === AIGAS_SEEDANCE_CALL_GROUP) &&
+                (!isCall ||
+                    model.slug !== source.name ||
+                    tier.newapi_group !== AIGAS_SEEDANCE_CALL_GROUP ||
+                    model.modality !== 'video')
+            )
+                continue;
             let route: Route;
             try {
-                route = costMapping(model, tier.key, topology);
+                route = costMapping(model, tier.key, topology, { allowPending: isCall });
                 if (route.upstream_model !== source.name) continue;
             } catch {
                 continue;
@@ -201,6 +236,8 @@ async function loadState(admin: AdminPrincipal) {
                       ]
                     : sourceCells(source.base_by_tier?.[tier.key] ?? source.base, tier.ratio, model.modality);
             let audioVersion: string | undefined;
+            let callVersion: string | undefined;
+            let callPending = false;
             if (source.read_only_kind === 'plugin' && model.modality === 'audio') {
                 const live = liveModels
                     .get(model.id)
@@ -226,6 +263,34 @@ async function loadState(admin: AdminPrincipal) {
                         if (audio?.price === price.default_price) audioVersion = audio.version;
                     }
                 }
+            }
+            if (isCall) {
+                const live = liveModels
+                    .get(model.id)
+                    ?.cells.find((cell) => cell.tier === tier.key && cell.upstream_model === source.name);
+                const price = live?.expected?.billing_details;
+                const verified = callBySku.get(source.name);
+                const livePrice =
+                    price?.mode === 'media' && price.unit === 'cny_per_request' ? price.default_price : null;
+                const owner = topology.find((entry) => entry.key === tier.key);
+                callPending = live?.pending === true;
+                if (
+                    source.read_only_kind === 'plugin' &&
+                    live &&
+                    tier.ratio === 1 &&
+                    !tier.customer_overrides &&
+                    owner?.billing_unit === 'call' &&
+                    owner.newapi_group === tier.newapi_group &&
+                    owner.newapi_channel_ids.length === 1 &&
+                    owner.newapi_channel_ids[0] === route.channel_id &&
+                    verified?.ready &&
+                    verified.channel_id === route.channel_id &&
+                    verified.price === livePrice &&
+                    (livePrice !== null || (callPending && !live.catalog && live.issue === 'formula'))
+                ) {
+                    callVersion = verified.version ?? undefined;
+                }
+                cells = [{ unit: 'call', condition: '', label: '', retail: livePrice }];
             }
             if (!cells.length) {
                 const category = model.modality === 'chat' ? 'text' : 'component_token';
@@ -272,6 +337,7 @@ async function loadState(admin: AdminPrincipal) {
                     ? null
                     : (sdPrice?.purchase ?? procurement(legacy, cell.unit, cell.condition));
                 const canEdit =
+                    (!isCall || Boolean(callVersion)) &&
                     source.used_by.length === 1 &&
                     !tier.sale_rules_managed &&
                     !scheduled &&
@@ -286,11 +352,11 @@ async function loadState(admin: AdminPrincipal) {
                             )
                           : Boolean(
                                 tier.ratio &&
-                                (convertible || isWholeModel || cell.retail !== null) &&
+                                (convertible || isWholeModel || cell.retail !== null || Boolean(callVersion)) &&
                                 (source.base?.mode === 'video_token'
                                     ? source.read_only_kind !== 'time_of_day' &&
                                       source.read_only_kind !== 'request_rule'
-                                    : !source.read_only || Boolean(audioVersion)),
+                                    : !source.read_only || Boolean(audioVersion) || Boolean(callVersion)),
                             ));
                 const priceRow: ClassifiedPriceRow = {
                     id,
@@ -361,6 +427,7 @@ async function loadState(admin: AdminPrincipal) {
                     tier.ratio,
                     tier.purchase_rate,
                     sdPrice?.version ?? second?.version ?? audioVersion ?? source.state,
+                    ...(isCall ? [callVersion, callPending] : []),
                     canEdit,
                 ]);
                 const row: Row = {
@@ -374,6 +441,7 @@ async function loadState(admin: AdminPrincipal) {
                     ...(sdPrice ? { sd: sdPrice } : {}),
                     ...(second ? { second } : {}),
                     ...(audioVersion && { audioVersion }),
+                    ...(callVersion && { callVersion, callPending }),
                 };
                 group.rows.push(row);
             }
@@ -514,6 +582,139 @@ function prepareImageConversion(rows: ModelEdit[], whole: Row) {
     return { mode: 'image_resolution' as const, cells, fallbackResolution: '4K' as const };
 }
 
+async function publishSeedanceCall(context: SimplePricingContext, edit: ModelEdit, version: string) {
+    const { row } = edit;
+    const price = edit.target!;
+    const sku = row.source.name;
+    const actor = context.admin.user?.id ?? null;
+    const audit = {
+        admin_user_id: actor,
+        admin_email: context.admin.user?.email ?? null,
+        level: context.admin.viaBreakGlass ? 'break_glass' : 'super',
+        method: 'POST',
+        path: '/api/admin/pricing/classified',
+        client_ip: context.ip,
+        user_agent: context.userAgent?.slice(0, 500) ?? null,
+    };
+    const uncertain = () =>
+        new PricingPublishError(
+            'seedance_call_price_unconfirmed',
+            '该型号存在未确认的价格发布，请先核对原请求、实际计费与目录记录，勿重复提交。',
+            502,
+        );
+    let intent: string | undefined;
+    try {
+        await prisma.$transaction(
+            async (tx) => {
+                await assertPricingCatalogWritable(tx);
+                const last = await tx.adminAuditLog.findFirst({
+                    where: { action: 'seedance_call_price_intent', target: sku },
+                    orderBy: { created_at: 'desc' },
+                    select: { id: true },
+                });
+                if (
+                    last &&
+                    !(await tx.adminAuditLog.findFirst({
+                        where: {
+                            action: { in: ['seedance_call_price_confirmed', 'seedance_call_price_rejected'] },
+                            target: last.id,
+                        },
+                        select: { id: true },
+                    }))
+                )
+                    throw uncertain();
+                if (
+                    await tx.catalogPrice.findFirst({
+                        where: { model_id: row.modelId, tier: row.tier.key, effective_from: { gt: new Date() } },
+                        select: { id: true },
+                    })
+                )
+                    throw new PricingPublishError('pricing_scheduled', '此型号已有未来生效的售价，请先核对排期。');
+
+                const saved = await saveAigasSeedanceCallRetail(
+                    row.tier.newapi_group,
+                    sku,
+                    version,
+                    price,
+                    async () => {
+                        // Separate commit: retain the request identity even if the remote or local commit is ambiguous.
+                        const record = await prisma.adminAuditLog.create({
+                            data: {
+                                ...audit,
+                                action: 'seedance_call_price_intent',
+                                target: sku,
+                                params: JSON.stringify({
+                                    version,
+                                    before: row.public.retail,
+                                    after: price,
+                                    tier: row.tier.key,
+                                    channel_id: row.route.channel_id,
+                                    model_id: row.modelId,
+                                }),
+                            },
+                        });
+                        intent = record.id;
+                    },
+                );
+                if (saved.row.channel_id !== row.route.channel_id || saved.row.price !== price) throw uncertain();
+                if (row.callPending) {
+                    const promoted = await promotePendingCatalogModels(
+                        tx,
+                        PLATFORM_TENANT_ID,
+                        saved.source,
+                        actor,
+                        (entry) => entry.tier === row.tier.key && entry.upstream_model === sku,
+                    );
+                    if (promoted !== 1) throw uncertain();
+                } else {
+                    await tx.catalogPrice.create({
+                        data: {
+                            model_id: row.modelId,
+                            tier: row.tier.key,
+                            billing_details: {
+                                version: 1,
+                                mode: 'media',
+                                unit: 'cny_per_request',
+                                default_price: price,
+                                resolution_prices: {},
+                            },
+                            created_by: actor,
+                        },
+                    });
+                }
+                await persistEdit(tx, edit);
+                if (intent)
+                    await tx.adminAuditLog.create({
+                        data: {
+                            ...audit,
+                            action: 'seedance_call_price_confirmed',
+                            target: intent,
+                            params: JSON.stringify({ sku, price, version: saved.row.version }),
+                        },
+                    });
+            },
+            { timeout: 75_000, maxWait: 5000 },
+        );
+    } catch (error) {
+        if (intent) {
+            if (!(
+                error instanceof PricingPublishError &&
+                ['seedance_call_price_stale', 'seedance_call_price_rejected'].includes(error.code)
+            ))
+                throw uncertain();
+            await prisma.adminAuditLog.create({
+                data: {
+                    ...audit,
+                    action: 'seedance_call_price_rejected',
+                    target: intent,
+                    params: JSON.stringify({ sku, code: error.code }),
+                },
+            });
+        }
+        throw error;
+    }
+}
+
 async function saveModelAmounts(
     context: SimplePricingContext,
     edits: ModelEdit[],
@@ -551,6 +752,10 @@ async function saveModelAmounts(
             },
             { timeout: 75_000, maxWait: 5000 },
         );
+        return 'rules_persisted';
+    }
+    if (row.callVersion) {
+        await publishSeedanceCall(context, changed[0], row.callVersion);
         return 'rules_persisted';
     }
     if (row.sd) {

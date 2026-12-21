@@ -87,6 +87,26 @@ describe('unified video billing detail', () => {
             elapsedSec: null,
         },
     };
+    it('SD特惠-按次按一次任务展示单价和总价，不按时长或 tokens 计价', () => {
+        const callRow: LogRow = {
+            ...secondsRow,
+            model: 'sd-2.5-480-fixed',
+            video: {
+                ...secondsRow.video!,
+                billingUnit: 'calls',
+                seconds: null,
+                unitCnyPerSecond: null,
+                unitCnyPerCall: 1.2,
+            },
+        };
+        const html = render(callRow);
+        for (const value of ['按次计费', '计费次数', '¥1.2 / 次', '1 次 × ¥1.2 = ¥1.20']) expect(html).toContain(value);
+        expect(html).not.toMatch(/按秒|计费时长|tokens|1,000,000/i);
+        const english = render(callRow, true);
+        expect(english).toContain('Per-request billing');
+        expect(english).toContain('1 request × ¥1.2 = ¥1.20');
+        expect(english).not.toMatch(/[\u4e00-\u9fff]/);
+    });
     it('SD特惠展示秒数公式,未记录的参考状态明确标注,不伪造 tokens 或生成耗时', () => {
         const html = render(secondsRow);
         for (const value of ['按秒计费', '计费时长', '4 秒', '¥0.3 / 秒', '4 秒 × ¥0.3 = ¥1.20', '未记录']) {

@@ -131,6 +131,29 @@ describe('parseVideoTaskBilling', () => {
         }),
     });
 
+    it('SD特惠-按次只识别单次视频任务，按实扣核验单价', () => {
+        const callLog = (overrides: Record<string, unknown> = {}) => ({
+            ...secondLog({ usage_facts: { calls: 1 }, expr_b64: btoa('tier("base", u("calls") * 2.4)'), ...overrides }),
+            model_name: 'sd-2.5-480-fixed',
+            quota: 1200000,
+        });
+        expect(parseVideoTaskBilling(callLog(), UNITS)).toMatchObject({
+            phase: 'charge',
+            billingUnit: 'calls',
+            seconds: null,
+            tokens: 0,
+            unitCnyPerCall: 2.4,
+            unitCnyPer1M: null,
+            unitCnyPerSecond: null,
+        });
+        expect(parseVideoTaskBilling({ ...callLog(), quota: 11 }, UNITS)?.unitCnyPerCall).toBeNull();
+        expect(parseVideoTaskBilling({ ...callLog(), model_name: 'seed-audio-1.5' }, UNITS)).toBeNull();
+        expect(parseVideoTaskBilling(callLog({ request_path: '/v1/audio/speech' }), UNITS)).toBeNull();
+        for (const usage_facts of [{ calls: 2 }, { calls: 1, seconds: 15 }, { seconds: 1 }, { tokens: 100 }]) {
+            expect(parseVideoTaskBilling(callLog({ usage_facts }), UNITS)).toBeNull();
+        }
+    });
+
     it('SD特惠真实形态:秒数计费,不编造 tokens,保留历史单价', () => {
         expect(parseVideoTaskBilling(secondLog(), UNITS)).toMatchObject({
             phase: 'charge',

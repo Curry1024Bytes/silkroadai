@@ -3,7 +3,12 @@
  * 契约:只加不减 / 精确档次命中才给价 / 同版本60s缓存 / 形状不符抛给调用方回退。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { AIGAS_SEEDANCE_CALL_GROUP, AIGAS_SEEDANCE_CALL_MODELS } from '@/lib/aigas-seedance-call';
 
+const mockCallRetail = vi.fn();
+vi.mock('@/lib/admin/aigas-seedance-call-retail', () => ({
+    loadAigasSeedanceCallRetail: (...args: unknown[]) => mockCallRetail(...args),
+}));
 const mockFindManyCatalog = vi.fn();
 const mockFindUniqueToken = vi.fn();
 const mockFindRevision = vi.fn();
@@ -780,6 +785,101 @@ describe('task plugin catalog', () => {
         ]);
         expect(
             (await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', true, true)).taskModels,
+        ).toBeUndefined();
+    });
+
+    it('exposes only the isolated six-model call group and honors the live Key model limit', async () => {
+        const group = AIGAS_SEEDANCE_CALL_GROUP;
+        const models = [...AIGAS_SEEDANCE_CALL_MODELS];
+        function setup(changes = {}) {
+            mockFindUniqueToken
+                .mockResolvedValueOnce({ tier: 'call', user_id: 'owner', status: 'active' })
+                .mockResolvedValueOnce({
+                    newapi_token_id: 92,
+                    user: { newapi_user_id: 25, newapi_access_token: 'test-token' },
+                });
+            mockFindGroup.mockResolvedValueOnce({
+                newapi_group: group,
+                newapi_channel_ids: [56],
+                billing_unit: 'call',
+            });
+            mockLiveToken.mockResolvedValueOnce({
+                id: 92,
+                user_id: 25,
+                status: 1,
+                group,
+                expired_time: -1,
+                model_limits_enabled: true,
+                model_limits: `${models[0]},${models[2]}`,
+                ...changes,
+            });
+        }
+        mockCallRetail.mockImplementation(async (_group, allowed: string[]) =>
+            allowed.map((sku) => ({ sku, ready: true, price: 2.4, channel_id: 56 })),
+        );
+        setup();
+        const context = await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', true, true);
+        expect(context).toMatchObject({ tier: 'call', aigasSeedanceCall: { channelId: 56 } });
+        expect(context.taskModels).toEqual(new Set([models[0], models[2]]));
+        const meta = new Map<string, CatalogMetaEntry>(
+            models.map((model) => [
+                model,
+                {
+                    display_name: model,
+                    callChannels: new Map([['call', 56]]),
+                    context_window: null,
+                    pricesByTier: new Map([
+                        [
+                            'call',
+                            {
+                                input_cny_per_1m: null,
+                                output_cny_per_1m: null,
+                                per_image_cny: null,
+                                billing_details: {
+                                    version: 1,
+                                    mode: 'media',
+                                    unit: 'cny_per_request',
+                                    default_price: 2.4,
+                                    resolution_prices: {},
+                                },
+                            },
+                        ],
+                    ]),
+                },
+            ]),
+        );
+        const listed = enrichModelList({ data: [] }, context, meta) as { data: Array<{ id: string }> };
+        expect(listed.data.map((entry) => entry.id)).toEqual([models[0], models[2]]);
+
+        setup();
+        const nonEmpty = await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', false, true);
+        const payload = { data: models.map((id) => ({ id })) };
+        expect(enrichModelList(payload, nonEmpty, meta).data).toEqual(
+            listed.data.map(({ id }) => expect.objectContaining({ id })),
+        );
+        expect(hideSdSpecialInternalModels(payload).data).toEqual([]);
+        meta.get(models[0])!.callChannels!.set('call', 44);
+        context.aigasSeedanceCall!.prices = new Map([
+            [models[0], 2.4],
+            [models[2], 7],
+        ]);
+        expect(enrichModelList(payload, context, meta).data).toEqual([]);
+        for (const changes of [
+            { id: 4 },
+            { user_id: 6 },
+            { expired_time: 1 },
+            { model_limits_enabled: undefined },
+            { group: 'SD特惠' },
+        ]) {
+            setup(changes);
+            expect(
+                (await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', false, false, true)).taskModels,
+            ).toBeUndefined();
+        }
+        setup();
+        mockCallRetail.mockResolvedValueOnce([]);
+        expect(
+            (await resolveCatalogPricingContextFromAuthHeader('Bearer test-key', false, true)).taskModels,
         ).toBeUndefined();
     });
 });

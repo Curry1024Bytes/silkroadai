@@ -63,6 +63,25 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('SD video submission metadata', () => {
+    it('records the exact call SKU and reference type without storing prompts or video URLs', async () => {
+        const model = 'sd-2.5-480-fixed';
+        await recordSdSpecialVideoMetadata(
+            'Bearer test',
+            {
+                ...request,
+                model,
+                videos: ['https://private.example/input.mp4'],
+            },
+            { id: taskId },
+        );
+        expect(createMany.mock.calls[0][0].data[0]).toMatchObject({
+            user_id: owner.userId,
+            public_model: model,
+            has_video: true,
+            request_summary: { resolution: '480p', ratio: '16:9', hasVideo: true },
+        });
+        expect(JSON.stringify(createMany.mock.calls)).not.toMatch(/private|prompt|https|Bearer/);
+    });
     it.each([undefined, [{ type: 'image', url: 'private image' }], [{ type: 'audio', url: 'private audio' }]])(
         'saves only the owned minimal snapshot, without treating non-video references as video: %j',
         async (references) => {

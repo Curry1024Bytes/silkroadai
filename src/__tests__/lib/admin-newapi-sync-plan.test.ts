@@ -1,3 +1,8 @@
+import {
+    AIGAS_SEEDANCE_CALL_MODELS,
+    AIGAS_SEEDANCE_CALL_GROUP,
+    AIGAS_SEEDANCE_CALL_PLUGIN_KEY,
+} from '@/lib/aigas-seedance-call';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const forbiddenIo = vi.hoisted(() => ({ getOption: vi.fn(), putOption: vi.fn(), findFirst: vi.fn() }));
@@ -630,4 +635,43 @@ describe('currentSyncPrice', () => {
         });
         expect(currentSyncPrice(input, 'model-1', TIER, NOW)).toEqual(current);
     });
+});
+
+it('stages six per-call videos and promotes only an isolated SKU with a valid call tariff', () => {
+    const name = AIGAS_SEEDANCE_CALL_GROUP;
+    const plugin = AIGAS_SEEDANCE_CALL_PLUGIN_KEY;
+    const models = [...AIGAS_SEEDANCE_CALL_MODELS];
+    const live = source({
+        groups: { [name]: name },
+        channels: [channel({ groups: [name], models, taskPluginKey: plugin })],
+    });
+    live.prices.groupRatio = { [name]: 1 };
+    const catalog = state({ groups: [group({ newapi_group: name, billing_unit: 'call' })], models: [] });
+    const draft = buildNewApiSyncPlan(catalog, live, NOW);
+    expect(draft.blocked).toBeNull();
+    expect(draft.models).toHaveLength(6);
+    catalog.models = draft.models.map(({ next }, index) => {
+        expect(next).toMatchObject({
+            pricing_draft: true,
+            enabled: false,
+            modality: 'video',
+            vendor: 'bytedance',
+            pending_upstream_map: { [TIER]: { channel_id: 6, upstream_model: next.slug } },
+        });
+        return { ...next, id: 'draft-' + index };
+    });
+    live.prices.pluginBillingExpr = { [`${plugin}::${models[0]}`]: 'tier("base", u("calls") * 2.5)' };
+    const priced = buildNewApiSyncPlan(catalog, live, NOW);
+    expect(priced.models.map(({ next }) => next.slug)).toEqual([models[0]]);
+    expect(priced.models[0].next).toMatchObject({ enabled: true, pricing_draft: false, pending_upstream_map: {} });
+    expect(priced.prices).toMatchObject([
+        { slug: models[0], next: { billing_details: { unit: 'cny_per_request', default_price: 2.5 * IMAGE_FX } } },
+    ]);
+    for (const changed of [
+        { ...live, prices: { ...live.prices, groupRatio: { [name]: 1.2 } } },
+        { ...live, channels: [{ ...live.channels[0], taskPluginKey: 'aigas-seedance' }] },
+        { ...live, channels: [{ ...live.channels[0], conflictsWithSeedanceCall: true }] },
+        { ...live, prices: { ...live.prices, pluginBillingExpr: {}, modelPrice: { [models[0]]: 88 } } },
+    ])
+        expect(buildNewApiSyncPlan(catalog, changed, NOW).prices).toEqual([]);
 });

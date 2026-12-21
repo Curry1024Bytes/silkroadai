@@ -137,7 +137,9 @@ import {
     resolveCatalogPricingContextFromAuthHeader,
     enrichModelList,
     hideSdSpecialInternalModels,
+    verifiedSeedanceCall,
 } from '@/lib/models/machine-catalog';
+import { AIGAS_SEEDANCE_CALL_MODELS, isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import {
     newImageTaskId,
     createImageTask,
@@ -4092,7 +4094,26 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
             return handleKlingVideoSubmit(req, vbody);
         }
         const model = typeof vbody.model === 'string' ? vbody.model : '';
-        if (isSdSpecialLegacyModel(model.trim())) {
+        if (isAigasSeedanceCallModel(model)) {
+            if (partner) return partnerRelayError(new PartnerPricingError('此按次视频模型暂未开放代理调用。', 404));
+            let available = false;
+            try {
+                available = await aigasSeedanceCallAvailableForRequest(req, model);
+            } catch {
+                return NextResponse.json(
+                    {
+                        error: {
+                            message: '暂时无法核验此按次视频模型的分组和售价，请稍后重试。',
+                            type: 'server_error',
+                            code: 'model_availability_unverified',
+                        },
+                    },
+                    { status: 503 },
+                );
+            }
+            if (!available) return sdSpecialModelNotFound();
+        }
+        if (isSdSpecialLegacyModel(model.trim()) && !isAigasSeedanceCallModel(model)) {
             return sdSpecialModelNotFound();
         }
         if (isSdSpecialPublicModel(model)) {
@@ -4160,7 +4181,8 @@ async function handleRequest(req: NextRequest, params: Promise<{ path: string[] 
         if (path === '/models') return handleModelsEnriched(req, search, cap);
         if (/^\/models\/[^/]+$/.test(path)) {
             const id = path.slice('/models/'.length);
-            if (isSdSpecialLegacyModel(id)) return sdSpecialModelNotFound();
+            if (isSdSpecialLegacyModel(id) && !isAigasSeedanceCallModel(id)) return sdSpecialModelNotFound();
+            if (isAigasSeedanceCallModel(id)) return handleModelsEnriched(req, search, cap, id);
             if (isSdSpecialPublicModel(id)) {
                 return isActiveSdSpecialModel(id)
                     ? handleModelsEnriched(req, search, cap, id)
@@ -4201,6 +4223,28 @@ function sdSpecialModelNotFound(): NextResponse {
         },
         { status: 404 },
     );
+}
+
+/** Expose/call per-request Seedance SKUs only for the isolated group, authorized model scope and live price. */
+async function aigasSeedanceCallAvailableForRequest(
+    req: NextRequest,
+    model: (typeof AIGAS_SEEDANCE_CALL_MODELS)[number],
+): Promise<boolean> {
+    const auth = req.headers.get('authorization');
+    const forwarded = forwardHeaders(req);
+    const onlyBearer =
+        Boolean(auth) &&
+        forwarded.get('authorization') === auth &&
+        !forwarded.has('x-api-key') &&
+        !forwarded.has('x-goog-api-key') &&
+        !forwarded.has('sec-websocket-protocol') &&
+        !req.nextUrl.searchParams.has('key');
+    if (!onlyBearer) return false;
+    const [context, meta] = await withDeadline(
+        Promise.all([resolveCatalogPricingContextFromAuthHeader(auth, false, false, true), loadCatalogMeta()]),
+        MODELS_ENRICH_DEADLINE_MS,
+    );
+    return verifiedSeedanceCall(model, context, meta);
 }
 
 /** Filter internal SD models on both enrichment and fallback paths. */

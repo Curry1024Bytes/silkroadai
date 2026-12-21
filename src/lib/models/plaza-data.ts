@@ -15,6 +15,7 @@ import type { PartnerPriceDisplay } from '@/lib/partner/display-pricing';
 import { loadBrowserCatalog } from './catalog-browser';
 import { classifyModels, TYPE_BADGE } from './categorize';
 import type { PlazaViewer } from './plaza-types';
+import { isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import { isSdSpecialPublicModel, sdSpecialSpecs, sdSpecialZone } from '@/lib/sd-special-video';
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -131,7 +132,9 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             });
         }
         const zone = sdSpecialZone(model.slug);
+        const perCall = isAigasSeedanceCallModel(model.slug);
         const wanOfficial = WAN_OFFICIAL_SKU.test(model.slug);
+        const directVideo = wanOfficial || perCall;
         const example = isSdSpecialPublicModel(model.slug)
             ? sdSpecialSpecs(model.slug).find(([resolution]) =>
                   Object.values(model.pricesByTier).some((price) => {
@@ -140,10 +143,10 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                   }),
               )
             : undefined;
-        if (wanOfficial) endpoints['openai-video'] = { path: '/v1/videos', method: 'POST' };
+        if (directVideo) endpoints['openai-video'] = { path: '/v1/videos', method: 'POST' };
         else if (zone) endpoints['openai-video'] ??= { path: '/v1/videos', method: 'POST' };
         const endpointTypes =
-            zone || wanOfficial
+            zone || directVideo
                 ? ['openai-video']
                 : Array.isArray(meta?.supported_endpoint_types)
                   ? meta.supported_endpoint_types.filter(
@@ -182,6 +185,19 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
                 tiers,
                 pricesByTier: model.pricesByTier,
                 ...(model.breakdownByTier ? { breakdownByTier: model.breakdownByTier } : {}),
+                ...(perCall && {
+                    sdVideoRequest:
+                        model.slug === 'sd-2.0-720-900'
+                            ? {
+                                  resolution: '720p',
+                                  duration: 15,
+                                  images: ['https://example.com/your-reference-image.jpg'],
+                              }
+                            : {
+                                  resolution: model.slug === 'sd-2.5-480-fixed' ? '480p' : '720p',
+                                  duration: 4,
+                              },
+                }),
                 ...(zone
                     ? {
                           sdVideoRequest: example

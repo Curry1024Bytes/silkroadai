@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NewApiSyncSource } from '@/lib/admin/newapi-sync-source';
+import { AIGAS_SEEDANCE_CALL_MODELS } from '@/lib/aigas-seedance-call';
 import { buildImageResolutionExpression } from '@/lib/admin/pricing-image-expression';
 import { syncPricesFromOptions } from '@/lib/newapi/catalog-sync-prices';
 
@@ -427,6 +428,32 @@ describe('channel-specific prices in the billing overview', () => {
         };
         return { model, channel, details };
     }
+
+    it('keeps an unpriced call-video draft out of generic price and group ratio edits', async () => {
+        const sku = 'sd-2.5-480-fixed';
+        const name = 'SD特惠-按次';
+        const { model, channel } = setUp('aigas-seedance-per-call', sku);
+        state.models = [
+            { ...model, prices: [], upstream_map: {}, pending_upstream_map: model.upstream_map, pricing_draft: true },
+        ];
+        state.groups = (state.groups as Array<Record<string, unknown>>)
+            .filter((row) => row.key === 'pool')
+            .map((row) => ({ ...row, newapi_group: name, billing_unit: 'call' }));
+        state.options.GroupRatio = JSON.stringify({ [name]: 1 });
+        state.options[pluginKey] = {};
+        state.options.ModelPrice = '{}';
+        channel.groups = [name];
+        expect((await loadSimplePricing(admin)).models[0].cells[0]).toMatchObject({ issue: 'channel_mismatch' });
+        channel.models = [...AIGAS_SEEDANCE_CALL_MODELS];
+        const view = await loadSimplePricing(admin);
+        expect(view.upstream_models[0]).toMatchObject({ read_only: true, read_only_kind: 'plugin' });
+        expect(view.models[0].cells[0]).toMatchObject({ pending: true, expected: null, issue: 'formula' });
+        await expect(previewTier(admin, 'g-pool', 1.2)).rejects.toMatchObject({ code: 'pricing_fixed_call_ratio' });
+        await expect(previewModel(admin, sku, { mode: 'per_call', price: 2 })).rejects.toMatchObject({
+            code: 'pricing_plugin_only',
+        });
+        expect(state.puts).toEqual([]);
+    });
 
     it.each([
         ['aigas-seedance', 'sd-2-vip-1080'],

@@ -8064,3 +8064,91 @@ describe('SD special unified video models', () => {
         expect(JSON.parse(mockFetch.mock.lastCall![1].body)).toEqual(body);
     });
 });
+describe('dedicated Seedance call video routes', () => {
+    const model = 'sd-2.5-480-fixed';
+    const headers = { authorization: 'Bearer sk-calltest' };
+    const body = { model, duration: 5, prompt: 'water' };
+    const access = {
+        tier: 'call',
+        multiplierScale: 1,
+        taskModels: new Set([model]),
+        aigasSeedanceCall: { channelId: 56, prices: new Map([[model, 2.4]]) },
+    };
+    const submit = (extra = {}) => POST(makeReq('/videos', { body, headers: { ...headers, ...extra } }), ctx('videos'));
+    const catalog = async () => {
+        const mod = await import('@/lib/models/machine-catalog');
+        const auth = vi.spyOn(mod, 'resolveCatalogPricingContextFromAuthHeader').mockResolvedValue(access);
+        const meta = vi.spyOn(mod, 'loadCatalogMeta').mockResolvedValue(
+            new Map([
+                [
+                    model,
+                    {
+                        display_name: model,
+                        context_window: null,
+                        callChannels: new Map([['call', 56]]),
+                        pricesByTier: new Map([
+                            [
+                                'call',
+                                {
+                                    input_cny_per_1m: null,
+                                    output_cny_per_1m: null,
+                                    per_image_cny: null,
+                                    billing_details: {
+                                        version: 1,
+                                        mode: 'media' as const,
+                                        unit: 'cny_per_request' as const,
+                                        default_price: 2.4,
+                                        resolution_prices: {},
+                                    },
+                                },
+                            ],
+                        ]),
+                    },
+                ],
+            ]),
+        );
+        return { auth, meta };
+    };
+    afterEach(() => vi.restoreAllMocks());
+    it('checks key ownership before forwarding the exact model to new-api once', async () => {
+        const { auth } = await catalog();
+        mockFetch.mockResolvedValueOnce(Response.json({ id: 'task_1', model }));
+        const res = await submit();
+        expect(res.status).toBe(200);
+        expect(auth).toHaveBeenCalledWith(headers.authorization, false, false, true);
+        expect(mockFetch).toHaveBeenCalledOnce();
+        expect(mockFetch.mock.calls[0][0]).toBe(NEWAPI_BASE + '/v1/videos');
+        expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual(body);
+    });
+    it('rejects competing credentials, missing prices, mismatched groups, errors and partner requests before generation', async () => {
+        const { auth, meta } = await catalog();
+        expect((await submit({ 'x-api-key': 'different' })).status).toBe(404);
+        expect(auth).not.toHaveBeenCalled();
+        meta.mockResolvedValueOnce(new Map());
+        expect((await submit()).status).toBe(404);
+        auth.mockResolvedValueOnce({ tier: 'seconds', multiplierScale: 1 });
+        expect((await POST(makeReq('/video/generations', { body, headers }), ctx('video', 'generations'))).status).toBe(
+            404,
+        );
+        auth.mockRejectedValueOnce(new Error('unavailable'));
+        expect((await submit()).status).toBe(503);
+        const relay = await import('@/lib/partner/relay');
+        vi.spyOn(relay, 'partnerForRequest').mockResolvedValue(
+            {} as NonNullable<Awaited<ReturnType<typeof relay.partnerForRequest>>>,
+        );
+        expect((await submit()).status).toBe(404);
+        expect(mockFetch).not.toHaveBeenCalled();
+    });
+    it('applies the same catalog checks to a single model lookup', async () => {
+        const { meta } = await catalog();
+        const get = () => GET(makeReq('/models/' + model, { headers, method: 'GET' }), ctx('models', model));
+        mockFetch.mockResolvedValueOnce(Response.json({ data: [] }));
+        expect(await (await get()).json()).toMatchObject({
+            id: model,
+            silkroadai: { type: 'video', pricing: { billing_details: { unit: 'cny_per_request' } } },
+        });
+        mockFetch.mockResolvedValueOnce(Response.json({ data: [{ id: model }] }));
+        meta.mockResolvedValueOnce(new Map());
+        expect((await get()).status).toBe(404);
+    });
+});

@@ -21,6 +21,7 @@ import {
     isSdSpecialPublicModel,
     sdSpecialPrices,
 } from '@/lib/sd-special-video';
+import { loadAigasSeedanceCallRetail } from '@/lib/admin/aigas-seedance-call-retail';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { categorizeByType, categorizeByVendor, type TypeName, type VendorName } from '@/lib/models/categorize';
@@ -30,6 +31,12 @@ import { resolveVerifiedSystemTokenOwner } from '@/lib/newapi/system-token-owner
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { isPartnerTenant } from '@/lib/partner/group';
 import { loadPartnerPriceDisplay } from '@/lib/partner/display-pricing';
+import {
+    AIGAS_SEEDANCE_CALL_GROUP,
+    AIGAS_SEEDANCE_CALL_MODELS,
+    AIGAS_SEEDANCE_CALL_PLUGIN_KEY,
+    isAigasSeedanceCallModel,
+} from '@/lib/aigas-seedance-call';
 import { scalePricingAmount } from '@/lib/models/tiered-pricing-details';
 import type { PriceProvenance } from './price-provenance';
 import { loadCustomerOfficialQuotes } from '@/lib/customer-pricing/presentation';
@@ -65,6 +72,8 @@ export interface CatalogPricingContext {
     /** Explicit allowlist for a managed partner tier. */
     partnerModels?: Set<string>;
     sdSpecial?: true;
+    /** Only the dedicated per-call billing group may expose the six raw Seedance SKUs. */
+    aigasSeedanceCall?: { channelId: number; prices: ReadonlyMap<string, number> };
     /** Native key scope for the authenticated empty-list fallback. Null means unrestricted. */
     sdSpecialFallbackSkus?: ReadonlySet<string> | null;
     taskModels?: Set<string>;
@@ -75,6 +84,7 @@ export interface CatalogMetaEntry {
     context_window: number | null;
     /** dynamic ChannelGroup.key → 该档最新价(effective_from 最新的一版) */
     pricesByTier: Map<string, TierPricing>;
+    callChannels?: Map<string, number>;
 }
 
 /** 客户条目上的命名空间扩展字段(JSON 输出形)。
@@ -133,6 +143,7 @@ export async function loadCatalogMeta(): Promise<Map<string, CatalogMetaEntry>> 
     const map = new Map<string, CatalogMetaEntry>();
     for (const row of rows) {
         const pricesByTier = new Map<string, TierPricing>();
+        const callChannels = new Map<string, number>();
         const upstreamMap =
             row.upstream_map && typeof row.upstream_map === 'object' && !Array.isArray(row.upstream_map)
                 ? (row.upstream_map as Record<string, unknown>)
@@ -141,6 +152,20 @@ export async function loadCatalogMeta(): Promise<Map<string, CatalogMetaEntry>> 
         for (const p of row.prices) {
             if (!Object.hasOwn(upstreamMap, p.tier)) continue; // 历史价不等于当前仍可路由
             if (pricesByTier.has(p.tier)) continue;
+            if (isAigasSeedanceCallModel(row.slug)) {
+                const mapping = upstreamMap[p.tier];
+                if (
+                    row.archived ||
+                    !mapping ||
+                    typeof mapping !== 'object' ||
+                    !('upstream_model' in mapping) ||
+                    mapping.upstream_model !== row.slug ||
+                    !('channel_id' in mapping) ||
+                    typeof mapping.channel_id !== 'number'
+                )
+                    continue;
+                callChannels.set(p.tier, mapping.channel_id);
+            }
             const details = parseCatalogBillingDetails(p.billing_details);
             const tokenRates = primaryTokenRates(details);
             pricesByTier.set(p.tier, {
@@ -154,6 +179,7 @@ export async function loadCatalogMeta(): Promise<Map<string, CatalogMetaEntry>> 
             display_name: row.display_name,
             context_window: row.context_window ?? null,
             pricesByTier,
+            ...(callChannels.size && { callChannels }),
         });
     }
     metaCache = { at: Date.now(), revision, map };
@@ -195,7 +221,9 @@ async function resolvePartnerCatalogContext(
     const suffix = `\u0000${platformTier.key}`;
     const modelPrices = new Map(
         [...display.models.prices].flatMap(([key, value]) =>
-            key.endsWith(suffix) ? [[key.slice(0, -suffix.length), value] as const] : [],
+            key.endsWith(suffix) && !isAigasSeedanceCallModel(key.slice(0, -suffix.length))
+                ? [[key.slice(0, -suffix.length), value] as const]
+                : [],
         ),
     );
     if (!modelPrices.size) throw new Error('partner tier is not open for this customer');
@@ -235,6 +263,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
     authHeader: string | null,
     upstreamListIsEmpty = false,
     nativeBearerAuthenticated = false,
+    forCallSubmit = false,
 ): Promise<CatalogPricingContext> {
     const m = authHeader?.match(/^Bearer\s+(.+)$/i);
     if (!m) throw new Error('cannot resolve catalog tier without a bearer token');
@@ -266,7 +295,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
                 enabled: true,
                 ...(system ? { newapi_group: system.publicGroup } : {}),
             },
-            select: { newapi_group: true, newapi_channel_ids: true },
+            select: { newapi_group: true, newapi_channel_ids: true, billing_unit: true },
         }),
         listUserTierMultipliers(userId),
         loadCustomerOfficialQuotes(userId),
@@ -283,19 +312,26 @@ export async function resolveCatalogPricingContextFromAuthHeader(
     let fallbackSkus: ReadonlySet<string> | null | undefined;
     // Native /models omits models billed exclusively by a task plugin.
     const plugin =
-        group.newapi_group === 'Seed Audio'
-            ? AIGAS_AUDIO_PLUGIN_KEY
-            : group.newapi_group === 'Wan 3.0'
-              ? 'aigas-wan'
-              : undefined;
-    const checkScope =
-        upstreamListIsEmpty && (group.newapi_group === SD_SPECIAL_GROUP || (plugin && nativeBearerAuthenticated));
+        group.newapi_group === AIGAS_SEEDANCE_CALL_GROUP
+            ? AIGAS_SEEDANCE_CALL_PLUGIN_KEY
+            : group.newapi_group === 'Seed Audio'
+              ? AIGAS_AUDIO_PLUGIN_KEY
+              : group.newapi_group === 'Wan 3.0'
+                ? 'aigas-wan'
+                : undefined;
+    const callGroup = plugin === AIGAS_SEEDANCE_CALL_PLUGIN_KEY;
+    const checkScope = callGroup
+        ? (nativeBearerAuthenticated || forCallSubmit) &&
+          group.billing_unit === 'call' &&
+          group.newapi_channel_ids.length === 1 &&
+          !matches.length
+        : upstreamListIsEmpty && (group.newapi_group === SD_SPECIAL_GROUP || (plugin && nativeBearerAuthenticated));
     if (checkScope && system?.nativeGroup === group.newapi_group) {
         // The verified managed token is unlimited and carries no model restriction.
         fallbackSkus = null;
     } else if (checkScope && token) {
         const binding = await prisma.newApiToken.findUnique({
-            where: { newapi_token_value: raw },
+            where: { newapi_token_value: raw, ...(callGroup && { user_id: userId, tier, status: 'active' }) },
             select: {
                 newapi_token_id: true,
                 user: { select: { newapi_user_id: true, newapi_access_token: true } },
@@ -308,7 +344,18 @@ export async function resolveCatalogPricingContextFromAuthHeader(
                 binding.newapi_token_id,
                 2000,
             );
-            if (native.group === group.newapi_group && native.status === 1 && native.user_id === owner.newapi_user_id) {
+            const validCallToken =
+                native.id === binding.newapi_token_id &&
+                typeof native.model_limits_enabled === 'boolean' &&
+                (native.expired_time === -1 || native.expired_time > Date.now() / 1000) &&
+                !native.cross_group_retry &&
+                !native.auto_groups?.length;
+            if (
+                (!callGroup || validCallToken) &&
+                native.group === group.newapi_group &&
+                native.status === 1 &&
+                native.user_id === owner.newapi_user_id
+            ) {
                 fallbackSkus = native.model_limits_enabled
                     ? new Set(native.model_limits.split(',').map((sku) => sku.trim()))
                     : null;
@@ -316,8 +363,20 @@ export async function resolveCatalogPricingContextFromAuthHeader(
         }
     }
     const taskModels = new Set<string>();
-    if (plugin && fallbackSkus !== undefined) {
-        for (const channel of await listChannelsForCatalogSync()) {
+    const callPrices = new Map<string, number>();
+    if (callGroup && fallbackSkus !== undefined) {
+        const allowed = AIGAS_SEEDANCE_CALL_MODELS.filter(
+            (model) => (!fallbackSkus || fallbackSkus.has(model)) && !modelPrices.has(model),
+        );
+        const rows = await loadAigasSeedanceCallRetail(group.newapi_group, allowed);
+        for (const row of rows) {
+            if (!row.ready || row.channel_id !== group.newapi_channel_ids[0] || !row.price) continue;
+            callPrices.set(row.sku, row.price);
+            taskModels.add(row.sku);
+        }
+    } else if (plugin && fallbackSkus !== undefined) {
+        const channels = await listChannelsForCatalogSync();
+        for (const channel of channels) {
             if (
                 channel.status !== 1 ||
                 !group.newapi_channel_ids.includes(channel.id) ||
@@ -343,6 +402,7 @@ export async function resolveCatalogPricingContextFromAuthHeader(
     const context = (multiplierScale: number): CatalogPricingContext => {
         const value: CatalogPricingContext = { tier: tier, multiplierScale };
         if (group.newapi_group === SD_SPECIAL_GROUP) value.sdSpecial = true;
+        if (callGroup) value.aigasSeedanceCall = { channelId: group.newapi_channel_ids[0], prices: callPrices };
         if (value.sdSpecial && fallbackSkus !== undefined) value.sdSpecialFallbackSkus = fallbackSkus;
         if (taskModels.size) value.taskModels = taskModels;
         if (modelPrices.size > 0) value.modelPrices = modelPrices;
@@ -385,6 +445,32 @@ export async function resolveTierFromAuthHeader(authHeader: string | null): Prom
     return token.tier;
 }
 
+export function verifiedSeedanceCall(
+    model: string,
+    context: CatalogPricingContext,
+    meta: Map<string, CatalogMetaEntry>,
+): boolean {
+    const call = context.aigasSeedanceCall;
+    const entry = meta.get(model);
+    const details = entry?.pricesByTier.get(context.tier)?.billing_details;
+    return Boolean(
+        call &&
+        isAigasSeedanceCallModel(model) &&
+        context.taskModels?.has(model) &&
+        !context.partnerModels &&
+        context.multiplierScale === 1 &&
+        !context.modelPrices?.has(model) &&
+        entry?.callChannels?.get(context.tier) === call.channelId &&
+        details?.mode === 'media' &&
+        details.unit === 'cny_per_request' &&
+        !details.scheduled_discount &&
+        !Object.keys(details.resolution_prices).length &&
+        details.default_price !== null &&
+        details.default_price > 0 &&
+        call.prices.get(model) === details.default_price,
+    );
+}
+
 /**
  * 纯函数:OpenAI 模型列表 payload → 每个条目追加 `silkroadai` 字段。
  * 保留普通模型条目，按 Key 的范围聚合 SD 特惠。
@@ -406,7 +492,8 @@ export function enrichModelList(
     if (!data.length && typeof context !== 'string' && context.taskModels && !partnerModels) {
         const visible = [...context.taskModels].flatMap((id) => {
             const details = meta.get(id)?.pricesByTier.get(tier)?.billing_details;
-            const unit = id === AIGAS_AUDIO_MODEL ? 'cny_per_request' : 'cny_per_second';
+            const unit =
+                id === AIGAS_AUDIO_MODEL || isAigasSeedanceCallModel(id) ? 'cny_per_request' : 'cny_per_second';
             if (details?.mode !== 'media' || details.unit !== unit || !details.default_price) return [];
             return [{ id, object: 'model', created: 0, owned_by: 'llmroute' }];
         });
@@ -457,7 +544,15 @@ export function enrichModelList(
         };
         return { ...(entry as Record<string, unknown>), silkroadai: extra };
     });
-    const filtered = hideSdSpecialInternalModels({ ...payload, data: enriched });
+    const filtered = {
+        ...payload,
+        data: enriched.filter((entry) => {
+            if (typeof entry?.id !== 'string') return true;
+            if (isAigasSeedanceCallModel(entry.id))
+                return typeof context !== 'string' && verifiedSeedanceCall(entry.id, context, meta);
+            return !isSdSpecialLegacyModel(entry.id) && !isSdSpecialPublicModel(entry.id);
+        }),
+    };
     if (typeof context !== 'string' && context.sdSpecial) {
         const listed = new Map(
             enriched.flatMap((entry) =>

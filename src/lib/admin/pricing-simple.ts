@@ -1,4 +1,10 @@
 import 'server-only';
+import {
+    AIGAS_SEEDANCE_CALL_GROUP,
+    AIGAS_SEEDANCE_CALL_MODELS,
+    isAigasSeedanceCallModel,
+    isolatedSeedanceCallChannel,
+} from '@/lib/aigas-seedance-call';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import {
@@ -196,6 +202,7 @@ async function loadCatalog(tenantId: string, db: Prisma.TransactionClient | type
                 display_name: true,
                 newapi_group: true,
                 newapi_channel_ids: true,
+                billing_unit: true,
                 tier_level: true,
                 purchase_rate: true,
                 partner_call_base_cny: true,
@@ -290,7 +297,7 @@ async function pluginContext(
     options: Record<string, unknown>,
     filter?: MappingFilter,
 ): Promise<PluginContext> {
-    const models = new Set<string>();
+    const models = new Set<string>(AIGAS_SEEDANCE_CALL_MODELS);
     let expressions: Record<string, unknown>;
     try {
         expressions = optionDict(options, 'billing_setting.plugin_billing_expr', true);
@@ -355,6 +362,10 @@ function expectedFor(
         );
         if (
             routes.length !== 1 ||
+            (isAigasSeedanceCallModel(name) &&
+                (group.billing_unit !== 'call' ||
+                    group.newapi_channel_ids.length !== 1 ||
+                    isolatedSeedanceCallChannel(plugins.channels)?.id !== routes[0].id)) ||
             routes[0].id !== mapping.channel_id ||
             !group.newapi_channel_ids.includes(routes[0].id) ||
             typeof routes[0].taskPluginKey !== 'string' ||
@@ -751,7 +762,13 @@ function tierGroup(catalog: Awaited<ReturnType<typeof loadCatalog>>, groupId: st
     return group;
 }
 
-function assertTierRatioEditable(group: { partner_call_base_cny?: unknown }, ratio: number) {
+function assertTierRatioEditable(group: { newapi_group: string; partner_call_base_cny?: unknown }, ratio: number) {
+    if (group.newapi_group === AIGAS_SEEDANCE_CALL_GROUP && ratio !== 1)
+        throw new PricingPublishError(
+            'pricing_fixed_call_ratio',
+            'SD特惠-按次分组倍率固定为 1，请逐型号设置按次售价。',
+            400,
+        );
     if (group.partner_call_base_cny != null && ratio !== 1)
         throw new PricingPublishError(
             'pricing_fixed_call_ratio',
@@ -761,6 +778,8 @@ function assertTierRatioEditable(group: { partner_call_base_cny?: unknown }, rat
 }
 
 function modelUsers(catalog: Awaited<ReturnType<typeof loadCatalog>>, name: string) {
+    if (isAigasSeedanceCallModel(name))
+        throw new SimplePricingError('pricing_plugin_only', '此视频型号只能在按次计费中设置售价。', 400);
     const tierKeys = new Set(catalog.groups.map((group) => group.key));
     const users = catalog.models.filter((model) =>
         mappings(model, tierKeys).some((mapping) => mapping.upstream_model === name),

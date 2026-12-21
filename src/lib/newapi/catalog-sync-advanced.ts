@@ -19,6 +19,12 @@ import {
     type CatalogBillingDetails,
 } from '@/lib/models/catalog-pricing-details';
 import type { RawSyncPrices, SyncPriceResult } from './catalog-sync-prices';
+import {
+    AIGAS_SEEDANCE_CALL_GROUP,
+    pluginCallPrice,
+    AIGAS_SEEDANCE_CALL_PLUGIN_KEY,
+    isAigasSeedanceCallModel,
+} from '@/lib/aigas-seedance-call';
 
 export function syncDictionary(raw: unknown, name: string): Record<string, unknown> {
     if (raw === undefined) return {};
@@ -114,15 +120,10 @@ export function pluginSecondPrice(expression: unknown): number {
 // Keep the AIGAS-named export for AIGAS-specific workflows and compatibility.
 export const aigasSecondPrice = pluginSecondPrice;
 
-/** AIGAS Seed Audio reports exactly one call per task. */
-export function aigasAudioCallPrice(expression: unknown): number {
-    const match =
-        typeof expression === 'string' &&
-        /^tier\(\s*"base"\s*,\s*u\(\s*"calls"\s*\)\s*\*\s*((?:0|[1-9]\d*)(?:\.\d+)?)\s*\)$/.exec(expression.trim());
-    const price = match ? Number(match[1]) : NaN;
-    if (!Number.isFinite(price) || price <= 0) throw new Error('AIGAS 音频渠道专属表达式不符合固定按次价格式');
-    return price;
-}
+export { pluginCallPrice };
+
+/** Keep the audio-specific export for compatibility with its dedicated retail editor. */
+export const aigasAudioCallPrice = pluginCallPrice;
 
 export function advancedSyncPrice(
     raw: RawSyncPrices,
@@ -151,12 +152,30 @@ export function advancedSyncPrice(
             throw new Error(`暂不支持的计费方式：${String(mode)}`);
         let details: CatalogBillingDetails;
         let basis: SyncPriceResult['basis'] = 'token';
-        if (taskPluginKey === AIGAS_AUDIO_PLUGIN_KEY && model === AIGAS_AUDIO_MODEL) {
+        if (
+            isAigasSeedanceCallModel(model) ||
+            taskPluginKey === AIGAS_SEEDANCE_CALL_PLUGIN_KEY ||
+            group === AIGAS_SEEDANCE_CALL_GROUP
+        ) {
+            if (
+                !isAigasSeedanceCallModel(model) ||
+                taskPluginKey !== AIGAS_SEEDANCE_CALL_PLUGIN_KEY ||
+                group !== AIGAS_SEEDANCE_CALL_GROUP ||
+                groupRatio !== 1 ||
+                catalogScheduledDiscount(raw.scheduledDiscount, model) ||
+                groupTieredExpression(syncDictionary(raw.groupBillingExpr, 'group_billing_expr'), model, group)
+            )
+                throw new Error('按次视频仅允许独立插件、同名型号、固定分组倍率 1 且无折扣');
+        }
+        if (
+            taskPluginKey === AIGAS_SEEDANCE_CALL_PLUGIN_KEY ||
+            (taskPluginKey === AIGAS_AUDIO_PLUGIN_KEY && model === AIGAS_AUDIO_MODEL)
+        ) {
             details = parseCatalogBillingDetails({
                 version: 1,
                 mode: 'media',
                 unit: 'cny_per_request',
-                default_price: aigasAudioCallPrice(pluginPrice),
+                default_price: pluginCallPrice(pluginPrice),
                 resolution_prices: {},
             })!;
             basis = 'request';
@@ -304,6 +323,7 @@ export function advancedSyncPrice(
 }
 
 export function syncModelModality(raw: RawSyncPrices, model: string, fallback: string): string {
+    if (isAigasSeedanceCallModel(model)) return 'video';
     if (/^seed-audio(?:-|$)/i.test(model)) return 'audio';
     try {
         if (Object.hasOwn(syncDictionary(raw.imageResolutionPrice, 'ImageResolutionPrice'), model)) return 'image';

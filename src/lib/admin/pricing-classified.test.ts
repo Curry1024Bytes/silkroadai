@@ -18,6 +18,12 @@ const mocks = vi.hoisted(() => ({
     snapshot: vi.fn(),
     publish: vi.fn(),
     options: vi.fn(),
+    call: vi.fn(),
+    saveCall: vi.fn(),
+    promote: vi.fn(),
+    audit: vi.fn(),
+    history: vi.fn(),
+    future: vi.fn(),
     audio: vi.fn(),
     saveAudio: vi.fn(),
     wan: vi.fn(),
@@ -40,7 +46,8 @@ vi.mock('@/lib/db', () => {
             upsert: mocks.markupUpsert,
             deleteMany: mocks.markupRemove,
         },
-        catalogPrice: { create: mocks.snapshot },
+        catalogPrice: { create: mocks.snapshot, findFirst: mocks.future },
+        adminAuditLog: { create: mocks.audit, findFirst: mocks.history },
         $queryRaw: async () => [{ locked: 1 }],
     };
     return { prisma: { ...db, $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(db) } };
@@ -64,6 +71,11 @@ vi.mock('@/lib/partner/platform-media-publication', () => ({
     withPlatformMediaPartnerReprice: mocks.publish,
 }));
 vi.mock('@/lib/newapi/client', () => ({ getPricingPublishOptions: mocks.options }));
+vi.mock('./newapi-sync', () => ({ promotePendingCatalogModels: mocks.promote }));
+vi.mock('./aigas-seedance-call-retail', () => ({
+    loadAigasSeedanceCallRetail: mocks.call,
+    saveAigasSeedanceCallRetail: mocks.saveCall,
+}));
 vi.mock('./audio-call-retail', () => ({ loadAudioCallRetail: mocks.audio, saveAudioCallRetail: mocks.saveAudio }));
 vi.mock('./sd-special-pricing', () => ({ loadSdSpecialPrices: mocks.sd, saveSdSpecialPrices: mocks.saveSd }));
 vi.mock('./sd-special-retail', async (importActual) => ({
@@ -587,5 +599,112 @@ describe('multi-spec price inheritance', () => {
             [11, 'markup'],
             [22, 'markup'],
         ]);
+    });
+});
+
+describe('SD特惠-按次', () => {
+    const sku = 'sd-2.5-480-fixed';
+    const name = 'SD特惠-按次';
+    function setup(pending: boolean) {
+        audioFixture();
+        const video = { id: 'video', slug: sku, display_name: sku, vendor: 'bytedance', modality: 'video' };
+        const tier = { ...group, newapi_group: name, display_name: name, model_count: 1 };
+        view.tiers = [tier];
+        view.upstream_models[0] = {
+            ...view.upstream_models[0],
+            name: sku,
+            used_by: [{ ...video, model_id: video.id, tier: tier.key }],
+        };
+        const cell = view.models[0].cells[0];
+        view.models = [
+            {
+                ...video,
+                cells: [
+                    {
+                        ...cell,
+                        upstream_model: sku,
+                        pending,
+                        expected: pending ? null : cell.expected,
+                        ...(pending && { status: 'invalid', issue: 'formula' }),
+                    },
+                ],
+            },
+        ];
+        mocks.catalog.mockResolvedValue([{ ...video, route: { channel_id: 8, upstream_model: sku } }]);
+        mocks.groups.mockResolvedValue([{ ...tier, billing_unit: 'call', newapi_channel_ids: [8] }]);
+        mocks.call.mockResolvedValue([{ sku, channel_id: 8, ready: true, price: pending ? null : 2.4, version: 'v1' }]);
+        mocks.audit.mockResolvedValue({ id: 'intent-1' });
+        mocks.saveCall.mockImplementation(async (_group, _sku, _version, price, record) => {
+            await record();
+            return { row: { channel_id: 8, price, version: 'v2' }, source: { verified: true } };
+        });
+        mocks.promote.mockResolvedValue(1);
+    }
+    async function edit() {
+        const [row] = (await loadClassifiedPricing(admin)).groups[0].rows;
+        return saveClassifiedPricing(context, {
+            edits: [{ id: row.id, expected_state: row.expected_state, retail: 2.5, purchase: 1.2 }],
+        });
+    }
+    it('does not interpret unavailable channels as a draft ready for its first price', async () => {
+        setup(true);
+        view.models[0].cells[0].issue = 'channel_unavailable';
+        expect((await loadClassifiedPricing(admin)).groups[0].rows[0].can_edit_retail).toBe(false);
+        expect(mocks.saveCall).not.toHaveBeenCalled();
+    });
+    it.each([true, false])(
+        'saves an isolated fixed call price and snapshots only once, pending=%s',
+        async (pending) => {
+            setup(pending);
+            const [entry] = (await loadClassifiedPricing(admin)).groups;
+            expect(entry.category).toBe('call');
+            expect(entry.rows[0]).toMatchObject({ unit: 'call', can_edit_retail: true, retail: pending ? null : 2.4 });
+            expect((await edit()).errors).toBeUndefined();
+            expect(mocks.saveCall).toHaveBeenCalledExactlyOnceWith(name, sku, 'v1', 2.5, expect.any(Function));
+            expect(mocks.audit.mock.calls.map(([args]) => args.data.action)).toEqual([
+                'seedance_call_price_intent',
+                'seedance_call_price_confirmed',
+            ]);
+            expect(mocks.promote).toHaveBeenCalledTimes(pending ? 1 : 0);
+            expect(mocks.snapshot).toHaveBeenCalledTimes(pending ? 0 : 1);
+            if (pending) {
+                const match = mocks.promote.mock.calls[0][4];
+                expect(match({ tier: group.key, upstream_model: sku })).toBe(true);
+                expect(match({ tier: group.key, upstream_model: 'another' })).toBe(false);
+            }
+            expect(mocks.upsert.mock.calls[0][0].create).toMatchObject({
+                unit: 'call',
+                retail_fixed_cny: 2.5,
+                purchase_fixed_cny: 1.2,
+            });
+            expect(mocks.model).not.toHaveBeenCalled();
+            expect(mocks.saveAudio).not.toHaveBeenCalled();
+        },
+    );
+    it('prevents blind replays and protects future prices', async () => {
+        setup(false);
+        mocks.history.mockResolvedValueOnce({ id: 'past-intent' }).mockResolvedValueOnce(null);
+        expect((await edit()).errors?.[0].message).toContain('未确认');
+        mocks.future.mockResolvedValueOnce({ id: 'future' });
+        expect((await edit()).errors?.[0].message).toContain('未来生效');
+        expect(mocks.saveCall).not.toHaveBeenCalled();
+    });
+    it('leaves the intent open if the pending promotion fails', async () => {
+        setup(true);
+        mocks.promote.mockResolvedValueOnce(0);
+        expect((await edit()).errors?.[0].message).toContain('未确认');
+        expect(mocks.audit).toHaveBeenCalledOnce();
+        expect(mocks.upsert).not.toHaveBeenCalled();
+    });
+    it('keeps the row read-only for drift, ambiguous mapping, and missing verification', async () => {
+        setup(false);
+        for (const changed of [{ price: 2.6 }, { channel_id: 4 }, { ready: false }]) {
+            mocks.call.mockResolvedValueOnce([
+                { sku, channel_id: 8, ready: true, price: 2.4, version: 'v1', ...changed },
+            ]);
+            expect((await loadClassifiedPricing(admin)).groups[0].rows[0].can_edit_retail).toBe(false);
+        }
+        view.tiers[0].ratio = 1.2;
+        expect((await loadClassifiedPricing(admin)).groups[0].rows[0].can_edit_retail).toBe(false);
     });
 });

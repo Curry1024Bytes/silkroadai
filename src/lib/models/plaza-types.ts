@@ -19,7 +19,7 @@ export interface PlazaTariffs {
     pricesByTier: Record<string, TierPricing | null>;
     breakdownByTier?: Record<string, PlazaPriceBreakdown>;
     /** Null when no priced SD 特惠 specification can supply a request without reference video. */
-    sdVideoRequest?: { resolution: string; duration: number } | null;
+    sdVideoRequest?: { resolution: string; duration: number; images?: string[] } | null;
 }
 
 export interface PlazaViewer {
