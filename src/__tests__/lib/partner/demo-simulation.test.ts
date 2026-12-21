@@ -17,6 +17,19 @@ function session(config: Partial<DemoConfig> = {}): DemoSession {
 }
 
 describe('partner demo ledger', () => {
+    it('assigns unique seed-based random customer aliases that stay stable across refreshes', () => {
+        const s = session({ customers: 20 });
+        const first = simulateDemo(s, start).customers.map((customer) => customer.name);
+        const second = simulateDemo(s, start + DAY).customers.map((customer) => customer.name);
+
+        expect(first).toEqual(second);
+        expect(new Set(first).size).toBe(first.length);
+        expect(first).toEqual(expect.arrayContaining([expect.stringMatching(/^demo\d{3}$/)]));
+        expect(first).not.toEqual(
+            Array.from({ length: 20 }, (_, index) => `demo${String(index + 1).padStart(3, '0')}`),
+        );
+    });
+
     it('replays the same prefix on refresh and across tabs, without mutating the session', () => {
         const s = session(defaultDemoConfig);
         const original = structuredClone(s);

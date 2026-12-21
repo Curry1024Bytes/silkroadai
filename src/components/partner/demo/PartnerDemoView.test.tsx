@@ -75,7 +75,7 @@ describe('partner demo reports', () => {
 describe('partner demo screens', () => {
     it.each([
         ['dashboard', '客户贡献排行', 'Top customers'],
-        ['customers', 'demo001@example.invalid', 'demo001@example.invalid'],
+        ['customers', '@example.invalid', '@example.invalid'],
         ['earnings', '客户扣款', 'Seedance 2.0'],
         ['wallet', '运营余额变动', 'Balance history'],
     ] as const)('marks %s as sample data and only offers read-only filters', (tab, zh, en) => {
@@ -88,6 +88,7 @@ describe('partner demo screens', () => {
                 />,
             );
             expect(html).toContain(locale === 'zh' ? zh : en);
+            if (tab === 'customers') expect(html).toMatch(/demo\d{3}@example\.invalid/);
             const label = locale === 'zh' ? '示例数据' : 'Sample data';
             expect(html.split(label)).toHaveLength(2);
             expect(html).not.toMatch(/模拟|演示模式|到期|真实账目|Simulat|Demo mode|Expires|live records|lucide-play/);

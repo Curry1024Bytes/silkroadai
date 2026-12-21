@@ -3,6 +3,7 @@ import type { DemoCustomer, DemoEvent, DemoLedger, DemoModel, DemoSession } from
 
 const DAY = 86_400_000;
 const MAX_LIVE_CALLS_PER_DAY = 3000;
+const DEMO_ALIAS_COUNT = 999;
 
 export const demoModelNames: Record<DemoModel, string> = {
     text: 'GPT-5.5',
@@ -25,6 +26,16 @@ function generator(seed: number) {
     };
 }
 
+function demoAliases(seed: number, count: number) {
+    const random = generator(seed ^ 0x4f1bbcdc);
+    const pool = Array.from({ length: Math.max(DEMO_ALIAS_COUNT, count) }, (_, index) => index + 1);
+    for (let index = 0; index < count; index++) {
+        const swap = random(index, pool.length - 1);
+        [pool[index], pool[swap]] = [pool[swap], pool[index]];
+    }
+    return pool.slice(0, count).map((number) => 'demo' + String(number).padStart(3, '0'));
+}
+
 /**
  * Replay from a small immutable session, so reloads and multiple tabs never multiply charges.
  * The replay bound is 30 full historical days, a partial day, then at most 3000 auto calls
@@ -37,9 +48,10 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
     const firstDay = today - config.historyDays * DAY;
     const first = config.historyDays ? firstDay : startedAt;
     const random = generator(seed);
+    const aliases = demoAliases(seed, config.customers);
     const customers: DemoCustomer[] = Array.from({ length: config.customers }, (_, i) => {
         const id = i + 1;
-        const alias = 'demo' + String(id).padStart(3, '0');
+        const alias = aliases[i];
         return {
             id,
             name: alias,
