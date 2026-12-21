@@ -1,5 +1,7 @@
-// AIGAS per-second Seedance catalog snapshot, 2026-11-20.
-// Each API model ID is the exact upstream ID. Rows contain its resolution and duration limits.
+// AIGAS Seedance catalog snapshot from /api/pricing, pricing_version
+// f67279ee4584df778ca0dbe4c78f0429. Keep only exact upstream IDs.
+// Expanded entries stay hidden
+// from Portal customers until paid live tests and pricing setup are approved.
 const models = {
     'sd-2-fast-480': ['480p', 4, 15],
     'sd-2-fast-480-novideo': ['480p', 4, 15],
@@ -32,24 +34,149 @@ const models = {
     'sd-2.5-720P-限时特价': ['720p', 4, 30],
     'sd-2.5-flash-480-novideo': ['480p', 4, 30],
     'sd-2.5-flash-480P': ['480p', 4, 30],
-    'sd-2.5-flash-720-novideo': ['720p', 4, 30],
-    'sd-2.5-flash-720P': ['720p', 4, 30],
     'sd-2.5-官方版-480p': ['480p', 4, 30],
     'sd-2.5-官方版-720p': ['720p', 4, 30],
 };
 
-const noVideoReferenceModels = new Set(['sd-2-vip-1080', 'sd-2-vip-4k', 'sd-2.5-4k']);
+// Models missing from the previous plugin catalog. The snapshot advertises 14
+// additional per-second models and 6 per-request models. `references` mirrors
+// the provider's public generation_capabilities.video.references limits.
+const expandedModels = {
+    'sd-2-vip-1080-novideo': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 15,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 9, videos: 0, audios: 3, total: 15 },
+    },
+    // Upstream currently labels this model "4k" in its name/description but
+    // reports 720p in generation_capabilities. Do not silently guess 4k.
+    'sd-2-vip-4k-novideo': {
+        resolutions: ['720p'],
+        min: 4,
+        max: 15,
+        billing: 'per_second',
+        promptMax: 5000,
+        references: { images: 9, videos: 0, audios: 3, total: 15 },
+    },
+    'sd-2.5-4K-novideo': {
+        resolutions: ['4k'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 0, audios: 10, total: 50 },
+    },
+    'sd-2.5-官方版-1080p': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 10, audios: 10, total: 50 },
+    },
+    'sd-2.6-1080': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 10, audios: 10, total: 50 },
+    },
+    'sd-2.6-1080-novideo': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 0, audios: 10, total: 40 },
+    },
+    'sd-2.6-4k': {
+        resolutions: ['4k'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 10, audios: 10, total: 50 },
+    },
+    'sd-2.6-4k-novideo': {
+        resolutions: ['4k'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 0, audios: 10, total: 40 },
+    },
+    'sd-2.6-720': {
+        resolutions: ['720p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 10, audios: 10, total: 50 },
+    },
+    'sd-2.6-720-novideo': {
+        resolutions: ['720p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 30, videos: 0, audios: 10, total: 40 },
+    },
+    'sd-2.6-flash-1080': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 10, videos: 5, audios: 5, total: 20 },
+    },
+    'sd-2.6-flash-1080-novideo': {
+        resolutions: ['1080p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 10, videos: 0, audios: 5, total: 15 },
+    },
+    'sd-2.6-flash-720': {
+        resolutions: ['720p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 10, videos: 5, audios: 5, total: 20 },
+    },
+    'sd-2.6-flash-720-novideo': {
+        resolutions: ['720p'],
+        min: 4,
+        max: 30,
+        billing: 'per_second',
+        promptMax: 15000,
+        references: { images: 10, videos: 0, audios: 5, total: 20 },
+    },
+};
+
+const noVideoReferenceModels = new Set([
+    'sd-2-vip-1080',
+    'sd-2-vip-4k',
+    'sd-2.5-4k',
+    ...Object.entries(expandedModels)
+        .filter(([, spec]) => spec.references.videos === 0)
+        .map(([model]) => model),
+]);
 const baseUrl = 'https://www.aigasapi.com';
 
 export const meta = {
     apiVersion: 1,
     key: 'aigas-seedance',
     name: 'AIGAS Seedance',
-    version: '0.2.1',
+    version: '0.3.0',
     author: { name: 'LLmRoute' },
     auth: 'api_key',
     baseUrl,
-    models: Object.keys(models),
+    models: [...Object.keys(models), ...Object.keys(expandedModels)],
     fetchMode: 'per_task',
     protocols: ['openai_video'],
     usageSchema: {
@@ -59,12 +186,16 @@ export const meta = {
 };
 
 function validateRequest(model, request) {
-    const spec = models[model];
+    const spec = expandedModels[model] ?? models[model];
     if (!spec || !request || typeof request !== 'object' || Array.isArray(request)) {
         throw new Error('Unsupported AIGAS model or request body');
     }
-    const [resolution, minimum, maximum] = spec;
+    const expanded = expandedModels[model];
+    const [fixedResolution, minimum, maximum] = Array.isArray(spec) ? spec : [null, spec.min, spec.max];
     if (typeof request.prompt !== 'string' || !request.prompt.trim()) throw new Error('prompt is required');
+    if (expanded?.promptMax && Array.from(request.prompt).length > expanded.promptMax) {
+        throw new Error(`prompt must be at most ${expanded.promptMax} characters for this model`);
+    }
 
     const duration = Number(request.duration ?? request.seconds);
     if (!Number.isInteger(duration) || duration < minimum || duration > maximum) {
@@ -73,14 +204,49 @@ function validateRequest(model, request) {
     if (request.duration != null && request.seconds != null && Number(request.seconds) !== duration) {
         throw new Error('duration and seconds must match');
     }
-    if (request.resolution != null && request.resolution !== resolution) {
-        throw new Error(`resolution must be ${resolution} for this model`);
+    const allowedResolutions = expanded?.resolutions ?? [fixedResolution];
+    const resolution = request.resolution ?? expanded?.defaultResolution ?? fixedResolution;
+    if (!allowedResolutions.includes(resolution)) {
+        throw new Error(`resolution must be ${allowedResolutions.join(' or ')} for this model`);
     }
     for (const field of ['references', 'images', 'videos', 'audios']) {
         if (request[field] != null && !Array.isArray(request[field])) throw new Error(`${field} must be an array`);
     }
     if (request.references != null && [request.images, request.videos, request.audios].some((item) => item != null)) {
         throw new Error('Use references or images/videos/audios');
+    }
+    if (expanded?.references) {
+        const counts = { image: 0, video: 0, audio: 0 };
+        if (request.references != null) {
+            for (const reference of request.references) {
+                if (!reference || typeof reference !== 'object' || Array.isArray(reference)) {
+                    throw new Error('references must contain reference objects');
+                }
+                if (
+                    !Object.hasOwn(counts, reference.type) ||
+                    typeof reference.url !== 'string' ||
+                    !reference.url.trim()
+                ) {
+                    throw new Error('references contain an unsupported type or URL');
+                }
+                counts[reference.type]++;
+            }
+        } else {
+            counts.image = request.images?.length ?? 0;
+            counts.video = request.videos?.length ?? 0;
+            counts.audio = request.audios?.length ?? 0;
+        }
+        const limits = expanded.references;
+        if (
+            counts.image > limits.images ||
+            counts.video > limits.videos ||
+            counts.audio > limits.audios ||
+            counts.image + counts.video + counts.audio > limits.total
+        ) {
+            throw new Error('Reference count exceeds the public AIGAS model capabilities');
+        }
+        if (expanded.imageRequired && counts.image === 0)
+            throw new Error('This model requires at least one image reference');
     }
     if (
         (model.endsWith('-novideo') || noVideoReferenceModels.has(model)) &&
@@ -152,10 +318,11 @@ export function parseTaskResult(_ctx, body) {
 }
 
 export function extractUsage(ctx) {
-    return { seconds: validateRequest(ctx.model, ctx.requestBody).duration };
+    const request = validateRequest(ctx.model, ctx.requestBody);
+    return { seconds: request.duration };
 }
 
-export function extractUsageOnComplete(_task, _taskResult, body) {
+export function extractUsageOnComplete(_ctx, _taskResult, body) {
     const seconds = Number(body?.seconds);
     // The supplier documents this field as output duration. It is not the supplier's invoiced duration.
     return Number.isInteger(seconds) && seconds >= 4 && seconds <= 30 ? { seconds } : {};
