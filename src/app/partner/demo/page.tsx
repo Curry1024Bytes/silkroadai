@@ -10,9 +10,9 @@ export default async function PartnerDemoPage({ searchParams }: { searchParams: 
     const [demo, locale, { tab }] = await Promise.all([getDemoPage(), getLocale(), searchParams]);
     const initialTab = tab === 'customers' || tab === 'earnings' || tab === 'wallet' ? tab : 'dashboard';
     return (
-        <main className="partner-workspace flex-1 bg-portal-canvas px-4 pb-10 sm:px-8">
+        <main className="partner-workspace flex-1 bg-portal-canvas px-4 pt-5 pb-10 sm:px-8 sm:pt-8">
             <div className="mx-auto max-w-6xl">
-                <DemoScreen initial={demo?.info ?? null} locale={locale} initialTab={initialTab} />
+                <DemoScreen initial={demo} locale={locale} initialTab={initialTab} />
             </div>
         </main>
     );

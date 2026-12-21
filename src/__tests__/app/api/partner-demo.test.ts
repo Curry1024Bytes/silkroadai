@@ -28,7 +28,7 @@ vi.mock('@/lib/db', () => ({
 }));
 
 import { GET as adminGet, PUT } from '@/app/api/admin/tenants/[id]/demo/route';
-import { GET as partnerGet, POST } from '@/app/api/partner/demo/route';
+import * as partnerRoute from '@/app/api/partner/demo/route';
 
 const tenantId = 'a04c509d-88f0-4688-bb24-ce2a3ae8848c';
 const otherId = 'f12197be-0383-428f-8e12-45c758903c64';
@@ -38,7 +38,7 @@ const start = Date.parse('2026-12-21T12:00:00+08:00');
 const day = 86_400_000;
 const config: DemoConfig = { ...defaultDemoConfig, historyDays: 0, customers: 2, models: ['video'], durationDays: 1 };
 const configure = { action: 'configure', revision: 0, config };
-const manual = { revision: 1, seed: 314, customerId: 2, model: 'video' };
+const manual = { action: 'manual', revision: 1, seed: 314, customerId: 2, model: 'video' };
 type Row = { revision: number; session: DemoSession | null };
 type Tenant = { status: string; partner_owner_id: string | null; partner_demo: Row | null };
 const tenants = new Map<string, Tenant>();
@@ -67,11 +67,7 @@ function write(body: object, headers?: Record<string, string>, id = tenantId) {
 }
 
 function view(query = '') {
-    return partnerGet(request('GET', '/api/partner/demo' + query));
-}
-
-function call(body: object, headers?: Record<string, string>) {
-    return POST(request('POST', '/api/partner/demo', body, headers));
+    return partnerRoute.GET(request('GET', '/api/partner/demo' + query));
 }
 
 function running() {
@@ -121,6 +117,7 @@ describe('partner demo access', () => {
             getCurrentUser.mockResolvedValue(actor);
             expect((await read()).status).toBe(401);
             expect((await write(configure)).status).toBe(401);
+            expect((await write(manual)).status).toBe(401);
             expect(findUnique).not.toHaveBeenCalled();
             expect(lock).not.toHaveBeenCalled();
         },
@@ -151,22 +148,31 @@ describe('partner demo access', () => {
         { ...owner, tenant_id: PLATFORM_TENANT_ID },
         { ...owner, tenant_id: otherId },
         { ...owner, id: 'another-admin', role: 'admin' },
-    ])('requires the active owner of this tenant for both partner endpoints (%j)', async (actor) => {
+    ])('requires the active owner of this tenant to read the partner dashboard (%j)', async (actor) => {
         running();
         getCurrentUser.mockResolvedValue(actor);
         expect((await view()).status).toBe(403);
-        expect((await call(manual)).status).toBe(403);
         expect(upsert).not.toHaveBeenCalled();
     });
 
-    it('ignores query tenant overrides and rejects injected tenant IDs and admin actions', async () => {
+    it('exposes only the read endpoint even to the active partner owner', async () => {
+        running();
+        getCurrentUser.mockResolvedValue(owner);
+        expect(Object.keys(partnerRoute)).toEqual(['GET']);
+        expect((await view()).status).toBe(200);
+        expect((await write(manual)).status).toBe(401);
+        expect(lock).not.toHaveBeenCalled();
+        expect(audit).not.toHaveBeenCalled();
+    });
+
+    it('ignores query tenant overrides and rejects injected tenant IDs', async () => {
         running();
         getCurrentUser.mockResolvedValue({ ...owner, id: 'other-owner', tenant_id: otherId });
         expect(await (await view('?tenantId=' + tenantId)).json()).toMatchObject({ status: 'off', session: null });
-        expect((await call({ ...manual, tenantId })).status).toBe(400);
-        expect((await call(configure)).status).toBe(400);
-        expect((await call(manual)).status).toBe(409);
-        expect(lock).toHaveBeenCalledWith(expect.anything(), otherId);
+        expect((await write(manual, {}, tenantId)).status).toBe(401);
+        getCurrentUser.mockResolvedValue(admin);
+        expect((await write({ ...manual, tenantId: otherId })).status).toBe(400);
+        expect(lock).not.toHaveBeenCalled();
         expect(upsert).not.toHaveBeenCalled();
     });
 
@@ -180,8 +186,7 @@ describe('partner demo access', () => {
         { 'x-forwarded-proto': 'http' },
     ])('rejects writes without same-origin JSON headers (%j)', async (headers) => {
         expect((await write(configure, headers)).status).toBe(403);
-        getCurrentUser.mockResolvedValue(owner);
-        expect((await call(manual, headers)).status).toBe(403);
+        expect((await write(manual, headers)).status).toBe(403);
         expect(lock).not.toHaveBeenCalled();
     });
 
@@ -190,8 +195,8 @@ describe('partner demo access', () => {
         tenants.get(tenantId)!.status = 'suspended';
         getCurrentUser.mockResolvedValue(owner);
         expect((await view()).status).toBe(403);
-        expect((await call(manual)).status).toBe(403);
         getCurrentUser.mockResolvedValue(admin);
+        expect((await write(manual)).status).toBe(403);
         expect((await write({ ...configure, revision: 1 })).status).toBe(403);
         expect((await write({ action: 'reset', revision: 1 })).status).toBe(403);
         expect((await write({ action: 'disable', revision: 1 })).status).toBe(200);
@@ -303,7 +308,16 @@ describe('partner demo configuration and lifecycle', () => {
             admin_user_id: null,
             admin_email: null,
         });
-        expect((await call(manual, headers)).status).toBe(403);
+        expect((await partnerRoute.GET(request('GET', '/api/partner/demo', undefined, headers))).status).toBe(403);
+    });
+
+    it('refuses the former manual body and requires an audit for an active demo', async () => {
+        running();
+        expect((await write({ ...manual, action: undefined })).status).toBe(400);
+        expect(lock).not.toHaveBeenCalled();
+        audit.mockRejectedValueOnce(new Error('audit unavailable'));
+        await expect(write(manual)).rejects.toThrow('audit unavailable');
+        expect(upsert).toHaveBeenCalledBefore(audit);
     });
 
     it('allows one manual charge while paused, preserves expiry on reset and clears state on disable', async () => {
@@ -312,11 +326,11 @@ describe('partner demo configuration and lifecycle', () => {
         expect(paused).toMatchObject({ revision: 2, status: 'paused', session: { pauses: [{ start, end: null }] } });
         expect((await write({ action: 'pause', revision: 2 })).status).toBe(409);
         vi.mocked(Date.now).mockReturnValue(start + 60_000);
-        getCurrentUser.mockResolvedValue(owner);
         const action = { ...manual, revision: 2 };
-        const res = await call(action);
+        const res = await write(action);
         expect(res.status).toBe(200);
-        expect((await call(action)).status).toBe(409);
+        expect((await write(action)).status).toBe(409);
+        getCurrentUser.mockResolvedValue(owner);
         const snapshot = await view();
         expect(snapshot.headers.get('Cache-Control')).toBe('private, no-store');
         const info = await snapshot.json();
@@ -329,7 +343,13 @@ describe('partner demo configuration and lifecycle', () => {
         const ledger = simulateDemo(info.session, info.now);
         expect(ledger).toMatchObject({ balance: config.initialBalance * 100 - 600, spend: 1000, cost: 600 });
         expect(ledger.customers[1].spend).toBe(1000);
-        expect(audit).toHaveBeenCalledOnce();
+        expect(audit).toHaveBeenCalledTimes(2);
+        expect(audit.mock.lastCall![0].data).toMatchObject({
+            action: 'partner_demo_manual',
+            target: tenantId,
+            admin_user_id: admin.id,
+        });
+        expect(JSON.parse(audit.mock.lastCall![0].data.params)).toEqual(action);
 
         getCurrentUser.mockResolvedValue(admin);
         const reset = await (await write({ action: 'reset', revision: 3 })).json();
@@ -358,9 +378,11 @@ describe('partner demo configuration and lifecycle', () => {
         expect((await write(configure)).status).toBe(409);
         getCurrentUser.mockResolvedValue(owner);
         expect(await (await view()).json()).toEqual(disabled);
-        expect((await call({ ...action, revision: 6 })).status).toBe(409);
+        getCurrentUser.mockResolvedValue(admin);
+        expect((await write({ ...action, revision: 6 })).status).toBe(409);
         expect(audit.mock.calls.map(([{ data }]) => data.action)).toEqual([
             'partner_demo_pause',
+            'partner_demo_manual',
             'partner_demo_reset',
             'partner_demo_resume',
             'partner_demo_disable',
@@ -372,8 +394,8 @@ describe('partner demo configuration and lifecycle', () => {
         vi.mocked(Date.now).mockReturnValue(session.expiresAt);
         getCurrentUser.mockResolvedValue(owner);
         expect(await (await view()).json()).toMatchObject({ status: 'expired', session: null });
-        expect((await call(manual)).status).toBe(409);
         getCurrentUser.mockResolvedValue(admin);
+        expect((await write(manual)).status).toBe(409);
         expect(await (await read()).json()).toMatchObject({ status: 'expired', session });
         for (const action of ['pause', 'resume', 'reset']) {
             expect((await write({ action, revision: 1 })).status).toBe(409);
@@ -397,8 +419,7 @@ describe('partner demo configuration and lifecycle', () => {
         [{ revision: 0 }, 409],
     ] as const)('rejects invalid selections and obsolete sessions (%j)', async (overrides, status) => {
         running();
-        getCurrentUser.mockResolvedValue(owner);
-        expect((await call({ ...manual, ...overrides })).status).toBe(status);
+        expect((await write({ ...manual, ...overrides })).status).toBe(status);
         expect(upsert).not.toHaveBeenCalled();
         expect(audit).not.toHaveBeenCalled();
     });
@@ -408,8 +429,7 @@ describe('partner demo configuration and lifecycle', () => {
         session.pauses = Array.from({ length: 500 }, () => ({ start, end: start }));
         session.manual = Array.from({ length: 1000 }, () => ({ at: start, customerId: 1, model: 'video' }));
         expect((await write({ action: 'pause', revision: 1 })).status).toBe(429);
-        getCurrentUser.mockResolvedValue(owner);
-        expect((await call(manual)).status).toBe(429);
+        expect((await write(manual)).status).toBe(429);
         expect(upsert).not.toHaveBeenCalled();
         expect(audit).not.toHaveBeenCalled();
     });

@@ -1,18 +1,17 @@
 'use client';
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, ChartSpline, ChevronRight, ListOrdered, Play, Users, Wallet } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChartSpline, ChevronRight, ListOrdered, Users, Wallet } from 'lucide-react';
 import { PartnerTrend } from '@/app/(authenticated)/partner/dashboard/trend';
 import { intlLocale, type Locale } from '@/lib/i18n';
 import { partnerMessages } from '@/lib/i18n/messages/partner';
 import { reportMessages } from '@/lib/i18n/messages/partner-reports';
 import { demoModelNames } from '@/lib/partner/demo-simulation';
-import type { DemoConfig, DemoEvent, DemoLedger, DemoModel } from '@/lib/partner/demo-types';
+import type { DemoConfig, DemoEvent, DemoLedger, DemoTab as Tab } from '@/lib/partner/demo-types';
 import { getBizDayStartUTC, BIZ_TZ_NAME } from '@/lib/time/biz-day';
 import { overview, balanceHistory } from './report';
 
 const tabs = { dashboard: ChartSpline, customers: Users, earnings: ListOrdered, wallet: Wallet };
-type Tab = keyof typeof tabs;
 const periods = ['today', 'yesterday', 'week', 'month', '30d', 'all'] as const;
 const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (value: number) => (value < 0 ? '−¥' : '¥') + currency.format(Math.abs(value) / 100);
@@ -91,12 +90,10 @@ type Props = {
     config: DemoConfig;
     locale: Locale;
     now: number;
-    onSimulate: (customerId: number, model: DemoModel) => void;
-    busy: boolean;
     initialTab?: Tab;
 };
 
-export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy, initialTab = 'dashboard' }: Props) {
+export function PartnerDemoView({ ledger, config, locale, now, initialTab = 'dashboard' }: Props) {
     const m = partnerMessages[locale];
     const t = reportMessages[locale];
     const e = m.earnings;
@@ -106,15 +103,12 @@ export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy,
     const [query, setQuery] = useState('');
     const [sort, setSort] = useState<'spend' | 'profit'>('profit');
     const [filter, setFilter] = useState('');
-    const [selected, setSelected] = useState(ledger.customers[0]?.id);
-    const [detail, setDetail] = useState(false);
-    const [model, setModel] = useState(config.models[0]);
+    const [selected, setSelected] = useState<number>();
     const today = +getBizDayStartUTC(new Date(now));
     const report = useMemo(() => overview(ledger, period, today), [ledger, period, today]);
     const { total, entries, customers } = report;
-    const person = customers.find((c) => c.id === selected);
-    const showingPerson = detail && person;
     const byId = new Map(customers.map((c) => [c.id, c]));
+    const showingPerson = selected === undefined ? undefined : byId.get(selected);
     const stamp = new Intl.DateTimeFormat(intlLocale(locale), {
         dateStyle: 'short',
         timeStyle: 'medium',
@@ -150,11 +144,8 @@ export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy,
         setTab(next);
         setQuery('');
         setFilter('');
-        setDetail(customerId !== undefined);
-        if (customerId !== undefined) {
-            if (wallet) setPeriod('all');
-            setSelected(customerId);
-        }
+        setSelected(customerId);
+        if (customerId !== undefined && wallet) setPeriod('all');
     }
     function customerLink(id: number) {
         return (
@@ -192,7 +183,7 @@ export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy,
 
     return (
         <div className="space-y-5">
-            <nav className="flex flex-wrap gap-1" aria-label={m.nav.console}>
+            <nav className="flex flex-wrap items-center gap-1" aria-label={m.nav.console}>
                 {(Object.keys(tabs) as Tab[]).map((key) => {
                     const Icon = tabs[key];
                     return (
@@ -207,55 +198,10 @@ export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy,
                         </button>
                     );
                 })}
-            </nav>
-            <div className="partner-panel partner-tools flex flex-wrap items-center gap-2 p-3">
-                <span className="mr-auto px-1 text-sm font-medium text-portal-muted">
-                    {zh ? '虚拟客户调用' : 'Simulated customer call'}
+                <span className="ml-auto shrink-0 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
+                    {zh ? '示例数据' : 'Sample data'}
                 </span>
-                {showingPerson ? (
-                    <strong className="mr-2 text-sm">
-                        {showingPerson.name} · {money(showingPerson.balance)}
-                    </strong>
-                ) : (
-                    <select
-                        className="w-full sm:w-auto"
-                        aria-label={t.customer}
-                        value={selected}
-                        onChange={(event) => setSelected(Number(event.target.value))}
-                    >
-                        {customers.map((c) => (
-                            <option key={c.id} value={c.id}>
-                                {c.name} · {money(c.balance)}
-                            </option>
-                        ))}
-                    </select>
-                )}
-                <select
-                    className="min-w-0 grow sm:grow-0"
-                    aria-label={e.model}
-                    value={model}
-                    onChange={(event) => setModel(event.target.value as DemoModel)}
-                >
-                    {config.models.map((key) => (
-                        <option key={key} value={key}>
-                            {demoModelNames[key]}
-                        </option>
-                    ))}
-                </select>
-                <button
-                    className="partner-action partner-primary disabled:opacity-50"
-                    disabled={busy || !person}
-                    onClick={() => {
-                        if (period === 'yesterday') setPeriod('today');
-                        setFilter('');
-                        setQuery('');
-                        onSimulate(selected, model);
-                    }}
-                >
-                    <Play size={15} aria-hidden />
-                    {zh ? '模拟一笔' : 'Simulate call'}
-                </button>
-            </div>
+            </nav>
             {showingPerson && (
                 <header className="space-y-2">
                     <button className="partner-link cursor-pointer" onClick={() => open('customers')}>
@@ -420,7 +366,7 @@ export function PartnerDemoView({ ledger, config, locale, now, onSimulate, busy,
                             )}
                         </header>
                         <Table
-                            key={JSON.stringify([tab, query, filter, period, detail])}
+                            key={JSON.stringify([tab, query, filter, period, selected])}
                             locale={locale}
                             empty={e.empty}
                             rows={

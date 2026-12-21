@@ -40,6 +40,7 @@ export interface DemoInfo {
 }
 export type DemoAction =
     | { action: 'configure'; config: DemoConfig; revision: number }
+    | { action: 'manual'; revision: number; seed: number; customerId: number; model: DemoModel }
     | { action: 'pause' | 'resume' | 'reset' | 'disable'; revision: number };
 export interface DemoCustomer {
     id: number;

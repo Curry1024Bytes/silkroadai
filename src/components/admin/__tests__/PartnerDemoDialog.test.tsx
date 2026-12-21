@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultDemoConfig, type DemoAction, type DemoInfo } from '@/lib/partner/demo-types';
-import { PartnerDemoDialog, partnerDemoLabel, readDemoConfig, requestDemo } from '../PartnerDemoDialog';
+import { ManualDemoForm, PartnerDemoDialog, partnerDemoLabel, readDemoConfig, requestDemo } from '../PartnerDemoDialog';
 
 const tenantId = '33ec3666-51ed-4456-acdb-7d4a6b620a98';
 const endpoint = `/api/admin/tenants/${tenantId}/demo`;
@@ -27,6 +27,8 @@ describe('per-tenant demo configuration', () => {
         );
         expect(html).toContain('Demo A');
         expect(html).toContain(locale === 'zh' ? '模拟不会调用模型或扣除真实余额' : 'No model calls or real charges');
+        expect(html).toContain(locale === 'zh' ? '示例数据' : 'Sample data');
+        expect(html).toContain(locale === 'zh' ? '代理无法切换到真实账目' : 'partner cannot switch to live records');
         expect(html).not.toContain('<form');
         expect(network).not.toHaveBeenCalled();
         expect(
@@ -112,5 +114,106 @@ describe('per-tenant demo configuration', () => {
     it('rejects incomplete status responses before enabling controls', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...disabled, status: 'running' })));
         await expect(requestDemo(tenantId, 'en', signal)).rejects.toThrow('Unable to verify');
+    });
+});
+
+describe('superadmin manual demo calls', () => {
+    const manual = { action: 'manual', revision: 5, seed: 42, customerId: 2, model: 'video' } as const;
+    function snapshot(status: 'running' | 'paused', initialBalance = 1000): DemoInfo {
+        const start = Date.parse('2026-12-21T12:00:00+08:00');
+        return {
+            status,
+            revision: 6,
+            now: start + 500,
+            session: {
+                seed: manual.seed,
+                config: {
+                    ...defaultDemoConfig,
+                    initialBalance,
+                    customers: 2,
+                    historyDays: 0,
+                    models: ['image', 'video'],
+                },
+                startedAt: start,
+                expiresAt: start + 86_400_000,
+                pauses: status === 'paused' ? [{ start, end: null }] : [],
+                manual: [{ at: start + 500, customerId: manual.customerId, model: manual.model }],
+            },
+        };
+    }
+
+    function render(info: DemoInfo, locale: 'zh' | 'en', submitted: boolean) {
+        return renderToStaticMarkup(
+            <ManualDemoForm
+                info={info}
+                locale={locale}
+                isDark={locale === 'en'}
+                saving={false}
+                dirty={true}
+                submitted={submitted}
+                onCall={vi.fn()}
+            />,
+        );
+    }
+
+    it.each(['running', 'paused'] as const)(
+        'uses the saved customer and model choices while %s, even with a draft',
+        (status) => {
+            const html = render(snapshot(status), 'zh', false);
+            expect(html).toContain('模拟一笔');
+            expect(html).toContain('已保存的配置');
+            expect(html).toContain('保留未保存的修改');
+            expect(html).toContain('demo001');
+            expect(html).toContain('demo002');
+            expect(html).not.toContain('demo003');
+            expect(html).toContain('GPT Image 2');
+            expect(html).toContain('Seedance 2.0');
+            expect(html).not.toContain('GPT-5.5');
+            expect(html).not.toContain('客户扣款');
+        },
+    );
+
+    it('hides controls when off or expired even if the admin can still read old data', () => {
+        expect(render(disabled, 'zh', false)).toBe('');
+        expect(render({ ...snapshot('paused'), status: 'expired' }, 'zh', false)).toBe('');
+    });
+
+    it('puts a manual call only on the selected admin tenant and replays the confirmed charges', async () => {
+        const fetcher = vi.fn().mockResolvedValue(Response.json(snapshot('paused')));
+        vi.stubGlobal('fetch', fetcher);
+        const response = await requestDemo(tenantId, 'zh', signal, manual);
+        expect(fetcher).toHaveBeenCalledOnce();
+        expect(fetcher).toHaveBeenCalledWith(
+            endpoint,
+            expect.objectContaining({ method: 'PUT', body: JSON.stringify(manual) }),
+        );
+        expect(render(response, 'zh', true)).toContain(
+            'demo002 · Seedance 2.0 · 客户扣款 ¥10.00，运营扣款 ¥6.00，利润 ¥4.00',
+        );
+        expect(render(response, 'en', true)).toContain('Customer charge ¥10.00 · Operating cost ¥6.00 · Profit ¥4.00');
+    });
+
+    it('reports insufficient virtual funds without a charge', () => {
+        const info = snapshot('running', 1);
+        expect(render(info, 'zh', true)).toContain('虚拟余额不足，本次未扣款');
+        expect(render(info, 'en', true)).toContain('Insufficient simulated funds. No charge.');
+        expect(render(info, 'zh', true)).not.toContain('客户扣款');
+    });
+
+    it('does not report a different session or prior call as the result', async () => {
+        const fetcher = vi.fn().mockImplementation(async () => Response.json(snapshot('running')));
+        vi.stubGlobal('fetch', fetcher);
+        for (const change of [{ seed: 1234 }, { customerId: 1 }, { revision: 6 }, { model: 'image' as const }]) {
+            await expect(requestDemo(tenantId, 'en', signal, { ...manual, ...change })).rejects.toThrow(
+                'Unable to verify',
+            );
+        }
+    });
+
+    it('explains the manual limit without retrying a charge', async () => {
+        const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 429 }));
+        vi.stubGlobal('fetch', fetcher);
+        await expect(requestDemo(tenantId, 'zh', signal, manual)).rejects.toThrow('手动模拟已达上限');
+        expect(fetcher).toHaveBeenCalledOnce();
     });
 });

@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { simulateDemo } from '@/lib/partner/demo-simulation';
 import { defaultDemoConfig, type DemoLedger, type DemoSession } from '@/lib/partner/demo-types';
-import { PartnerDemoView } from './PartnerDemoView';
+import { DemoScreen } from '@/app/partner/demo/screen';
 import { balanceHistory, overview } from './report';
 
 const midnight = Date.parse('2026-12-21T00:00:00+08:00');
@@ -78,43 +78,42 @@ describe('partner demo screens', () => {
         ['customers', 'demo001@example.invalid', 'demo001@example.invalid'],
         ['earnings', '客户扣款', 'Seedance 2.0'],
         ['wallet', '运营余额变动', 'Balance history'],
-    ] as const)('renders %s without live links or payment forms', (tab, zh, en) => {
+    ] as const)('marks %s as sample data and only offers read-only filters', (tab, zh, en) => {
         for (const locale of ['zh', 'en'] as const) {
-            const onSimulate = vi.fn();
             const html = renderToStaticMarkup(
-                <PartnerDemoView
-                    ledger={ledger}
-                    config={session.config}
+                <DemoScreen
+                    initial={{ session, status: 'paused', now, revision: 2 }}
                     initialTab={tab}
-                    now={now}
                     locale={locale}
-                    onSimulate={onSimulate}
-                    busy={false}
                 />,
             );
             expect(html).toContain(locale === 'zh' ? zh : en);
-            expect(html).toContain(locale === 'zh' ? '模拟一笔' : 'Simulate call');
-            expect(html).toContain('Seedance 2.0');
+            const label = locale === 'zh' ? '示例数据' : 'Sample data';
+            expect(html.split(label)).toHaveLength(2);
+            expect(html).not.toMatch(/模拟|演示模式|到期|真实账目|Simulat|Demo mode|Expires|live records|lucide-play/);
+            expect(html.match(/<select\b/g) ?? []).toHaveLength(tab === 'earnings' ? 1 : 0);
+            if (tab !== 'customers') expect(html).toContain('Seedance 2.0');
             expect(html).not.toMatch(/<a\b|<form\b|\/api\/|\/v1\/|GPT Image|提现|充值运营余额/);
-            expect(onSimulate).not.toHaveBeenCalled();
         }
     });
 
-    it('renders an empty dashboard and disables manual calls while busy', () => {
-        const initial = simulateDemo({ ...session, manual: [] }, now);
+    it('keeps the sample label visible before any activity arrives', () => {
         const html = renderToStaticMarkup(
-            <PartnerDemoView
-                ledger={initial}
-                config={session.config}
-                now={now}
+            <DemoScreen
+                initial={{ session: { ...session, manual: [] }, status: 'paused', now, revision: 1 }}
+                initialTab="dashboard"
                 locale="zh"
-                onSimulate={vi.fn()}
-                busy
             />,
         );
         expect(html).toContain('所选时段暂无客户消费流水');
         expect(html).toContain('暂无消费流水');
         expect(html).toContain('¥100.00');
-        expect(html).toMatch(/<button[^>]+disabled=""[^>]*><svg[^>]+lucide-play/);
+        expect(html).toContain('示例数据');
+    });
+
+    it('does not offer a live fallback on a projected screen after access ends', () => {
+        const html = renderToStaticMarkup(<DemoScreen initial={null} initialTab="dashboard" locale="zh" />);
+        expect(html).toContain('演示已结束');
+        expect(html).not.toMatch(/<a\b|<form\b|<button\b|¥/);
     });
 });

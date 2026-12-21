@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { defineMessages, intlLocale, type Locale } from '@/lib/i18n';
+import { demoModelNames, simulateDemo } from '@/lib/partner/demo-simulation';
 import {
     defaultDemoConfig,
     type DemoAction,
@@ -17,7 +18,15 @@ const messages = defineMessages(
         title: '演示模式',
         status: { off: '未开启', running: '运行中', paused: '已暂停', expired: '已到期' },
         expires: '到期时间（北京时间）',
-        scope: '仅此代理的经营概览、客户、流水和运营余额展示模拟数据。代理可切回真实账目。模拟不会调用模型或扣除真实余额。',
+        scope: '仅此代理的经营概览、客户、流水和运营余额显示“示例数据”标识。代理无法切换到真实账目。模拟不会调用模型或扣除真实余额。',
+        manual: '模拟一笔',
+        customer: '虚拟客户',
+        model: '调用模型',
+        preview: '本次模拟使用已保存的配置，保留未保存的修改。',
+        insufficient: '虚拟余额不足，本次未扣款。',
+        charged: (retail: string, cost: string, profit: string) =>
+            `客户扣款 ${retail}，运营扣款 ${cost}，利润 ${profit}`,
+        manualLimit: '手动模拟已达上限，重置演示后可继续。',
         suspended: '此租户已暂停，恢复租户后才能开启或修改演示。',
         customers: '虚拟客户数',
         initialBalance: '初始运营余额（元）',
@@ -34,8 +43,8 @@ const messages = defineMessages(
         noModels: '请至少选择一类模型。',
         configure: '开启演示',
         change: '应用新配置',
-        pause: '暂停模拟',
-        resume: '继续模拟',
+        pause: '暂停自动模拟',
+        resume: '继续自动模拟',
         reset: '重置演示',
         disable: '关闭演示',
         confirm: {
@@ -56,7 +65,15 @@ const messages = defineMessages(
         title: 'Demo mode',
         status: { off: 'Off', running: 'Running', paused: 'Paused', expired: 'Expired' },
         expires: 'Expiry (Beijing time)',
-        scope: 'Only this partner’s overview, customers, activity and operating balance show simulated data. They can switch back to live records. No model calls or real charges occur in the demo.',
+        scope: 'Only this partner’s overview, customers, activity and operating balance show the “Sample data” label. The partner cannot switch to live records. No model calls or real charges occur in the demo.',
+        manual: 'Simulate call',
+        customer: 'Simulated customer',
+        model: 'Model',
+        preview: 'This call uses the saved settings and keeps your unsaved changes.',
+        insufficient: 'Insufficient simulated funds. No charge.',
+        charged: (retail: string, cost: string, profit: string) =>
+            `Customer charge ${retail} · Operating cost ${cost} · Profit ${profit}`,
+        manualLimit: 'Manual call limit reached. Reset the demo to continue.',
         suspended: 'Reactivate this tenant to start or edit the demo.',
         customers: 'Simulated customers',
         initialBalance: 'Opening balance (CNY)',
@@ -73,8 +90,8 @@ const messages = defineMessages(
         noModels: 'Choose at least one model type.',
         configure: 'Start demo',
         change: 'Apply settings',
-        pause: 'Pause',
-        resume: 'Resume',
+        pause: 'Pause auto calls',
+        resume: 'Resume auto calls',
         reset: 'Reset demo',
         disable: 'End demo',
         confirm: {
@@ -137,6 +154,7 @@ export async function requestDemo(
         signal,
         ...(change && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }),
     }).catch(() => null);
+    if (response?.status === 429 && change?.action === 'manual') throw new Error(t.manualLimit);
     if (response?.status === 409) throw new Error(t.conflict);
     if (response?.status === 401 || response?.status === 403) throw new Error(t.signIn);
     if (!response?.ok) throw new Error(t.failed);
@@ -144,14 +162,120 @@ export async function requestDemo(
     if (
         !info ||
         !Number.isInteger(info.revision) ||
+        !Number.isFinite(info.now) ||
         !Object.hasOwn(t.status, info.status) ||
         (info.status !== 'off' &&
             (!Array.isArray(info.session?.config?.models) ||
+                !Array.isArray(info.session.manual) ||
+                !Array.isArray(info.session.pauses) ||
+                !Number.isInteger(info.session.seed) ||
                 !Number.isFinite(new Date(info.session.expiresAt).getTime())))
     ) {
         throw new Error(t.failed);
     }
+    if (change?.action === 'manual') {
+        const entry = info.session?.manual.at(-1);
+        if (
+            info.session?.seed !== change.seed ||
+            info.revision !== change.revision + 1 ||
+            entry?.at !== info.now ||
+            entry.customerId !== change.customerId ||
+            entry.model !== change.model
+        )
+            throw new Error(t.failed);
+    }
     return info;
+}
+
+type ManualAction = Extract<DemoAction, { action: 'manual' }>;
+
+function inputClass(isDark: boolean) {
+    return `mt-1 block min-h-10 w-full rounded-lg border px-3 py-2 text-sm tabular-nums focus:ring-2 focus:ring-emerald-500/50 ${isDark ? 'border-slate-600 bg-slate-700 text-slate-100' : 'border-slate-300 bg-white text-slate-900'}`;
+}
+
+function money(fen: number) {
+    return '¥' + (fen / 100).toFixed(2);
+}
+
+export function ManualDemoForm({
+    info,
+    locale,
+    isDark,
+    saving,
+    dirty,
+    submitted,
+    onCall,
+}: {
+    info: DemoInfo;
+    locale: Locale;
+    isDark: boolean;
+    saving: boolean;
+    dirty: boolean;
+    submitted: boolean;
+    onCall: (change: ManualAction) => void;
+}) {
+    const t = messages[locale];
+    const session = info.status === 'running' || info.status === 'paused' ? info.session : null;
+    const ledger = useMemo(() => session && simulateDemo(session, info.now), [session, info.now]);
+    if (!session || !ledger) return null;
+    const last = submitted ? ledger.events.at(-1) : null;
+    const result =
+        last?.kind === 'consume'
+            ? t.charged(money(last.retail), money(last.cost), money(last.retail - last.cost))
+            : last?.kind === 'failed'
+              ? t.insufficient
+              : '';
+    const input = inputClass(isDark);
+
+    return (
+        <form
+            key={session.seed}
+            className={`mt-4 border-t pt-4 ${isDark ? 'border-slate-600' : 'border-slate-200'}`}
+            onSubmit={(event) => {
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                const customerId = Number(data.get('customerId'));
+                const model = session.config.models.find((type) => type === data.get('model'));
+                if (!model || !ledger.customers[customerId - 1]) return;
+                onCall({ action: 'manual', revision: info.revision, seed: session.seed, customerId, model });
+            }}
+        >
+            <fieldset disabled={saving} className="grid min-w-0 items-end gap-3 sm:grid-cols-[1.2fr_1fr_auto]">
+                <label className="min-w-0 font-medium">
+                    {t.customer}
+                    <select className={input} name="customerId">
+                        {ledger.customers.map((customer) => (
+                            <option key={customer.id} value={customer.id}>
+                                {customer.name} · {money(customer.balance)}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <label className="min-w-0 font-medium">
+                    {t.model}
+                    <select className={input} name="model">
+                        {session.config.models.map((type) => (
+                            <option key={type} value={type}>
+                                {demoModelNames[type]}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <button
+                    type="submit"
+                    className="min-h-10 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                    {t.manual}
+                </button>
+            </fieldset>
+            {dirty && <p className={`mt-2 text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>{t.preview}</p>}
+            {result && last && (
+                <p role="status" className="mt-2 text-sm tabular-nums">
+                    {ledger.customers[last.customerId - 1].name} · {last.model} · {result}
+                </p>
+            )}
+        </form>
+    );
 }
 
 interface Props {
@@ -171,7 +295,7 @@ export function PartnerDemoDialog({ tenantId, brandName, active, locale, isDark,
     const [info, setInfo] = useState<DemoInfo | null>(null);
     const [dirty, setDirty] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [saved, setSaved] = useState(false);
+    const [saved, setSaved] = useState<DemoAction['action'] | null>(null);
     const [error, setError] = useState('');
     const t = messages[locale];
 
@@ -197,18 +321,19 @@ export function PartnerDemoDialog({ tenantId, brandName, active, locale, isDark,
     async function update(change: DemoAction) {
         if (submitting.current) return;
         const { action } = change;
-        const warning = action === 'pause' || action === 'resume' ? '' : t.confirm[action];
-        const discard = dirty && action !== 'configure' ? t.discard : '';
+        const replacesSession = action === 'configure' || action === 'disable' || action === 'reset';
+        const warning = replacesSession ? t.confirm[action] : '';
+        const discard = dirty && replacesSession && action !== 'configure' ? t.discard : '';
         if ((warning || discard) && !window.confirm([brandName, warning, discard].filter(Boolean).join('\n'))) return;
         submitting.current = true;
         setSaving(true);
         setError('');
-        setSaved(false);
+        setSaved(null);
         try {
             const data = await requestDemo(tenantId, locale, AbortSignal.timeout(15000), change);
             setInfo(data);
-            setDirty(false);
-            setSaved(true);
+            if (replacesSession) setDirty(false);
+            setSaved(action);
             onStatus(tenantId, data.status);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : t.failed);
@@ -230,7 +355,7 @@ export function PartnerDemoDialog({ tenantId, brandName, active, locale, isDark,
     const config = info?.session?.config ?? defaultDemoConfig;
     const muted = isDark ? 'text-slate-300' : 'text-slate-600';
     const button = `min-h-10 rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${isDark ? 'border-slate-600 hover:bg-slate-700' : 'border-slate-300 hover:bg-slate-50'}`;
-    const input = `mt-1 block min-h-10 w-full rounded-lg border px-3 py-2 text-sm tabular-nums focus:ring-2 focus:ring-emerald-500/50 ${isDark ? 'border-slate-600 bg-slate-700 text-slate-100' : 'border-slate-300 bg-white text-slate-900'}`;
+    const input = inputClass(isDark);
 
     return (
         <dialog
@@ -272,10 +397,10 @@ export function PartnerDemoDialog({ tenantId, brandName, active, locale, isDark,
             {!info && !error && <p role="status">{t.loading}</p>}
             {info && (
                 <form
-                    key={info.revision}
+                    key={info.session?.seed ?? 'off'}
                     onSubmit={configure}
                     onChange={() => {
-                        setSaved(false);
+                        setSaved(null);
                         setError('');
                         setDirty(true);
                     }}
@@ -365,12 +490,23 @@ export function PartnerDemoDialog({ tenantId, brandName, active, locale, isDark,
                     </div>
                 </form>
             )}
+            {info && active && inUse && (
+                <ManualDemoForm
+                    info={info}
+                    locale={locale}
+                    isDark={isDark}
+                    saving={saving}
+                    dirty={dirty}
+                    submitted={saved === 'manual'}
+                    onCall={update}
+                />
+            )}
             {error && (
                 <p role="alert" className={`mt-3 ${isDark ? 'text-red-300' : 'text-red-700'}`}>
                     {error}
                 </p>
             )}
-            {(saving || saved) && (
+            {(saving || (saved && saved !== 'manual')) && (
                 <p role="status" className={`mt-3 ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
                     {saving ? t.saving : t.saved}
                 </p>
