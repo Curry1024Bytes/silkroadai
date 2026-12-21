@@ -228,6 +228,7 @@ describe('GET /api/portal/keys/[id]/key', () => {
             { params },
         );
         expect(res.status).toBe(200);
+        expect(res.headers.get('Cache-Control')).toBe('no-store');
         expect((await res.json()).key).toBe('sk-FULL-VALUE-XYZ');
         // CRITICAL: this endpoint must NOT touch new-api
         // (POST /api/token/{id}/key has potentially-rotating semantics

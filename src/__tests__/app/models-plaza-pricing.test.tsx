@@ -136,20 +136,20 @@ describe('model plaza exact Portal tariffs', () => {
         }
     });
 
-    it('highlights one current quote before the official reference and keeps the selected group alone', () => {
+    it('highlights one current group before the official reference and keeps the selected group alone', () => {
         const value = model();
         value.portal!.breakdownByTier = { retail: { base: { ...regular, input_cny_per_1m: 20 }, dynamic: false } };
         const html = renderToString(<PlazaPriceDetails model={value} />);
         expect(html.match(/aria-current="true"/g)).toHaveLength(1);
         expect(html).toMatch(/aria-label="标准档价格"[^>]*aria-current="true"/);
-        expect(html.match(/>当前报价</g)).toHaveLength(1);
+        expect(html.match(/>当前分组</g)).toHaveLength(1);
         expect(html).toContain('¥20');
-        expect(html.indexOf('>当前报价<')).toBeLessThan(html.indexOf('基础价格（官方价）'));
+        expect(html.indexOf('>当前分组<')).toBeLessThan(html.indexOf('基础价格（官方价）'));
         expect(html).not.toContain('暂无已确认的官方价');
 
         const selected = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
         expect(selected).toMatch(/aria-label="优惠档价格"[^>]*aria-current="true"/);
-        expect(selected).not.toMatch(/>当前报价<|标准档|¥20/);
+        expect(selected).not.toMatch(/>当前分组<|标准档|¥20/);
         expect(selected).not.toMatch(/暂无已确认的官方价|基础价格（官方价）|厂商官方参考价/);
     });
 

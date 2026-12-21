@@ -9,8 +9,6 @@ import { PricingOverviewTable, overviewStatus } from '@/components/admin/Pricing
 import { pricingNumberFromInput, pricingNumberInput } from '@/components/admin/pricing-number-input';
 import type { BasePrice, EditableBasePrice } from '@/lib/admin/pricing-simple-core';
 import { IMAGE_RESOLUTIONS, type ImageResolution } from '@/lib/admin/pricing-image-expression';
-import { calculateCostPricing } from '@/lib/admin/pricing-cost';
-import type { PricingCostConfig, StoredPricingCostRule } from '@/lib/admin/pricing-cost-types';
 import type {
     LoggedBillLookup,
     RuntimeCheck,
@@ -45,7 +43,7 @@ type Tab = 'tiers' | 'models' | 'overview' | 'check';
 interface Props {
     isDark: boolean;
     en: boolean;
-    mode?: 'full' | 'diagnostics';
+    mode?: 'full' | 'baselines' | 'overview' | 'diagnostics';
 }
 
 class ApiError extends Error {}
@@ -82,7 +80,9 @@ function amountsLabel(amounts: CatalogAmounts | null, en: boolean): string {
 }
 
 export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
-    const [tab, setTab] = useState<Tab>(mode === 'diagnostics' ? 'overview' : 'tiers');
+    const initialTab =
+        mode === 'diagnostics' ? 'check' : mode === 'overview' ? 'overview' : mode === 'baselines' ? 'models' : 'tiers';
+    const [tab, setTab] = useState<Tab>(initialTab);
     const [view, setView] = useState<SimplePricingView | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -138,14 +138,18 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
     const tabs: Array<[Tab, string, string]> = [
         ['tiers', '档次与利润', 'Tiers & margin'],
-        [
-            'models',
-            mode === 'diagnostics' ? '计费基准配置' : '模型基础价',
-            mode === 'diagnostics' ? 'Base rates' : 'Model base prices',
-        ],
+        ['models', '模型基础价', 'Model base prices'],
         ['overview', '价格总览', 'Overview'],
         ['check', '计费核对', 'Bill check'],
     ];
+    const visibleTabs =
+        mode === 'diagnostics'
+            ? tabs.filter(([key]) => key === 'check')
+            : mode === 'baselines'
+              ? tabs.filter(([key]) => key === 'models')
+              : mode === 'overview'
+                ? tabs.filter(([key]) => key === 'overview')
+                : tabs;
     const mismatches = useMemo(
         () =>
             view?.models.reduce(
@@ -161,7 +165,7 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
                 {mode === 'diagnostics'
                     ? en
                         ? 'Verify live new-api billing, catalog snapshots and underlying model bases. Edit day-to-day purchase and retail prices in Model pricing.'
-                        : '核查 new-api 实际计费、目录价格和模型计费基准。日常采购价与主站售价在统一定价中维护。'
+                        : '核查 new-api 实际计费与目录价格。模型基础价、采购价和主站售价在统一定价中维护。'
                     : en
                       ? 'Customer price = model base price (official $) × sell rate; our cost = base price × buy rate. Saving a price writes new-api immediately and verifies it.'
                       : '客户价 = 模型基础价(官方 $)× 售价率；我们的成本 = 基础价 × 进货率。改价保存即写入 new-api 并回读核对，立刻生效。'}
@@ -189,9 +193,8 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
                 className={`flex flex-wrap items-center justify-between gap-x-2 border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}
             >
                 <div role="tablist" className="flex flex-wrap gap-x-3 sm:gap-x-6">
-                    {tabs
-                        .filter(([key]) => mode === 'full' || key !== 'tiers')
-                        .map(([key, zh, english]) => (
+                    {visibleTabs.length > 1 &&
+                        visibleTabs.map(([key, zh, english]) => (
                             <button
                                 key={key}
                                 type="button"
@@ -243,7 +246,14 @@ export default function SimplePricing({ isDark, en, mode = 'full' }: Props) {
                         onReload={() => void load()}
                     />
                 ) : tab === 'models' ? (
-                    <ModelsPanel view={view} en={en} isDark={isDark} onSaved={saved} onError={setError} />
+                    <ModelsPanel
+                        view={view}
+                        en={en}
+                        isDark={isDark}
+                        onSaved={saved}
+                        onError={setError}
+                        allowImageRetailInput={mode === 'full'}
+                    />
                 ) : tab === 'check' ? (
                     <BillCheckPanel view={view} en={en} isDark={isDark} onSaved={saved} onError={setError} />
                 ) : (
@@ -782,7 +792,14 @@ function baseSummary(base: BasePrice | null, en: boolean, model?: string): strin
     return `${en ? 'Tiered' : '阶梯'} ×${base.tiers.length} · $${base.tiers[0].rates.input} / $${base.tiers[0].rates.output}`;
 }
 
-function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
+function ModelsPanel({
+    view,
+    en,
+    isDark,
+    onSaved,
+    onError,
+    allowImageRetailInput,
+}: PanelProps & { allowImageRetailInput: boolean }) {
     const [query, setQuery] = useState('');
     const [selected, setSelected] = useState<string | null>(null);
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
@@ -898,6 +915,7 @@ function ModelsPanel({ view, en, isDark, onSaved, onError }: PanelProps) {
                         isDark={isDark}
                         onSaved={onSaved}
                         onError={onError}
+                        allowImageRetailInput={allowImageRetailInput}
                     />
                 ) : (
                     <p className={`py-8 text-center text-sm ${muted}`}>
@@ -970,179 +988,27 @@ function Field({
     );
 }
 
-function ImagePurchasePrices({
+function ModelEditor({
     model,
     view,
     en,
     isDark,
+    onSaved,
     onError,
-    prices,
-    imageFactor,
+    allowImageRetailInput,
 }: PanelProps & {
     model: SimpleUpstreamModel;
-    prices: Record<ImageResolution, string>;
-    imageFactor: number;
+    allowImageRetailInput: boolean;
 }) {
-    const [rules, setRules] = useState<StoredPricingCostRule[] | null>(null);
-    const [costs, setCosts] = useState<Record<string, Record<ImageResolution, string>>>({});
-    const [saving, setSaving] = useState(false);
-    const [saved, setSaved] = useState(false);
-    const uses = model.used_by;
-    const endpoint = '/api/admin/pricing/costs';
-    useEffect(() => {
-        let mounted = true;
-        void api<{ rules: StoredPricingCostRule[] }>(undefined, endpoint)
-            .then(({ rules: records }) => {
-                if (!mounted) return;
-                setRules(records);
-                setCosts(
-                    Object.fromEntries(
-                        uses.map((use) => {
-                            const rule = records.find(
-                                (item) =>
-                                    item.model_id === use.model_id &&
-                                    item.tier === use.tier &&
-                                    item.mapping_current &&
-                                    item.config.basis === 'image',
-                            );
-                            const lines = rule ? calculateCostPricing(rule.config).lines : [];
-                            return [
-                                use.model_id + '/' + use.tier,
-                                Object.fromEntries(
-                                    IMAGE_RESOLUTIONS.map((resolution) => {
-                                        const variant = rule?.config.variants.find(
-                                            (item) => item.resolution.toUpperCase() === resolution,
-                                        );
-                                        const cost = lines.find((line) => line.key === variant?.key)?.cost;
-                                        return [resolution, text(cost ?? null)];
-                                    }),
-                                ),
-                            ];
-                        }),
-                    ) as Record<string, Record<ImageResolution, string>>,
-                );
-            })
-            .catch((error: Error) => onError(error.message));
-        return () => {
-            mounted = false;
-        };
-    }, [model.name, onError, uses]);
-    const persist = async () => {
-        if (!rules) return;
-        setSaving(true);
-        setSaved(false);
-        try {
-            const drafts = uses.map((use) => {
-                const values = costs[use.model_id + '/' + use.tier];
-                const existing = rules.find((rule) => rule.model_id === use.model_id && rule.tier === use.tier);
-                const config: PricingCostConfig = {
-                    version: 1,
-                    basis: 'image',
-                    currency: 'cny',
-                    credits_per_cny: 1,
-                    upstream_multiplier: 1,
-                    markup_percent: 0,
-                    source_note: existing?.config.source_note ?? '',
-                    token_rates: { input: null, output: null, cache_read: null, cache_write: null },
-                    variants: IMAGE_RESOLUTIONS.map((resolution) => {
-                        const price = pricingNumberFromInput(values?.[resolution] ?? '');
-                        if (price === null || !Number.isFinite(price) || price <= 0)
-                            throw new Error(en ? 'Enter all three purchase prices.' : '请填写三档采购价。');
-                        return {
-                            key: resolution.toLowerCase(),
-                            label: resolution,
-                            resolution,
-                            audio: 'any',
-                            reference_video: 'any',
-                            price,
-                            minimum_units: 1,
-                            step_units: 1,
-                        };
-                    }),
-                };
-                return {
-                    model_id: use.model_id,
-                    tier: use.tier,
-                    expected_revision: existing?.revision ?? null,
-                    config,
-                };
-            });
-            const result = await api<{ rules: StoredPricingCostRule[] }>({ rules: drafts }, endpoint);
-            setRules(result.rules);
-            setSaved(true);
-        } catch (error) {
-            onError(error instanceof Error ? error.message : '采购价保存失败');
-        } finally {
-            setSaving(false);
-        }
-    };
-    return (
-        <div className="space-y-3 rounded-lg border border-current/15 p-3">
-            <h4 className="font-medium">
-                {en ? 'Purchase and retail by group (CNY per image)' : '各分组采购价与主站售价（元/张）'}
-            </h4>
-            {uses.map((use) => {
-                const key = use.model_id + '/' + use.tier;
-                const group = view.tiers.find((tier) => tier.key === use.tier);
-                return (
-                    <div key={key} className="space-y-2">
-                        <BillingGroupLabel name={group?.newapi_group ?? use.tier} description={group?.display_name} />
-                        {IMAGE_RESOLUTIONS.map((resolution) => {
-                            const base = pricingNumberFromInput(prices[resolution]);
-                            const retail =
-                                base === null || group?.ratio == null
-                                    ? null
-                                    : (base * group.ratio * view.units.base_fx) / imageFactor;
-                            return (
-                                <div key={resolution} className="grid grid-cols-[3rem_1fr_1fr] items-center gap-2">
-                                    <span className="text-xs font-medium">{resolution}</span>
-                                    <Field
-                                        label={en ? 'Purchase price' : '采购价'}
-                                        isDark={isDark}
-                                        value={costs[key]?.[resolution] ?? ''}
-                                        onChange={(value) => {
-                                            setSaved(false);
-                                            setCosts((previous) => ({
-                                                ...previous,
-                                                [key]: { ...previous[key], [resolution]: value },
-                                            }));
-                                        }}
-                                    />
-                                    <div className="text-xs">
-                                        <p className="opacity-65">{en ? 'Retail' : '主站售价'}</p>
-                                        <p>{money(retail)}</p>
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                );
-            })}
-            <button
-                type="button"
-                className={buttonCls('plain', isDark)}
-                disabled={!rules || saving}
-                onClick={() => void persist()}
-            >
-                {en ? 'Save purchase prices' : '保存采购价'}
-            </button>
-            {saved && (
-                <p role="status" className="text-xs text-emerald-600">
-                    {en ? 'Saved' : '采购价已保存'}
-                </p>
-            )}
-        </div>
-    );
-}
-
-function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps & { model: SimpleUpstreamModel }) {
     const modality = model.used_by[0]?.modality ?? 'chat';
     const imageTiers = view.tiers.filter((tier) => model.used_by.some((use) => use.tier === tier.key));
-    const imageFactor =
+    const imageRetailFactor =
         imageTiers.length === 1 && imageTiers[0].ratio && view.units.base_fx > 0
             ? imageTiers[0].ratio * view.units.base_fx
             : 1;
-    const retailInput = imageTiers.length === 1 && !!imageTiers[0].ratio && view.units.base_fx > 0;
+    const retailInput =
+        allowImageRetailInput && imageTiers.length === 1 && !!imageTiers[0].ratio && view.units.base_fx > 0;
+    const imageFactor = retailInput ? imageRetailFactor : 1;
     const [draft, setDraft] = useState<ModelDraft>(() => draftFrom(model.base, modality, imageFactor));
     const [preview, setPreview] = useState<{ base: BasePrice; data: SimplePreview } | null>(null);
     const [busy, setBusy] = useState(false);
@@ -1302,16 +1168,6 @@ function ModelEditor({ model, view, en, isDark, onSaved, onError }: PanelProps &
                             ? 'Effective price is base price × group ratio × currency conversion. An explicit supported size is required.'
                             : '实付价 = 基础价 × 分组倍率 × 币种换算。调用时需明确指定支持的尺寸。'}
                     </p>
-                    <ImagePurchasePrices
-                        model={model}
-                        view={view}
-                        en={en}
-                        isDark={isDark}
-                        onSaved={onSaved}
-                        onError={onError}
-                        prices={draft.imagePrices}
-                        imageFactor={imageFactor}
-                    />
                 </div>
             )}
             {draft.mode === 'token' && (

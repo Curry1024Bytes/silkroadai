@@ -8,6 +8,7 @@ import { buildImageBody, fixedImageSize, isSeedreamImageModel, type ImageMode } 
 type ImageToolMessages = (typeof toolsMessages)['zh']['image'];
 
 type TaskStatus = 'IDLE' | 'IN_PROGRESS' | 'SUCCESS' | 'FAILURE';
+type SavedApiKey = { id: string; key_alias: string; masked_key: string };
 const ASPECTS = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '2:3', '3:2'];
 const LAST_TASK_STORAGE_KEY = 'llmroute:image-tool:last-task';
 
@@ -47,6 +48,10 @@ export function ImageTool() {
     const m = useMessages(toolsMessages);
     const [key, setKey] = useState('');
     const [showKey, setShowKey] = useState(false);
+    const [savedKeys, setSavedKeys] = useState<SavedApiKey[]>([]);
+    const [savedKeysLoading, setSavedKeysLoading] = useState(true);
+    const [selectedSavedKeyId, setSelectedSavedKeyId] = useState('');
+    const [revealingSavedKey, setRevealingSavedKey] = useState(false);
     const [models, setModels] = useState<string[]>([]);
     const [loadedKey, setLoadedKey] = useState('');
     const [loadingModels, setLoadingModels] = useState(false);
@@ -67,6 +72,36 @@ export function ImageTool() {
     const [taskAccessDenied, setTaskAccessDenied] = useState(false);
     const fixedSize = fixedImageSize(model);
     const modelsCurrent = loadedKey !== '' && loadedKey === key.trim();
+
+    useEffect(() => {
+        const controller = new AbortController();
+        void fetch('/api/portal/keys', { cache: 'no-store', signal: controller.signal })
+            .then(async (response) => {
+                if (!response.ok) return;
+                const payload: unknown = await response.json();
+                if (!payload || typeof payload !== 'object' || !('tokens' in payload)) return;
+                const tokens = (payload as { tokens?: unknown }).tokens;
+                if (!Array.isArray(tokens)) return;
+                setSavedKeys(
+                    tokens.flatMap((token): SavedApiKey[] => {
+                        if (!token || typeof token !== 'object') return [];
+                        const item = token as Record<string, unknown>;
+                        return typeof item.id === 'string' &&
+                            typeof item.key_alias === 'string' &&
+                            typeof item.masked_key === 'string'
+                            ? [{ id: item.id, key_alias: item.key_alias, masked_key: item.masked_key }]
+                            : [];
+                    }),
+                );
+            })
+            .catch(() => {
+                // 未登录、网络失败或浏览器离开页面时仍可手动输入 API Key。
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setSavedKeysLoading(false);
+            });
+        return () => controller.abort();
+    }, []);
 
     useEffect(() => {
         try {
@@ -173,32 +208,72 @@ export function ImageTool() {
         if (model) setBodyJson(buildImageBody(model, mode, prompt, aspect, size, n, image));
     }, [model, mode, prompt, aspect, size, n, image]);
 
-    const loadModels = useCallback(async () => {
-        const currentKey = key.trim();
-        if (!currentKey) return;
-        setErr('');
-        setLoadingModels(true);
-        try {
-            const r = await fetch('/api/tools/image/models', {
-                headers: { Authorization: `Bearer ${currentKey}` },
-                cache: 'no-store',
-            });
-            const j = await r.json();
-            if (!r.ok) throw new Error(m.shared.apiError(j?.error?.message || j?.error || m.shared.loadFailed));
-            const ms: string[] = j.models || [];
-            if (!ms.length) throw new Error(m.image.noModels);
-            setModels(ms);
-            setLoadedKey(currentKey);
-            setModel(ms[0]);
-        } catch (e) {
-            setErr(String(e instanceof Error ? e.message : e));
+    const loadModels = useCallback(
+        async (apiKey = key.trim()) => {
+            const currentKey = apiKey.trim();
+            if (!currentKey) return;
+            setErr('');
+            setLoadingModels(true);
+            try {
+                const r = await fetch('/api/tools/image/models', {
+                    headers: { Authorization: `Bearer ${currentKey}` },
+                    cache: 'no-store',
+                });
+                const j = await r.json();
+                if (!r.ok) throw new Error(m.shared.apiError(j?.error?.message || j?.error || m.shared.loadFailed));
+                const ms: string[] = j.models || [];
+                if (!ms.length) throw new Error(m.image.noModels);
+                setModels(ms);
+                setLoadedKey(currentKey);
+                setModel(ms[0]);
+            } catch (e) {
+                setErr(String(e instanceof Error ? e.message : e));
+                setModels([]);
+                setLoadedKey('');
+                setModel('');
+            } finally {
+                setLoadingModels(false);
+            }
+        },
+        [key, m],
+    );
+
+    const chooseSavedKey = useCallback(
+        async (id: string) => {
+            setSelectedSavedKeyId(id);
+            if (!id) return;
+
+            // Never leave the previous key active while revealing a newly selected one.
+            setKey('');
             setModels([]);
             setLoadedKey('');
             setModel('');
-        } finally {
-            setLoadingModels(false);
-        }
-    }, [key, m]);
+            setErr('');
+            setRevealingSavedKey(true);
+            try {
+                const response = await fetch(`/api/portal/keys/${encodeURIComponent(id)}/key`, {
+                    cache: 'no-store',
+                });
+                const payload: unknown = await response.json();
+                if (!response.ok) {
+                    throw new Error(m.image.savedKeyRevealFailed(response.status));
+                }
+                const apiKey =
+                    payload && typeof payload === 'object' && 'key' in payload && typeof payload.key === 'string'
+                        ? payload.key
+                        : '';
+                if (!apiKey) throw new Error(m.image.savedKeyInvalid);
+                setKey(apiKey);
+                await loadModels(apiKey);
+            } catch (error) {
+                setSelectedSavedKeyId('');
+                setErr(String(error instanceof Error ? error.message : error));
+            } finally {
+                setRevealingSavedKey(false);
+            }
+        },
+        [loadModels, m.image],
+    );
 
     const onUpload = useCallback((f: File | undefined) => {
         if (!f) return;
@@ -279,19 +354,43 @@ export function ImageTool() {
             {/* Key */}
             <div className="rounded-lg border border-brand-border bg-surface p-4">
                 <label className="block text-sm font-medium text-navy mb-1">{m.shared.apiKeyLabel}</label>
+                {(savedKeysLoading || savedKeys.length > 0) && (
+                    <div className="mb-2">
+                        <label htmlFor="saved-api-key" className="mb-1 block text-xs text-muted-ink">
+                            {m.image.savedKeyLabel}
+                        </label>
+                        <select
+                            id="saved-api-key"
+                            value={selectedSavedKeyId}
+                            disabled={savedKeysLoading || revealingSavedKey || loadingModels || busy}
+                            onChange={(event) => void chooseSavedKey(event.target.value)}
+                            className="w-full rounded border border-brand-border bg-paper px-3 py-2 text-sm disabled:opacity-60"
+                        >
+                            <option value="">
+                                {savedKeysLoading ? m.image.savedKeysLoading : m.image.savedKeyPlaceholder}
+                            </option>
+                            {savedKeys.map((savedKey) => (
+                                <option key={savedKey.id} value={savedKey.id}>
+                                    {savedKey.key_alias} · {savedKey.masked_key}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
                 <div className="flex gap-2">
                     <input
                         type={showKey ? 'text' : 'password'}
                         value={key}
-                        disabled={busy}
                         onChange={(e) => {
                             setKey(e.target.value);
+                            setSelectedSavedKeyId('');
                             setTaskAccessDenied(false);
                             if (taskId) setTaskStatus('IN_PROGRESS');
                             setImgs([]);
                             setRaw('');
                         }}
                         placeholder={m.shared.apiKeyPlaceholder}
+                        disabled={busy || revealingSavedKey || loadingModels}
                         className="flex-1 rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                     />
                     <button
@@ -301,14 +400,18 @@ export function ImageTool() {
                         {showKey ? m.shared.hide : m.shared.show}
                     </button>
                     <button
-                        onClick={loadModels}
-                        disabled={!key.trim() || loadingModels}
+                        onClick={() => void loadModels()}
+                        disabled={!key.trim() || loadingModels || revealingSavedKey}
                         className="rounded bg-brand-accent px-4 text-sm font-medium text-white disabled:opacity-50"
                     >
-                        {loadingModels ? m.shared.loading : m.shared.loadModels}
+                        {revealingSavedKey
+                            ? m.image.savedKeyLoading
+                            : loadingModels
+                              ? m.shared.loading
+                              : m.shared.loadModels}
                     </button>
                 </div>
-                <p className="m-0 mt-2 text-xs text-minor-ink">{m.shared.keyNote}</p>
+                <p className="m-0 mt-2 text-xs text-minor-ink">{m.image.keyNote}</p>
             </div>
 
             {taskId && (

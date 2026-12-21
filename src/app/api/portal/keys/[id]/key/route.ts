@@ -49,5 +49,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     // boundary so the customer pastes a working Authorization value
     // verbatim. `formatTokenForDisplay` is idempotent — safe even if
     // the stored representation ever flips to prefixed form.
-    return NextResponse.json({ key: formatTokenForDisplay(token.newapi_token_value) });
+    return NextResponse.json(
+        { key: formatTokenForDisplay(token.newapi_token_value) },
+        { headers: { 'Cache-Control': 'no-store' } },
+    );
 }

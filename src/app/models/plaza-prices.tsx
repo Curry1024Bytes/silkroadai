@@ -429,7 +429,7 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                                         {tier.label}
                                         {current && tiers.length > 1 && (
                                             <span className="rounded-md bg-blue-600 px-1.5 py-0.5 text-[11px] font-medium text-white">
-                                                {m.prices.currentQuote}
+                                                {m.prices.currentGroup}
                                             </span>
                                         )}
                                     </h3>

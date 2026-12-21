@@ -50,8 +50,10 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
         try {
             const html = renderToString(<PricingPage />);
             expect(html).toContain('统一定价');
-            expect(html).toContain('计费核对与基准');
+            expect(html).toContain('模型与规格价格');
+            expect(html).toContain('官方基础价');
             expect(html).toContain('售卖规则');
+            expect(html).toContain('价格总览');
             expect(html).toContain('全部计费类型');
             expect(html).toContain('文本模型');
             expect(html).toContain('视频按 Token');
@@ -61,10 +63,10 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
 
             navigation.query = 'view=diagnostics';
             const diagnostics = renderToString(<PricingPage />);
-            expect(diagnostics).toContain('核查 new-api 实际计费、目录价格和模型计费基准');
-            expect(diagnostics).toContain('计费基准配置');
-            expect(diagnostics).toContain('价格总览');
+            expect(diagnostics).toContain('核查 new-api 实际计费与目录价格');
             expect(diagnostics).toContain('计费核对');
+            expect(diagnostics).not.toContain('全部计费类型');
+            expect(diagnostics).not.toContain('计费基准配置');
             expect(network).not.toHaveBeenCalled();
         } finally {
             navigation.query = '';

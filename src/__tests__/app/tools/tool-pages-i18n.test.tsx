@@ -27,7 +27,8 @@ describe('/tools/* pages — zh default', () => {
         expect(chat).toContain('加载模型');
         const image = renderToString(await ImageToolPage());
         expect(image).toContain('AI 生图测试工具');
-        expect(image).toContain('Key 只用于本次调用、不保存。在「API 密钥」页用复制按钮取。');
+        expect(image).toContain('选择账号中已保存的 API Key');
+        expect(image).toContain('可直接选择账号中已保存的 API Key');
         const seedance = renderToString(await SeedanceToolPage());
         expect(seedance).toContain('Seedance 视频测试工具');
         expect(seedance).toContain('避免手敲混淆');

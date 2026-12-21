@@ -78,7 +78,7 @@ it('shows the group name and description in the model list, model associations, 
     expect(html).not.toContain('sd-example-key');
 });
 
-it('shows independently editable resolution prices and the purchase price table', () => {
+it('keeps image base prices in the unified baseline editor without a second purchase-price editor', () => {
     fixture.selectedModel = 'gpt-image-2.6';
     fixture.view = {
         units: { base_fx: 1, ratio_unit: 2, quota_per_usd: 500_000 },
@@ -125,13 +125,10 @@ it('shows independently editable resolution prices and the purchase price table'
             },
         ],
     };
-    const html = renderToStaticMarkup(<SimplePricing isDark={false} en={false} />);
+    const html = renderToStaticMarkup(<SimplePricing isDark={false} en={false} mode="baselines" />);
     expect(html).toContain('图片分辨率（按张）');
-    for (const resolution of ['1K', '2K', '4K']) expect(html).toContain(`${resolution} 主站售价(元/张)`);
-    expect(html).toContain('各分组采购价与主站售价（元/张）');
-    expect(html).toContain('¥0.04');
-    expect(html).toContain('¥0.05');
-    expect(html).toContain('¥0.06');
+    for (const resolution of ['1K', '2K', '4K']) expect(html).toContain(`${resolution} 基础价($/张)`);
+    expect(html).not.toContain('各分组采购价与主站售价（元/张）');
 });
 
 it('renders only mapped prices, counts drafts separately and keeps real billing errors visible', () => {
