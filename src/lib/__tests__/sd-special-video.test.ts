@@ -10,6 +10,7 @@ import {
     sdSpecialPrices,
     sdSpecialPublicModelForSku,
     sdSpecialSpecs,
+    sdSpecialTaskModelForSku,
     sdSpecialZone,
 } from '../sd-special-video';
 
@@ -185,6 +186,26 @@ describe('SD特惠 model registry', () => {
         const task = { model: 'sd-2.5-flash-480P', data: { model: 'sd-2.5-480P-限时特价' } };
         expect(exposeSdSpecialTaskModel(task)).toBe(true);
         expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-限时特价' } });
+    });
+
+    it('reads retired Flash task models without making 720p available for pricing or submission', () => {
+        vi.stubEnv(flag, 'true');
+        const task = { model: 'sd-2.5-flash-720P', data: { model: 'sd-2.5-flash-720-novideo' } };
+        for (const sku of [task.model, task.data.model]) {
+            expect(sdSpecialPublicModelForSku(sku)).toBeUndefined();
+            expect(isActiveSdSpecialSku(sku)).toBe(false);
+            expect(sdSpecialTaskModelForSku(sku)).toBe('sd-2.5-flash');
+        }
+        expect(exposeSdSpecialTaskModel(task)).toBe(true);
+        expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-flash' } });
+        for (const model of ['sd-2.5-flash-720p', 'sd-2.5-flash-720anci']) {
+            expect(exposeSdSpecialTaskModel({ model })).toBe(false);
+        }
+        for (const references of [undefined, referenceVideo]) {
+            expect(
+                resolveSdSpecialVideoRequest({ resolution: '720p', duration: 5, references }, 'sd-2.5-flash'),
+            ).toHaveProperty('error');
+        }
     });
 
     it('recognizes all newly integrated AIGAS SKUs as internal-only until live testing', () => {

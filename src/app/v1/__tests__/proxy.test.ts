@@ -7983,6 +7983,8 @@ describe('SD special unified video models', () => {
 
     it.each([
         [{ model: 'sd-2.5-flash', resolution: '720p', duration: 5 }, 400],
+        [{ model: 'sd-2.5-flash-720P', resolution: '720p', duration: 5 }, 404],
+        [{ model: 'sd-2.5-flash-720-novideo', resolution: '720p', duration: 5 }, 404],
         [{ model: 'sd-2-fast', resolution: '1080p', duration: 5 }, 400],
         [{ model: 'sd-2-mini', duration: 5 }, 400],
         [{ model: 'sd-2-mini', resolution: '480p', duration: 4, references: [{ type: 'video' }] }, 400],

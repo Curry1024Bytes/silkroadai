@@ -1,7 +1,6 @@
 // AIGAS Seedance catalog snapshot from /api/pricing, pricing_version
 // f67279ee4584df778ca0dbe4c78f0429. Keep only exact upstream IDs.
-// Expanded entries stay hidden
-// from Portal customers until paid live tests and pricing setup are approved.
+// Expanded entries stay hidden until live tests and pricing setup are approved.
 const models = {
     'sd-2-fast-480': ['480p', 4, 15],
     'sd-2-fast-480-novideo': ['480p', 4, 15],
@@ -158,13 +157,19 @@ const expandedModels = {
     },
 };
 
-const noVideoReferenceModels = new Set([
-    'sd-2-vip-1080',
-    'sd-2-vip-4k',
-    'sd-2.5-4k',
-    ...Object.entries(expandedModels)
-        .filter(([, spec]) => spec.references.videos === 0)
-        .map(([model]) => model),
+const noVideoReferenceModels = new Set(['sd-2-vip-1080', 'sd-2-vip-4k', 'sd-2.5-4k']);
+const aspectRatios = new Set(['16:9', '4:3', '1:1', '3:4', '9:16', '21:9']);
+const noUltrawideModels = new Set(['sd-2.5-官方版-480p', 'sd-2.5-官方版-720p']);
+const noWatermarkModels = new Set([
+    'sd-2.0-官方版-720p',
+    'sd-2.5-480P',
+    'sd-2.5-720P',
+    'sd-2.5-480P-限时特价',
+    'sd-2.5-720P-限时特价',
+    'sd-2.5-flash-480P',
+    'sd-2.5-flash-480-novideo',
+    'sd-2.5-官方版-480p',
+    'sd-2.5-官方版-720p',
 ]);
 const baseUrl = 'https://www.aigasapi.com';
 
@@ -172,7 +177,7 @@ export const meta = {
     apiVersion: 1,
     key: 'aigas-seedance',
     name: 'AIGAS Seedance',
-    version: '0.3.0',
+    version: '0.3.1',
     author: { name: 'LLmRoute' },
     auth: 'api_key',
     baseUrl,
@@ -185,75 +190,99 @@ export const meta = {
     usageExamples: [{ label: '5s', facts: { seconds: 5 } }],
 };
 
-function validateRequest(model, request) {
-    const spec = expandedModels[model] ?? models[model];
-    if (!spec || !request || typeof request !== 'object' || Array.isArray(request)) {
-        throw new Error('Unsupported AIGAS model or request body');
-    }
-    const expanded = expandedModels[model];
-    const [fixedResolution, minimum, maximum] = Array.isArray(spec) ? spec : [null, spec.min, spec.max];
-    if (typeof request.prompt !== 'string' || !request.prompt.trim()) throw new Error('prompt is required');
-    if (expanded?.promptMax && Array.from(request.prompt).length > expanded.promptMax) {
-        throw new Error(`prompt must be at most ${expanded.promptMax} characters for this model`);
-    }
-
-    const duration = Number(request.duration ?? request.seconds);
-    if (!Number.isInteger(duration) || duration < minimum || duration > maximum) {
-        throw new Error(`duration must be ${minimum} to ${maximum} seconds for this model`);
-    }
-    if (request.duration != null && request.seconds != null && Number(request.seconds) !== duration) {
-        throw new Error('duration and seconds must match');
-    }
-    const allowedResolutions = expanded?.resolutions ?? [fixedResolution];
-    const resolution = request.resolution ?? expanded?.defaultResolution ?? fixedResolution;
-    if (!allowedResolutions.includes(resolution)) {
-        throw new Error(`resolution must be ${allowedResolutions.join(' or ')} for this model`);
-    }
+function validateReferences(model, request, limits) {
     for (const field of ['references', 'images', 'videos', 'audios']) {
         if (request[field] != null && !Array.isArray(request[field])) throw new Error(`${field} must be an array`);
     }
     if (request.references != null && [request.images, request.videos, request.audios].some((item) => item != null)) {
         throw new Error('Use references or images/videos/audios');
     }
-    if (expanded?.references) {
-        const counts = { image: 0, video: 0, audio: 0 };
-        if (request.references != null) {
-            for (const reference of request.references) {
-                if (!reference || typeof reference !== 'object' || Array.isArray(reference)) {
-                    throw new Error('references must contain reference objects');
-                }
-                if (
-                    !Object.hasOwn(counts, reference.type) ||
-                    typeof reference.url !== 'string' ||
-                    !reference.url.trim()
-                ) {
-                    throw new Error('references contain an unsupported type or URL');
-                }
-                counts[reference.type]++;
+    const counts = { image: 0, video: 0, audio: 0 };
+    if (request.references != null) {
+        for (const reference of request.references) {
+            if (!reference || typeof reference !== 'object' || Array.isArray(reference)) {
+                throw new Error('references must contain reference objects');
             }
-        } else {
-            counts.image = request.images?.length ?? 0;
-            counts.video = request.videos?.length ?? 0;
-            counts.audio = request.audios?.length ?? 0;
+            if (
+                typeof reference.type !== 'string' ||
+                !Object.hasOwn(counts, reference.type) ||
+                typeof reference.url !== 'string' ||
+                !reference.url.trim()
+            ) {
+                throw new Error('references contain an unsupported type or URL');
+            }
+            counts[reference.type]++;
         }
-        const limits = expanded.references;
-        if (
-            counts.image > limits.images ||
-            counts.video > limits.videos ||
-            counts.audio > limits.audios ||
-            counts.image + counts.video + counts.audio > limits.total
-        ) {
-            throw new Error('Reference count exceeds the public AIGAS model capabilities');
+    } else {
+        for (const field of ['images', 'videos', 'audios']) {
+            if (request[field]?.some((url) => typeof url !== 'string' || !url.trim())) {
+                throw new Error(`${field} must contain non-empty URLs`);
+            }
         }
-        if (expanded.imageRequired && counts.image === 0)
-            throw new Error('This model requires at least one image reference');
+        counts.image = request.images?.length ?? 0;
+        counts.video = request.videos?.length ?? 0;
+        counts.audio = request.audios?.length ?? 0;
     }
     if (
-        (model.endsWith('-novideo') || noVideoReferenceModels.has(model)) &&
-        (request.videos?.length || request.references?.some((item) => item?.type === 'video'))
+        limits &&
+        (counts.image > limits.images ||
+            counts.video > limits.videos ||
+            counts.audio > limits.audios ||
+            counts.image + counts.video + counts.audio > limits.total)
     ) {
+        throw new Error('Reference count exceeds the public AIGAS model capabilities');
+    }
+    if (counts.video && (model.endsWith('-novideo') || noVideoReferenceModels.has(model))) {
         throw new Error('Video references are unavailable for this model');
     }
+}
+
+function integerSeconds(value) {
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return null;
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) ? seconds : null;
+}
+
+function validateRequest(model, request) {
+    if (
+        typeof model !== 'string' ||
+        (!Object.hasOwn(models, model) && !Object.hasOwn(expandedModels, model)) ||
+        !request ||
+        typeof request !== 'object' ||
+        Array.isArray(request)
+    ) {
+        throw new Error('Unsupported AIGAS model or request body');
+    }
+    if (request.model !== undefined && request.model !== model) throw new Error('model must match the selected SKU');
+    const expanded = expandedModels[model];
+    const [resolution, minimum, maximum] = expanded
+        ? [expanded.resolutions[0], expanded.min, expanded.max]
+        : models[model];
+    if (typeof request.prompt !== 'string' || !request.prompt.trim()) throw new Error('prompt is required');
+    if (expanded?.promptMax && Array.from(request.prompt).length > expanded.promptMax) {
+        throw new Error(`prompt must be at most ${expanded.promptMax} characters for this model`);
+    }
+    const duration = integerSeconds(request.duration ?? request.seconds);
+    if (duration === null || duration < minimum || duration > maximum) {
+        throw new Error(`duration must be ${minimum} to ${maximum} seconds for this model`);
+    }
+    if (request.seconds != null && integerSeconds(request.seconds) !== duration) {
+        throw new Error('duration and seconds must match');
+    }
+    if (request.resolution != null && request.resolution !== resolution) {
+        throw new Error(`resolution must be ${resolution} for this model`);
+    }
+    if (
+        request.aspect_ratio !== undefined &&
+        (!aspectRatios.has(request.aspect_ratio) || (request.aspect_ratio === '21:9' && noUltrawideModels.has(model)))
+    ) {
+        throw new Error('Unsupported aspect ratio for this model');
+    }
+    if (request.watermark !== undefined && typeof request.watermark !== 'boolean') {
+        throw new Error('watermark must be a boolean');
+    }
+    if (request.watermark && noWatermarkModels.has(model)) throw new Error('This model does not support watermark');
+    validateReferences(model, request, expanded?.references);
 
     const body = { model, prompt: request.prompt, duration, resolution };
     for (const field of ['aspect_ratio', 'references', 'images', 'videos', 'audios', 'watermark']) {
@@ -322,8 +351,11 @@ export function extractUsage(ctx) {
     return { seconds: request.duration };
 }
 
-export function extractUsageOnComplete(_ctx, _taskResult, body) {
-    const seconds = Number(body?.seconds);
+export function extractUsageOnComplete(_ctx, taskResult, body) {
+    // new-api also invokes this hook on non-terminal polls.
+    if (body?.status !== 'completed') return {};
+    if (taskResult?.status !== undefined && taskResult.status !== 'SUCCESS') return {};
+    const seconds = integerSeconds(body.seconds);
     // The supplier documents this field as output duration. It is not the supplier's invoiced duration.
     return Number.isInteger(seconds) && seconds >= 4 && seconds <= 30 ? { seconds } : {};
 }

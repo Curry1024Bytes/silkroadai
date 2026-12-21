@@ -201,6 +201,15 @@ export function sdSpecialPublicModelForSku(sku: string): SdSpecialModel | undefi
     return publicModelBySku.get(sku);
 }
 
+// Retired SKUs belong to existing tasks and logs only. Keep pricing and routing on the current catalog.
+const taskModelBySku = new Map(publicModelBySku);
+taskModelBySku.set('sd-2.5-flash-720P', 'sd-2.5-flash');
+taskModelBySku.set('sd-2.5-flash-720-novideo', 'sd-2.5-flash');
+
+export function sdSpecialTaskModelForSku(sku: string): SdSpecialModel | undefined {
+    return taskModelBySku.get(sku);
+}
+
 export function isActiveSdSpecialSku(sku: string): boolean {
     const model = sdSpecialPublicModelForSku(sku);
     return (
@@ -213,7 +222,11 @@ export function isActiveSdSpecialSku(sku: string): boolean {
 
 export function sdSpecialLogModelNames(model: string): string[] | null {
     if (!isSdSpecialPublicModel(model)) return null;
-    return [model, ...publicModelBySku.keys()].filter((id) => id === model || publicModelBySku.get(id) === model);
+    const names: string[] = [model];
+    for (const [sku, taskModel] of taskModelBySku) {
+        if (taskModel === model) names.push(sku);
+    }
+    return names;
 }
 
 /** Rewrite the model field in both supported video task envelopes. */
@@ -229,7 +242,7 @@ export function exposeSdSpecialTaskModel(body: unknown): boolean {
             typeof candidate.model !== 'string'
         )
             continue;
-        const model = sdSpecialPublicModelForSku(candidate.model);
+        const model = sdSpecialTaskModelForSku(candidate.model);
         if (model) {
             candidate.model = model;
             changed = true;

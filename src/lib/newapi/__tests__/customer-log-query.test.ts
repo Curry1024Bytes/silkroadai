@@ -73,6 +73,24 @@ describe('customer SD log model filters', () => {
         expect(await queryCustomerLogs({ ...args, page: 6 })).toEqual({ items: [], total: 8 });
     });
 
+    it('includes both retired Flash 720p variants in public history and excludes the per-call variant', async () => {
+        const fixtures = [
+            log(6, 'sd-2.5-flash-720anci'),
+            log(5, 'sd-2.5-flash-480P'),
+            log(4, 'sd-2.5-flash-720P'),
+            log(3, 'sd-2.5-flash-480-novideo'),
+            log(2, 'sd-2.5-flash-720-novideo'),
+            log(1, 'sd-2.5-flash'),
+        ];
+        queryLogs.mockImplementation(async ({ model_name }) => {
+            const items = fixtures.filter((item) => item.model_name === model_name);
+            return { items, total: items.length };
+        });
+        const result = await queryCustomerLogs({ model_name: 'sd-2.5-flash', page_size: 2, page: 2 });
+        expect(result).toMatchObject({ items: [{ id: 3 }, { id: 2 }], total: 5 });
+        expect(queryLogs).toHaveBeenCalledTimes(5);
+    });
+
     it('passes ordinary and exact legacy model queries through unchanged', async () => {
         for (const model_name of [undefined, 'gpt-5.5', 'sd-2-mini-480-novideo']) {
             queryLogs.mockClear().mockResolvedValue({ items: [], total: 0 });
