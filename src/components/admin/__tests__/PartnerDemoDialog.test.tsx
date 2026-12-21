@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { simulateDemo } from '@/lib/partner/demo-simulation';
 import { defaultDemoConfig, type DemoAction, type DemoInfo } from '@/lib/partner/demo-types';
 import { ManualDemoForm, PartnerDemoDialog, partnerDemoLabel, readDemoConfig, requestDemo } from '../PartnerDemoDialog';
 
@@ -159,13 +160,15 @@ describe('superadmin manual demo calls', () => {
     it.each(['running', 'paused'] as const)(
         'uses the saved customer and model choices while %s, even with a draft',
         (status) => {
-            const html = render(snapshot(status), 'zh', false);
+            const info = snapshot(status);
+            const html = render(info, 'zh', false);
+            const aliases = simulateDemo(info.session!, info.now).customers.map((customer) => customer.name);
             expect(html).toContain('模拟一笔');
             expect(html).toContain('已保存的配置');
             expect(html).toContain('保留未保存的修改');
-            expect(html).toContain('demo001');
-            expect(html).toContain('demo002');
-            expect(html).not.toContain('demo003');
+            expect(html).toContain(aliases[0]);
+            expect(html).toContain(aliases[1]);
+            expect(html.match(/demo\d{3}/g)).toHaveLength(2);
             expect(html).toContain('GPT Image 2');
             expect(html).toContain('Seedance 2.0');
             expect(html).not.toContain('GPT-5.5');
@@ -187,8 +190,9 @@ describe('superadmin manual demo calls', () => {
             endpoint,
             expect.objectContaining({ method: 'PUT', body: JSON.stringify(manual) }),
         );
+        const alias = simulateDemo(response.session!, response.now).customers[manual.customerId - 1].name;
         expect(render(response, 'zh', true)).toContain(
-            'demo002 · Seedance 2.0 · 客户扣款 ¥10.00，运营扣款 ¥6.00，利润 ¥4.00',
+            `${alias} · Seedance 2.0 · 客户扣款 ¥10.00，运营扣款 ¥6.00，利润 ¥4.00`,
         );
         expect(render(response, 'en', true)).toContain('Customer charge ¥10.00 · Operating cost ¥6.00 · Profit ¥4.00');
     });
