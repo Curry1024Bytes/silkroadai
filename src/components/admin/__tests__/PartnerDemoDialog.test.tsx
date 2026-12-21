@@ -168,7 +168,7 @@ describe('superadmin manual demo calls', () => {
             expect(html).toContain('保留未保存的修改');
             expect(html).toContain(aliases[0]);
             expect(html).toContain(aliases[1]);
-            expect(html.match(/demo\d{3}/g)).toHaveLength(2);
+            expect(html.match(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g)).toHaveLength(2);
             expect(html).toContain('GPT Image 2');
             expect(html).toContain('Seedance 2.0');
             expect(html).not.toContain('GPT-5.5');

@@ -75,10 +75,10 @@ describe('partner demo reports', () => {
 describe('partner demo screens', () => {
     it.each([
         ['dashboard', '客户贡献排行', 'Top customers'],
-        ['customers', '@example.invalid', '@example.invalid'],
+        ['customers', '我的客户', 'My Customers'],
         ['earnings', '客户扣款', 'Seedance 2.0'],
         ['wallet', '运营余额变动', 'Balance history'],
-    ] as const)('marks %s as sample data and only offers read-only filters', (tab, zh, en) => {
+    ] as const)('renders %s as a read-only report', (tab, zh, en) => {
         for (const locale of ['zh', 'en'] as const) {
             const html = renderToStaticMarkup(
                 <DemoScreen
@@ -88,17 +88,18 @@ describe('partner demo screens', () => {
                 />,
             );
             expect(html).toContain(locale === 'zh' ? zh : en);
-            if (tab === 'customers') expect(html).toMatch(/demo\d{3}@example\.invalid/);
-            const label = locale === 'zh' ? '示例数据' : 'Sample data';
-            expect(html.split(label)).toHaveLength(2);
-            expect(html).not.toMatch(/模拟|演示模式|到期|真实账目|Simulat|Demo mode|Expires|live records|lucide-play/);
+            if (tab === 'customers')
+                expect(html).toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/);
+            expect(html).not.toMatch(
+                /示例数据|Sample data|模拟|演示模式|到期|真实账目|Simulat|Demo mode|Expires|live records|lucide-play/,
+            );
             expect(html.match(/<select\b/g) ?? []).toHaveLength(tab === 'earnings' ? 1 : 0);
             if (tab !== 'customers') expect(html).toContain('Seedance 2.0');
             expect(html).not.toMatch(/<a\b|<form\b|\/api\/|\/v1\/|GPT Image|提现|充值运营余额/);
         }
     });
 
-    it('keeps the sample label visible before any activity arrives', () => {
+    it('keeps the report usable before any activity arrives', () => {
         const html = renderToStaticMarkup(
             <DemoScreen
                 initial={{ session: { ...session, manual: [] }, status: 'paused', now, revision: 1 }}
@@ -109,12 +110,15 @@ describe('partner demo screens', () => {
         expect(html).toContain('所选时段暂无客户消费流水');
         expect(html).toContain('暂无消费流水');
         expect(html).toContain('¥100.00');
-        expect(html).toContain('示例数据');
+        expect(html).not.toContain('示例数据');
+        expect(html).not.toContain('Sample data');
     });
 
     it('does not offer a live fallback on a projected screen after access ends', () => {
         const html = renderToStaticMarkup(<DemoScreen initial={null} initialTab="dashboard" locale="zh" />);
-        expect(html).toContain('演示已结束');
+        expect(html).toContain('暂无可用数据');
+        expect(html).not.toContain('演示');
+        expect(html).not.toContain('示例数据');
         expect(html).not.toMatch(/<a\b|<form\b|<button\b|¥/);
     });
 });

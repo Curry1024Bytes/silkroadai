@@ -3,7 +3,6 @@ import type { DemoCustomer, DemoEvent, DemoLedger, DemoModel, DemoSession } from
 
 const DAY = 86_400_000;
 const MAX_LIVE_CALLS_PER_DAY = 3000;
-const DEMO_ALIAS_COUNT = 999;
 
 export const demoModelNames: Record<DemoModel, string> = {
     text: 'GPT-5.5',
@@ -26,14 +25,15 @@ function generator(seed: number) {
     };
 }
 
-function demoAliases(seed: number, count: number) {
-    const random = generator(seed ^ 0x4f1bbcdc);
-    const pool = Array.from({ length: Math.max(DEMO_ALIAS_COUNT, count) }, (_, index) => index + 1);
-    for (let index = 0; index < count; index++) {
-        const swap = random(index, pool.length - 1);
-        [pool[index], pool[swap]] = [pool[swap], pool[index]];
-    }
-    return pool.slice(0, count).map((number) => 'demo' + String(number).padStart(3, '0'));
+function customerUuid(seed: number, index: number) {
+    const random = generator(seed ^ Math.imul(index + 1, 0x9e3779b9) ^ 0x4f1bbcdc);
+    const bytes = Array.from({ length: 16 }, () => random(0, 255));
+    // RFC 4122 version 4 and RFC 9562 variant bits keep the generated value
+    // recognizable as a UUID while remaining deterministic for the session.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /**
@@ -48,14 +48,13 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
     const firstDay = today - config.historyDays * DAY;
     const first = config.historyDays ? firstDay : startedAt;
     const random = generator(seed);
-    const aliases = demoAliases(seed, config.customers);
     const customers: DemoCustomer[] = Array.from({ length: config.customers }, (_, i) => {
         const id = i + 1;
-        const alias = aliases[i];
+        const identity = customerUuid(seed, i);
         return {
             id,
-            name: alias,
-            email: alias + '@example.invalid',
+            name: identity,
+            email: identity,
             registeredAt: i === 0 ? first : random(first, startedAt),
             recharge: 0,
             balance: 0,

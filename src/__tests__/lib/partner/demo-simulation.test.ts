@@ -17,17 +17,19 @@ function session(config: Partial<DemoConfig> = {}): DemoSession {
 }
 
 describe('partner demo ledger', () => {
-    it('assigns unique seed-based random customer aliases that stay stable across refreshes', () => {
+    it('assigns unique seed-based UUID customer identities that stay stable across refreshes', () => {
         const s = session({ customers: 20 });
         const first = simulateDemo(s, start).customers.map((customer) => customer.name);
         const second = simulateDemo(s, start + DAY).customers.map((customer) => customer.name);
 
         expect(first).toEqual(second);
         expect(new Set(first).size).toBe(first.length);
-        expect(first).toEqual(expect.arrayContaining([expect.stringMatching(/^demo\d{3}$/)]));
-        expect(first).not.toEqual(
-            Array.from({ length: 20 }, (_, index) => `demo${String(index + 1).padStart(3, '0')}`),
+        expect(first).toEqual(
+            expect.arrayContaining([
+                expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+            ]),
         );
+        expect(simulateDemo({ ...s, seed: 31 }, start).customers.map((customer) => customer.name)).not.toEqual(first);
     });
 
     it('replays the same prefix on refresh and across tabs, without mutating the session', () => {
@@ -79,9 +81,7 @@ describe('partner demo ledger', () => {
         expect(customers.map((c) => c.balance)).toEqual(balances);
         expect(customers.reduce((a, c) => a + c.spend, 0)).toBe(spend);
         expect(customers.reduce((a, c) => a + c.cost, 0)).toBe(cost);
-        expect(customers.every((c) => c.balance + c.spend === c.recharge && c.email.endsWith('@example.invalid'))).toBe(
-            true,
-        );
+        expect(customers.every((c) => c.balance + c.spend === c.recharge && c.email === c.name)).toBe(true);
     });
 
     it('uses complete Beijing days, proportional opening day, allowed models, and a bounded daily target', () => {

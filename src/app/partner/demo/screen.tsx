@@ -91,10 +91,8 @@ export function DemoScreen({ initial, locale, initialTab }: Props) {
     if (!session || !ledger)
         return (
             <section className="partner-panel mt-12 space-y-4 p-8">
-                <h1>{zh ? '演示已结束或尚未开通' : 'Demo ended or unavailable'}</h1>
-                <p>
-                    {zh ? '此页不会自动展示真实客户或余额。' : 'Live customers and balances stay hidden on this page.'}
-                </p>
+                <h1>{zh ? '暂无可用数据' : 'No data available'}</h1>
+                <p>{zh ? '请稍后再试。' : 'Please try again later.'}</p>
             </section>
         );
 

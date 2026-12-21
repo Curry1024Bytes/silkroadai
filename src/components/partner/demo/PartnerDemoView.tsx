@@ -198,9 +198,6 @@ export function PartnerDemoView({ ledger, config, locale, now, initialTab = 'das
                         </button>
                     );
                 })}
-                <span className="ml-auto shrink-0 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
-                    {zh ? '示例数据' : 'Sample data'}
-                </span>
             </nav>
             {showingPerson && (
                 <header className="space-y-2">
