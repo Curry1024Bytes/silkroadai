@@ -4,7 +4,7 @@ import { isAigasSeedanceCallModel } from '@/lib/aigas-seedance-call';
 import { prisma } from '@/lib/db';
 import { resolveLogIdentity } from '@/lib/reqlog/identity';
 import { readSdSpecialTaskTimings } from '@/lib/sd-special-video-delivery';
-import { isSdSpecialPublicModel, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
+import { isSdSpecialPublicModel, sdSpecialTaskModelForSku } from '@/lib/sd-special-video';
 import { readCustomerVideoTasks, type ReadCustomerVideoTask } from '@/lib/customer-video-tasks';
 import { safeVideoRequestSummary, type CustomerVideoTask, type VideoLogBilling } from '@/lib/video-task-display';
 
@@ -84,7 +84,7 @@ export async function enrichSdSpecialVideoLogs<Display extends VideoLogDisplay>(
         ...new Set(
             rows.flatMap((row) => {
                 const id = row.video?.taskId;
-                const model = sdSpecialPublicModelForSku(row.model) ?? row.model;
+                const model = sdSpecialTaskModelForSku(row.model) ?? row.model;
                 return id && recordsVideoMetadata(model) && /^task_[A-Za-z0-9]{32}$/.test(id) ? [id] : [];
             }),
         ),
@@ -124,7 +124,7 @@ export async function enrichSdSpecialVideoLogs<Display extends VideoLogDisplay>(
         if (completed.status === 'fulfilled') tasks = completed.value;
         else console.warn('[video-task-metadata] task details unavailable');
         const fallbackIds = rows.flatMap((row) => {
-            const model = sdSpecialPublicModelForSku(row.model) ?? row.model;
+            const model = sdSpecialTaskModelForSku(row.model) ?? row.model;
             const id = row.video?.taskId;
             return id && isSdSpecialPublicModel(model) && !tasks.has(id) ? [id] : [];
         });
@@ -137,7 +137,7 @@ export async function enrichSdSpecialVideoLogs<Display extends VideoLogDisplay>(
         }
     }
     return rows.map((row) => {
-        const model = sdSpecialPublicModelForSku(row.model) ?? row.model;
+        const model = sdSpecialTaskModelForSku(row.model) ?? row.model;
         const video = row.video;
         if (!video?.taskId) return { ...row, model };
         const saved = snapshots.get(video.taskId);

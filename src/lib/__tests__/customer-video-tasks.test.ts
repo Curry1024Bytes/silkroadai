@@ -42,6 +42,18 @@ describe('readCustomerVideoTasks source URL', () => {
         expect(task?.mediaUrl?.href).toBe(source);
     });
 
+    it.each([
+        ['sd-2.5-flash-720P', 'sd-2.5-flash'],
+        ['sd-2.5-flash-720-novideo', 'sd-2.5-flash'],
+        ['sd-2.5-flash-720anci', 'sd-2.5-flash-720anci'],
+    ])('returns the historical task name for %s and keeps the source with the owner', async (model, expected) => {
+        query.mockResolvedValue({ rows: [{ ...row(source), model, output_resolution: '720p' }] });
+        const task = (await readCustomerVideoTasks(812, [taskId])).get(taskId);
+        expect(task?.model).toBe(expected);
+        expect(task?.sourceUrl?.href).toBe(source);
+        expect((await readCustomerVideoTasks(813, [taskId])).size).toBe(0);
+    });
+
     it('does not expose a non-allowlisted source URL', async () => {
         query.mockResolvedValue({ rows: [row('https://attacker.example/video.mp4?signature=fixture')] });
 

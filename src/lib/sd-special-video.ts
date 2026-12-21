@@ -11,6 +11,25 @@ type ModelSpec = { zone: SdSpecialZone; specs: Partial<Record<Resolution, VideoS
 
 const fullHd = ['sd-2.5-1080P', 4, 30] as const;
 
+// Hidden on the normal SD path. The dedicated call group has its own checks.
+const stagedAigasSeedanceSkus = new Set([
+    'sd-2-vip-1080-novideo',
+    'sd-2-vip-4k-novideo',
+    'sd-2.5-4K-novideo',
+    'sd-2.5-官方版-1080p',
+    'sd-2.6-1080',
+    'sd-2.6-1080-novideo',
+    'sd-2.6-4k',
+    'sd-2.6-4k-novideo',
+    'sd-2.6-720',
+    'sd-2.6-720-novideo',
+    'sd-2.6-flash-1080',
+    'sd-2.6-flash-1080-novideo',
+    'sd-2.6-flash-720',
+    'sd-2.6-flash-720-novideo',
+    ...AIGAS_SEEDANCE_CALL_MODELS,
+]);
+
 function sharedVideoSpec(sku: string, minSeconds: number, maxSeconds: number): VideoSpec {
     const variant: Variant = [sku, minSeconds, maxSeconds];
     return { withVideo: variant, withoutVideo: variant };
@@ -54,7 +73,6 @@ export const SD_SPECIAL_MODELS = {
         zone: 'activity',
         specs: {
             '480p': { withVideo: ['sd-2.5-flash-480P', 4, 30], withoutVideo: ['sd-2.5-flash-480-novideo', 4, 30] },
-            '720p': { withVideo: ['sd-2.5-flash-720P', 4, 30], withoutVideo: ['sd-2.5-flash-720-novideo', 4, 30] },
         },
     },
     'sd-2.0-mini-官方版': {
@@ -123,7 +141,7 @@ export function getActiveSdSpecialModels(): SdSpecialModel[] {
 
 export function isSdSpecialLegacyModel(id: string): boolean {
     return (
-        AIGAS_SEEDANCE_CALL_MODELS.some((sku) => sku === id) ||
+        stagedAigasSeedanceSkus.has(id) ||
         publicModelBySku.has(id) ||
         /^(?:sd-2-(?:mini|fast|vip)|sd-2\.5(?:-flash)?)-(?:480|720|1080)p?(?:-novideo|-限时特价)?$/i.test(id) ||
         /^sd-2\.(?:0(?:-fast|-mini)?|5)-官方版-(?:480|720|1080)p?$/i.test(id)
@@ -183,6 +201,15 @@ export function sdSpecialPublicModelForSku(sku: string): SdSpecialModel | undefi
     return publicModelBySku.get(sku);
 }
 
+// Retired SKUs belong to existing tasks and logs only. Keep pricing and routing on the current catalog.
+const taskModelBySku = new Map(publicModelBySku);
+taskModelBySku.set('sd-2.5-flash-720P', 'sd-2.5-flash');
+taskModelBySku.set('sd-2.5-flash-720-novideo', 'sd-2.5-flash');
+
+export function sdSpecialTaskModelForSku(sku: string): SdSpecialModel | undefined {
+    return taskModelBySku.get(sku);
+}
+
 export function isActiveSdSpecialSku(sku: string): boolean {
     const model = sdSpecialPublicModelForSku(sku);
     return (
@@ -195,7 +222,11 @@ export function isActiveSdSpecialSku(sku: string): boolean {
 
 export function sdSpecialLogModelNames(model: string): string[] | null {
     if (!isSdSpecialPublicModel(model)) return null;
-    return [model, ...publicModelBySku.keys()].filter((id) => id === model || publicModelBySku.get(id) === model);
+    const names: string[] = [model];
+    for (const [sku, taskModel] of taskModelBySku) {
+        if (taskModel === model) names.push(sku);
+    }
+    return names;
 }
 
 /** Rewrite the model field in both supported video task envelopes. */
@@ -211,7 +242,7 @@ export function exposeSdSpecialTaskModel(body: unknown): boolean {
             typeof candidate.model !== 'string'
         )
             continue;
-        const model = sdSpecialPublicModelForSku(candidate.model);
+        const model = sdSpecialTaskModelForSku(candidate.model);
         if (model) {
             candidate.model = model;
             changed = true;

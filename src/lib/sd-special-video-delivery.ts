@@ -7,7 +7,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { prisma } from '@/lib/db';
 import { getTokenRevocationCustomerIdentity, getVideoDeliveryTokenForCustomer } from '@/lib/newapi/client';
 import { relayResponseOrigin } from '@/lib/partner/relay';
-import { SD_SPECIAL_GROUP, sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
+import { SD_SPECIAL_GROUP, sdSpecialTaskModelForSku } from '@/lib/sd-special-video';
 
 const videoPath = /^\/videos\/(task_[A-Za-z0-9]{32})(\/content)?$/;
 const taskSchema = z.object({
@@ -63,7 +63,7 @@ export async function readSdSpecialTaskTimings(ownerId: number, taskIds: string[
             [ownerId, ids.slice(offset, offset + 500)],
         );
         for (const task of rows) {
-            const model = sdSpecialPublicModelForSku(task.sku);
+            const model = sdSpecialTaskModelForSku(task.sku);
             if (
                 !model ||
                 !requestedIds.has(task.task_id) ||
@@ -211,7 +211,7 @@ export async function deliverExhaustedSdVideo(req: NextRequest, path: string): P
         );
         if (rows.length !== 1) return errorResponse(404, 'video_not_found', 'Video task not found.');
         const task = taskSchema.parse(rows[0]);
-        const model = sdSpecialPublicModelForSku(task.sku);
+        const model = sdSpecialTaskModelForSku(task.sku);
         if (!model) return errorResponse(404, 'video_not_found', 'Video task not found.');
         if (content) return downloadVideo(req, task);
         const progress = Number.parseInt(task.progress ?? '', 10);

@@ -5,7 +5,12 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { buildActualMargin, type MarginChargeDetail } from '@/lib/billing/actual-margin';
 import { loadMarginEvents, MarginSourceError } from '@/lib/billing/margin-source';
 import { prisma } from '@/lib/db';
-import { isSdSpecialLegacyModel, sdSpecialPublicModelForSku, SD_SPECIAL_GROUP } from '@/lib/sd-special-video';
+import {
+    isSdSpecialLegacyModel,
+    sdSpecialPublicModelForSku,
+    sdSpecialTaskModelForSku,
+    SD_SPECIAL_GROUP,
+} from '@/lib/sd-special-video';
 
 export const runtime = 'nodejs';
 const day = 86_400;
@@ -123,7 +128,7 @@ export async function GET(request: NextRequest) {
             {
                 activeModels: [...activeModels].map(([model, name]) => ({ model, name })),
                 modelKey: (model, group) =>
-                    group === SD_SPECIAL_GROUP ? (sdSpecialPublicModelForSku(model) ?? model) : model,
+                    group === SD_SPECIAL_GROUP ? (sdSpecialTaskModelForSku(model) ?? model) : model,
                 groupPresentation: (group, channel) => {
                     const actualGroup = replicaGroups.get(JSON.stringify([group, channel])) ?? group;
                     const description = platformDescriptions.get(actualGroup);

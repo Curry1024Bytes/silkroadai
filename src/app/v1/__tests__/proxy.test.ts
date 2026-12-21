@@ -7953,7 +7953,6 @@ describe('SD special unified video models', () => {
         ['sd-2.5', '720p', 'sd-2.5-720P', 'sd-2.5-720P-novideo'],
         ['sd-2.5', '1080p', 'sd-2.5-1080P', 'sd-2.5-1080P'],
         ['sd-2.5-flash', '480p', 'sd-2.5-flash-480P', 'sd-2.5-flash-480-novideo'],
-        ['sd-2.5-flash', '720p', 'sd-2.5-flash-720P', 'sd-2.5-flash-720-novideo'],
     ])(
         '%s at %s selects the exact billable SKU, preserving references and public task model',
         async (model, resolution, on, off) => {
@@ -7983,6 +7982,9 @@ describe('SD special unified video models', () => {
     );
 
     it.each([
+        [{ model: 'sd-2.5-flash', resolution: '720p', duration: 5 }, 400],
+        [{ model: 'sd-2.5-flash-720P', resolution: '720p', duration: 5 }, 404],
+        [{ model: 'sd-2.5-flash-720-novideo', resolution: '720p', duration: 5 }, 404],
         [{ model: 'sd-2-fast', resolution: '1080p', duration: 5 }, 400],
         [{ model: 'sd-2-mini', duration: 5 }, 400],
         [{ model: 'sd-2-mini', resolution: '480p', duration: 4, references: [{ type: 'video' }] }, 400],

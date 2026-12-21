@@ -170,6 +170,21 @@ describe('SD customer log enrichment', () => {
         expect(original.video.ratio).toBeNull();
     });
 
+    it.each([
+        ['sd-2.5-flash-720P', true],
+        ['sd-2.5-flash-720-novideo', false],
+    ] as const)('enriches retired %s from its Flash snapshot and timing', async (sku, hasVideo) => {
+        const model = 'sd-2.5-flash';
+        findMany.mockResolvedValue([{ ...snapshot, public_model: model, resolution: '720p', has_video: hasVideo }]);
+        timings.mockResolvedValue(new Map([[taskId, { model, elapsedSec: 17 }]]));
+        const [result] = await enrichSdSpecialVideoLogs([row(sku)], owner);
+        expect(result).toMatchObject({
+            model,
+            costCny: 0.5,
+            video: { resolution: '720p', videoInput: hasVideo ? 'video' : 'none', ratio: '16:9', elapsedSec: 17 },
+        });
+    });
+
     it('historical rows get task duration without inventing a missing aspect ratio', async () => {
         timings.mockResolvedValue(new Map([[taskId, { model: 'sd-2-mini', elapsedSec: 207 }]]));
         const [result] = await enrichSdSpecialVideoLogs([row()], owner);

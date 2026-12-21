@@ -2,7 +2,7 @@ import 'server-only';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getSdVideoDeliveryPool } from '@/lib/sd-special-video-delivery';
-import { sdSpecialPublicModelForSku } from '@/lib/sd-special-video';
+import { sdSpecialTaskModelForSku } from '@/lib/sd-special-video';
 import { probeVideoMeta } from '@/lib/enterprise/video-probe';
 import { safeVideoRequestSummary, type CustomerVideoTask, type VideoTaskStatus } from '@/lib/video-task-display';
 
@@ -116,7 +116,7 @@ export async function readCustomerVideoTasks(ownerId: number, taskIds: string[])
                     : null;
             const source = status === 'completed' ? mediaUrl(row.media_url, row.task_id) : null;
             result.set(row.task_id, {
-                model: sdSpecialPublicModelForSku(row.model) ?? row.model,
+                model: sdSpecialTaskModelForSku(row.model) ?? row.model,
                 display: {
                     status,
                     progress,

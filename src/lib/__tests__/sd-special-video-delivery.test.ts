@@ -91,6 +91,36 @@ describe('SD特惠 exhausted-Key reads', () => {
         ]);
     });
 
+    it.each(['sd-2.5-flash-720P', 'sd-2.5-flash-720-novideo'])(
+        'keeps owner-scoped status, timing and MP4 delivery for retired %s',
+        async (sku) => {
+            const taskId = path.slice('/videos/'.length);
+            query.mockResolvedValue({ rows: [{ ...task, task_id: taskId, sku }] });
+            expect((await readSdSpecialTaskTimings(21, [taskId])).get(taskId)).toEqual({
+                model: 'sd-2.5-flash',
+                elapsedSec: 8,
+            });
+            const result = await deliverExhaustedSdVideo(request(), path);
+            expect(await result!.json()).toMatchObject({ model: 'sd-2.5-flash', status: 'completed' });
+            const route = `${path}/content`;
+            fetchMedia.mockResolvedValue(new Response('clip', { headers: { 'content-type': 'video/mp4' } }));
+            const download = await deliverExhaustedSdVideo(request(route), route);
+            expect(await download!.text()).toBe('clip');
+            expect(fetchMedia).toHaveBeenCalledOnce();
+            expect(query).toHaveBeenLastCalledWith(expect.stringContaining('owner_id = $1 AND task_id = $2'), [
+                21,
+                taskId,
+            ]);
+        },
+    );
+
+    it('rejects a per-call Flash SKU on the exhausted SD seconds key path', async () => {
+        query.mockResolvedValue({ rows: [{ ...task, sku: 'sd-2.5-flash-720anci' }] });
+        const route = `${path}/content`;
+        expect((await deliverExhaustedSdVideo(request(route), route))?.status).toBe(404);
+        expect(fetchMedia).not.toHaveBeenCalled();
+    });
+
     it('reports ongoing work without attempting download or generation', async () => {
         query.mockResolvedValue({
             rows: [{ ...task, status: 'IN_PROGRESS', progress: '50%', finish_time: 0, media_url: null }],

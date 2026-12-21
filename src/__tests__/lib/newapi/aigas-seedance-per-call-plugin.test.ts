@@ -63,6 +63,35 @@ describe('dedicated Seedance per-request plugin', () => {
         ).toBeNull();
     });
 
+    it.each([
+        ['sd-2.0-720-900', false, false],
+        ['sd-2.0-720P-官转版', true, true],
+        ['sd-2.5-480-fixed', true, false],
+        ['sd-2.5-720-301010vip', true, true],
+        ['sd-2.5-flash-720anci', false, false],
+        ['sd-2.6-flash-720-fixed', true, false],
+    ] as const)('checks the exact aspect ratios and watermark for %s', (model, wide, watermark) => {
+        const body = {
+            prompt: 'test',
+            duration: 15,
+            images: ['https://example.test/image.png'],
+            aspect_ratio: '9:16',
+            watermark: false,
+        };
+        expect(decode(model, body).requestBody).toMatchObject(body);
+        expect(() => decode(model, { ...body, aspect_ratio: '2:1' })).toThrow('aspect ratio');
+        expect(() => decode(model, { ...body, watermark: 'true' })).toThrow('watermark');
+        const withWatermark = () => decode(model, { ...body, watermark: true });
+        if (watermark) expect(withWatermark().requestBody.watermark).toBe(true);
+        else expect(withWatermark).toThrow('watermark');
+        const ultrawide = () => decode(model, { ...body, aspect_ratio: '21:9' });
+        if (wide) expect(ultrawide().requestBody.aspect_ratio).toBe('21:9');
+        else expect(ultrawide).toThrow('aspect ratio');
+        const square = () => decode(model, { ...body, aspect_ratio: '1:1' });
+        if (model === 'sd-2.0-720-900') expect(square).toThrow('aspect ratio');
+        else expect(square().requestBody.aspect_ratio).toBe('1:1');
+    });
+
     it('validates the request, submits exactly one task and settles one call', () => {
         const model = 'sd-2.5-720-301010vip';
         const body = { prompt: 'make a short clip', duration: 5, resolution: '1080p' };

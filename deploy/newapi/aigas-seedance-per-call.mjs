@@ -1,8 +1,10 @@
 // Dedicated AIGAS Seedance task plugin for the six exact per-request SKUs.
 const baseUrl = 'https://www.aigasapi.com';
+const defaultAspectRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
 const models = {
     'sd-2.0-720-900': {
         resolution: '720p',
+        aspectRatios: ['9:16', '16:9'],
         min: 15,
         max: 15,
         promptMax: 15000,
@@ -11,6 +13,7 @@ const models = {
     },
     'sd-2.0-720P-官转版': {
         resolution: '720p',
+        watermark: true,
         min: 4,
         max: 15,
         promptMax: 5000,
@@ -26,6 +29,7 @@ const models = {
     'sd-2.5-720-301010vip': {
         resolutions: ['720p', '1080p'],
         defaultResolution: '720p',
+        watermark: true,
         min: 4,
         max: 30,
         promptMax: 5000,
@@ -33,6 +37,7 @@ const models = {
     },
     'sd-2.5-flash-720anci': {
         resolution: '720p',
+        aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16'],
         min: 4,
         max: 30,
         promptMax: 15000,
@@ -51,7 +56,7 @@ export const meta = {
     apiVersion: 1,
     key: 'aigas-seedance-per-call',
     name: 'AIGAS Seedance Per Request',
-    version: '1.0.0',
+    version: '1.0.1',
     author: { name: 'LLmRoute' },
     auth: 'api_key',
     baseUrl,
@@ -69,10 +74,16 @@ export const meta = {
 };
 
 function validateRequest(model, request) {
-    const spec = models[model];
-    if (!Object.hasOwn(models, model) || !request || typeof request !== 'object' || Array.isArray(request)) {
+    if (
+        typeof model !== 'string' ||
+        !Object.hasOwn(models, model) ||
+        !request ||
+        typeof request !== 'object' ||
+        Array.isArray(request)
+    ) {
         throw new Error('Unsupported AIGAS per-request Seedance model or request body');
     }
+    const spec = models[model];
     if (request.model !== undefined && request.model !== model) throw new Error('model must match the selected SKU');
     for (const value of [request.duration, request.seconds]) {
         if (value != null && typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) {
@@ -95,6 +106,14 @@ function validateRequest(model, request) {
     if (!allowedResolutions.includes(resolution)) {
         throw new Error(`resolution must be ${allowedResolutions.join(' or ')} for this model`);
     }
+    const aspectRatios = spec.aspectRatios ?? defaultAspectRatios;
+    if (request.aspect_ratio !== undefined && !aspectRatios.includes(request.aspect_ratio)) {
+        throw new Error('Unsupported aspect ratio for this model');
+    }
+    if (request.watermark !== undefined && typeof request.watermark !== 'boolean') {
+        throw new Error('watermark must be a boolean');
+    }
+    if (request.watermark && !spec.watermark) throw new Error('This model does not support watermark');
     for (const field of ['references', 'images', 'videos', 'audios']) {
         if (request[field] != null && !Array.isArray(request[field])) throw new Error(`${field} must be an array`);
     }
@@ -198,7 +217,10 @@ export function extractUsage() {
     return { calls: 1 };
 }
 
-export function extractUsageOnComplete() {
+export function extractUsageOnComplete(_ctx, taskResult, body) {
+    // The settlement callback can omit the poll body. Explicit non-success polls have no final usage.
+    if (taskResult?.status !== undefined && taskResult.status !== 'SUCCESS') return {};
+    if (body?.status !== undefined && body.status !== 'completed') return {};
     return { calls: 1 };
 }
 

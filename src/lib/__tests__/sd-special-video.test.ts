@@ -5,10 +5,12 @@ import {
     getActiveSdSpecialModels,
     isActiveSdSpecialSku,
     isSdSpecialLegacyModel,
+    isSdSpecialPublicModel,
     resolveSdSpecialVideoRequest,
     sdSpecialPrices,
     sdSpecialPublicModelForSku,
     sdSpecialSpecs,
+    sdSpecialTaskModelForSku,
     sdSpecialZone,
 } from '../sd-special-video';
 
@@ -78,7 +80,7 @@ describe('SD特惠 model registry', () => {
         });
     });
 
-    it('resolves all 45 request combinations to 35 exact SKUs across the three categories', () => {
+    it('resolves all 43 request combinations to 33 exact SKUs across the three categories', () => {
         vi.stubEnv(flag, 'true');
         const models = getActiveSdSpecialModels();
         expect(models.filter((id) => sdSpecialZone(id) === 'activity')).toHaveLength(5);
@@ -103,8 +105,8 @@ describe('SD特惠 model registry', () => {
                 }
             }
         }
-        expect(combinations).toBe(45);
-        expect(allSkus.size).toBe(35);
+        expect(combinations).toBe(43);
+        expect(allSkus.size).toBe(33);
     });
 
     it('releases the ten official and limited-time SKUs while keeping unavailable activity specs hidden', () => {
@@ -177,23 +179,65 @@ describe('SD特惠 model registry', () => {
 
     it('keeps exact casing for task rewrites and preserves expanded task names after a rollback', () => {
         vi.stubEnv(flag, undefined);
-        expect(sdSpecialPublicModelForSku('sd-2.5-flash-720p')).toBeUndefined();
-        const task = { model: 'sd-2.5-flash-720P', data: { model: 'sd-2.5-480P-限时特价' } };
+        expect(sdSpecialPublicModelForSku('sd-2.5-flash-720P')).toBeUndefined();
+        expect(resolveSdSpecialVideoRequest({ resolution: '720p', duration: 5 }, 'sd-2.5-flash')).toHaveProperty(
+            'error',
+        );
+        const task = { model: 'sd-2.5-flash-480P', data: { model: 'sd-2.5-480P-限时特价' } };
         expect(exposeSdSpecialTaskModel(task)).toBe(true);
         expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-限时特价' } });
     });
 
-    it('keeps the six per-request Seedance SKUs out of the per-second SD route', () => {
-        for (const sku of [
+    it('reads retired Flash task models without making 720p available for pricing or submission', () => {
+        vi.stubEnv(flag, 'true');
+        const task = { model: 'sd-2.5-flash-720P', data: { model: 'sd-2.5-flash-720-novideo' } };
+        for (const sku of [task.model, task.data.model]) {
+            expect(sdSpecialPublicModelForSku(sku)).toBeUndefined();
+            expect(isActiveSdSpecialSku(sku)).toBe(false);
+            expect(sdSpecialTaskModelForSku(sku)).toBe('sd-2.5-flash');
+        }
+        expect(exposeSdSpecialTaskModel(task)).toBe(true);
+        expect(task).toEqual({ model: 'sd-2.5-flash', data: { model: 'sd-2.5-flash' } });
+        for (const model of ['sd-2.5-flash-720p', 'sd-2.5-flash-720anci']) {
+            expect(exposeSdSpecialTaskModel({ model })).toBe(false);
+        }
+        for (const references of [undefined, referenceVideo]) {
+            expect(
+                resolveSdSpecialVideoRequest({ resolution: '720p', duration: 5, references }, 'sd-2.5-flash'),
+            ).toHaveProperty('error');
+        }
+    });
+
+    it('recognizes all newly integrated AIGAS SKUs as internal-only until live testing', () => {
+        const staged = [
+            'sd-2-vip-1080-novideo',
+            'sd-2-vip-4k-novideo',
+            'sd-2.5-4K-novideo',
+            'sd-2.5-官方版-1080p',
+            'sd-2.6-1080',
+            'sd-2.6-1080-novideo',
+            'sd-2.6-4k',
+            'sd-2.6-4k-novideo',
+            'sd-2.6-720',
+            'sd-2.6-720-novideo',
+            'sd-2.6-flash-1080',
+            'sd-2.6-flash-1080-novideo',
+            'sd-2.6-flash-720',
+            'sd-2.6-flash-720-novideo',
             'sd-2.0-720-900',
             'sd-2.0-720P-官转版',
             'sd-2.5-480-fixed',
             'sd-2.5-720-301010vip',
             'sd-2.5-flash-720anci',
             'sd-2.6-flash-720-fixed',
-        ]) {
+        ];
+
+        expect(staged).toHaveLength(20);
+        for (const sku of staged) {
             expect(isSdSpecialLegacyModel(sku)).toBe(true);
+            expect(isSdSpecialPublicModel(sku)).toBe(false);
             expect(isActiveSdSpecialSku(sku)).toBe(false);
+            expect(sdSpecialPublicModelForSku(sku)).toBeUndefined();
         }
     });
 
