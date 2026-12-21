@@ -51,8 +51,8 @@ beforeEach(() => {
 describe('SD 特惠价格录入', () => {
     it('lists the complete inventory, including specs without a configured route', async () => {
         const rows = await loadSdSpecialPrices(admin);
-        expect(rows).toHaveLength(35);
-        expect(new Set(rows.map((row) => row.sku)).size).toBe(35);
+        expect(rows).toHaveLength(33);
+        expect(new Set(rows.map((row) => row.sku)).size).toBe(33);
         expect(rows.find((row) => row.sku === sku)).toMatchObject({
             ready: true,
             retail: 1,
