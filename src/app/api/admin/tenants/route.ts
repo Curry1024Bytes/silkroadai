@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { demoInfo } from '@/lib/partner/demo';
 import { prisma } from '@/lib/db';
 import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
@@ -48,9 +49,16 @@ const createSchema = z.object({
 
 export async function GET(request: NextRequest) {
     const admin = await resolveAdmin(request, 'superadmin');
-    if (!admin) return unauthorizedResponse(request);
+    if (!admin || (admin.user && admin.user.status !== 'active')) return unauthorizedResponse(request);
 
-    const tenants = await prisma.tenant.findMany({ orderBy: { created_at: 'asc' } });
+    const rows = await prisma.tenant.findMany({
+        orderBy: { created_at: 'asc' },
+        include: { partner_demo: { select: { revision: true, session: true } } },
+    });
+    const tenants = rows.map(({ partner_demo, ...tenant }) => ({
+        ...tenant,
+        demoStatus: demoInfo(partner_demo).status,
+    }));
     return NextResponse.json({ tenants });
 }
 

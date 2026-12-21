@@ -4,6 +4,8 @@ import { useSearchParams } from 'next/navigation';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import PayPageLayout from '@/components/PayPageLayout';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
+import { PartnerDemoDialog, partnerDemoLabel } from '@/components/admin/PartnerDemoDialog';
+import type { DemoStatus } from '@/lib/partner/demo-types';
 import {
     PartnerOperatingBalanceDialog,
     type PendingOperatingBalanceAdjustment,
@@ -31,6 +33,7 @@ interface Tenant {
     partner_owner_id: string | null;
     partner_wholesale_tier?: PartnerWholesaleTier;
     partner_price_sync_pending?: boolean;
+    demoStatus?: DemoStatus;
 }
 
 interface FormData {
@@ -204,6 +207,10 @@ function TenantsContent() {
     const [form, setForm] = useState<FormData>(emptyForm);
     const [saving, setSaving] = useState(false);
     const [balanceTenant, setBalanceTenant] = useState<Tenant | null>(null);
+    const [demoTenant, setDemoTenant] = useState<Tenant | null>(null);
+    const updateDemoStatus = useCallback((id: string, demoStatus: DemoStatus) => {
+        setTenants((current) => current.map((tn) => (tn.id === id ? { ...tn, demoStatus } : tn)));
+    }, []);
     const [pendingBalanceAdjustments, setPendingBalanceAdjustments] = useState<
         Record<string, PendingOperatingBalanceAdjustment | undefined>
     >({});
@@ -644,6 +651,16 @@ function TenantsContent() {
                                                     {t.operatingBalance}
                                                 </button>
                                             )}
+                                            {!isPlatform && tn.partner_owner_id && (
+                                                <button
+                                                    type="button"
+                                                    aria-haspopup="dialog"
+                                                    onClick={() => setDemoTenant(tn)}
+                                                    className={`ml-3 inline-flex min-h-8 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium hover:underline ${isDark ? 'bg-sky-950 text-sky-200' : 'bg-sky-50 text-sky-800'}`}
+                                                >
+                                                    {partnerDemoLabel(locale, tn.demoStatus ?? 'off')}
+                                                </button>
+                                            )}
                                         </td>
                                     </tr>
                                 );
@@ -652,6 +669,19 @@ function TenantsContent() {
                     </table>
                 )}
             </div>
+
+            {demoTenant && (
+                <PartnerDemoDialog
+                    key={demoTenant.id}
+                    tenantId={demoTenant.id}
+                    brandName={demoTenant.brand_name}
+                    active={demoTenant.status === 'active'}
+                    locale={locale}
+                    isDark={isDark}
+                    onStatus={updateDemoStatus}
+                    onClose={() => setDemoTenant(null)}
+                />
+            )}
 
             {balanceTenant && (
                 <PartnerOperatingBalanceDialog

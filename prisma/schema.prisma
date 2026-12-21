@@ -256,6 +256,7 @@ model Tenant {
   partner_group_defaults     PartnerModelGroupDefault[]
   partner_wholesale_history  PartnerWholesaleRatioHistory[]
   partner_retail_history     PartnerRetailRatioHistory[]
+  partner_demo               PartnerDemo?
   partner_wallet             PartnerWallet?
   partner_earnings           PartnerEarning[]
   partner_requests           PartnerRequest[]
@@ -269,6 +270,17 @@ model Tenant {
   toonflow_workspaces         ToonflowWorkspace[]
 
   @@map("tenants")
+}
+
+// 仅保存演示重放输入。关闭时清空 session，保留版本以拒绝过期请求。
+model PartnerDemo {
+  tenant_id String @id @db.Uuid
+  tenant    Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  revision  Int
+  session   Json?
+  updated_at DateTime @updatedAt
+
+  @@map("partner_demos")
 }
 
 model PartnerOwnerRelayIdentity {

@@ -1,3 +1,4 @@
+import { redirectIfDemo } from '@/lib/partner/demo-page';
 import { tenantPageTitle } from '@/lib/tenant/metadata';
 import Link from 'next/link';
 import { ArrowRight, ChartSpline, ChevronRight, Settings2, Wallet } from 'lucide-react';
@@ -18,6 +19,7 @@ export async function generateMetadata() {
 }
 
 export default async function PartnerDashboardPage({ searchParams }: { searchParams: Promise<ReportQuery> }) {
+    await redirectIfDemo('dashboard');
     const [tenant, locale, query] = await Promise.all([reportTenant(), getLocale(), searchParams]);
     if (!tenant) return null;
     const m = partnerMessages[locale];

@@ -1,3 +1,4 @@
+import { redirectIfDemo } from '@/lib/partner/demo-page';
 import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { headers } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -30,6 +31,7 @@ export default async function PartnerEarningsPage({
 }: {
     searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+    await redirectIfDemo('earnings');
     const h = await headers();
     const user = await getAdminUser(new NextRequest('http://internal/partner/earnings', { headers: h }));
     if (!user?.tenant_id || user.tenant_id === PLATFORM_TENANT_ID) return null;

@@ -73,6 +73,22 @@ describe('GET /api/admin/tenants — superadmin only', () => {
         expect(res.status).toBe(200);
         expect((await res.json()).tenants).toHaveLength(1);
     });
+    it('blocks a suspended superadmin before reading demo status', async () => {
+        mockResolveAdmin.mockResolvedValue({ ...SUPERADMIN, viaBreakGlass: false, user: { status: 'suspended' } });
+        expect((await GET(req())).status).toBe(401);
+        expect(mockFindMany).not.toHaveBeenCalled();
+    });
+    it('returns demo status without including the underlying replay data', async () => {
+        const session = { seed: 123, expiresAt: Date.now() + 60000, pauses: [], manual: [{ customerId: 42 }] };
+        mockFindMany.mockResolvedValue([
+            { id: 't1', partner_demo: { revision: 1, session } },
+            { id: 't2', partner_demo: null },
+        ]);
+        expect((await (await GET(req())).json()).tenants).toEqual([
+            { id: 't1', demoStatus: 'running' },
+            { id: 't2', demoStatus: 'off' },
+        ]);
+    });
 });
 
 describe('POST /api/admin/tenants — create partner', () => {

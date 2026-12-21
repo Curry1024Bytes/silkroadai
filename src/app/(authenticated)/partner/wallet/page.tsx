@@ -1,3 +1,4 @@
+import { redirectIfDemo } from '@/lib/partner/demo-page';
 import { tenantPageTitle } from '@/lib/tenant/metadata';
 import { Amount } from '../report-ui';
 import Link from 'next/link';
@@ -34,6 +35,7 @@ export default async function PartnerWalletPage({
 }: {
     searchParams: Promise<{ page?: string | string[]; unconfirmed_page?: string | string[] }>;
 }) {
+    await redirectIfDemo('wallet');
     const h = await headers();
     const user = await getAdminUser(new NextRequest('http://internal/partner/wallet', { headers: h }));
     if (!user?.tenant_id || user.tenant_id === PLATFORM_TENANT_ID) return null;
