@@ -17,6 +17,11 @@ const sample = {
     video: { retail: 1000, cost: 600 },
 };
 
+type CustomerProfile = {
+    activityWeight: number;
+    modelWeights: Map<DemoModel, number>;
+};
+
 function generator(seed: number) {
     let state = seed >>> 0;
     return (min: number, max: number) => {
@@ -34,6 +39,20 @@ function customerUuid(seed: number, index: number) {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     const hex = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function pickWeighted<T>(
+    items: readonly T[],
+    weight: (item: T) => number,
+    random: (min: number, max: number) => number,
+) {
+    const total = items.reduce((sum, item) => sum + weight(item), 0);
+    let cursor = (random(0, 1_000_000) / 1_000_001) * total;
+    for (const item of items) {
+        cursor -= weight(item);
+        if (cursor < 0) return item;
+    }
+    return items.at(-1)!;
 }
 
 /**
@@ -66,6 +85,27 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
     const byRegistration = [...customers].sort((a, b) => a.registeredAt - b.registeredAt);
     let registered = 0;
 
+    // Give each synthetic customer a stable but varied usage pattern. A seeded
+    // long-tail rank lets a few customers be busy while many stay occasional.
+    const profileRandom = generator(seed ^ 0x53c5a17d);
+    const activityOrder = customers
+        .map((customer) => ({ customer, tieBreaker: profileRandom(0, 0x7fffffff) }))
+        .sort((a, b) => a.tieBreaker - b.tieBreaker);
+    const profiles = new Map<number, CustomerProfile>();
+    activityOrder.forEach(({ customer }, rank) => {
+        const favorite = profileRandom(0, config.models.length - 1);
+        const modelWeights = new Map(
+            config.models.map((model, index) => [
+                model,
+                index === favorite ? profileRandom(7, 14) : profileRandom(1, 5),
+            ]),
+        );
+        profiles.set(customer.id, {
+            activityWeight: (0.8 + profileRandom(0, 40) / 100) / Math.pow(rank + 1, 0.78),
+            modelWeights,
+        });
+    });
+
     function post(customer: DemoCustomer, event: Omit<DemoEvent, 'id' | 'customerId'>) {
         customer.balance += event.recharge - event.retail;
         customer.recharge += event.recharge;
@@ -84,7 +124,7 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
     function registerThrough(at: number) {
         while (registered < byRegistration.length && byRegistration[registered].registeredAt <= at) {
             const customer = byRegistration[registered++];
-            fund(customer, customer.registeredAt, random(1, 10) * 10000);
+            fund(customer, customer.registeredAt, random(2500, 30_000));
         }
     }
 
@@ -95,19 +135,36 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
             post(customer, { at, model, kind: 'failed', retail: 0, cost: 0, recharge: 0 });
             return;
         }
-        if (customer.balance < retail) fund(customer, at, Math.ceil(retail / 10000) * 10000);
+        if (customer.balance < retail) {
+            const shortfall = retail - customer.balance;
+            const cushion = random(300, Math.max(800, Math.min(20_000, Math.ceil(retail * 0.75))));
+            fund(customer, at, shortfall + cushion);
+        }
         post(customer, { at, model, kind: 'consume', retail, cost, recharge: 0 });
         if (roll === 3) post(customer, { at, model, kind: 'refund', retail: -retail, cost: -cost, recharge: 0 });
     }
 
-    const average = config.models.reduce((sum, type) => sum + sample[type].retail, 0) / config.models.length;
+    const totalActivityWeight = customers.reduce((sum, customer) => sum + profiles.get(customer.id)!.activityWeight, 0);
+    const average =
+        customers.reduce((sum, customer) => {
+            const profile = profiles.get(customer.id)!;
+            const modelWeight = config.models.reduce((total, type) => total + profile.modelWeights.get(type)!, 0);
+            const expectedRetail = config.models.reduce(
+                (total, type) => total + (sample[type].retail * profile.modelWeights.get(type)!) / modelWeight,
+                0,
+            );
+            return sum + (expectedRetail * profile.activityWeight) / totalActivityWeight;
+        }, 0) || 1;
+
     function automatic(at: number, remaining: number, slots: number) {
         registerThrough(at);
-        const customer = byRegistration[random(0, registered - 1)];
-        const type = config.models[random(0, config.models.length - 1)];
-        // Scale sample usage to the configured daily volume; close out the remaining fen on the last slot.
+        const active = byRegistration.slice(0, registered);
+        const customer = pickWeighted(active, (item) => profiles.get(item.id)!.activityWeight, random);
+        const profile = profiles.get(customer.id)!;
+        const type = pickWeighted(config.models, (item) => profile.modelWeights.get(item)!, random);
+        // Keep the daily target while allowing a much wider range of call sizes.
         const weight = sample[type].retail / average;
-        const charge = Math.round(((remaining * weight) / slots) * (random(60, 140) / 100));
+        const charge = Math.round(((remaining * weight) / slots) * (random(25, 175) / 100));
         const retail = slots <= 1 ? remaining : Math.max(1, Math.min(charge, Math.ceil(remaining / 2)));
         call(customer, at, type, retail, true, slots <= 1 ? 100 : random(1, 100));
     }
@@ -121,11 +178,13 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
         const length = config.historyDays ? Math.min(DAY, startedAt - day) : 0;
         const count = Math.ceil((random(80, 160) * length) / DAY);
         const budget = Math.floor((target * length) / DAY);
-        for (let i = 0; i < count; i++) {
+        const times = Array.from({ length: count }, () => day + random(0, Math.max(0, length - 1))).sort(
+            (a, b) => a - b,
+        );
+        for (let i = 0; i < times.length; i++) {
             const remaining = budget - (ledger.spend - dayStartSpend);
             if (remaining <= 0 || !ledger.balance) break;
-            const at = day + Math.floor(((i + random(0, 99) / 100) * length) / count);
-            automatic(at, remaining, count - i);
+            automatic(times[i], remaining, times.length - i);
         }
     }
     registerThrough(startedAt);

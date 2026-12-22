@@ -299,10 +299,7 @@ export function PartnerDemoView({ ledger, config, locale, now, initialTab = 'das
                         rows={sorted}
                         headings={[t.customer, t.recharge, t.spend, t.cost, t.profit, t.balance]}
                         cells={(c) => [
-                            <div key="customer">
-                                {customerLink(c.id)}
-                                <div className="partner-note">{c.email}</div>
-                            </div>,
+                            <div key="customer">{customerLink(c.id)}</div>,
                             money(c.recharge),
                             money(c.spend),
                             money(c.cost),

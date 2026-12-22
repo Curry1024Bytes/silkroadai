@@ -101,6 +101,22 @@ describe('partner demo ledger', () => {
         });
     });
 
+    it('creates a stable long-tail customer and call-size distribution', () => {
+        const s = session({ customers: 240, historyDays: 7, dailyMin: 1200, dailyMax: 1200 });
+        const ledger = simulateDemo(s, start);
+        const active = ledger.customers.filter((customer) => customer.spend > 0).sort((a, b) => a.spend - b.spend);
+        const median = active[Math.floor(active.length / 2)]!.spend;
+        const consumes = ledger.events.filter((event) => event.kind === 'consume');
+        const recharges = ledger.events.filter((event) => event.kind === 'recharge');
+        const margins = active.map((customer) => (customer.spend - customer.cost) / customer.spend);
+
+        expect(active.length).toBeLessThan(ledger.customers.length * 0.9);
+        expect(active.at(-1)!.spend).toBeGreaterThan(median * 2);
+        expect(Math.max(...margins) - Math.min(...margins)).toBeGreaterThan(0.02);
+        expect(new Set(consumes.map((event) => event.retail)).size).toBeGreaterThan(50);
+        expect(recharges.some((event) => event.recharge % 10_000 !== 0)).toBe(true);
+    });
+
     it('accepts a manual charge while paused, excludes future entries and rejects disabled models', () => {
         const s = session({ models: ['video', 'text'] });
         s.pauses = [{ start, end: null }];
@@ -134,7 +150,7 @@ describe('partner demo ledger', () => {
         s.config.initialBalance = 5000;
         s.manual = Array.from({ length: 101 }, () => ({ at: start, customerId: 1, model: 'video' }));
         const ledger = simulateDemo(s, start);
-        expect(ledger.customers[0].balance).toBe(0);
+        expect(ledger.customers[0].balance).toBeLessThan(1000);
         expect(ledger.events.at(-1)).toMatchObject({ kind: 'failed', retail: 0, cost: 0 });
         expect(ledger.events.filter((e) => e.kind === 'recharge')).toHaveLength(1);
     });
