@@ -32,13 +32,7 @@ import { Logo } from '@/components/brand/Logo';
 import { FormError } from '@/components/ui/FormError';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import {
-    categorizeByVendor,
-    HIDDEN_MODELS,
-    VENDOR_META,
-    VENDOR_ORDER,
-    type VendorName,
-} from '@/lib/models/categorize';
+import { categorizeByVendor, HIDDEN_MODELS, VENDOR_META, VENDOR_ORDER, type VendorName } from '@/lib/models/categorize';
 import { getOption } from '@/lib/newapi/client';
 import { listUserTierMultipliers } from '@/lib/newapi/user-tier-multiplier';
 import { getPricingViewer, loadPartnerPriceDisplay, type PartnerPriceDisplay } from '@/lib/partner/display-pricing';

@@ -28,8 +28,7 @@ describe('catalog card price summary', () => {
             catalogPriceSummary({ input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: null }),
         ).toBeNull();
         expect(
-            catalogPriceSummary({ input_cny_per_1m: 0, output_cny_per_1m: 1, per_image_cny: null })?.rates[0]
-                .amount,
+            catalogPriceSummary({ input_cny_per_1m: 0, output_cny_per_1m: 1, per_image_cny: null })?.rates[0].amount,
         ).toBe(0);
         const summary = catalogPriceSummary(
             price({
