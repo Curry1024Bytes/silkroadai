@@ -103,6 +103,7 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
         <CustomerShell
             logo={<BrandLogo variant="primary-flat" size={30} imageSize={42} imageMaxWidth={188} />}
             userEmail={user.email}
+            userNickname={user.nickname}
             resellerStatus={resellerStatus}
             showReferralProgram={showReferralProgram}
             referralMenuVisible={menuSettings.referralMenuVisible}

@@ -135,7 +135,7 @@ describe('<AuthenticatedLayout />', () => {
         expect(html).toContain('logo-primary-flat');
         expect(html).not.toContain('data-platform-brand');
         expect(html).toContain('happy@llmroute.club');
-        expect(html).toContain('退出');
+        expect(html).toContain('aria-label="账户菜单: Happy"');
         // Sidebar nav items
         expect(html).toContain('概览');
         expect(html).toContain('API Keys');

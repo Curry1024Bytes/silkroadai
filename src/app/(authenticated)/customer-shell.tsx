@@ -6,11 +6,12 @@ import { useMessages } from '@/lib/i18n/client';
 import { commonMessages } from '@/lib/i18n/messages/common';
 import { Menu } from 'lucide-react';
 import { Sidebar, type SidebarProps } from './sidebar';
-import { LogoutButton } from './logout-button';
+import { AccountMenu } from './account-menu';
 
 interface CustomerShellProps {
     logo: ReactNode;
     userEmail: string;
+    userNickname?: string | null;
     resellerStatus: SidebarProps['resellerStatus'];
     showReferralProgram?: boolean;
     referralMenuVisible?: boolean;
@@ -27,6 +28,7 @@ interface CustomerShellProps {
 export function CustomerShell({
     logo,
     userEmail,
+    userNickname,
     resellerStatus,
     showReferralProgram,
     referralMenuVisible,
@@ -41,7 +43,6 @@ export function CustomerShell({
 }: CustomerShellProps) {
     const m = useMessages(commonMessages).shell;
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
-    const initial = userEmail.trim().charAt(0).toUpperCase() || 'U';
 
     useEffect(() => {
         if (!mobileNavOpen) return;
@@ -92,20 +93,9 @@ export function CustomerShell({
 
                     <div className="ml-auto flex h-full items-center gap-2 px-3 sm:gap-3 sm:px-5">
                         {partnerApplication}
-                        <div className="hidden min-w-0 items-center gap-2.5 sm:flex">
-                            <span
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-accent-soft text-xs font-semibold text-brand-accent"
-                                aria-hidden="true"
-                            >
-                                {initial}
-                            </span>
-                            <span className="max-w-[220px] truncate text-sm text-portal-muted" title={userEmail}>
-                                {userEmail}
-                            </span>
-                        </div>
+                        <AccountMenu userEmail={userEmail} userNickname={userNickname} />
                         <div className="h-5 w-px bg-portal-line" aria-hidden="true" />
                         <LocaleSwitcher />
-                        <LogoutButton />
                     </div>
                 </div>
             </header>

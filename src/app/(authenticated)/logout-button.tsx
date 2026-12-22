@@ -14,7 +14,7 @@ import { commonMessages } from '@/lib/i18n/messages/common';
  * Visual: ghost variant on the paper header (was filled-button on the navy
  * pre-W7-P2 header — the chrome flipped to paper, so a ghost reads better).
  */
-export function LogoutButton() {
+export function LogoutButton({ menuItem = false }: { menuItem?: boolean }) {
     const [loggingOut, setLoggingOut] = useState(false);
     const m = useMessages(commonMessages);
 
@@ -41,14 +41,18 @@ export function LogoutButton() {
             disabled={loggingOut}
             aria-label={loggingOut ? m.auth.loggingOutLabel : m.auth.logoutLabel}
             title={loggingOut ? m.auth.loggingOutLabel : m.auth.logoutLabel}
-            className="flex h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm text-portal-muted transition-colors duration-200 hover:bg-portal-soft hover:text-portal-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent/25 disabled:cursor-wait disabled:opacity-60"
+            className={
+                menuItem
+                    ? 'flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-portal-muted transition-colors duration-200 hover:bg-portal-soft hover:text-portal-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent/25 disabled:cursor-wait disabled:opacity-60'
+                    : 'flex h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm text-portal-muted transition-colors duration-200 hover:bg-portal-soft hover:text-portal-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent/25 disabled:cursor-wait disabled:opacity-60'
+            }
         >
             {loggingOut ? (
                 <LoaderCircle size={17} className="animate-spin" aria-hidden="true" />
             ) : (
                 <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
             )}
-            <span className="hidden lg:inline">{loggingOut ? m.auth.loggingOut : m.auth.logout}</span>
+            <span className={menuItem ? '' : 'hidden lg:inline'}>{loggingOut ? m.auth.loggingOut : m.auth.logout}</span>
         </button>
     );
 }

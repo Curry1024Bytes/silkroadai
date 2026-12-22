@@ -21,7 +21,7 @@ export const commonMessages = defineMessages(
             topUp: '充值',
             mobileAria: '移动导航',
         },
-        shell: { skip: '跳到主要内容', open: '打开导航', workspace: '工作台' },
+        shell: { skip: '跳到主要内容', open: '打开导航', workspace: '工作台', accountMenu: '账户菜单' },
         locale: {
             switcherLabel: '语言',
             zh: '中文',
@@ -39,6 +39,7 @@ export const commonMessages = defineMessages(
             tools: '工具箱',
             studio: '创作台',
             security: '账户安全',
+            profile: '个人信息',
             storage: '存储设置',
             models: '模型清单',
             opensInNewTab: '（在新标签页打开）',
@@ -120,7 +121,12 @@ export const commonMessages = defineMessages(
             topUp: 'Top up',
             mobileAria: 'Mobile navigation',
         },
-        shell: { skip: 'Skip to main content', open: 'Open navigation', workspace: 'Workspace' },
+        shell: {
+            skip: 'Skip to main content',
+            open: 'Open navigation',
+            workspace: 'Workspace',
+            accountMenu: 'Account menu',
+        },
         locale: {
             switcherLabel: 'Language',
             zh: '中文',
@@ -138,6 +144,7 @@ export const commonMessages = defineMessages(
             tools: 'Tools',
             studio: 'Creative Studio',
             security: 'Account security',
+            profile: 'Personal information',
             storage: 'Storage',
             models: 'Models',
             opensInNewTab: ' (opens in a new tab)',

@@ -4,10 +4,9 @@ import { Sidebar } from '../sidebar';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard' }));
 
-it('offers account security in both desktop and mobile navigation', () => {
+it('keeps account security out of desktop and mobile navigation', () => {
     const html = renderToStaticMarkup(<Sidebar mobileOpen />);
-    expect(html.match(/href="\/settings\/security"/g)).toHaveLength(2);
-    expect(html).toContain('账户安全');
+    expect(html).not.toContain('/settings/security');
 });
 
 describe('Studio sidebar entry', () => {
