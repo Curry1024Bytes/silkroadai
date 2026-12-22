@@ -161,7 +161,7 @@ export function adaptPlazaCatalog(catalog: BrowserCatalog, rawMetadata: unknown)
             // Presence of this map, even empty, marks partner-final quotes; never inherit platform ratios.
             const ratio = model.multipliersByTier !== undefined ? model.multipliersByTier[key] : multiplier;
             if (displayMultiplier(ratio)) tier.multiplier = ratio;
-            tier.billingUnits = tariffUnits(price, entry.type);
+            tier.billingUnits = tariffUnits(price);
             return [tier];
         });
         const result: PricingModel = {

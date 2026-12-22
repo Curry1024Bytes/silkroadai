@@ -7,7 +7,7 @@ import { resolveAdmin } from '@/lib/admin/auth';
 import { tenantScope, tenantForInsert } from '@/lib/admin/tenant-scope';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { mirrorsNewApiGroups, mirroredGroupMessage } from '@/lib/channel-group-source';
-import { CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
+import { SELECTABLE_CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
 
 export const runtime = 'nodejs';
 
@@ -28,7 +28,7 @@ const createSchema = z.object({
     enabled: z.boolean().optional().default(false),
     is_default: z.boolean().optional().default(false),
     newapi_channel_ids: z.array(z.number().int().positive()).optional().default([]),
-    billing_unit: z.enum(CHANNEL_GROUP_BILLING_UNITS).nullable().optional().default(null),
+    billing_unit: z.enum(SELECTABLE_CHANNEL_GROUP_BILLING_UNITS).nullable().optional().default(null),
 });
 
 export async function GET(request: NextRequest) {

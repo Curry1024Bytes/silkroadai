@@ -780,7 +780,7 @@ function baseFrom(draft: ModelDraft, imageFactor = 1): EditableBasePrice {
 
 function baseSummary(base: BasePrice | null, en: boolean, model?: string): string {
     if (!base) return en ? 'Unpriced' : '未定价';
-    if (base.mode === 'per_call' && base.unit === 'image') return `$${base.price}${en ? '/image' : '/张'}`;
+    if (base.mode === 'per_call' && base.unit === 'image') return `$${base.price}${en ? '/call' : '/次'}`;
     if (base.mode === 'per_call') return `$${base.price}${en ? '/call' : '/次'}`;
     if (base.mode === 'image_resolution')
         return base.cells.map((cell) => `${cell.resolution} $${cell.price}`).join(' · ');
@@ -1105,7 +1105,7 @@ function ModelEditor({
         ['tiered', '阶梯(按输入长度)', 'Tiered by input length'],
         ['per_call', '按次', 'Per call'],
     ];
-    if (modality === 'image') modes.push(['image_resolution', '图片分辨率（按张）', 'Image resolution (per image)']);
+    if (modality === 'image') modes.push(['image_resolution', '图片分辨率（按次）', 'Image resolution (per request)']);
 
     return (
         <div className="space-y-3 text-sm">
@@ -1152,8 +1152,8 @@ function ModelEditor({
                                 key={resolution}
                                 label={
                                     en
-                                        ? `${resolution} ${retailInput ? 'retail CNY/image' : 'base $/image'}`
-                                        : `${resolution} ${retailInput ? '主站售价(元/张)' : '基础价($/张)'}`
+                                        ? `${resolution} ${retailInput ? 'retail CNY/request' : 'base $/request'}`
+                                        : `${resolution} ${retailInput ? '主站售价(元/次)' : '基础价($/次)'}`
                                 }
                                 value={draft.imagePrices[resolution]}
                                 onChange={(value) =>
@@ -1899,8 +1899,8 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
     const base = model?.base_by_tier?.[tierKey] ?? model?.base;
     const perCall = base?.mode === 'per_call' || base?.mode === 'image_resolution';
     const perImage = base?.mode === 'image_resolution' || (base?.mode === 'per_call' && base.unit === 'image');
-    const quantityLabel = perImage ? ['张数', 'Images'] : perCall ? ['次数', 'Calls'] : ['tokens', 'tokens'];
-    const priceLabel = perImage ? ['$/张', '$ per image'] : perCall ? ['$/次', '$ per call'] : ['$/百万', '$ per 1M'];
+    const quantityLabel = perCall ? ['次数', 'Calls'] : ['tokens', 'tokens'];
+    const priceLabel = perCall ? ['$/次', '$ per call'] : ['$/百万', '$ per 1M'];
     const billBase =
         base?.mode === 'image_resolution'
             ? imageBillBase(base, usage.image_resolution)
@@ -2183,7 +2183,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                                 {estimate.lines.map((row) => (
                                     <tr key={row.key}>
                                         <td className="py-1">
-                                            {perImage ? (en ? 'Per image' : '按张') : LINE_LABEL[row.key][en ? 1 : 0]}
+                                            {perImage ? (en ? 'Per request' : '按次') : LINE_LABEL[row.key][en ? 1 : 0]}
                                         </td>
                                         <td className="py-1 text-right">{row.tokens.toLocaleString('en-US')}</td>
                                         <td className="py-1 text-right">{Number(row.price.toFixed(6))}</td>

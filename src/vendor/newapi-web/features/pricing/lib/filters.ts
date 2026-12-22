@@ -26,7 +26,7 @@ import {
 import type { PricingModel } from '../types'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 import type { ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
-import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
+import { canonicalChannelGroupBillingUnit, parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
 import { displayMultiplier, summarizeTariffs, tierMultipliers } from '@/lib/models/tariff-display'
 import { hasTaskUsageSchema } from './dynamic-price'
 import { comparePlazaPrices, plazaBillingKind, plazaQuote } from '@/lib/models/plaza-pricing'
@@ -135,7 +135,11 @@ export function billingUnitCounts(
   )
   const counts = new Map<ChannelGroupBillingUnit, number>()
   for (const model of scoped) {
-    const units = new Set(plazaQuote(model, group)?.tier?.billingUnits ?? [])
+    const units = new Set(
+      (plazaQuote(model, group)?.tier?.billingUnits ?? [])
+        .map((unit) => canonicalChannelGroupBillingUnit(unit))
+        .filter((unit): unit is ChannelGroupBillingUnit => unit !== null)
+    )
     for (const unit of units) counts.set(unit, (counts.get(unit) ?? 0) + 1)
   }
   return counts
@@ -150,7 +154,12 @@ export function filterByBillingUnit(
   if (billingUnit === FILTER_ALL) return models
   const target = parseChannelGroupBillingUnit(billingUnit)
   if (!target) return []
-  return models.filter((model) => plazaQuote(model, group)?.tier?.billingUnits?.includes(target))
+  const canonicalTarget = canonicalChannelGroupBillingUnit(target)
+  return models.filter((model) =>
+    plazaQuote(model, group)?.tier?.billingUnits?.some(
+      (unit) => canonicalChannelGroupBillingUnit(unit) === canonicalTarget
+    )
+  )
 }
 
 /**

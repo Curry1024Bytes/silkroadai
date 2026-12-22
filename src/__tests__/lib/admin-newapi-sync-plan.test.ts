@@ -12,6 +12,7 @@ vi.mock('@/lib/db', () => ({ prisma: { channelGroup: { findFirst: forbiddenIo.fi
 import {
     buildNewApiSyncPlan,
     currentSyncPrice,
+    validSyncPrice,
     type SyncGroup,
     type SyncModel,
     type SyncPrice,
@@ -120,6 +121,30 @@ function withExternal(overrides: { ratio?: boolean; groups?: Record<string, stri
 }
 
 describe('buildNewApiSyncPlan prices', () => {
+    it('accepts image-resolution details in unified per-request groups', () => {
+        const imagePrice = {
+            input_cny_per_1m: null,
+            output_cny_per_1m: null,
+            per_image_cny: null,
+            billing_details: {
+                version: 1 as const,
+                mode: 'media' as const,
+                unit: 'cny_per_image' as const,
+                default_price: null,
+                resolution_prices: { '1K': 0.12 },
+            },
+        };
+        const requestPrice = {
+            ...imagePrice,
+            billing_details: { ...imagePrice.billing_details, unit: 'cny_per_request' as const },
+        };
+
+        expect(validSyncPrice(imagePrice, 'call')).toBe(true);
+        expect(validSyncPrice(imagePrice, 'image')).toBe(true);
+        expect(validSyncPrice(requestPrice, 'call')).toBe(true);
+        expect(validSyncPrice(requestPrice, 'image')).toBe(true);
+    });
+
     it.each([
         ['aigas-seedance', 'sd-2-vip-720'],
         ['aigas-wan', 'wan3.0-480p-官方版'],

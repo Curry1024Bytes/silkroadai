@@ -171,7 +171,11 @@ export function validSyncPrice(value: PriceValues | null, billingUnit: NullableC
                 second: 'cny_per_second',
                 call: 'cny_per_request',
             };
-            return details?.unit === units[billingUnit];
+            return (
+                details?.unit === units[billingUnit] ||
+                (billingUnit === 'call' && details?.unit === 'cny_per_image') ||
+                (billingUnit === 'image' && details?.unit === 'cny_per_request')
+            );
         } catch {
             return false;
         }

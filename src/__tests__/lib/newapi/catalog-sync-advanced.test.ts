@@ -656,7 +656,9 @@ describe('per-image group on a shared token model', () => {
         const base = readBasePrice(configured, model, group)!;
         expect(base).toMatchObject({ mode: 'image_resolution', cells });
         const quote = readSyncPrice(prices, model, group, undefined, 'image').price;
+        const unifiedQuote = readSyncPrice(prices, model, group, undefined, 'call').price;
         expect(quote).toEqual(customerPrice(base, 1.5));
+        expect(unifiedQuote).toEqual(quote);
         expect(quote).toMatchObject({
             per_image_cny: null,
             billing_details: {

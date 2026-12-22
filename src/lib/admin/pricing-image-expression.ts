@@ -65,7 +65,7 @@ export function buildImageResolutionExpression(cells: ImageResolutionCell[]): st
             return price !== undefined && Number.isFinite(price) && price > 0 && price <= 1_000_000;
         })
     )
-        throw new Error('必须填写 1K、2K、4K 三档有效的按张价格。');
+        throw new Error('必须填写 1K、2K、4K 三档有效的按次价格。');
     const fallback = prices.get('4K')!;
     if (fallback < prices.get('1K')! || fallback < prices.get('2K')!)
         throw new Error('4K 价格须不低于其他规格，作为未识别尺寸的计费上限。');

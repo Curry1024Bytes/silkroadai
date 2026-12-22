@@ -292,12 +292,12 @@ export function getDynamicPriceEntries(
       {
         key: 'fixed',
         field: 'fixedPrice',
-        label: tier.imageCount ? 'Price per image' : 'Price per request',
-        shortLabel: tier.imageCount ? 'Per image' : 'Per-call',
+        label: 'Price per request',
+        shortLabel: 'Per-call',
         labelKind: 'i18n',
         value: tier.fixedPrice,
         formatted: formatTaskUsageUnitPrice(tier.fixedPrice, options),
-        unit: tier.imageCount ? 'image' : 'request',
+        unit: 'request',
       },
     ]
   }

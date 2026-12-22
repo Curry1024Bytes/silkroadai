@@ -15,7 +15,8 @@ import ChannelRetirementDialog, {
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import { channelGroupFailureText, type ChannelGroupFailure } from '@/lib/admin/channel-group-feedback';
 import {
-    CHANNEL_GROUP_BILLING_UNITS,
+    SELECTABLE_CHANNEL_GROUP_BILLING_UNITS,
+    canonicalChannelGroupBillingUnit,
     channelGroupBillingUnitLabel,
     type NullableChannelGroupBillingUnit,
 } from '@/lib/channel-group-billing-unit';
@@ -268,7 +269,7 @@ function ChannelGroupsContent() {
             tier_level: String(group.tier_level),
             enabled: group.enabled,
             is_default: group.is_default,
-            billing_unit: group.billing_unit,
+            billing_unit: canonicalChannelGroupBillingUnit(group.billing_unit),
             newapi_channel_ids: (group.newapi_channel_ids ?? []).join(', '),
         });
         setEditModalOpen(true);
@@ -440,7 +441,7 @@ function ChannelGroupsContent() {
                 className={inputCls}
             >
                 <option value="">{channelGroupBillingUnitLabel(null, locale === 'en')}</option>
-                {CHANNEL_GROUP_BILLING_UNITS.map((unit) => (
+                {SELECTABLE_CHANNEL_GROUP_BILLING_UNITS.map((unit) => (
                     <option key={unit} value={unit}>
                         {channelGroupBillingUnitLabel(unit, locale === 'en')}
                     </option>

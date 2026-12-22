@@ -300,7 +300,7 @@ async function loadState(admin: AdminPrincipal) {
                     ...(convertible && { can_convert_image: true }),
                 });
                 if (!convertible) continue;
-                // Keep the live Token editor until an explicit, complete per-image conversion is saved.
+                // Keep the live Token editor until an explicit, complete per-request conversion is saved.
                 cells = IMAGE_RESOLUTIONS.map((resolution) => ({
                     unit: 'image' as const,
                     condition: resolution.toLowerCase(),
@@ -565,7 +565,7 @@ function prepareImageConversion(rows: ModelEdit[], whole: Row) {
         if (!edit?.target)
             throw new PricingPublishError(
                 'pricing_sale_invalid',
-                `${whole.public.display_name} 缺少 ${resolution} 按张售价，请填写售价或设置采购加价。`,
+                `${whole.public.display_name} 缺少 ${resolution} 按次售价，请填写售价或设置采购加价。`,
                 400,
             );
         return { resolution, price: priceCoefficient(edit.target, whole.tier.ratio!) };
@@ -939,7 +939,7 @@ export async function saveClassifiedPricing(
                         if (rowEdit)
                             throw new PricingPublishError(
                                 'pricing_image_mode',
-                                '请先选择要切换为按张计费的图片模型。',
+                                '请先选择要切换为按次计费的图片模型。',
                                 400,
                             );
                         return [];
@@ -953,7 +953,7 @@ export async function saveClassifiedPricing(
                     );
                 });
                 if (edit?.markup_percent != null && !rows.length)
-                    throw new PricingPublishError('pricing_image_mode', '请先选择要切换为按张计费的图片模型。', 400);
+                    throw new PricingPublishError('pricing_image_mode', '请先选择要切换为按次计费的图片模型。', 400);
                 for (const { row } of rows) {
                     if (row.public.pending_image_conversion && row.public.is_whole_model)
                         conversions.set(row.source.name, prepareImageConversion(rows, row));

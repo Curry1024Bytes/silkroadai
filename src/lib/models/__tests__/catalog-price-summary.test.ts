@@ -23,12 +23,12 @@ describe('catalog card price summary', () => {
     });
 
     it('distinguishes missing prices from zero, including a free media default', () => {
-        expect(catalogPriceSummary(null, 'chat')).toBeNull();
+        expect(catalogPriceSummary(null)).toBeNull();
         expect(
-            catalogPriceSummary({ input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: null }, 'chat'),
+            catalogPriceSummary({ input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: null }),
         ).toBeNull();
         expect(
-            catalogPriceSummary({ input_cny_per_1m: 0, output_cny_per_1m: 1, per_image_cny: null }, 'chat')?.rates[0]
+            catalogPriceSummary({ input_cny_per_1m: 0, output_cny_per_1m: 1, per_image_cny: null })?.rates[0]
                 .amount,
         ).toBe(0);
         const summary = catalogPriceSummary(
@@ -39,9 +39,8 @@ describe('catalog card price summary', () => {
                 default_price: 0,
                 resolution_prices: { '4K': 2 },
             }),
-            'image-gen',
         );
-        expect(summary).toMatchObject({ unit: '元 / 张', rates: [{ amount: 0 }], condition: '默认规格' });
+        expect(summary).toMatchObject({ unit: '元 / 次', rates: [{ amount: 0 }], condition: '默认规格' });
     });
 
     it.each([false, true])('preserves the first input-length condition, including max_inclusive=%s', (inclusive) => {
@@ -69,7 +68,7 @@ describe('catalog card price summary', () => {
                 },
             ],
         };
-        const summary = catalogPriceSummary(price(details), 'chat');
+        const summary = catalogPriceSummary(price(details));
         expect(summary?.rates).toEqual([
             { label: '输入', amount: 0.6 },
             { label: '输出', amount: 3.6 },
@@ -103,7 +102,6 @@ describe('catalog card price summary', () => {
                     },
                 ],
             }),
-            'chat',
         );
         expect(summary?.rates).toEqual([
             { label: '输入', amount: 0.6 },
@@ -144,7 +142,7 @@ describe('catalog card price summary', () => {
             exceptions: [],
         });
         if (!details || details.mode !== 'time_token') throw Error('wrong billing detail mode');
-        expect(catalogPriceSummary(price(details), 'chat')?.rates).toContainEqual({ label: '音频输入', amount: 4 });
+        expect(catalogPriceSummary(price(details))?.rates).toContainEqual({ label: '音频输入', amount: 4 });
         expect(catalogDetailLines(details).join(' ')).toContain('音频输入 ¥4');
 
         const mismatched = structuredClone(details);
@@ -153,7 +151,7 @@ describe('catalog card price summary', () => {
     });
 
     it.each([
-        ['cny_per_image', '元 / 张'],
+        ['cny_per_image', '元 / 次'],
         ['cny_per_second', '元 / 秒'],
         ['cny_per_request', '元 / 次'],
     ] as const)(
@@ -167,7 +165,6 @@ describe('catalog card price summary', () => {
                     default_price: null,
                     resolution_prices: { '4K': 0.1, '2K': 1, '1K': 2 },
                 }),
-                'image-gen',
             );
             expect(summary).toMatchObject({ unit: label, rates: [{ amount: 2 }], condition: '1K' });
         },
@@ -183,7 +180,6 @@ describe('catalog card price summary', () => {
                 resolution_prices: { '1080p': 1.5, '720p': 1 },
                 scheduled_discount: { start: '22:00', end: '08:00', timezone: 'Asia/Shanghai', multiplier: 0.5 },
             }),
-            'video',
         );
         expect(summary).toMatchObject({
             condition: '常规价 · 720p',
@@ -221,7 +217,6 @@ describe('catalog card price summary', () => {
                     ],
                 },
             }),
-            'chat',
         );
         expect(summary).toMatchObject({
             rates: [
@@ -240,7 +235,6 @@ describe('catalog card price summary', () => {
                 unit: 'cny_per_million_tokens',
                 rates: { input: 5, output: 30, cache_read: 0.5, image_input: 10, image_cache_read: 1 },
             }),
-            'image-gen',
         );
         expect(summary).toMatchObject({
             unit: '元 / 百万 token',

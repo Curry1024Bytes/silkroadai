@@ -43,7 +43,7 @@ import { usePricingData } from './hooks/use-pricing-data'
 import type { PricingData } from './types'
 import { usePlazaRuntime } from '@newapi/lib/plaza-runtime'
 
-const BILLING_UNIT_FILTERS: ChannelGroupBillingUnit[] = ['token', 'call', 'image', 'second']
+const BILLING_UNIT_FILTERS: ChannelGroupBillingUnit[] = ['token', 'call', 'second']
 
 function CatalogFilterChip({
   label,

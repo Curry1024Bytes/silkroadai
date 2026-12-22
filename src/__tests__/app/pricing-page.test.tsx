@@ -167,8 +167,9 @@ describe('<PricingPage /> SSR', () => {
         ]);
         const html = renderToString(await PricingPage());
         expect(html.match(/>1x</g)).toHaveLength(4);
-        for (const unit of ['按 Token', '按张', '按次', '按秒']) expect(html).toContain('>' + unit + '<');
-        for (const text of ['¥0.2 / 张', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
+        for (const unit of ['按 Token', '按次', '按秒']) expect(html).toContain('>' + unit + '<');
+        expect(html).not.toContain('>按张<');
+        for (const text of ['¥0.2 / 次', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
         expect(html).not.toContain('生图 ¥/张');
     });
     it('hides Seedance 2.5 4K while retaining Seedance 2.0 4K', async () => {
@@ -303,7 +304,7 @@ describe('<PricingPage /> SSR', () => {
         // 档次用 ChannelGroup.display_name
         expect(html).toContain('默认(号池为主)');
         expect(html).toContain('Claude官方稳定');
-        // 生图按张:¥0.1
+        // 生图按次:¥0.1
         expect(html).toContain('¥0.1');
         // 模型名用 CatalogModel.display_name;slug 不再渲染(2026-11-09:对客只显示展示名)
         expect(html).toContain('Gemini 3.1 Flash Image Preview');

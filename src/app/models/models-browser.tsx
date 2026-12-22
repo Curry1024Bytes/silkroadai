@@ -265,7 +265,7 @@ function ModelCard({
 }) {
     const members = tiers.filter((row) => Object.hasOwn(prices, row.key));
     const displayTier = catalogSummaryTier(tiers, prices);
-    const summary = catalogPriceSummary(displayTier ? prices[displayTier.key] : null, entry.type);
+    const summary = catalogPriceSummary(displayTier ? prices[displayTier.key] : null);
     return (
         <Card
             as="article"

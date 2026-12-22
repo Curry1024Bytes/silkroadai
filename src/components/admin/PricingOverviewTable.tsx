@@ -68,7 +68,7 @@ function priceSummary(amounts: CatalogAmounts | null, en: boolean) {
     const tokenUnit = en ? '1M tokens' : '百万 Token';
     if (details?.mode === 'media') {
         const units = {
-            cny_per_image: ['按张', 'Per image'],
+            cny_per_image: ['按次', 'Per request'],
             cny_per_request: ['按次', 'Per call'],
             cny_per_second: ['按秒', 'Per second'],
         };

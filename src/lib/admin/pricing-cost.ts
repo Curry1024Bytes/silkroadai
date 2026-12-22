@@ -241,7 +241,7 @@ export const pricingCostConfigSchema = configShape.superRefine((config, ctx) => 
     } else {
         if (config.variants.length === 0) issue(['variants'], '请至少填写一个计费规格。');
         for (const key of tokenKeys) {
-            if (config.token_rates[key] != null) issue(['token_rates', key], '按张或按秒计费不能同时填写 Token 单价。');
+            if (config.token_rates[key] != null) issue(['token_rates', key], '按次或按秒计费不能同时填写 Token 单价。');
         }
     }
     const keys = new Set<string>();

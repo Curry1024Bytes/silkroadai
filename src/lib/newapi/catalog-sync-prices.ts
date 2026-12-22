@@ -253,6 +253,14 @@ const detailsUnitForGroupUnit = (unit: ChannelGroupBillingUnit) =>
             ? 'cny_per_second'
             : 'cny_per_request';
 
+function detailsUnitMatchesGroupUnit(detailsUnit: string | null, groupUnit: ChannelGroupBillingUnit): boolean {
+    if (detailsUnit === detailsUnitForGroupUnit(groupUnit)) return true;
+    return (
+        (groupUnit === 'call' && detailsUnit === 'cny_per_image') ||
+        (groupUnit === 'image' && detailsUnit === 'cny_per_request')
+    );
+}
+
 /**
  * Read prices using the configured unit for the entire Portal group. The group unit selects
  * the price dictionary; model names and the presence of a per-model ModelPrice never select it.
@@ -278,7 +286,7 @@ export function readSyncPrice(
     const advanced = advancedSyncPrice(raw, model, groupRatio.value, taskPluginKey, group);
     if (advanced) {
         if (!advanced.price) return unavailable(advanced.reason ?? '价格配置不完整', basis);
-        if (billingDetailsUnit(advanced.price) !== detailsUnitForGroupUnit(groupBillingUnit))
+        if (!detailsUnitMatchesGroupUnit(billingDetailsUnit(advanced.price), groupBillingUnit))
             return unavailable(`模型的高级计费单位与档次「${group}」设置的${groupBillingUnit}单位不一致`, basis);
         return { ...advanced, basis };
     }

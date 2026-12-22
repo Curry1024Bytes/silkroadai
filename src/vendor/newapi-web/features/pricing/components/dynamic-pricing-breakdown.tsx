@@ -433,17 +433,9 @@ export function DynamicPricingBreakdown({
       for (const field of fields) field.showTokenUnit = true
       fields.push({
         id: 'fixedPrice',
-        label: tiers.some(
-          (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
-        )
-          ? 'Price per image'
-          : 'Price per request',
+        label: 'Price per request',
         labelKind: 'i18n',
-        unit: tiers.some(
-          (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
-        )
-          ? 'image'
-          : 'request',
+        unit: 'request',
         value: (tier) =>
           !isTaskBreakdownTier(tier) && tier.billingUnit === 'request'
             ? Number(tier.fixedPrice)

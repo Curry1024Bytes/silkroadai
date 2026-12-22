@@ -53,7 +53,7 @@ export interface TierPricing {
     input_cny_per_1m: number | null;
     /** ¥ / 1M output tokens */
     output_cny_per_1m: number | null;
-    /** ¥ / 张(生图模型按张计价) */
+    /** Fixed media price in CNY per request. */
     per_image_cny: number | null;
     /** Scalar token prices are the first tier when full conditional prices are present. */
     billing_details?: CatalogBillingDetails;

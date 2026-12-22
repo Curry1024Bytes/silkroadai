@@ -9,7 +9,7 @@
  *
  * 与 /api/portal/logs(cookie 鉴权、网页版)同源同口径:queryLogs(/api/log/)、
  * username 主过滤 + user_id 二次防越权(gotcha #15:/api/log/ 忽略 user_id)、
- * 错误文案 sanitize、按张计费(生图 ModelPrice)时 token 数标注为噪声。
+ * 错误文案 sanitize、图片按次计费(ModelPrice)时 token 数标注为噪声。
  * 区别:sk- 鉴权(脚本/服务端好接)、形态 OpenAI list 风格、金额直接给 ¥ + 真实 $。
  *
  * 语义:
@@ -20,7 +20,7 @@
  * - 默认只返回消费行(type=2);`type=error|refund|all` 可看失败/退款/全部;
  * - `key_only=true` 只看当前调用 key 自己的行(默认整个账户,便于对账);
  * - 扣费以 `cost_cny` 为准(= quota 换算 ¥);`cost_usd` 按真实汇率折算展示。
- *   按张计费的生图行 `billing='per_call'`,其 token 数是上游噪声、仅供参考。
+ *   按次计费的生图行 `billing='per_call'`,其 token 数是上游噪声、仅供参考。
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -97,7 +97,7 @@ function toUsageRow(log: NewApiUsageLog) {
             completion_tokens: log.completion_tokens,
             total_tokens: log.prompt_tokens + log.completion_tokens,
         },
-        /** per_call = 按次/按张计费(生图 ModelPrice),token 数是上游噪声仅供参考;
+        /** per_call = 按次计费(生图 ModelPrice),token 数是上游噪声仅供参考;
          *  per_token = 按 token 计费,usage 就是计费依据。 */
         billing: perCall ? 'per_call' : 'per_token',
         /** 实际扣费(权威值,来自 new-api 记账;refund 行为负数含义=退回)。 */

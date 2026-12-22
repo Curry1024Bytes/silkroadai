@@ -58,7 +58,8 @@ describe('admin catalog pages — SSR smoke (P2)', () => {
             expect(html).toContain('文本模型');
             expect(html).toContain('视频按 Token');
             expect(html).toContain('视频按秒');
-            expect(html).toContain('图片按张');
+            expect(html).not.toContain('图片按张');
+            expect(html).toContain('按次计费');
             expect(html).toContain('按次计费');
 
             navigation.query = 'view=diagnostics';

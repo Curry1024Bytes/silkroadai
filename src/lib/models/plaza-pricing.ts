@@ -25,7 +25,7 @@ export function plazaQuote(model: PricingModel, selectedGroup?: string) {
     return {
         tier,
         price,
-        summary: catalogPriceSummary(price ?? null, tariff.type),
+        summary: catalogPriceSummary(price ?? null),
     };
 }
 

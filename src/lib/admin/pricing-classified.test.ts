@@ -438,7 +438,7 @@ describe('per-image billing from unified pricing', () => {
     });
 
     async function imageGroup() {
-        return (await loadClassifiedPricing(admin)).groups.find((item) => item.category === 'image')!;
+        return (await loadClassifiedPricing(admin)).groups.find((item) => item.category === 'call')!;
     }
 
     it('switches only the selected model and keeps a fixed 2K price when applying a new group percentage', async () => {

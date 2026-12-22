@@ -182,6 +182,12 @@ describe('POST /api/admin/channel-groups', () => {
         expect(mockCreate).not.toHaveBeenCalled();
     });
 
+    it('rejects legacy image-unit values for newly created groups', async () => {
+        const response = await POST(req('POST', { ...VALID, billing_unit: 'image' }));
+        expect(response.status).toBe(400);
+        expect(mockCreate).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, '', '   '])('generates a key when the manual key is %j', async (key) => {
         const response = await POST(req('POST', { ...VALID, key, newapi_group: 'CCMax（支持外接）' }));
         expect(response.status).toBe(201);

@@ -1,6 +1,5 @@
 import type { BrowserTier } from './catalog-browser-types';
 import type { TierPricing } from './machine-catalog';
-import type { TypeName } from './categorize';
 import { isUniformPricingDetails, tieredPricingConditionLabel } from './tiered-pricing-details';
 import { timeTokenSummaryTier, videoTokenSummaryCell } from './catalog-pricing-details';
 import { videoTokenInputLabel } from '@/lib/admin/pricing-video-token-expression';
@@ -19,7 +18,7 @@ export function catalogSummaryTier(tiers: BrowserTier[], prices: Record<string, 
 }
 
 /** Summarize one exact tariff; conditions and units stay attached to the displayed rates. */
-export function catalogPriceSummary(price: TierPricing | null, type: TypeName): CatalogPriceSummary | null {
+export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSummary | null {
     if (!price) return null;
     const details = price.billing_details;
     if (details?.mode === 'video_token') {
@@ -54,7 +53,7 @@ export function catalogPriceSummary(price: TierPricing | null, type: TypeName): 
                 note: '完整规格价格见详情',
             };
         }
-        const unit = { cny_per_image: '元 / 张', cny_per_request: '元 / 次', cny_per_second: '元 / 秒' }[details.unit];
+        const unit = { cny_per_image: '元 / 次', cny_per_request: '元 / 次', cny_per_second: '元 / 秒' }[details.unit];
         // Pick a named specification, not the cheapest amount. A default is not a price for every resolution.
         const specification = Object.keys(details.resolution_prices).sort((a, b) =>
             a.localeCompare(b, 'en', { numeric: true }),
@@ -116,7 +115,7 @@ export function catalogPriceSummary(price: TierPricing | null, type: TypeName): 
     }
     if (price.per_image_cny !== null) {
         return {
-            unit: type === 'image-gen' ? '元 / 张' : '元 / 次',
+            unit: '元 / 次',
             rates: [{ label: '价格', amount: price.per_image_cny }],
             condition: null,
             note:

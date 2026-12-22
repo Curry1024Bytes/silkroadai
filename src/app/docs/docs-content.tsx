@@ -97,7 +97,7 @@ const AGENTS: AgentSection[] = [
     {
         id: 'api-gpt-image',
         label: 'GPT image-2 生图',
-        blurb: 'gpt-image-2-1k / -2k / -4k · OpenAI Images API · 文生图 + 图生图 · 按张固定价。',
+        blurb: 'gpt-image-2-1k / -2k / -4k · OpenAI Images API · 文生图 + 图生图 · 按次固定价。',
     },
     {
         id: 'api-async-image',
@@ -147,7 +147,7 @@ const AGENTS: AgentSection[] = [
     {
         id: 'seedream-image',
         label: 'Seedream 5.0 Pro 生图 · 图层拆分',
-        blurb: '字节 Seedream 5.0 Pro — 文生 / 图生(≤10 参考图)/ 图层拆分(底图 + 透明 PNG 图层带坐标)/ 透明背景;OpenAI Images 兼容,按张计费 ¥0.17 起,需「seedream 5 pro」档 key。',
+        blurb: '字节 Seedream 5.0 Pro — 文生 / 图生(≤10 参考图)/ 图层拆分(底图 + 透明 PNG 图层带坐标)/ 透明背景;OpenAI Images 兼容,按次计费 ¥0.17 起,需「seedream 5 pro」档 key。',
     },
     {
         id: 'ark-native-video',
@@ -1622,7 +1622,7 @@ curl ${OPENAI_BASE}/images/edits \\
                     </p>
 
                     <div className="mt-1 mb-3 rounded-lg border-l-4 border-brand-accent bg-paper-muted px-4 py-3 text-sm text-ink">
-                        <strong className="text-navy">计价:按张固定价</strong> —— 模型名就是分辨率档位。 请求{' '}
+                        <strong className="text-navy">计价:按次固定价</strong> —— 模型名就是分辨率档位。 请求{' '}
                         <code className="font-mono text-xs">n</code> 张按实际张数倍增;
                         <code className="font-mono text-xs">quality</code> 不改变该档固定单价。
                     </div>
@@ -1706,7 +1706,7 @@ curl ${OPENAI_BASE}/images/edits \\
                                     <td className="px-4 py-3 font-mono text-xs text-navy align-top">quality</td>
                                     <td className="px-4 py-3 text-ink align-top">—</td>
                                     <td className="px-4 py-3 text-ink">
-                                        low / medium / high / auto(默认);不改变已选 SKU 的按张价
+                                        low / medium / high / auto(默认);不改变已选 SKU 的按次价
                                     </td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
@@ -1862,7 +1862,7 @@ with open("edited.png", "wb") as f:
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             {`"response_format": "url"`}
                         </code>
-                        。<strong className="text-navy">按所选 1K / 2K / 4K SKU 固定按张计费</strong>; 账单中的 token
+                        。<strong className="text-navy">按所选 1K / 2K / 4K SKU 固定按次计费</strong>; 账单中的 token
                         数不是这组 SKU 的计费依据。上游报错
                         <strong className="text-navy">原样透传</strong>(状态码 + OpenAI 错误体)。
                     </div>
@@ -1975,7 +1975,7 @@ with open("edited.png", "wb") as f:
                             POST /v1/images/edits
                         </code>{' '}
                         · 模型 gpt-image-2-1k / gpt-image-2-2k / gpt-image-2-4k · 返回 data[0].b64_json(PNG)·
-                        按张计费，单价见
+                        按次计费，单价见
                         <a href="/pricing" className="text-brand-accent underline">
                             当前价格页
                         </a>
@@ -3952,7 +3952,7 @@ curl -s "${OPENAI_BASE}/usage?request_id=20260729103000123456789" \\
                                     <td className="px-4 py-2.5 text-ink">
                                         <code className="font-mono text-xs">per_token</code> = 按 token 计费(LLM /
                                         gpt-image 系),usage 就是计费依据;
-                                        <code className="font-mono text-xs">per_call</code> = 按次/按张计费(Gemini
+                                        <code className="font-mono text-xs">per_call</code> = 按次计费(Gemini
                                         生图等固定单价),此时 token 数是上游噪声、仅供参考,以{' '}
                                         <code className="font-mono text-xs">cost_cny</code> 为准
                                     </td>
@@ -4563,7 +4563,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
                         <code className="font-mono text-xs">seedream-5-0-pro</code>;调别的模型请用对应档 key。
                     </div>
 
-                    <p className="m-0 mb-2 text-sm font-medium text-navy">价格(按张,按返回图实际像素分档)</p>
+                    <p className="m-0 mb-2 text-sm font-medium text-navy">价格(按次,按返回图实际像素分档)</p>
                     <div className="rounded-lg overflow-hidden border border-brand-border bg-surface mb-2">
                         <table className="w-full border-collapse text-sm">
                             <thead>

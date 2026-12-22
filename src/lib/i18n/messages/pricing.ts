@@ -11,7 +11,7 @@ export const pricingMessages = defineMessages(
     {
         meta: {
             title: `模型价格 — ${BRAND_NAME}`,
-            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,其他模型按次、按张或按秒等方式计费,全部人民币标价,按档次(号池 / 官方稳定 / 专属)分列。`,
+            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,其他模型按次或按秒等方式计费,全部人民币标价,按档次(号池 / 官方稳定 / 专属)分列。`,
         },
         back: '返回',
         title: '模型价格',
@@ -20,7 +20,7 @@ export const pricingMessages = defineMessages(
             a: '价格均以人民币标示。Token 计费单位为 ',
             perToken: '¥ / 百万 token',
             b: '（输入、输出分列）。其他模型按 ',
-            perImage: '次、张或秒',
+            perImage: '次或秒',
             c: ' 计费，具体以各模型报价为准。同一模型的不同「档次」对应不同上游线路(号池 / 官方稳定 / 专属等),在 ',
             keysLink: '密钥管理',
             d: ' 创建 API Key 时选择。这里展示已保存的目录价格；完整模型清单见 ',

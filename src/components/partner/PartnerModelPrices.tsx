@@ -62,7 +62,7 @@ const formatCny = new Intl.NumberFormat('en', { maximumFractionDigits: 6 });
 function priceUnit(unit: PriceUnit, en: boolean): string {
     if (unit === 'call') return en ? 'request' : '次';
     if (unit === 'second') return en ? 'second' : '秒';
-    if (unit === 'image') return en ? 'image' : '张';
+    if (unit === 'image') return en ? 'request' : '次';
     return en ? '1M tokens' : '百万 token';
 }
 
@@ -783,8 +783,8 @@ export function PartnerModelPrices({
                                     const secondUnit =
                                         row.basis === 'image_resolution'
                                             ? en
-                                                ? 'CNY/image'
-                                                : '元/张'
+                                                ? 'CNY/request'
+                                                : '元/次'
                                             : en
                                               ? 'CNY/s'
                                               : '元/秒';

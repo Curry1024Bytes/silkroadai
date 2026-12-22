@@ -137,9 +137,7 @@ describe('Portal plaza data boundary', () => {
             },
             null,
         );
-        expect(data.portal_tiers).toEqual([
-            { ...tier, multiplier: 1, billingUnits: ['call', 'image', 'second', 'token'] },
-        ]);
+        expect(data.portal_tiers).toEqual([{ ...tier, multiplier: 1, billingUnits: ['call', 'second', 'token'] }]);
         expect(tariffLabel(data.portal_tiers![0])).toBe('×1');
         expect(Object.fromEntries(data.data.map((v) => [v.model_name, tariffLabel(v.portal!.tiers[0])]))).toEqual({
             'gpt-5.5': '×1',

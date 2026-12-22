@@ -309,9 +309,9 @@ describe('shared wholesale pricing editor', () => {
         const tree = expand();
         change(tree, '批发价 Second Group 整模型 (元/秒)', '1.25');
         change(tree, '批发价 Request Group 整模型 (元/次)', '0.5');
-        change(tree, '批发价 Picture Group 整模型 (元/张)', '0.3');
-        change(tree, '批发价 Picture Group 1K (元/张)', '0.2');
-        change(tree, '批发价 Fixed picture Group 整模型 (元/张)', '1');
+        change(tree, '批发价 Picture Group 整模型 (元/次)', '0.3');
+        change(tree, '批发价 Picture Group 1K (元/次)', '0.2');
+        change(tree, '批发价 Fixed picture Group 整模型 (元/次)', '1');
         expect(await save(render())).toEqual({
             prices: [
                 { group_key: 'group', model: 'Second', condition: '', price_cny_per_second: 1.25 },
@@ -417,7 +417,7 @@ describe('shared wholesale pricing editor', () => {
         const tree = expand('retail');
         change(tree, 'Group 零售加价 (%)', '20');
         expect(input(render('retail'), '零售价 Video Group 整模型 (元/秒)').placeholder).toBe('0.24');
-        expect(input(render('retail'), '零售价 Image Group 整模型 (元/张)').placeholder).toBe('0.96');
+        expect(input(render('retail'), '零售价 Image Group 整模型 (元/次)').placeholder).toBe('0.96');
         change(render('retail'), '零售价 Video Group 整模型 (元/秒)', '0.25');
         expect(await save(render('retail'))).toEqual({
             prices: [{ group_key: 'group', model: 'Video', condition: '', price_cny_per_second: 0.25 }],

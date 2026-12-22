@@ -166,10 +166,10 @@ function toCsvRow(log: CsvSourceLog, failedConsume = false, display?: VideoLogDi
         log.token_name || '',
         log.request_id || '',
         video ? (video.elapsedSec ?? '') : log.use_time,
-        // 按张计费(生图 ModelPrice)时 token 是噪声,与日志页 "—" 同语义 → 留空
+        // 图片按次计费(ModelPrice)时 token 是噪声,与日志页 "—" 同语义 → 留空
         omitTokens ? '' : log.prompt_tokens,
         omitTokens ? '' : log.completion_tokens,
-        // 缓存读写与页面同语义:按张计费留空;0 也如实写 0(CSV 是对账口径,不藏)
+        // 缓存读写与页面同语义:图片按次计费留空;0 也如实写 0(CSV 是对账口径,不藏)
         omitTokens ? '' : cache.read,
         omitTokens ? '' : cache.write,
         costCny.toFixed(6),

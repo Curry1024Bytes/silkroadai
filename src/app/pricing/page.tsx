@@ -33,7 +33,6 @@ import { FormError } from '@/components/ui/FormError';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import {
-    categorizeByType,
     categorizeByVendor,
     HIDDEN_MODELS,
     VENDOR_META,
@@ -88,7 +87,7 @@ interface PriceCell {
     special: boolean;
 }
 
-function sheetTariff(row: PriceCell, slug: string, en: boolean) {
+function sheetTariff(row: PriceCell, en: boolean) {
     const customer = row.price.customer_pricing;
     const ratio = customer?.multiplier ?? row.effectiveMultiplier;
     const label = customer?.condition_overrides
@@ -98,7 +97,7 @@ function sheetTariff(row: PriceCell, slug: string, en: boolean) {
         : displayMultiplier(ratio)
           ? `${formatTieredPrice(ratio)}x`
           : '';
-    const unit = billingLabel(tariffUnits(row.price, categorizeByType(slug)), en);
+    const unit = billingLabel(tariffUnits(row.price), en);
     if (!label && !unit) return '—';
     return (
         <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -108,13 +107,12 @@ function sheetTariff(row: PriceCell, slug: string, en: boolean) {
     );
 }
 
-function fixedPriceLabel(price: TierPricing, slug: string, en: boolean): string {
+function fixedPriceLabel(price: TierPricing, en: boolean): string {
     const details = price.billing_details;
     const amount = details?.mode === 'media' ? details.default_price : price.per_image_cny;
     if (amount == null) return '—';
-    const [unit] = tariffUnits(price, categorizeByType(slug));
+    const [unit] = tariffUnits(price);
     if (unit === 'second') return `¥${fmtCny(amount)} / ${en ? 'second' : '秒'}`;
-    if (unit === 'image') return `¥${fmtCny(amount)} / ${en ? 'image' : '张'}`;
     if (unit === 'call') return `¥${fmtCny(amount)} / ${en ? 'request' : '次'}`;
     return '—';
 }
@@ -452,10 +450,10 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                                 : '—'}
                                         </td>
                                         <td className="py-2.5 text-right text-navy tabular-nums">
-                                            {fixedPriceLabel(row.price, mb.slug, en)}
+                                            {fixedPriceLabel(row.price, en)}
                                         </td>
                                         <td className="py-2.5 pl-4 text-right text-navy tabular-nums">
-                                            {sheetTariff(row, mb.slug, en)}
+                                            {sheetTariff(row, en)}
                                         </td>
                                     </tr>
                                     {row.price.billing_details && (

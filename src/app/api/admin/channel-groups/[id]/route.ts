@@ -8,7 +8,7 @@ import { unauthorizedResponse } from '@/lib/admin-auth';
 import { resolveAdmin } from '@/lib/admin/auth';
 import { tenantScope } from '@/lib/admin/tenant-scope';
 import { mirrorsNewApiGroups, mirroredGroupMessage } from '@/lib/channel-group-source';
-import { CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
+import { SELECTABLE_CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
 
 export const runtime = 'nodejs';
 
@@ -34,7 +34,7 @@ const updateSchema = z.object({
     enabled: z.boolean().optional(),
     is_default: z.boolean().optional(),
     newapi_channel_ids: z.array(z.number().int().positive()).optional(),
-    billing_unit: z.enum(CHANNEL_GROUP_BILLING_UNITS).nullable().optional(),
+    billing_unit: z.enum(SELECTABLE_CHANNEL_GROUP_BILLING_UNITS).nullable().optional(),
 });
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

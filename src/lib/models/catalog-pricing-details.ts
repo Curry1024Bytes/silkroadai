@@ -475,18 +475,7 @@ export function catalogDetailLines(
             ...(details.scheduled_discount ? catalogScheduledDiscountLines(details.scheduled_discount, en) : []),
         ];
     }
-    const unit =
-        details.unit === 'cny_per_image'
-            ? en
-                ? 'image'
-                : '张'
-            : details.unit === 'cny_per_second'
-              ? en
-                  ? 'second'
-                  : '秒'
-              : en
-                ? 'request'
-                : '次';
+    const unit = details.unit === 'cny_per_second' ? (en ? 'second' : '秒') : en ? 'request' : '次';
     const price = (value: number) => `¥${formatTieredPrice(value)} / ${unit}`;
     const lines = [
         ...(details.default_price === null ? [] : [`${en ? 'Default' : '默认'}：${price(details.default_price)}`]),

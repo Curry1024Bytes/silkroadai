@@ -447,7 +447,7 @@ function buildView(
                         locked_completion: meta?.locked === true && typeof meta.ratio === 'number' ? meta.ratio : null,
                         notes: [
                             ...notesFor(options, upstream_model),
-                            ...(convertibleImage ? ['当前按 Token 计费，可切换为图片分辨率按张计费。'] : []),
+                            ...(convertibleImage ? ['当前按 Token 计费，可切换为图片分辨率按次计费。'] : []),
                         ],
                         used_by: [],
                     };

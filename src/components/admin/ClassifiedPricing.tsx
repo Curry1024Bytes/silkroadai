@@ -31,7 +31,7 @@ function localizedUnit(unit: ClassifiedPriceRow['unit'], en: boolean) {
     const labels = {
         million_tokens: en ? '¥/1M tokens' : '元/百万 Token',
         second: en ? '¥/sec' : '元/秒',
-        image: en ? '¥/image' : '元/张',
+        image: en ? '¥/request' : '元/次',
         call: en ? '¥/request' : '元/次',
     };
     return labels[unit];
@@ -749,8 +749,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                 : '保存中…'
                                             : converting.size
                                               ? en
-                                                  ? `Save and switch ${converting.size} to per-image billing`
-                                                  : `保存并切换 ${converting.size} 个模型为按张计费`
+                                                  ? `Save and switch ${converting.size} to per-request billing`
+                                                  : `保存并切换 ${converting.size} 个模型为按次计费`
                                               : en
                                                 ? 'Save'
                                                 : '保存'}
@@ -763,8 +763,8 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                 <fieldset>
                                     <legend className="font-medium">
                                         {en
-                                            ? 'Switch from token to per-image billing on save'
-                                            : '当前按 Token 计费，勾选的模型保存后改为按张计费'}
+                                            ? 'Switch from token to per-request billing on save'
+                                            : '当前按 Token 计费，勾选的模型保存后改为按次计费'}
                                     </legend>
                                     <div className="flex flex-wrap gap-x-6">
                                         {candidates
@@ -781,7 +781,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                                         className="size-4"
                                                         disabled={busy}
                                                         checked={converting.has(row.model)}
-                                                        aria-label={`${row.display_name} ${en ? 'Bill per image' : '按张计费'}`}
+                                                        aria-label={`${row.display_name} ${en ? 'Bill per request' : '按次计费'}`}
                                                         onChange={(event) =>
                                                             toggleImage(group, row, event.target.checked)
                                                         }

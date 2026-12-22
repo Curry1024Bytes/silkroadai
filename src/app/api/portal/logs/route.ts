@@ -74,7 +74,7 @@ export interface LogRow {
     /** 缓存读 / 缓存写 tokens(other.cache_tokens / cache_creation_tokens,缺省 0)。 */
     cacheReadTokens: number;
     cacheWriteTokens: number;
-    /** 按张计费(生图 ModelPrice)→ token 列显示 "—";false = 按 token 计费 → 显示真实 token。 */
+    /** 图片按次计费(ModelPrice)→ token 列显示 "—";false = 按 token 计费 → 显示真实 token。 */
     perImageBilled: boolean;
     quota: number;
     costCny: number;
@@ -107,7 +107,7 @@ function toLogRow(log: NewApiUsageLog, failedConsume: boolean, locale: import('@
         completionTokens: log.completion_tokens,
         cacheReadTokens: cache.read,
         cacheWriteTokens: cache.write,
-        perImageBilled: isPerImageBilled(log.other, log.model_name), // 按张计费才藏 token
+        perImageBilled: isPerImageBilled(log.other, log.model_name), // 图片按次计费才藏 token
         quota: log.quota,
         // 退款行为负;配上失败退款的预扣行已退还,计 0
         costCny: refundKind ? -cost : failedConsume ? 0 : cost,

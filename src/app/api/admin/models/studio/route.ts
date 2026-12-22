@@ -40,9 +40,8 @@ function checkPrices(entry: StudioEntry, profile: StudioProfile, meta: Awaited<R
                     (!billing && price.input_cny_per_1m != null && price.output_cny_per_1m != null)
                 )
                     supported.add('Token');
-                if (billing?.mode === 'media' && billing.unit !== 'cny_per_second')
-                    supported.add(billing.unit === 'cny_per_image' ? '按张' : '按次');
-                if (!billing && price.per_image_cny != null) supported.add('按张');
+                if (billing?.mode === 'media' && billing.unit !== 'cny_per_second') supported.add('按次');
+                if (!billing && price.per_image_cny != null) supported.add('按次');
             } else {
                 const specs = profile.resolutions
                     .filter(

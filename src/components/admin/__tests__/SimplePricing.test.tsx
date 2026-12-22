@@ -87,7 +87,7 @@ it('keeps image base prices in the unified baseline editor without a second purc
                 id: 'images-id',
                 key: 'images',
                 newapi_group: 'gpt-img通用分组',
-                display_name: '按张计费',
+                display_name: '按次计费',
                 ratio: 1,
                 purchase_rate: null,
                 active_keys: 0,
@@ -126,9 +126,9 @@ it('keeps image base prices in the unified baseline editor without a second purc
         ],
     };
     const html = renderToStaticMarkup(<SimplePricing isDark={false} en={false} mode="baselines" />);
-    expect(html).toContain('图片分辨率（按张）');
-    for (const resolution of ['1K', '2K', '4K']) expect(html).toContain(`${resolution} 基础价($/张)`);
-    expect(html).not.toContain('各分组采购价与主站售价（元/张）');
+    expect(html).toContain('图片分辨率（按次）');
+    for (const resolution of ['1K', '2K', '4K']) expect(html).toContain(`${resolution} 基础价($/次)`);
+    expect(html).not.toContain('各分组采购价与主站售价（元/次）');
 });
 
 it('renders only mapped prices, counts drafts separately and keeps real billing errors visible', () => {

@@ -132,7 +132,7 @@ describe('classified platform pricing', () => {
             { id: 'Seed Audio 1.5', expected_state: 'row-version', retail: 2.5 },
         ]);
     });
-    it('previews and posts a switch to per-image pricing for the selected model only', async () => {
+    it('previews and posts a switch to per-request pricing for the selected model only', async () => {
         const rows = ['Flare', 'Sunburst'].flatMap((model) =>
             ['', '1K', '2K', '4K'].map((size) =>
                 row(`${model}-${size}`, {
@@ -151,19 +151,19 @@ describe('classified platform pricing', () => {
                 }),
             ),
         );
-        fixture.view.groups = [group('GPT', rows, { category: 'image' })];
-        const tree = chooseCategory('image');
+        fixture.view.groups = [group('GPT', rows, { category: 'call' })];
+        const tree = chooseCategory('call');
         expect(input(tree, 'GPT 采购加价').disabled).toBe(true);
-        input(tree, 'Flare 按张计费').onChange?.({ target: { value: 'on', checked: true } });
+        input(tree, 'Flare 按次计费').onChange?.({ target: { value: 'on', checked: true } });
         const selected = render();
         expect(controls(selected, 'input').some((element) => element['aria-label']?.includes('Sunburst 1K'))).toBe(
             false,
         );
         change(selected, 'GPT 采购加价', '15');
-        change(selected, 'Flare 1K 采购价 (元/张)', '0.028');
-        change(selected, 'Flare 2K 采购价 (元/张)', '0.03');
-        change(selected, 'Flare 4K 采购价 (元/张)', '0.04');
-        expect(input(render(), 'Flare 1K 主站售价 (元/张)').placeholder).toBe('0.0322');
+        change(selected, 'Flare 1K 采购价 (元/次)', '0.028');
+        change(selected, 'Flare 2K 采购价 (元/次)', '0.03');
+        change(selected, 'Flare 4K 采购价 (元/次)', '0.04');
+        expect(input(render(), 'Flare 1K 主站售价 (元/次)').placeholder).toBe('0.0322');
         expect((await save('GPT')).edits).toEqual([
             { id: 'Flare-', expected_state: 'row-version', convert_to_image: true },
             { id: 'Flare-1K', expected_state: 'row-version', purchase: 0.028 },
@@ -396,13 +396,13 @@ describe('classified platform pricing', () => {
 
     it('shows the correct amount units for image, token video and per-call prices', () => {
         fixture.view.groups = [
-            group('Picture', [row('Image', { unit: 'image' })], { category: 'image' }),
+            group('Picture', [row('Image', { unit: 'image' })], { category: 'call' }),
             group('Video', [row('Movie', { unit: 'million_tokens', condition: '480p·none', label: '480p' })], {
                 category: 'video_token',
             }),
             group('Calls', [row('Request', { unit: 'call' })], { category: 'call' }),
         ];
-        expect(input(chooseCategory('image'), 'Image 整模型 采购价 (元/张)')).toBeDefined();
+        expect(input(chooseCategory('call'), 'Image 整模型 采购价 (元/次)')).toBeDefined();
         expect(input(chooseCategory('video_token'), 'Movie 480p 主站售价 (元/百万 Token)')).toBeDefined();
         expect(input(chooseCategory('call'), 'Request 整模型 主站售价 (元/次)')).toBeDefined();
     });

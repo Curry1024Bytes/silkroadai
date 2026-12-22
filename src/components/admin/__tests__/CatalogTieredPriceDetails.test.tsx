@@ -36,7 +36,7 @@ describe('catalog and history tiered price disclosure', () => {
             resolution_prices: { '1K': 0.5, '2K': 0.8, '4K': 1 },
         };
         const html = renderToStaticMarkup(<CatalogTieredPriceDetails raw={image} en={false} />);
-        for (const text of ['1K', '2K', '4K', '¥0.8 / 张']) expect(html).toContain(text);
+        for (const text of ['1K', '2K', '4K', '¥0.8 / 次']) expect(html).toContain(text);
         const video = renderToStaticMarkup(
             <CatalogTieredPriceDetails
                 raw={{ ...image, unit: 'cny_per_request', resolution_prices: { '720p': 45 } }}

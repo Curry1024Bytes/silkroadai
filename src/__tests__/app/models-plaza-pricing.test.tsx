@@ -287,12 +287,15 @@ describe('model plaza exact Portal tariffs', () => {
         expect(filterByBillingUnit([tokenDefault, imageDefault], 'image').map((row) => row.model_name)).toEqual([
             'image-default',
         ]);
+        expect(filterByBillingUnit([tokenDefault, imageDefault], 'call').map((row) => row.model_name)).toEqual([
+            'image-default',
+        ]);
         expect(filterByBillingUnit([tokenDefault], 'image', 'deal')).toEqual([tokenDefault]);
         expect(filterByBillingUnit([tokenDefault], 'invalid')).toEqual([]);
         expect(billingUnitCounts([tokenDefault, imageDefault], 'OpenAI', 'all')).toEqual(
             new Map([
                 ['token', 1],
-                ['image', 1],
+                ['call', 1],
             ]),
         );
         expect(
@@ -304,7 +307,7 @@ describe('model plaza exact Portal tariffs', () => {
     it.each([
         ['token', '按 Token', '百万 token'],
         ['call', '按次', '/ 次'],
-        ['image', '按张', '/ 张'],
+        ['image', '按次', '/ 次'],
         ['second', '按秒', '/ 秒'],
     ])('shows the group ×1 and preserves the actual %s price detail', (unit, label, detail) => {
         const scalar = { input_cny_per_1m: null, output_cny_per_1m: null, per_image_cny: 0.24 };
@@ -326,7 +329,7 @@ describe('model plaza exact Portal tariffs', () => {
                   : withFixedBillingUnit(scalar, unit);
         const value = model('gpt-image', { retail: price });
         value.portal!.type = 'image-gen';
-        value.portal!.tiers = [{ ...tiers[0], billingUnits: tariffUnits(price, 'image-gen') }];
+        value.portal!.tiers = [{ ...tiers[0], billingUnits: tariffUnits(price) }];
         for (const html of Object.values(renderModelViews(value))) {
             expect(html).not.toContain(label);
             expect(html).not.toMatch(/分组倍率|×1</);
@@ -471,7 +474,7 @@ describe('model plaza exact Portal tariffs', () => {
         expect(summary).toContain('¥0.008');
     });
     it.each([
-        ['cny_per_image', '张'],
+        ['cny_per_image', '次'],
         ['cny_per_second', '秒'],
         ['cny_per_request', '次'],
     ] as const)('retains %s specifications and cross-midnight conditions', (unit, label) => {

@@ -1,6 +1,9 @@
-import { channelGroupBillingUnitLabel, type ChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit';
+import {
+    canonicalChannelGroupBillingUnit,
+    channelGroupBillingUnitLabel,
+    type ChannelGroupBillingUnit,
+} from '@/lib/channel-group-billing-unit';
 import type { BrowserTier } from './catalog-browser-types';
-import type { TypeName } from './categorize';
 import type { TierPricing } from './machine-catalog';
 import { formatTieredPrice } from './tiered-pricing-details';
 
@@ -27,16 +30,16 @@ export function withFixedBillingUnit(price: TierPricing, configured: unknown): T
     };
 }
 
-export function tariffUnits(price: TierPricing, type: TypeName): ChannelGroupBillingUnit[] {
+export function tariffUnits(price: TierPricing): ChannelGroupBillingUnit[] {
     const details = price.billing_details;
     if (details?.mode === 'media') {
         if (details.unit === 'cny_per_second') return ['second'];
-        return [details.unit === 'cny_per_image' ? 'image' : 'call'];
+        return ['call'];
     }
     // Video, time, component and tiered token matrices are still billed in tokens.
     if (details) return ['token'];
     const units: ChannelGroupBillingUnit[] = [];
-    if (price.per_image_cny != null) units.push(type === 'image-gen' ? 'image' : 'call');
+    if (price.per_image_cny != null) units.push('call');
     if (price.input_cny_per_1m != null || price.output_cny_per_1m != null) units.push('token');
     return units;
 }
@@ -88,7 +91,10 @@ export function summarizeTariffs(tiers: BrowserTier[], memberships: BrowserTier[
     for (const tier of memberships) {
         const bucket = byKey.get(tier.key) ?? { ratios: new Set<number>(), units: new Set<ChannelGroupBillingUnit>() };
         if (displayMultiplier(tier.multiplier)) bucket.ratios.add(tier.multiplier);
-        for (const unit of tier.billingUnits ?? []) bucket.units.add(unit);
+        for (const unit of tier.billingUnits ?? []) {
+            const canonicalUnit = canonicalChannelGroupBillingUnit(unit);
+            if (canonicalUnit) bucket.units.add(canonicalUnit);
+        }
         byKey.set(tier.key, bucket);
     }
     return tiers.flatMap(({ key, label, isDefault, description }) => {

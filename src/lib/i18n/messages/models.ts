@@ -96,7 +96,6 @@ export const modelsMessages = defineMessages(
             cacheWrite1h: 'Cache write / 1 hour',
         },
         summary: {
-            '元 / 张': 'CNY / image',
             '元 / 次': 'CNY / request',
             '元 / 秒': 'CNY / second',
             '元 / 百万 token': 'CNY / 1M tokens',
