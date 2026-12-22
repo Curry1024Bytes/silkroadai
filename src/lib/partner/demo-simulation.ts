@@ -101,7 +101,7 @@ export function simulateDemo(session: DemoSession, now: number): DemoLedger {
             ]),
         );
         profiles.set(customer.id, {
-            activityWeight: (0.8 + profileRandom(0, 40) / 100) / Math.pow(rank + 1, 0.78),
+            activityWeight: (0.8 + profileRandom(0, 40) / 100) / Math.pow(rank + 1, 0.55),
             modelWeights,
         });
     });
