@@ -385,17 +385,32 @@ export function PartnerModelPrices({
             .map((row) => row.group_key),
     );
     const query = search.trim().toLowerCase();
+    const groupMatchesQuery = new Set(
+        [...groups]
+            .filter(([key, value]) =>
+                query ? `${key} ${value.name} ${value.description}`.toLowerCase().includes(query) : false,
+            )
+            .map(([key]) => key),
+    );
     const rowsByGroup = new Map<string, PartnerModelPricingRow[]>();
     for (const row of rows) {
         if (category && rowPricingCategory(row) !== category) continue;
-        if (query && !`${row.model} ${row.display_name}`.toLowerCase().includes(query)) continue;
+        if (
+            query &&
+            !groupMatchesQuery.has(row.group_key) &&
+            !`${row.model} ${row.display_name}`.toLowerCase().includes(query)
+        )
+            continue;
         const matches = rowsByGroup.get(row.group_key) ?? [];
         matches.push(row);
         rowsByGroup.set(row.group_key, matches);
     }
-    const groupOverview = [...groups].filter(
-        ([key]) => (!group || key === group) && (!(query || category) || rowsByGroup.has(key)),
-    );
+    const groupOverview = [...groups].filter(([key]) => {
+        if (group && key !== group) return false;
+        const hasRows = rowsByGroup.has(key);
+        if (category && !hasRows) return false;
+        return !query || hasRows || groupMatchesQuery.has(key);
+    });
     const collectChanges = (edited: Record<string, string>, rateField: EditableRatio) =>
         rows.flatMap((row) =>
             row.cells.flatMap<ModelPriceChange>((cell) => {
@@ -1254,8 +1269,8 @@ export function PartnerModelPrices({
                         />
                         <input
                             type="search"
-                            aria-label={en ? 'Search models' : '搜索模型'}
-                            placeholder={en ? 'Search models' : '搜索模型'}
+                            aria-label={en ? 'Search models or groups' : '搜索模型或分组'}
+                            placeholder={en ? 'Search models or groups' : '搜索模型或分组'}
                             className={`${inputClass} w-full pl-9 sm:w-52`}
                             value={search}
                             onChange={(event) => setSearch(event.target.value)}

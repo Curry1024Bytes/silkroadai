@@ -1465,9 +1465,46 @@ describe('partner text group defaults', () => {
     });
 
     beforeEach(() => {
-        mocks.groups.mockResolvedValue([
-            { key: textGroup, newapi_group: source, display_name: 'Text', newapi_channel_ids: [42] },
-        ]);
+        mocks.groups.mockImplementation(
+            async (args?: {
+                where?: {
+                    key?: string | { in?: string[] };
+                    enabled?: boolean;
+                    upstream_present?: boolean;
+                };
+            }) => {
+                const rows = [
+                    {
+                        key: textGroup,
+                        newapi_group: source,
+                        display_name: 'Text',
+                        newapi_channel_ids: [42],
+                        enabled: true,
+                        upstream_present: true,
+                    },
+                    {
+                        key: 'removed-group',
+                        newapi_group: 'removed-billing',
+                        display_name: 'Removed',
+                        newapi_channel_ids: [],
+                        enabled: false,
+                        upstream_present: false,
+                    },
+                ];
+                const where = args?.where;
+                const keys =
+                    typeof where?.key === 'object' && where.key !== null && Array.isArray(where.key.in)
+                        ? where.key.in
+                        : null;
+                return rows.filter(
+                    (row) =>
+                        (typeof where?.key !== 'string' || row.key === where.key) &&
+                        (!keys || keys.includes(row.key)) &&
+                        (where?.enabled === undefined || row.enabled === where.enabled) &&
+                        (where?.upstream_present === undefined || row.upstream_present === where.upstream_present),
+                );
+            },
+        );
         mocks.models.mockImplementation(async (args) =>
             [makeModel(textModel, 'chat'), makeModel(addedTextModel, 'chat'), makeModel(imageModel, 'image')].filter(
                 ({ slug }) => !args.where.slug || slug === args.where.slug,
@@ -2117,15 +2154,18 @@ describe('partner text group defaults', () => {
         ]);
     });
 
-    it('keeps the group name and description on saved prices without model rows', async () => {
+    it('omits stale saved defaults while keeping active group labels without model rows', async () => {
         mocks.models.mockResolvedValue([]);
         mocks.groupDefaults.mockResolvedValue([defaults, { ...defaults, group_key: 'removed-group' }]);
 
         expect(await listPartnerModelPrices(tenantId, 'retail')).toEqual([]);
         expect(await listPartnerModelGroupDefaults(tenantId, 'retail')).toEqual([
             { ...defaults, billing_group: source, group_name: 'Text' },
-            { ...defaults, group_key: 'removed-group', billing_group: 'removed-group', group_name: 'removed-group' },
         ]);
+        expect(mocks.groups.mock.calls.find(([args]) => args.where.key?.in)?.[0]?.where).toMatchObject({
+            enabled: true,
+            upstream_present: true,
+        });
     });
 
     it('keeps the group name and description on standalone purchase and retail markups', async () => {

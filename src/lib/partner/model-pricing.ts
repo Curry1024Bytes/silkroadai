@@ -223,7 +223,7 @@ async function loadEligibleModels(
 ): Promise<EligibleModel[]> {
     const [groups, models, options, refs, costRules, policy] = await Promise.all([
         db.channelGroup.findMany({
-            where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, key: filter.groupKey },
+            where: { tenant_id: PLATFORM_TENANT_ID, enabled: true, upstream_present: true, key: filter.groupKey },
             orderBy: { tier_level: 'asc' },
         }),
         db.catalogModel.findMany({
@@ -1231,7 +1231,11 @@ export async function listPartnerModelGroupDefaults(
     }
     const savedGroups = await loadPartnerPricingGroupLabels(remainingKeys);
     for (const key of remainingKeys) {
-        groups.set(key, savedGroups.get(key) ?? { group_name: key, billing_group: key });
+        // Keep historical rows for audit, but do not expose a saved default for a
+        // group that is no longer enabled or present upstream.  Such rows are
+        // otherwise resurrected by the pricing editor as an editable tier.
+        const group = savedGroups.get(key);
+        if (group) groups.set(key, group);
     }
     return [...groups].map(([group_key, group]) => ({
         group_key,
@@ -1243,7 +1247,12 @@ export async function listPartnerModelGroupDefaults(
 async function loadPartnerPricingGroupLabels(keys: string[]) {
     const groups = keys.length
         ? await prisma.channelGroup.findMany({
-              where: { tenant_id: PLATFORM_TENANT_ID, key: { in: keys } },
+              where: {
+                  tenant_id: PLATFORM_TENANT_ID,
+                  key: { in: keys },
+                  enabled: true,
+                  upstream_present: true,
+              },
               select: { key: true, newapi_group: true, display_name: true },
           })
         : [];
@@ -1254,10 +1263,10 @@ async function loadPartnerPricingGroupLabels(keys: string[]) {
 
 async function describePartnerMarkupGroups(markups: GroupMarkupEdit[]): Promise<PartnerGroupPricingMarkup[]> {
     const groups = await loadPartnerPricingGroupLabels(markups.map((markup) => markup.group_key));
-    return markups.map((markup) => ({
-        ...markup,
-        ...(groups.get(markup.group_key) ?? { group_name: markup.group_key, billing_group: markup.group_key }),
-    }));
+    return markups.flatMap((markup) => {
+        const group = groups.get(markup.group_key);
+        return group ? [{ ...markup, ...group }] : [];
+    });
 }
 
 export async function listPartnerPurchaseMarkups(tenantId: string): Promise<PartnerGroupPricingMarkup[]> {

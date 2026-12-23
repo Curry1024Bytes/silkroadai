@@ -439,6 +439,68 @@ describe('shared wholesale pricing editor', () => {
         );
     });
 
+    it('searches model pricing by group name as well as model name', () => {
+        load(
+            [
+                model('Target model', 'call', {
+                    group_name: 'GPT特惠-不降智',
+                    billing_group: 'gpt-discount',
+                }),
+                model('Other model', 'call', {
+                    group_key: 'other',
+                    group_name: 'Other group',
+                    billing_group: 'other',
+                }),
+            ],
+            {
+                group_defaults: [
+                    {
+                        group_key: 'group',
+                        group_name: 'GPT特惠-不降智',
+                        billing_group: 'gpt-discount',
+                        wholesale_ratio: 2,
+                        retail_ratio: null,
+                        owner_ratio: null,
+                    },
+                    {
+                        group_key: 'other',
+                        group_name: 'Other group',
+                        billing_group: 'other',
+                        wholesale_ratio: 2,
+                        retail_ratio: null,
+                        owner_ratio: null,
+                    },
+                ],
+            },
+        );
+        const tree = render();
+        change(tree, '搜索模型或分组', 'GPT特惠');
+        const filtered = render();
+        const groupButtons = collectControls(filtered, 'button').filter((props) =>
+            props['aria-label']?.includes('单模型定价'),
+        );
+        expect(groupButtons).toHaveLength(1);
+        expect(groupButtons[0]['aria-label']).toContain('gpt-discount');
+    });
+
+    it('keeps an active empty group visible when searching by group name', () => {
+        load([], {
+            group_defaults: [
+                {
+                    group_key: 'group',
+                    group_name: 'GPT特惠-不降智',
+                    billing_group: 'gpt-discount',
+                    wholesale_ratio: 0.7,
+                    retail_ratio: null,
+                    owner_ratio: null,
+                },
+            ],
+        });
+        const tree = render();
+        change(tree, '搜索模型或分组', 'GPT特惠');
+        expect(input(render(), 'gpt-discount 代理批发价')).toBeDefined();
+    });
+
     it('requires clearing or replacing an incompatible saved unit price before showing an inherited value', async () => {
         load([
             model('Video', 'million_tokens', {
