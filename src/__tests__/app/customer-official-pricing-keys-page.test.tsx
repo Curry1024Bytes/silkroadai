@@ -6,13 +6,14 @@ const mocks = vi.hoisted(() => ({
     props: vi.fn(),
     options: vi.fn(),
     restrict: vi.fn(),
+    tenantId: 'tenant-a',
 }));
 
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
 vi.mock('@/lib/auth/session', () => ({
     getCurrentUser: async () => ({
         id: 'customer-a',
-        tenant_id: 'tenant-a',
+        tenant_id: mocks.tenantId,
         newapi_user_id: 10,
         newapi_access_token: 'customer-auth',
         allowed_tier_keys: [],
@@ -21,6 +22,7 @@ vi.mock('@/lib/auth/session', () => ({
 vi.mock('@/lib/db', () => ({
     prisma: {
         partnerApiDomain: { findUnique: async () => null },
+        channelGroup: { findMany: async () => [] },
         newApiToken: {
             findMany: async () => [
                 {
@@ -44,6 +46,9 @@ vi.mock('@/lib/newapi/quota-units', () => ({ quotaToCny: (quota: number) => quot
 vi.mock('@/lib/newapi/token-format', () => ({ formatTokenForDisplay: (key: string) => `sk-${key}` }));
 vi.mock('@/lib/channel-group', () => ({ restrictGroupsForUser: mocks.restrict }));
 vi.mock('@/lib/partner/tiers', () => ({ loadCustomerTierOptions: mocks.options }));
+vi.mock('@/lib/partner/group', () => ({
+    isPartnerTenant: (tenantId: string | null | undefined) => tenantId?.startsWith('partner-') ?? false,
+}));
 vi.mock('@/lib/newapi/effective-group-ratios', () => ({
     getVerifiedEffectiveGroupRatios: async () => ({
         ratios: { SD官转: 0.277777777778 },
@@ -73,6 +78,7 @@ import KeysPage from '@/app/(authenticated)/keys/page';
 describe('keys page official-price presentation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.tenantId = 'tenant-a';
         mocks.restrict.mockImplementation((groups) => groups);
         mocks.options.mockResolvedValue({
             groups: [
@@ -127,6 +133,113 @@ describe('keys page official-price presentation', () => {
         expect(props.initialRows[0].effective_ratio).toBe(0.277777777778);
         expect(props.initialRows[0].official_pricing).toBeUndefined();
         expect(props.tiers[0].ratio).toBe(0.277777777778);
+    });
+
+    it('uses the partner owner self-use multiplier instead of the linked new-api group ratio', async () => {
+        mocks.tenantId = 'partner-tenant-a';
+        mocks.options.mockResolvedValue({
+            groups: [
+                { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            ],
+            configuredKey: null,
+            forOwner: true,
+            partnerTenant: true,
+            partnerMultipliers: { sd: { multiplier: 0.115, model_specific: false, verified: true } },
+        });
+        renderToString(await KeysPage());
+        const props = mocks.props.mock.calls[0][0];
+        expect(props.initialRows[0]).toMatchObject({
+            effective_ratio: 0.115,
+            official_pricing: undefined,
+            self_use_pricing: { multiplier: 0.115, model_specific: false, verified: true },
+        });
+        expect(props.tiers[0]).toMatchObject({
+            ratio: 0.115,
+            self_use_pricing: { multiplier: 0.115, model_specific: false, verified: true },
+        });
+    });
+
+    it('marks owner tiers as model-specific when there is no single ratio to display', async () => {
+        mocks.tenantId = 'partner-tenant-a';
+        mocks.options.mockResolvedValue({
+            groups: [
+                { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            ],
+            configuredKey: null,
+            forOwner: true,
+            partnerTenant: true,
+            partnerMultipliers: { sd: { multiplier: null, model_specific: true, verified: true } },
+        });
+        renderToString(await KeysPage());
+        const props = mocks.props.mock.calls[0][0];
+        expect(props.initialRows[0]).toMatchObject({
+            effective_ratio: null,
+            self_use_pricing: { model_specific: true, verified: true },
+        });
+        expect(props.tiers[0]).toMatchObject({
+            ratio: null,
+            self_use_pricing: { model_specific: true, verified: true },
+        });
+    });
+
+    it('uses the proxy retail quote for customer keys instead of the native new-api ratio', async () => {
+        mocks.tenantId = 'partner-tenant-a';
+        mocks.options.mockResolvedValue({
+            groups: [
+                { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            ],
+            configuredKey: null,
+            forOwner: false,
+            partnerTenant: true,
+            partnerMultipliers: { sd: { multiplier: 0.31, model_specific: false, verified: true } },
+        });
+        renderToString(await KeysPage());
+        const props = mocks.props.mock.calls[0][0];
+        expect(props.initialRows[0]).toMatchObject({
+            effective_ratio: 0.31,
+            official_pricing: undefined,
+            self_use_pricing: undefined,
+            partner_retail_pricing: { multiplier: 0.31, model_specific: false, verified: true },
+        });
+        expect(props.tiers[0]).toMatchObject({
+            ratio: 0.31,
+            partner_retail_pricing: { multiplier: 0.31, model_specific: false, verified: true },
+        });
+    });
+
+    it('does not fall back to a native ratio when proxy customer pricing cannot be verified', async () => {
+        mocks.tenantId = 'partner-tenant-a';
+        mocks.options.mockResolvedValue({
+            groups: [
+                { key: 'sd', display_name: 'SD官转', newapi_group: 'SD官转', description: null, is_default: true },
+            ],
+            configuredKey: null,
+            forOwner: false,
+            partnerTenant: true,
+            partnerMultipliers: undefined,
+        });
+        renderToString(await KeysPage());
+        const props = mocks.props.mock.calls[0][0];
+        expect(props.initialRows[0]).toMatchObject({
+            effective_ratio: null,
+            partner_retail_pricing: { multiplier: null, model_specific: false, verified: false },
+        });
+        expect(props.tiers[0]).toMatchObject({
+            ratio: null,
+            partner_retail_pricing: { verified: false },
+        });
+    });
+
+    it('marks existing partner keys when partner quote loading fails', async () => {
+        mocks.tenantId = 'partner-tenant-a';
+        mocks.options.mockRejectedValueOnce(new Error('quote source unavailable'));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        renderToString(await KeysPage());
+
+        const props = mocks.props.mock.calls[0][0];
+        expect(props.initialRows[0].partner_pricing_unavailable).toBe(true);
+        expect(props.tiers).toEqual([]);
     });
 
     it('shows a visible verification warning when dedicated pricing cannot be verified, while hiding unverified multipliers', async () => {

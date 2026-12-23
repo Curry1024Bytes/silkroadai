@@ -47,7 +47,12 @@ beforeEach(() => {
     mockResolveAdmin.mockResolvedValue({ tenant_id: TENANT_ID, role: 'staff' });
     mockTenantFindUnique.mockResolvedValue({ partner_default_tier_key: 'pro' });
     mockTenantUpdate.mockResolvedValue({});
-    mockQuotes.mockResolvedValue({ openTiers: new Set(['basic', 'pro']) });
+    mockQuotes.mockResolvedValue({
+        prices: new Map(),
+        ratios: new Map(),
+        configured: new Set(),
+        openTiers: new Set(['basic', 'pro']),
+    });
 });
 
 describe('/api/partner/default-tier', () => {

@@ -20,6 +20,7 @@ import {
     type ExpiryPreset,
 } from '@/lib/keys/quota-expiry';
 import { Check, Clipboard, Eye, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
+import Link from 'next/link';
 // NOTE: this 'use client' island does NOT convert quota→¥ itself. quotaToCny
 // reads NEWAPI_QUOTA_PER_USD / USD_TO_CNY_RATE — server-only env that is
 // undefined in the browser bundle, so quota-units would fall back to stale
@@ -34,6 +35,18 @@ export interface OfficialKeyPricing {
     /** null means only individual models have a dedicated official-price rule. */
     multiplier: number | null;
     model_overrides: number;
+}
+
+export interface PartnerOwnerKeyPricing {
+    multiplier: number | null;
+    model_specific: boolean;
+    verified: boolean;
+}
+
+export interface PartnerRetailKeyPricing {
+    multiplier: number | null;
+    model_specific: boolean;
+    verified: boolean;
 }
 
 export interface KeyRow {
@@ -59,6 +72,9 @@ export interface KeyRow {
     /** Effective GroupGroupRatio for the signed-in customer, if configured. */
     effective_ratio?: number | null;
     official_pricing?: OfficialKeyPricing;
+    self_use_pricing?: PartnerOwnerKeyPricing;
+    partner_retail_pricing?: PartnerRetailKeyPricing;
+    partner_pricing_unavailable?: boolean;
     meta_available?: boolean;
     upstream_status?: 1 | 2 | 3 | 4 | null;
     requires_reactivation?: boolean;
@@ -80,6 +96,8 @@ export interface TierOption {
     listRatio?: number | null;
     special?: boolean;
     official_pricing?: OfficialKeyPricing;
+    self_use_pricing?: PartnerOwnerKeyPricing;
+    partner_retail_pricing?: PartnerRetailKeyPricing;
 }
 
 export interface KeyProvisioningState {
@@ -308,14 +326,74 @@ export function KeyPricingBadge({
     ratio,
     special = false,
     official,
+    selfUsePricing,
+    partnerRetailPricing,
+    partnerPricingUnavailable = false,
+    linkToPricing = false,
 }: {
     ratio: number | null;
     special?: boolean;
     official?: OfficialKeyPricing;
+    selfUsePricing?: PartnerOwnerKeyPricing;
+    partnerRetailPricing?: PartnerRetailKeyPricing;
+    partnerPricingUnavailable?: boolean;
+    linkToPricing?: boolean;
 }) {
     const locale = useLocale();
     const t = useMessages(keysMessages).tier;
     const zh = locale === 'zh';
+    if (partnerPricingUnavailable) {
+        const className =
+            'inline-flex rounded border border-status-warning-border bg-status-warning-bg px-2 py-0.5 text-[11px] font-medium text-status-warning-text';
+        return (
+            <span className={className} title={t.partnerQuoteUnavailable}>
+                {t.partnerQuoteUnavailable}
+            </span>
+        );
+    }
+    if (selfUsePricing) {
+        const uniform = selfUsePricing.verified && !selfUsePricing.model_specific && selfUsePricing.multiplier != null;
+        const text = !selfUsePricing.verified
+            ? t.selfUsePricingUnavailable
+            : uniform
+              ? t.selfUseRatio(formatTieredPrice(selfUsePricing.multiplier!))
+              : t.modelSpecificSelfUse;
+        const className =
+            'inline-flex rounded border border-status-success-border bg-status-success-bg px-2 py-0.5 text-[11px] font-medium text-status-success-text';
+        const title = selfUsePricing.verified ? t.selfUsePricingTitle : t.selfUsePricingUnavailable;
+        return linkToPricing && selfUsePricing.verified ? (
+            <Link href="/pricing" className={className} title={title}>
+                {text}
+            </Link>
+        ) : (
+            <span className={className} title={title}>
+                {text}
+            </span>
+        );
+    }
+    if (partnerRetailPricing) {
+        const uniform =
+            partnerRetailPricing.verified &&
+            !partnerRetailPricing.model_specific &&
+            partnerRetailPricing.multiplier != null;
+        const text = !partnerRetailPricing.verified
+            ? t.partnerPricingUnavailable
+            : uniform
+              ? t.partnerRetailRatio(formatTieredPrice(partnerRetailPricing.multiplier!))
+              : t.modelSpecificPartnerPrice;
+        const className =
+            'inline-flex rounded border border-status-success-border bg-status-success-bg px-2 py-0.5 text-[11px] font-medium text-status-success-text';
+        const title = partnerRetailPricing.verified ? t.partnerRetailPricingTitle : t.partnerPricingUnavailable;
+        return linkToPricing && partnerRetailPricing.verified ? (
+            <Link href="/pricing" className={className} title={title}>
+                {text}
+            </Link>
+        ) : (
+            <span className={className} title={title}>
+                {text}
+            </span>
+        );
+    }
     if (official) {
         const multiplier = official.multiplier;
         const known = multiplier !== null && Number.isFinite(multiplier) && multiplier > 0;
@@ -415,6 +493,8 @@ export function TierSelect({
                             ratio={selected.ratio}
                             special={!!selected.special}
                             official={selected.official_pricing}
+                            selfUsePricing={selected.self_use_pricing}
+                            partnerRetailPricing={selected.partner_retail_pricing}
                         />
                     </span>
                 ) : (
@@ -459,6 +539,8 @@ export function TierSelect({
                                         ratio={tier.ratio}
                                         special={!!tier.special}
                                         official={tier.official_pricing}
+                                        selfUsePricing={tier.self_use_pricing}
+                                        partnerRetailPricing={tier.partner_retail_pricing}
                                     />
                                 </button>
                             </li>
@@ -961,6 +1043,9 @@ export function KeysList({
                 expires_at: data.expires_at ?? budget.expiresAt,
                 effective_ratio: tiers.find((option) => option.key === (data.tier ?? tier))?.ratio ?? null,
                 official_pricing: tiers.find((option) => option.key === (data.tier ?? tier))?.official_pricing,
+                self_use_pricing: tiers.find((option) => option.key === (data.tier ?? tier))?.self_use_pricing,
+                partner_retail_pricing: tiers.find((option) => option.key === (data.tier ?? tier))
+                    ?.partner_retail_pricing,
             };
             setRows((prev) => [...prev, newRow]);
             // Auto-reveal the brand-new key so the customer can copy it
@@ -1221,6 +1306,10 @@ export function KeysList({
                                                     <KeyPricingBadge
                                                         ratio={row.effective_ratio ?? null}
                                                         official={row.official_pricing}
+                                                        selfUsePricing={row.self_use_pricing}
+                                                        partnerRetailPricing={row.partner_retail_pricing}
+                                                        partnerPricingUnavailable={row.partner_pricing_unavailable}
+                                                        linkToPricing
                                                     />
                                                 </div>
                                                 <p className="m-0 mt-1 text-[11px] text-portal-subtle">
@@ -1332,6 +1421,10 @@ export function KeysList({
                                                         <KeyPricingBadge
                                                             ratio={row.effective_ratio ?? null}
                                                             official={row.official_pricing}
+                                                            selfUsePricing={row.self_use_pricing}
+                                                            partnerRetailPricing={row.partner_retail_pricing}
+                                                            partnerPricingUnavailable={row.partner_pricing_unavailable}
+                                                            linkToPricing
                                                         />
                                                     </div>
                                                 </td>

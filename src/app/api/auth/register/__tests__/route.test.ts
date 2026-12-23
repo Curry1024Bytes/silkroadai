@@ -72,7 +72,12 @@ vi.mock('@/lib/auth/customer-provisioning-queue', () => ({
 
 const mockGetDefaultChannelGroup = vi.fn();
 vi.mock('@/lib/partner/model-pricing', () => ({
-    loadPartnerModelQuotes: async () => ({ openTiers: new Set(['premium', 'economy']) }),
+    loadPartnerModelQuotes: async () => ({
+        prices: new Map(),
+        ratios: new Map(),
+        configured: new Set(),
+        openTiers: new Set(['premium', 'economy']),
+    }),
 }));
 vi.mock('@/lib/channel-group', () => ({
     listEnabledChannelGroups: async () => [

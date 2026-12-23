@@ -60,6 +60,7 @@ export default async function KeysPage() {
     const m = pickMessages(keysMessages, await getLocale());
     // Layout already gated; null branch only to satisfy TS narrowing.
     if (!user) return null;
+    const partnerAccount = isPartnerTenant(user.tenant_id);
 
     const [tokens, provisioningStatus] = await Promise.all([
         prisma.newApiToken.findMany({
@@ -111,20 +112,30 @@ export default async function KeysPage() {
         ),
         loadCustomerTierOptions(user.tenant_id, user.id).catch((err) => {
             console.error('[keys] invalid channel-group topology; disabling key creation', err);
-            return { groups: [], configuredKey: null };
+            return {
+                groups: [],
+                configuredKey: null,
+                forOwner: null,
+                partnerTenant: partnerAccount,
+                partnerMultipliers: undefined,
+            };
         }),
-        getVerifiedEffectiveGroupRatios(user).catch(() => {
-            console.warn('[keys] customer ratios unavailable; hiding native multiplier badges');
-            return null;
-        }),
+        partnerAccount
+            ? Promise.resolve(null)
+            : getVerifiedEffectiveGroupRatios(user).catch(() => {
+                  console.warn('[keys] customer ratios unavailable; hiding native multiplier badges');
+                  return null;
+              }),
         customerAuth ? getTokenMetaForCustomer(customerAuth) : Promise.resolve(null),
-        summarizeCustomerOfficialTiers(user.id).catch(() => {
-            console.warn('[keys] official customer prices unavailable; showing verification warning');
-            return null;
-        }),
+        partnerAccount
+            ? Promise.resolve(new Map())
+            : summarizeCustomerOfficialTiers(user.id).catch(() => {
+                  console.warn('[keys] official customer prices unavailable; showing verification warning');
+                  return null;
+              }),
     ]);
 
-    const { groups: tierGroupsRaw, configuredKey } = tierOptions;
+    const { groups: tierGroupsRaw, configuredKey, forOwner, partnerTenant, partnerMultipliers } = tierOptions;
     const newApiGroupByTier = new Map(tierGroupsRaw.map((group) => [group.key, group.newapi_group]));
     const groupLabels = new Map(
         tierGroupsRaw.map((group) => [
@@ -172,11 +183,21 @@ export default async function KeysPage() {
             tier: t.tier,
             group_name: groupLabels.get(t.tier)?.newapi_group,
             group_description: groupLabels.get(t.tier)?.display_name,
-            effective_ratio:
-                officialPricing === null || officialPricing.has(t.tier)
-                    ? null
-                    : (effective?.ratios[newApiGroupByTier.get(t.tier) ?? ''] ?? null),
-            official_pricing: officialPricing?.get(t.tier),
+            effective_ratio: partnerTenant
+                ? (partnerMultipliers?.[t.tier]?.multiplier ?? null)
+                : officialPricing === null || officialPricing.has(t.tier)
+                  ? null
+                  : (effective?.ratios[newApiGroupByTier.get(t.tier) ?? ''] ?? null),
+            official_pricing: partnerTenant ? undefined : officialPricing?.get(t.tier),
+            self_use_pricing:
+                forOwner === true
+                    ? (partnerMultipliers?.[t.tier] ?? { multiplier: null, model_specific: false, verified: false })
+                    : undefined,
+            partner_retail_pricing:
+                partnerTenant && forOwner === false
+                    ? (partnerMultipliers?.[t.tier] ?? { multiplier: null, model_specific: false, verified: false })
+                    : undefined,
+            partner_pricing_unavailable: partnerTenant && forOwner == null,
             meta_available: !!tokenMeta,
             upstream_status: tokenMeta?.status ?? null,
             requires_reactivation: tokenMeta != null && tokenMeta.status !== 1,
@@ -202,11 +223,23 @@ export default async function KeysPage() {
         description: g.description,
         is_default: configuredKey == null ? g.is_default : g.key === configuredKey,
         newapi_group: g.newapi_group,
-        ratio:
-            officialPricing === null || officialPricing.has(g.key) ? null : (effective?.ratios[g.newapi_group] ?? null),
+        ratio: partnerTenant
+            ? (partnerMultipliers?.[g.key]?.multiplier ?? null)
+            : officialPricing === null || officialPricing.has(g.key)
+              ? null
+              : (effective?.ratios[g.newapi_group] ?? null),
         listRatio: effective?.listRatios[g.newapi_group] ?? null,
         special: effective?.special.has(g.newapi_group) ?? false,
-        official_pricing: officialPricing?.get(g.key),
+        official_pricing: partnerTenant ? undefined : officialPricing?.get(g.key),
+        self_use_pricing:
+            forOwner === true
+                ? (partnerMultipliers?.[g.key] ?? { multiplier: null, model_specific: false, verified: false })
+                : undefined,
+        partner_retail_pricing:
+            partnerTenant && forOwner === false
+                ? (partnerMultipliers?.[g.key] ?? { multiplier: null, model_specific: false, verified: false })
+                : undefined,
+        partner_pricing_unavailable: partnerTenant && forOwner == null,
     }));
 
     const provisioning = {
@@ -232,7 +265,7 @@ export default async function KeysPage() {
                 defaultTierKey={defaultTierKey}
                 quotaLimitsEnabled={keyQuotaLimitsEnabled()}
                 provisioning={provisioning}
-                officialPricingUnavailable={officialPricing === null}
+                officialPricingUnavailable={!partnerTenant && officialPricing === null}
             />
             {/* W7 D4 PR-R Item C — unified 调用示例 panel below the
              *  keys table replaces the per-row KeyHowtoPanel that PR-G

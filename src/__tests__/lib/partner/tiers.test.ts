@@ -18,7 +18,12 @@ vi.mock('@/lib/partner/model-pricing', () => ({
     loadPartnerModelQuotes: (...args: unknown[]) => mockLoadQuotes(...args),
 }));
 
-import { getDefaultCustomerTierGroup, resolveCustomerDefaultTierGroup } from '@/lib/partner/tiers';
+import {
+    getDefaultCustomerTierGroup,
+    resolveCustomerDefaultTierGroup,
+    summarizePartnerTierMultipliers,
+} from '@/lib/partner/tiers';
+import type { TierPricing } from '@/lib/models/machine-catalog';
 
 const PARTNER_ID = '11111111-2222-4333-8444-555555555555';
 const GROUPS = [
@@ -26,11 +31,20 @@ const GROUPS = [
     { key: 'economy', is_default: false, newapi_group: 'economy-group' },
 ];
 
+function partnerQuotes(openTiers: string[]) {
+    return {
+        prices: new Map<string, TierPricing>(),
+        ratios: new Map<string, number>(),
+        configured: new Set<string>(),
+        openTiers: new Set(openTiers),
+    };
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
     mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'economy' });
     mockListEnabledGroups.mockResolvedValue(GROUPS);
-    mockLoadQuotes.mockResolvedValue({ openTiers: new Set(['premium', 'economy']) });
+    mockLoadQuotes.mockResolvedValue(partnerQuotes(['premium', 'economy']));
     mockGetDefaultChannelGroup.mockResolvedValue(GROUPS[0]);
 });
 
@@ -59,13 +73,13 @@ describe('partner-scoped default tier', () => {
 
     it('only falls back to the first sellable tier in automatic mode', async () => {
         mockTenantFindUnique.mockResolvedValue({ partner_default_tier_key: null });
-        mockLoadQuotes.mockResolvedValue({ openTiers: new Set(['economy']) });
+        mockLoadQuotes.mockResolvedValue(partnerQuotes(['economy']));
         await expect(getDefaultCustomerTierGroup(PARTNER_ID)).resolves.toEqual(GROUPS[1]);
     });
 
     it('fails closed when a configured tier is no longer sellable', async () => {
         mockTenantFindUnique.mockResolvedValue({ partner_default_tier_key: 'retired' });
-        mockLoadQuotes.mockResolvedValue({ openTiers: new Set(['premium']) });
+        mockLoadQuotes.mockResolvedValue(partnerQuotes(['premium']));
         await expect(getDefaultCustomerTierGroup(PARTNER_ID)).resolves.toBeUndefined();
     });
 
@@ -77,5 +91,36 @@ describe('partner-scoped default tier', () => {
 
     it('does not select an arbitrary tier if an explicit setting is stale', () => {
         expect(resolveCustomerDefaultTierGroup(GROUPS, 'retired')).toBeUndefined();
+    });
+});
+
+describe('partner tier multiplier summaries', () => {
+    const price: TierPricing = {
+        input_cny_per_1m: 1,
+        output_cny_per_1m: 2,
+        per_image_cny: null,
+    };
+
+    function quotes(ratios: number[]) {
+        const prices = new Map<string, TierPricing>();
+        const ratioMap = new Map<string, number>();
+        ratios.forEach((ratio, index) => {
+            const key = `model-${index}\u0000premium`;
+            prices.set(key, price);
+            ratioMap.set(key, ratio);
+        });
+        return { prices, ratios: ratioMap, configured: new Set<string>(), openTiers: new Set(['premium']) };
+    }
+
+    it('returns one verified multiplier when all model quotes match', () => {
+        expect(summarizePartnerTierMultipliers(quotes([0.31, 0.31]))).toEqual({
+            premium: { multiplier: 0.31, model_specific: false, verified: true },
+        });
+    });
+
+    it('marks a tier model-specific when verified model ratios differ', () => {
+        expect(summarizePartnerTierMultipliers(quotes([0.31, 0.42]))).toEqual({
+            premium: { multiplier: null, model_specific: true, verified: true },
+        });
     });
 });

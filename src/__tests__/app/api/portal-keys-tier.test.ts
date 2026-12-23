@@ -81,7 +81,12 @@ beforeEach(() => {
     mockTokenCount.mockResolvedValue(0);
     mockListEnabledChannelGroups.mockResolvedValue(GROUPS);
     mockTenantFindUnique.mockResolvedValue({ partner_owner_id: null, partner_default_tier_key: 'official' });
-    mockPartnerQuotes.mockResolvedValue({ openTiers: new Set(GROUPS.map((g) => g.key)) });
+    mockPartnerQuotes.mockResolvedValue({
+        prices: new Map(),
+        ratios: new Map(),
+        configured: new Set(),
+        openTiers: new Set(GROUPS.map((g) => g.key)),
+    });
     mockCreateTokenForCustomer.mockResolvedValue(undefined);
     mockNewapiDeleteToken.mockResolvedValue(undefined);
     mockListTokensForCustomer.mockResolvedValue({ items: [{ id: 99, name: 'k' }], total: 1 });

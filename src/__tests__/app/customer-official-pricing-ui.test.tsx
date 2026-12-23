@@ -97,6 +97,12 @@ function preview(patch: Partial<OfficialPricingPreview> = {}): OfficialPricingPr
 }
 
 describe('customer-facing official-price badges', () => {
+    it('shows partner pricing lookup failures on existing keys without presenting a multiplier', () => {
+        const html = renderToString(<KeyPricingBadge ratio={0.7} partnerPricingUnavailable />);
+        expect(html).toContain('代理价格暂不可核实');
+        expect(html).not.toContain('0.7x');
+    });
+
     it('shows the final official multiplier and the standard reference without multiplying them in the UI', () => {
         const html = renderToString(<PriceProvenanceNote price={exclusivePrice} />);
         expect(html).toContain('专属倍率:0.2x');
@@ -620,5 +626,28 @@ describe('official-price badges on API keys', () => {
         );
         expect(html).toContain('Exclusive multiplier: 0.2x');
         expect(html).not.toContain('1x');
+    });
+
+    it('links a verified partner customer retail quote to the customer price table', () => {
+        const html = renderToString(
+            <KeyPricingBadge
+                ratio={1}
+                partnerRetailPricing={{ multiplier: 0.31, model_specific: false, verified: true }}
+                linkToPricing
+            />,
+        );
+        expect(html).toContain('客户零售价倍率:0.31x');
+        expect(html).toContain('href="/pricing"');
+        expect(html).not.toContain('客户零售价倍率:1x');
+
+        const modelSpecific = renderToString(
+            <KeyPricingBadge
+                ratio={1}
+                partnerRetailPricing={{ multiplier: null, model_specific: true, verified: true }}
+                linkToPricing
+            />,
+        );
+        expect(modelSpecific).toContain('按模型客户价');
+        expect(modelSpecific).toContain('href="/pricing"');
     });
 });

@@ -17,6 +17,15 @@ const mockListEnabledChannelGroups = vi.fn();
 const mockPartnerQuotes = vi.fn();
 const mockTenantFindUnique = vi.fn();
 
+function partnerQuotes(openTiers: string[]) {
+    return {
+        prices: new Map(),
+        ratios: new Map(),
+        configured: new Set(),
+        openTiers: new Set(openTiers),
+    };
+}
+
 vi.mock('@/lib/db', () => ({
     prisma: {
         tenant: { findUnique: (...args: unknown[]) => mockTenantFindUnique(...args) },
@@ -83,7 +92,7 @@ beforeEach(() => {
     };
     mockGetDefaultChannelGroup.mockResolvedValue(group);
     mockListEnabledChannelGroups.mockResolvedValue([group]);
-    mockPartnerQuotes.mockResolvedValue({ openTiers: new Set([group.key]) });
+    mockPartnerQuotes.mockResolvedValue(partnerQuotes([group.key]));
 });
 
 describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
@@ -109,7 +118,7 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
             { key: 'premium', newapi_group: 'premium-group', is_default: true },
             { key: 'economy', newapi_group: 'economy-group', is_default: false },
         ]);
-        mockPartnerQuotes.mockResolvedValue({ openTiers: new Set(['premium', 'economy']) });
+        mockPartnerQuotes.mockResolvedValue(partnerQuotes(['premium', 'economy']));
         const result = await createOAuthUserWithPassword(IDENTITY, 'test-hash', 'tenant-7');
         expect(result.ok).toBe(true);
         expect(mockProvisioningJobUpsert.mock.calls[0][0].create).toMatchObject({
@@ -119,7 +128,7 @@ describe('linkOrCreateOAuthUser — tenant attribution (branch 4)', () => {
     });
 
     it('partner tenant with no published retail prices refuses signup', async () => {
-        mockPartnerQuotes.mockResolvedValue({ openTiers: new Set() });
+        mockPartnerQuotes.mockResolvedValue(partnerQuotes([]));
         const out = await createOAuthUserWithPassword(IDENTITY, 'test-hash', 'tenant-7');
         expect(out).toEqual({ ok: false, error: 'provisioning_failed' });
         expect(mockPartnerQuotes).toHaveBeenCalledWith('tenant-7', { forOwner: false });
