@@ -1054,7 +1054,7 @@ describe('partner group retail markup', () => {
     it('rejects a new markup when the group has no wholesale rate or the resulting rate exceeds the cap', async () => {
         mocks.prices.mockResolvedValue([]);
         await expect(savePartnerModelPriceChanges(tenantId, {}, {}, [], markup)).rejects.toThrow(
-            '该档次还没有可用的批发价',
+            '分组「SD官转」还没有可用的批发价。',
         );
         mocks.prices.mockResolvedValue([{ ...rows[0], wholesale_ratio: 90, retail_ratio: null }]);
         await expect(savePartnerModelPriceChanges(tenantId, {}, {}, [], markup)).rejects.toThrow(
@@ -2094,7 +2094,7 @@ describe('partner text group defaults', () => {
         mocks.groupDefaults.mockResolvedValue([]);
         await expect(
             savePartnerModelPriceChanges(tenantId, {}, { retail: [{ group_key: textGroup, ratio: 0.6 }] }),
-        ).rejects.toThrow('该档次还没有开放模型的批发价。');
+        ).rejects.toThrow('分组「Text」还没有开放模型的批发价。');
         mocks.prices.mockResolvedValue([{ ...modelOverride, wholesale_ratio: 0.5 }]);
         await savePartnerModelPriceChanges(tenantId, {}, { retail: [{ group_key: textGroup, ratio: 0.6 }] });
         mocks.groupDefaults.mockResolvedValue([{ ...defaults, wholesale_ratio: null }]);

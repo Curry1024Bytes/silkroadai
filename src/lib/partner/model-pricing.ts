@@ -210,6 +210,11 @@ interface EligibleModel {
     wholesaleAmountUnit?: PartnerWholesaleAmountUnit;
 }
 
+function partnerPricingGroupLabel(groupKey: string, members?: EligibleModel[]) {
+    const member = members?.[0];
+    return member?.groupName?.trim() || member?.billingGroup?.trim() || groupKey;
+}
+
 async function loadEligibleModels(
     db: DB,
     filter: PriceInput = {},
@@ -1424,7 +1429,10 @@ export async function savePartnerWholesaleTemplate(
                 for (const { group_key, ratio } of groupChanges) {
                     if (editedGroups.has(group_key)) throw new PartnerPricingError('同一档次只能设置一次默认倍率。');
                     const members = defaultGroups.get(group_key);
-                    if (!members && ratio != null) throw new PartnerPricingError('该档次没有支持默认倍率的模型。');
+                    if (!members && ratio != null)
+                        throw new PartnerPricingError(
+                            `分组「${partnerPricingGroupLabel(group_key, eligibleGroups.get(group_key))}」没有支持默认倍率的模型。`,
+                        );
                     if (!members && !template.groups.has(group_key)) continue;
                     const defaults = template.groups.get(group_key) ?? EMPTY_RATES;
                     template.groups.set(group_key, { ...defaults, wholesale_ratio: ratio });
@@ -1472,7 +1480,9 @@ export async function savePartnerWholesaleTemplate(
                             throw new PartnerPricingError('同一档次只能设置一次采购加价。');
                         const ratios = markup_percent == null ? [] : markupSnapshot(source!, group_key, markup_percent);
                         if (markup_percent != null && !ratios.length)
-                            throw new PartnerPricingError('该档次没有可核验采购价的模型，暂时无法设置采购加价。');
+                            throw new PartnerPricingError(
+                                `分组「${partnerPricingGroupLabel(group_key, eligibleGroups.get(group_key))}」没有可核验采购价的模型，暂时无法设置采购加价。`,
+                            );
                         markupSnapshots.set(group_key, { percent: markup_percent, ratios });
                         if (markup_percent == null) template.markups.delete(group_key);
                         else
@@ -1763,7 +1773,10 @@ export async function savePartnerModelPriceChanges(
                         if (seenGroups.has(group_key)) throw new PartnerPricingError('同一档次只能设置一次默认倍率。');
                         seenGroups.add(group_key);
                         const members = defaultGroups.get(group_key);
-                        if (!members && ratio != null) throw new PartnerPricingError('该档次没有支持默认倍率的模型。');
+                        if (!members && ratio != null)
+                            throw new PartnerPricingError(
+                                `分组「${partnerPricingGroupLabel(group_key, eligibleGroups.get(group_key))}」没有支持默认倍率的模型。`,
+                            );
                         if (!members && !stored.groups.has(group_key)) continue;
                         const defaults = stored.groups.get(group_key) ?? EMPTY_RATES;
                         stored.groups.set(group_key, { ...defaults, [`${side}_ratio`]: ratio });
@@ -1826,7 +1839,9 @@ export async function savePartnerModelPriceChanges(
                             throw new PartnerPricingError('同一档次只能设置一次采购加价。');
                         const ratios = markup_percent == null ? [] : markupSnapshot(source!, group_key, markup_percent);
                         if (markup_percent != null && !ratios.length)
-                            throw new PartnerPricingError('该档次没有可核验采购价的模型，暂时无法设置采购加价。');
+                            throw new PartnerPricingError(
+                                `分组「${partnerPricingGroupLabel(group_key, eligibleGroups.get(group_key))}」没有可核验采购价的模型，暂时无法设置采购加价。`,
+                            );
                         markupSnapshots.set(group_key, { percent: markup_percent, ratios });
                         if (markup_percent == null) stored.markups.delete(group_key);
                         else
@@ -1856,7 +1871,10 @@ export async function savePartnerModelPriceChanges(
                                     cell.effective_wholesale_ratio != null,
                             ),
                         );
-                        if (!hasWholesale) throw new PartnerPricingError('该档次还没有可用的批发价。');
+                        if (!hasWholesale)
+                            throw new PartnerPricingError(
+                                `分组「${partnerPricingGroupLabel(group_key, members)}」还没有可用的批发价。`,
+                            );
                         stored.retailMarkups.set(group_key, markup_percent);
                     } else {
                         stored.retailMarkups.delete(group_key);
@@ -1883,7 +1901,9 @@ export async function savePartnerModelPriceChanges(
                                 ),
                             )
                     )
-                        throw new PartnerPricingError('该档次还没有开放模型的批发价。');
+                        throw new PartnerPricingError(
+                            `分组「${partnerPricingGroupLabel(groupKey, defaultGroups.get(groupKey))}」还没有开放模型的批发价。`,
+                        );
                 }
                 for (const model of affected) {
                     const cells = listCells(model, stored);
