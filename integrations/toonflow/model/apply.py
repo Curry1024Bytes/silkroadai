@@ -312,10 +312,20 @@ if (shared) {
          'async function persist(task: MediaTask, exclusive = false) {\n  return sharedWrite(() => persistRecord(task, exclusive));\n}\n\nasync function persistRecord(task: MediaTask, exclusive: boolean) {'),
         ('task.completion = execute(task, resume);', 'task.completion = withWorkspaceTask(() => execute(task, resume));'),
     ])
+    edit('apps/server/src/routes/tools/renderers.ts', [
+        ('import { success } from "@/lib/responseFormat";', 'import { success } from "@/lib/responseFormat";\nimport { shared, sharedToolPlugins } from "@/utils/llmroute/shared";'),
+        ('tools.filter(tool => tool.enabled && !tool.loadError && tool.components.length)',
+         'tools.filter(tool => tool.enabled && !tool.loadError && tool.components.length && (!shared || sharedToolPlugins.has(tool.name)))'),
+    ])
+    edit('apps/server/src/routes/tools/client.ts', [
+        ('import { error } from "@/lib/responseFormat";', 'import { error } from "@/lib/responseFormat";\nimport { shared, sharedToolPlugins } from "@/utils/llmroute/shared";'),
+        ('  const { name, version } = req.query as { name: string; version: string };',
+         '  const { name, version } = req.query as { name: string; version: string };\n  if (shared && !sharedToolPlugins.has(name)) return res.status(404).json(error("工具界面不存在或已禁用", null, 404));'),
+    ])
     edit('apps/server/src/agent/tools/index.ts', [
-        ('import { hostedEnabled }', 'import { shared } from "@/utils/llmroute/shared";\nimport { hostedEnabled }'),
+        ('import { hostedEnabled }', 'import { shared, sharedToolPlugins } from "@/utils/llmroute/shared";\nimport { hostedEnabled }'),
         ('  const tools = createPluginMarketTools(question);', '  const tools: ToolDefinition[] = shared ? [] : createPluginMarketTools(question);'),
-        ('  for (const item of await listTools()) {', '  for (const item of await listTools()) {\n    if (shared && !["askUser", "assetOperator", "workspace", "canvas"].includes(item.name)) continue;'),
+        ('  for (const item of await listTools()) {', '  for (const item of await listTools()) {\n    if (shared && !sharedToolPlugins.has(item.name)) continue;'),
         ('  if (includeMcp) appendTools', '  if (includeMcp && !shared) appendTools'),
     ])
     edit('apps/server/src/agent/runtime/index.ts', [

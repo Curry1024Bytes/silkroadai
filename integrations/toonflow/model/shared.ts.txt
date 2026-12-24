@@ -8,6 +8,7 @@ import { extname, join, relative, resolve, sep } from "node:path";
 import type { Request, Response, NextFunction } from "express";
 
 export const shared = process.env.TOONFLOW_SHARED_RUNTIME === "true";
+export const sharedToolPlugins: ReadonlySet<string> = new Set(["askUser", "assetOperator", "workspace", "canvas"]);
 const sockets = "/run/toonflow";
 const nativeFetch = globalThis.fetch;
 const context = new AsyncLocalStorage<Workspace>();
@@ -22,7 +23,7 @@ const routes = new Set([
   "singleAgent/create", "singleAgent/run", "singleAgent/control", "singleAgent/toolResult", "singleAgent/answer",
   "agent/command", "agent/queue", "agent/queue/steer", "agent/answer", "agent/stop", "agent/canvasResult",
   "agent/mentionSource", "agent/skills", "providers/media/list",
-  "ext/list", "ext/read", "tools/get", "tools/renderers", "workspaces/list", "workspaces/check", "workspaces/selectDirectory",
+  "ext/list", "ext/read", "tools/get", "tools/renderers", "tools/client", "workspaces/list", "workspaces/check", "workspaces/selectDirectory",
   ...["copy", "link", "list", "mkdir", "read", "remove", "rename", "stream", "write", "export", "importImage"].map(name => `workspaces/files/${name}`),
   ...["list", "mkdir", "read", "remove", "rename", "save"].map(name => `assets/${name}`),
 ].map(name => `/api/${name}`));

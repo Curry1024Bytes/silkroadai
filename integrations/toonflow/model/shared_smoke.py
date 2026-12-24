@@ -45,6 +45,14 @@ def exercise(account, phase, run):
     foreign = root.replace(account * 32, other * 32)
     assert foreign != root
     if phase == 'write':
+        renderers = data('tools/renderers')
+        for renderer in renderers:
+            assert renderer['url'].startswith('/api/tools/client?')
+            script_path = renderer['url'][len('/api/'):]
+            response, script = request(account, script_path)
+            assert response.getheader('Content-Type', '').startswith('application/javascript')
+            assert script
+        request(account, 'tools/client?name=askUser&version=' + '0' * 64, expected=404)
         _, response_body = request(account, 'singleAgent/create', 'POST', {'tools': [], 'directory': root})
         session_id = json.loads(response_body)['data']['sessionId']
         UUID(session_id)
