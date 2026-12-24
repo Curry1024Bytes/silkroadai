@@ -118,6 +118,7 @@ export const partnerMessages = defineMessages(
             none: '尚未绑定域名',
             pending: '待验证域名',
             addRecord: '第 1 步：在你的 DNS 服务商添加以下记录',
+            fullHost: '完整记录名（用于核对）',
             colHost: '主机记录',
             colType: '类型',
             colValue: '记录值',
@@ -127,6 +128,8 @@ export const partnerMessages = defineMessages(
             copyFailed: '复制失败，请手动选择并复制记录。',
             txtPurpose: '证明域名归属（必须）',
             cnamePurpose: '将域名的访问流量指向平台。',
+            autoSuffixHint:
+                '如果 DNS 面板会自动补上当前区域的域名后缀，请在主机记录栏填写去掉区域后缀后的名称，不要直接粘贴这里的完整记录名，否则会生成双后缀记录。根域名通常填写 @。',
             hostHint: '如果 DNS 控制台要求填写相对主机记录，请去掉 DNS 区域的域名后缀。根域名通常填写 @。',
             verify: '第 2 步：验证',
             verifying: '验证中…',
@@ -340,6 +343,7 @@ export const partnerMessages = defineMessages(
             none: 'No domain bound yet',
             pending: 'Domain awaiting verification',
             addRecord: 'Step 1: add these records at your DNS provider',
+            fullHost: 'Full hostname (for reference)',
             colHost: 'Host',
             colType: 'Type',
             colValue: 'Value',
@@ -349,6 +353,8 @@ export const partnerMessages = defineMessages(
             copyFailed: 'Could not copy. Select and copy the record manually.',
             txtPurpose: 'Proves ownership (required)',
             cnamePurpose: 'Points the domain traffic to the platform.',
+            autoSuffixHint:
+                'If your DNS panel automatically appends the selected zone suffix, enter the host with that suffix removed. Do not paste the full hostname shown here, or it will become a double-suffix record. Use @ for the zone apex.',
             hostHint:
                 'If your DNS provider asks for a relative host name, omit the DNS zone suffix. Use @ for the zone apex.',
             verify: 'Step 2: verify',

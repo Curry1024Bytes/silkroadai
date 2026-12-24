@@ -283,7 +283,7 @@ export function PartnerDomainForm({
                                                 <dd className="font-mono font-semibold text-portal-ink">
                                                     {record.type}
                                                 </dd>
-                                                <dt className="text-portal-muted">{m.domain.colHost}</dt>
+                                                <dt className="text-portal-muted">{m.domain.fullHost}</dt>
                                                 <dd className="min-w-0">
                                                     <p className="break-all font-mono text-portal-ink">{record.host}</p>
                                                     <button
@@ -322,6 +322,9 @@ export function PartnerDomainForm({
                                         </li>
                                     ))}
                                 </ul>
+                                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                                    {m.domain.autoSuffixHint}
+                                </p>
                                 <p className="mt-2 text-xs text-portal-muted">{m.domain.hostHint}</p>
                                 <p className="mt-1 text-xs text-portal-muted">{m.domain.apexHint}</p>
                             </div>

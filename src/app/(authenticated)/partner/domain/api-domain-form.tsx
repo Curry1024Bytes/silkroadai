@@ -9,6 +9,19 @@ type Info = {
     cname: string;
     pending: { domain: string; txt: string; verified: boolean } | null;
 };
+
+export function relativeApiRecordHosts(domain: string, website?: string | null) {
+    const host = domain.trim().toLowerCase().replace(/\.$/, '');
+    const zone = website?.trim().toLowerCase().replace(/\.$/, '');
+    if (!zone || !host.endsWith(`.${zone}`)) return null;
+    const relative = host.slice(0, -(zone.length + 1));
+    if (!relative || relative.includes('.')) return null;
+    return {
+        txt: `_llmroute-verify.${relative}`,
+        cname: relative,
+    };
+}
+
 const endpoint = '/api/partner/api-domain';
 const primary =
     'min-h-11 rounded-lg bg-brand-accent px-4 py-2 text-sm font-medium text-white hover:bg-brand-accent-strong disabled:opacity-50';
@@ -78,6 +91,7 @@ export function ApiDomainForm({ website }: { website?: string | null }) {
     }
     if (!info && !error) return null;
     const pending = info?.pending;
+    const relativeHosts = pending ? relativeApiRecordHosts(pending.domain, website) : null;
     return (
         <section className="space-y-3 rounded-xl border border-portal-line bg-portal-panel p-4 text-sm text-portal-ink sm:p-5">
             <h2 className="font-semibold">{en ? 'Customer API domain' : '客户 API 域名'}</h2>
@@ -103,15 +117,34 @@ export function ApiDomainForm({ website }: { website?: string | null }) {
                             <p>
                                 {en ? 'Add these DNS records and keep them in place:' : '请添加并保留下列 DNS 记录：'}
                             </p>
+                            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                                {en
+                                    ? 'If your DNS panel automatically appends the selected zone suffix, enter the relative host shown below. Do not paste the full hostname again, or it will become a double-suffix record.'
+                                    : '如果 DNS 面板会自动补上当前区域的域名后缀，请填写下方的相对主机记录，不要再次粘贴完整域名，否则会生成双后缀记录。'}
+                            </p>
                             <dl className="space-y-2 rounded-lg bg-portal-soft p-3 font-mono text-xs">
                                 {[
-                                    ['TXT', `_llmroute-verify.${pending.domain}`, pending.txt],
-                                    ['CNAME', pending.domain, info.cname],
-                                ].map(([type, host, value]) => (
+                                    ['TXT', `_llmroute-verify.${pending.domain}`, pending.txt, relativeHosts?.txt],
+                                    ['CNAME', pending.domain, info.cname, relativeHosts?.cname],
+                                ].map(([type, host, value, relativeHost]) => (
                                     <div key={type} className="break-all">
                                         <dt className="text-portal-muted">
-                                            {type} · {host}
+                                            {type} · {en ? 'full hostname' : '完整记录名'}
                                         </dt>
+                                        <dd className="mt-1 select-all">{host}</dd>
+                                        {relativeHost && (
+                                            <>
+                                                <dt className="mt-2 text-amber-700 dark:text-amber-300">
+                                                    {en
+                                                        ? 'DNS host field (auto suffix panels)'
+                                                        : 'DNS 主机记录（自动补后缀的面板）'}
+                                                </dt>
+                                                <dd className="mt-1 select-all text-amber-800 dark:text-amber-200">
+                                                    {relativeHost}
+                                                </dd>
+                                            </>
+                                        )}
+                                        <dt className="mt-2 text-portal-muted">{en ? 'record value' : '记录值'}</dt>
                                         <dd className="mt-1 select-all">{value}</dd>
                                     </div>
                                 ))}
