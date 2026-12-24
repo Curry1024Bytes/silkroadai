@@ -45,6 +45,11 @@ def exercise(account, phase, run):
     foreign = root.replace(account * 32, other * 32)
     assert foreign != root
     if phase == 'write':
+        conflict_path = f'{run}-existing-directory'
+        mkdir_body = {'directory': root, 'path': conflict_path}
+        request(account, 'workspaces/files/mkdir', 'POST', mkdir_body)
+        request(account, 'workspaces/files/mkdir', 'POST', mkdir_body, 409)
+        request(account, 'settings/get')
         renderers = data('tools/renderers')
         for renderer in renderers:
             assert renderer['url'].startswith('/api/tools/client?')

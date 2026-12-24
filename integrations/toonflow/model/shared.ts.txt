@@ -32,6 +32,13 @@ type Entry = {path: string; kind: "directory" | "document" | "media"; sha256: st
 function unavailable(status = 503) {
   return Object.assign(new Error(status === 413 ? "创作台存储空间不足" : "工作区同步失败，请重新加载"), { status });
 }
+const filesystemErrorStatuses: Record<string, number> = {
+  ENOENT: 404, ENOTDIR: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403, EPERM: 403,
+};
+export function sharedErrorStatus(error: unknown) {
+  const failure = error as {status?: number; code?: string} | null;
+  return failure?.status || filesystemErrorStatuses[failure?.code ?? ""] || 500;
+}
 async function storage(key: string, action: string, body: object) {
   const response = await nativeFetch(`http://localhost/${key}/${action}`, {
     unix: `${sockets}/storage.sock`, method: "POST", body: JSON.stringify(body), redirect: "error",
@@ -271,7 +278,7 @@ export function sharedMutation(handler: (req: Request, res: Response) => Promise
         if (res.statusCode < 400) await space.save();
         else if (res.statusCode >= 500) space.failed = true;
       } catch (error) {
-        if (((error as {status?: number}).status ?? 500) >= 500) space.failed = true;
+        if (sharedErrorStatus(error) >= 500) space.failed = true;
         throw error;
       } finally {
         res.json = json;

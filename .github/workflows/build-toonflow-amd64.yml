@@ -93,6 +93,10 @@ jobs:
                   docker run --rm --platform linux/amd64 --network none --read-only \
                     --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/catalog-smoke.ts.txt,dst=/app/catalog-smoke.ts,readonly" \
                     --entrypoint bun "$BUILD_IMAGE" /app/catalog-smoke.ts
+                  docker run --rm --platform linux/amd64 --network none --read-only \
+                    --env TOONFLOW_SHARED_RUNTIME=false \
+                    --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/shared-error-smoke.ts.txt,dst=/app/apps/server/src/shared-error-smoke.ts,readonly" \
+                    --entrypoint bun "$BUILD_IMAGE" /app/apps/server/src/shared-error-smoke.ts
 
             - name: Export the verified image and checksums
               run: |

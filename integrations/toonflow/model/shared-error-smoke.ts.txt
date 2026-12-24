@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { sharedErrorStatus } from './utils/llmroute/shared';
+
+assert.equal(sharedErrorStatus(Object.assign(new Error('exists'), { code: 'EEXIST' })), 409);
+assert.equal(sharedErrorStatus(Object.assign(new Error('missing'), { code: 'ENOENT' })), 404);
+assert.equal(sharedErrorStatus(Object.assign(new Error('denied'), { code: 'EACCES' })), 403);
+assert.equal(sharedErrorStatus(Object.assign(new Error('conflict'), { status: 409 })), 409);
+assert.equal(sharedErrorStatus(Object.assign(new Error('unavailable'), { status: 503 })), 503);
+assert.equal(sharedErrorStatus(new Error('unexpected')), 500);
+console.log('Shared workspace error status regression passed');
