@@ -35,6 +35,7 @@ export interface PricingSearch {
   quotaType?: string
   endpointType?: string
   tag?: string
+  modelType?: string
   tokenUnit?: 'M' | 'K'
   view?: 'card' | 'table'
   rechargePrice?: boolean
@@ -56,6 +57,7 @@ export function useSearch(_opts?: { from?: string }): PricingSearch {
       quotaType: str('quotaType'),
       endpointType: str('endpointType'),
       tag: str('tag'),
+      modelType: str('modelType'),
       tokenUnit: tokenUnit === 'K' ? 'K' : tokenUnit === 'M' ? 'M' : undefined,
       view: view === 'table' ? 'table' : view === 'card' ? 'card' : undefined,
       rechargePrice: str('rechargePrice') === 'true' ? true : undefined,

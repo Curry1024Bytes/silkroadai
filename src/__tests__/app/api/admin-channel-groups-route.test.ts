@@ -164,6 +164,37 @@ describe('GET /api/admin/channel-groups', () => {
         await GET(req());
         expect(mockFindMany.mock.calls[1][0].where.tenant_id).toBe('tenant-7');
     });
+
+    it('returns model-type counts for each group from active catalog mappings', async () => {
+        mockFindMany.mockResolvedValue([
+            { ...VALID, id: 'text-group', key: 'text-group' },
+            { ...VALID, id: 'media-group', key: 'media-group' },
+        ]);
+        mockCatalogFindMany.mockResolvedValue([
+            { slug: 'gpt-5.4', upstream_map: { 'text-group': { channel_id: 8, upstream_model: 'gpt-5.4' } } },
+            {
+                slug: 'gpt-image-2',
+                upstream_map: { 'media-group': { channel_id: 8, upstream_model: 'gpt-image-2' } },
+            },
+            {
+                slug: 'seedance-2.0',
+                upstream_map: { 'media-group': { channel_id: 8, upstream_model: 'seedance-2.0' } },
+            },
+        ]);
+
+        const response = await GET(req());
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({
+            groups: [
+                { key: 'text-group', model_type_counts: { text: 1 } },
+                { key: 'media-group', model_type_counts: { image: 1, video: 1 } },
+            ],
+        });
+        expect(mockCatalogFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: expect.objectContaining({ enabled: true, archived: false }) }),
+        );
+    });
 });
 
 describe('POST /api/admin/channel-groups', () => {

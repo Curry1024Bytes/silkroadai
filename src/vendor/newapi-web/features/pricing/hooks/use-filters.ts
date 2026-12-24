@@ -30,8 +30,16 @@ import {
   VIEW_MODES,
   type ViewMode,
 } from '../constants'
-import { billingUnitCounts, filterAndSortModels, extractAllTags, vendorFacets } from '../lib/filters'
+import {
+  billingUnitCounts,
+  filterByPlazaModelType,
+  filterAndSortModels,
+  extractAllTags,
+  plazaModelTypeCounts,
+  vendorFacets,
+} from '../lib/filters'
 import type { PricingModel, TokenUnit } from '../types'
+import { normalizePlazaModelTypeFilter, type PlazaModelTypeFilter } from '@/lib/models/plaza-type-filter'
 import { tierMultipliers } from '@/lib/models/tariff-display'
 import type { BrowserTier } from '@/lib/models/catalog-browser-types'
 import { parseChannelGroupBillingUnit } from '@/lib/channel-group-billing-unit'
@@ -47,6 +55,7 @@ type FilterState = {
   quotaType?: string
   endpointType?: string
   tag?: string
+  modelType?: PlazaModelTypeFilter
   tokenUnit?: TokenUnit
   view?: ViewMode
   rechargePrice?: boolean
@@ -71,6 +80,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     quotaType: search.quotaType,
     endpointType: search.endpointType,
     tag: search.tag,
+    modelType: normalizePlazaModelTypeFilter(search.modelType),
     tokenUnit: search.tokenUnit,
     view: search.view,
     rechargePrice: search.rechargePrice,
@@ -90,6 +100,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL
   const tagFilter = filterState.tag || FILTER_ALL
+  const modelTypeFilter = filterState.modelType ?? FILTER_ALL
   const tokenUnit: TokenUnit =
     filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
   const viewMode = normalizeViewMode(filterState.view)
@@ -182,7 +193,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     return extractAllTags(models)
   }, [models])
 
-  const filteredModels = useMemo(() => {
+  const baseFilteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
 
     return filterAndSortModels(models, {
@@ -209,6 +220,21 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     sortBy,
   ])
 
+  const availableModelTypeCounts = useMemo(
+    () => plazaModelTypeCounts(baseFilteredModels),
+    [baseFilteredModels]
+  )
+
+  const filteredModels = useMemo(
+    () => filterByPlazaModelType(baseFilteredModels, modelTypeFilter),
+    [baseFilteredModels, modelTypeFilter]
+  )
+
+  const setModelTypeFilter = useCallback(
+    (v: string) => updateFilters({ modelType: normalizePlazaModelTypeFilter(v) }),
+    [updateFilters]
+  )
+
   const activeFilterCount = [
     vendorFilter !== FILTER_ALL,
     groupFilter !== FILTER_ALL,
@@ -217,6 +243,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     quotaTypeFilter !== QUOTA_TYPES.ALL,
     endpointTypeFilter !== ENDPOINT_TYPES.ALL,
     tagFilter !== FILTER_ALL,
+    modelTypeFilter !== FILTER_ALL,
   ].filter(Boolean).length
 
   const clearFilters = useCallback(() => {
@@ -228,6 +255,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
       quotaType: undefined,
       endpointType: undefined,
       tag: undefined,
+      modelType: undefined,
     })
   }, [updateFilters])
 
@@ -246,6 +274,9 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    modelTypeFilter,
+    availableModelTypeCounts,
+    availableModelTypeTotal: baseFilteredModels.length,
     tokenUnit,
     viewMode,
     showRechargePrice,
@@ -258,6 +289,7 @@ export function useFilters(models: PricingModel[], tiers: BrowserTier[]) {
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
+    setModelTypeFilter,
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,

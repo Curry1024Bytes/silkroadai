@@ -8,6 +8,8 @@ import { tenantScope, tenantForInsert } from '@/lib/admin/tenant-scope';
 import { generateChannelGroupKey } from '@/lib/channel-group-key';
 import { mirrorsNewApiGroups, mirroredGroupMessage } from '@/lib/channel-group-source';
 import { SELECTABLE_CHANNEL_GROUP_BILLING_UNITS } from '@/lib/channel-group-billing-unit';
+import { categorizeByType } from '@/lib/models/categorize';
+import { countPlazaModelTypes, type PlazaModelTypeFilter } from '@/lib/models/plaza-type-filter';
 
 export const runtime = 'nodejs';
 
@@ -50,14 +52,39 @@ export async function GET(request: NextRequest) {
             );
         }
     }
-    const groups = await prisma.channelGroup.findMany({
-        where: {
-            ...tenantScope(admin),
-            ...(mirror ? { tenant_id: tenantForInsert(admin), upstream_present: true } : {}),
-        },
-        orderBy: [{ tier_level: 'asc' }, { created_at: 'asc' }],
-    });
-    return NextResponse.json({ groups, source: mirror ? 'newapi' : 'portal' });
+    const [groups, models] = await Promise.all([
+        prisma.channelGroup.findMany({
+            where: {
+                ...tenantScope(admin),
+                ...(mirror ? { tenant_id: tenantForInsert(admin), upstream_present: true } : {}),
+            },
+            orderBy: [{ tier_level: 'asc' }, { created_at: 'asc' }],
+        }),
+        prisma.catalogModel.findMany({
+            where: { ...tenantScope(admin), enabled: true, archived: false },
+            select: { slug: true, upstream_map: true },
+        }),
+    ]);
+    const typesByGroup = new Map<string, ReturnType<typeof categorizeByType>[]>();
+    for (const model of models) {
+        const mapping = model.upstream_map;
+        if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) continue;
+        const type = categorizeByType(model.slug);
+        for (const group of groups) {
+            if (Object.prototype.hasOwnProperty.call(mapping, group.key)) {
+                const types = typesByGroup.get(group.key) ?? [];
+                types.push(type);
+                typesByGroup.set(group.key, types);
+            }
+        }
+    }
+    const groupsWithModelTypes = groups.map((group) => ({
+        ...group,
+        model_type_counts: Object.fromEntries(countPlazaModelTypes(typesByGroup.get(group.key) ?? [])) as Partial<
+            Record<PlazaModelTypeFilter, number>
+        >,
+    }));
+    return NextResponse.json({ groups: groupsWithModelTypes, source: mirror ? 'newapi' : 'portal' });
 }
 
 export async function POST(request: NextRequest) {

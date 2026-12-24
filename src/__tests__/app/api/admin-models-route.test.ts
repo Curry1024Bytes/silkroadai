@@ -119,7 +119,7 @@ describe('GET /api/admin/models', () => {
 
         mockResolveAdmin.mockResolvedValue(PARTNER);
         await GET(req());
-        expect(mockFindMany.mock.calls[1][0].where.tenant_id).toBe('tenant-7');
+        expect(mockFindMany.mock.calls[2][0].where.tenant_id).toBe('tenant-7');
     });
 
     it('applies pagination and model query conditions', async () => {
@@ -164,10 +164,31 @@ describe('GET /api/admin/models', () => {
         expect(mockFindMany.mock.calls[0][0].where.archived).toBe(false);
 
         await GET(req('GET', undefined, 'https://x/api/admin/models?archived=true'));
-        expect(mockFindMany.mock.calls[1][0].where.archived).toBe(true);
+        expect(mockFindMany.mock.calls[2][0].where.archived).toBe(true);
 
         await GET(req('GET', undefined, 'https://x/api/admin/models?archived=all'));
-        expect(mockFindMany.mock.calls[2][0].where).not.toHaveProperty('archived');
+        expect(mockFindMany.mock.calls[4][0].where).not.toHaveProperty('archived');
+    });
+
+    it('filters by model plaza category while returning category counts from the other filters', async () => {
+        mockFindMany
+            .mockResolvedValueOnce([
+                { id: 'text-1', slug: 'gpt-5.4' },
+                { id: 'image-1', slug: 'gpt-image-2' },
+                { id: 'audio-1', slug: 'whisper-1' },
+            ])
+            .mockResolvedValueOnce([{ id: 'text-1', slug: 'gpt-5.4' }]);
+        mockCount.mockResolvedValue(1);
+
+        const response = await GET(req('GET', undefined, 'https://x/api/admin/models?model_type=text'));
+
+        expect(response.status).toBe(200);
+        expect(mockFindMany.mock.calls[1][0].where.id.in).toEqual(['text-1']);
+        await expect(response.json()).resolves.toMatchObject({
+            total: 1,
+            model_type_total: 3,
+            model_type_counts: { text: 1, image: 1, audio: 1 },
+        });
     });
 
     it('returns tier and channel labels for upstream mappings', async () => {

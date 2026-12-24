@@ -2,7 +2,8 @@
 
 import { EmptyGroupDialog } from '@/components/admin/EmptyGroupDialog';
 import { useSearchParams } from 'next/navigation';
-import { useState, useEffect, useCallback, Suspense } from 'react';
+import { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
+import { Search } from 'lucide-react';
 import PayPageLayout from '@/components/PayPageLayout';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import { resolveLocale, type Locale } from '@/lib/locale';
@@ -14,6 +15,14 @@ import ChannelRetirementDialog, {
 } from '@/components/admin/ChannelRetirementDialog';
 import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import { channelGroupFailureText, type ChannelGroupFailure } from '@/lib/admin/channel-group-feedback';
+import {
+    CHANNEL_GROUP_MODEL_TYPES,
+    countChannelGroupsByModelType,
+    filterChannelGroups,
+    type ChannelGroupBillingFilter,
+    type ChannelGroupEnabledFilter,
+    type ChannelGroupModelTypeFilter,
+} from '@/lib/admin/channel-group-filter';
 import {
     SELECTABLE_CHANNEL_GROUP_BILLING_UNITS,
     canonicalChannelGroupBillingUnit,
@@ -35,6 +44,7 @@ interface ChannelGroup {
     is_default: boolean;
     billing_unit: NullableChannelGroupBillingUnit;
     newapi_channel_ids: number[];
+    model_type_counts?: Partial<Record<Exclude<ChannelGroupModelTypeFilter, 'all'>, number>>;
     created_at: string;
     updated_at: string;
 }
@@ -60,6 +70,31 @@ function getTexts(locale: Locale) {
               title: 'Channel Groups',
               subtitle: 'Pool / official tiers — customers pick a tier when creating keys; new-api routes by group',
               refresh: 'Refresh',
+              searchGroups: 'Search group name, new-api group, key, description or channel ID',
+              billingFilter: 'Billing method',
+              modelTypeFilter: 'Model type',
+              allModelTypes: 'All model types',
+              videoModels: 'Video',
+              imageModels: 'Image',
+              textModels: 'Text',
+              audioModels: 'Audio',
+              embeddingModels: 'Embedding',
+              allBillingUnits: 'All billing methods',
+              tokenBilling: 'Per token',
+              requestBilling: 'Per request',
+              secondBilling: 'Per second',
+              unsetBilling: 'Not set',
+              filterStatus: 'Status',
+              allStatuses: 'All statuses',
+              enabledOnly: 'Enabled',
+              disabledOnly: 'Disabled',
+              selectableOnly: 'User selectable',
+              notSelectableOnly: 'Not user selectable',
+              clearFilters: 'Clear filters',
+              noMatches: 'No groups match these filters',
+              showingGroups: 'Showing',
+              ofGroups: 'of',
+              groupsUnit: 'groups',
               loading: 'Loading...',
               newGroup: '+ New Tier',
               editGroup: 'Edit Tier',
@@ -108,6 +143,31 @@ function getTexts(locale: Locale) {
               title: '渠道分组',
               subtitle: '动态档次配置 — 客户建 key 选档,new-api 按 group 路由',
               refresh: '刷新',
+              searchGroups: '搜索分组名称、new-api 分组、档次 key、描述或渠道 ID',
+              billingFilter: '计费方式',
+              modelTypeFilter: '模型类型',
+              allModelTypes: '全部模型类型',
+              videoModels: '视频',
+              imageModels: '图片',
+              textModels: '文本',
+              audioModels: '音频',
+              embeddingModels: '嵌入',
+              allBillingUnits: '全部计费方式',
+              tokenBilling: '按 Token',
+              requestBilling: '按次',
+              secondBilling: '按秒',
+              unsetBilling: '未设置',
+              filterStatus: '状态',
+              allStatuses: '全部状态',
+              enabledOnly: '已启用',
+              disabledOnly: '未启用',
+              selectableOnly: '用户可选',
+              notSelectableOnly: '用户不可选',
+              clearFilters: '清除筛选',
+              noMatches: '没有符合条件的分组',
+              showingGroups: '显示',
+              ofGroups: '/',
+              groupsUnit: '个分组',
               loading: '加载中...',
               newGroup: '+ 新建档次',
               editGroup: '编辑档次',
@@ -174,6 +234,61 @@ const emptyForm: GroupFormData = {
     newapi_channel_ids: '',
 };
 
+function FilterChipRow({
+    label,
+    value,
+    options,
+    isDark,
+    onChange,
+}: {
+    label: string;
+    value: string;
+    options: { value: string; label: string; count: number }[];
+    isDark: boolean;
+    onChange: (value: string) => void;
+}) {
+    const availableOptions = options.filter(
+        (option) => option.value === 'all' || option.count > 0 || option.value === value,
+    );
+    return (
+        <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-start">
+            <span
+                className={`shrink-0 pt-2 text-sm font-medium sm:w-24 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}
+            >
+                {label}
+            </span>
+            <div className="flex flex-1 flex-wrap gap-2" role="group" aria-label={label}>
+                {availableOptions.map((option) => {
+                    const selected = value === option.value;
+                    return (
+                        <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => onChange(option.value)}
+                            className={[
+                                'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm transition-colors',
+                                selected
+                                    ? isDark
+                                        ? 'border-emerald-500 bg-emerald-500 text-white'
+                                        : 'border-slate-900 bg-slate-900 text-white'
+                                    : isDark
+                                      ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-slate-400'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400',
+                            ].join(' ')}
+                        >
+                            <span>{option.label}</span>
+                            <span className={selected ? 'text-white/70' : isDark ? 'text-slate-400' : 'text-slate-500'}>
+                                {option.count}
+                            </span>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
 // ── Main Content ──
 
 function ChannelGroupsContent() {
@@ -186,6 +301,10 @@ function ChannelGroupsContent() {
     const t = getTexts(locale);
 
     const [groups, setGroups] = useState<ChannelGroup[]>([]);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [enabledFilter, setEnabledFilter] = useState<ChannelGroupEnabledFilter>('all');
+    const [billingFilter, setBillingFilter] = useState<ChannelGroupBillingFilter>('all');
+    const [modelTypeFilter, setModelTypeFilter] = useState<ChannelGroupModelTypeFilter>('all');
     const [mirrored, setMirrored] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -207,6 +326,39 @@ function ChannelGroupsContent() {
     const [form, setForm] = useState<GroupFormData>(emptyForm);
     const [saving, setSaving] = useState(false);
     const [syncOpen, setSyncOpen] = useState(false);
+
+    const baseFilteredGroups = useMemo(
+        () => filterChannelGroups(groups, searchQuery, enabledFilter, billingFilter),
+        [billingFilter, enabledFilter, groups, searchQuery],
+    );
+    const filteredGroups = useMemo(
+        () => filterChannelGroups(groups, searchQuery, enabledFilter, billingFilter, modelTypeFilter),
+        [billingFilter, enabledFilter, groups, modelTypeFilter, searchQuery],
+    );
+    const modelTypeCounts = useMemo(() => countChannelGroupsByModelType(baseFilteredGroups), [baseFilteredGroups]);
+    const billingCounts = useMemo(() => {
+        const counts: Record<ChannelGroupBillingFilter, number> = {
+            all: groups.length,
+            token: 0,
+            request: 0,
+            second: 0,
+            unset: 0,
+        };
+        for (const group of groups) {
+            if (group.billing_unit === 'token') counts.token += 1;
+            else if (group.billing_unit === 'second') counts.second += 1;
+            else if (group.billing_unit === 'call' || group.billing_unit === 'image') counts.request += 1;
+            else counts.unset += 1;
+        }
+        return counts;
+    }, [groups]);
+    const statusCounts = useMemo(
+        () => ({
+            enabled: groups.filter((group) => group.enabled).length,
+            disabled: groups.filter((group) => !group.enabled).length,
+        }),
+        [groups],
+    );
 
     // ── Fetch groups ──
 
@@ -536,6 +688,107 @@ function ChannelGroupsContent() {
                 )}
             </div>
 
+            {!loading && groups.length > 0 && (
+                <section
+                    aria-label={locale === 'en' ? 'Filter channel groups' : '筛选渠道分组'}
+                    className={`mb-4 rounded-xl border p-4 ${isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-white'}`}
+                >
+                    <label className="relative mb-4 block max-w-xl">
+                        <span className="sr-only">{t.searchGroups}</span>
+                        <Search
+                            aria-hidden="true"
+                            size={16}
+                            className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                        />
+                        <input
+                            type="search"
+                            value={searchQuery}
+                            onChange={(event) => setSearchQuery(event.target.value)}
+                            placeholder={t.searchGroups}
+                            className={`${inputCls} pl-9`}
+                            aria-label={t.searchGroups}
+                        />
+                    </label>
+                    <FilterChipRow
+                        label={t.modelTypeFilter}
+                        value={modelTypeFilter}
+                        isDark={isDark}
+                        options={[
+                            { value: 'all', label: t.allModelTypes, count: baseFilteredGroups.length },
+                            ...CHANNEL_GROUP_MODEL_TYPES.map((type) => ({
+                                value: type,
+                                label:
+                                    type === 'video'
+                                        ? t.videoModels
+                                        : type === 'image'
+                                          ? t.imageModels
+                                          : type === 'text'
+                                            ? t.textModels
+                                            : type === 'audio'
+                                              ? t.audioModels
+                                              : t.embeddingModels,
+                                count: modelTypeCounts[type] ?? 0,
+                            })).filter((option) => option.count > 0 || option.value === modelTypeFilter),
+                        ]}
+                        onChange={(value) => setModelTypeFilter(value as ChannelGroupModelTypeFilter)}
+                    />
+                    <FilterChipRow
+                        label={t.billingFilter}
+                        value={billingFilter}
+                        isDark={isDark}
+                        options={[
+                            { value: 'all', label: t.allBillingUnits, count: billingCounts.all },
+                            { value: 'token', label: t.tokenBilling, count: billingCounts.token },
+                            { value: 'request', label: t.requestBilling, count: billingCounts.request },
+                            { value: 'second', label: t.secondBilling, count: billingCounts.second },
+                            { value: 'unset', label: t.unsetBilling, count: billingCounts.unset },
+                        ]}
+                        onChange={(value) => setBillingFilter(value as ChannelGroupBillingFilter)}
+                    />
+                    <FilterChipRow
+                        label={t.filterStatus}
+                        value={enabledFilter}
+                        isDark={isDark}
+                        options={[
+                            { value: 'all', label: t.allStatuses, count: groups.length },
+                            {
+                                value: 'enabled',
+                                label: mirrored ? t.selectableOnly : t.enabledOnly,
+                                count: statusCounts.enabled,
+                            },
+                            {
+                                value: 'disabled',
+                                label: mirrored ? t.notSelectableOnly : t.disabledOnly,
+                                count: statusCounts.disabled,
+                            },
+                        ]}
+                        onChange={(value) => setEnabledFilter(value as ChannelGroupEnabledFilter)}
+                    />
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`} role="status">
+                            {t.showingGroups} {filteredGroups.length} {t.ofGroups} {groups.length} {t.groupsUnit}
+                        </span>
+                        {(searchQuery ||
+                            enabledFilter !== 'all' ||
+                            billingFilter !== 'all' ||
+                            modelTypeFilter !== 'all') && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchQuery('');
+                                    setEnabledFilter('all');
+                                    setBillingFilter('all');
+                                    setModelTypeFilter('all');
+                                }}
+                                className={`cursor-pointer border-0 bg-transparent py-1 text-xs hover:underline ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}
+                            >
+                                {t.clearFilters}
+                            </button>
+                        )}
+                    </div>
+                </section>
+            )}
+
             {/* Group table */}
             <div
                 className={[
@@ -557,6 +810,10 @@ function ChannelGroupsContent() {
                                     : '请在 new-api 创建分组，然后刷新。'
                                 : t.noGroupsHint}
                         </p>
+                    </div>
+                ) : filteredGroups.length === 0 ? (
+                    <div className={`py-12 text-center ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                        <p className="text-base font-medium">{t.noMatches}</p>
                     </div>
                 ) : (
                     <table className="w-full text-sm">
@@ -583,7 +840,7 @@ function ChannelGroupsContent() {
                             </tr>
                         </thead>
                         <tbody>
-                            {groups.map((group) => {
+                            {filteredGroups.map((group) => {
                                 const channels =
                                     group.newapi_channel_ids && group.newapi_channel_ids.length > 0
                                         ? group.newapi_channel_ids.join(', ')

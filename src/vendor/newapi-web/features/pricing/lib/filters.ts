@@ -30,10 +30,29 @@ import { canonicalChannelGroupBillingUnit, parseChannelGroupBillingUnit } from '
 import { displayMultiplier, summarizeTariffs, tierMultipliers } from '@/lib/models/tariff-display'
 import { hasTaskUsageSchema } from './dynamic-price'
 import { comparePlazaPrices, plazaBillingKind, plazaQuote } from '@/lib/models/plaza-pricing'
+import {
+  countPlazaModelTypes,
+  matchesPlazaModelType,
+  normalizePlazaModelTypeFilter,
+  type PlazaModelTypeFilter,
+} from '@/lib/models/plaza-type-filter'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
 // ----------------------------------------------------------------------------
+
+export function filterByPlazaModelType(
+  models: PricingModel[],
+  type: PlazaModelTypeFilter | string
+): PricingModel[] {
+  if (type === FILTER_ALL) return models
+  const normalized = normalizePlazaModelTypeFilter(type)
+  return normalized ? models.filter((model) => matchesPlazaModelType(model.portal?.type, normalized)) : []
+}
+
+export function plazaModelTypeCounts(models: PricingModel[]): Map<PlazaModelTypeFilter, number> {
+  return countPlazaModelTypes(models.map((model) => model.portal?.type))
+}
 
 /**
  * Filter models by search query

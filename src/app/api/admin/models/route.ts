@@ -13,6 +13,13 @@ import {
     topologyErrorPayload,
     type UpstreamMapLike,
 } from '@/lib/channel-group-topology';
+import { categorizeByType } from '@/lib/models/categorize';
+import {
+    countPlazaModelTypes,
+    matchesPlazaModelType,
+    normalizePlazaModelTypeFilter,
+    type PlazaModelTypeFilter,
+} from '@/lib/models/plaza-type-filter';
 
 export const runtime = 'nodejs';
 
@@ -63,6 +70,7 @@ export async function GET(request: NextRequest) {
     const query = searchParams.get('q')?.trim();
     const vendor = searchParams.get('vendor')?.trim();
     const modality = searchParams.get('modality')?.trim();
+    const modelType = normalizePlazaModelTypeFilter(searchParams.get('model_type'));
     const enabled = searchParams.get('enabled');
     const archived = searchParams.get('archived')?.trim().toLowerCase();
 
@@ -81,19 +89,37 @@ export async function GET(request: NextRequest) {
     if (archived === 'true') where.archived = true;
     else if (archived !== 'all') where.archived = false;
 
-    const [models, total, groups, channels] = await Promise.all([
+    const [modelCandidates, groups, channels] = await Promise.all([
         prisma.catalogModel.findMany({
             where,
-            orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
-            skip: (page - 1) * pageSize,
-            take: pageSize,
+            select: { id: true, slug: true },
         }),
-        prisma.catalogModel.count({ where }),
         prisma.channelGroup.findMany({
             where: tenantScope(admin),
             select: { tenant_id: true, key: true, display_name: true, newapi_group: true },
         }),
         listChannels().catch(() => []),
+    ]);
+    const modelTypeCounts = Object.fromEntries(
+        countPlazaModelTypes(modelCandidates.map((model) => categorizeByType(model.slug))),
+    ) as Partial<Record<PlazaModelTypeFilter, number>>;
+    const matchingIds = modelType
+        ? modelCandidates
+              .filter((model) => matchesPlazaModelType(categorizeByType(model.slug), modelType))
+              .map((m) => m.id)
+        : undefined;
+    const filteredWhere: Prisma.CatalogModelWhereInput = {
+        ...where,
+        ...(matchingIds ? { id: { in: matchingIds } } : {}),
+    };
+    const [models, total] = await Promise.all([
+        prisma.catalogModel.findMany({
+            where: filteredWhere,
+            orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }],
+            skip: (page - 1) * pageSize,
+            take: pageSize,
+        }),
+        prisma.catalogModel.count({ where: filteredWhere }),
     ]);
 
     const labels = {
@@ -120,6 +146,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
         models,
         total,
+        model_type_counts: modelTypeCounts,
+        model_type_total: modelCandidates.length,
         page,
         page_size: pageSize,
         total_pages: Math.ceil(total / pageSize),

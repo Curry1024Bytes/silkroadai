@@ -144,6 +144,9 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    modelTypeFilter,
+    availableModelTypeCounts,
+    availableModelTypeTotal,
     tokenUnit,
     viewMode,
     setSearchInput,
@@ -155,6 +158,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
+    setModelTypeFilter,
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
@@ -304,6 +308,31 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                       onClick={() => setVendorFilter(vendor.name)}
                       count={vendorCounts.get(vendor.name)}
                       icon={getLobeIcon(vendor.icon || vendor.name, 16)}
+                    />
+                  ))}
+                </FilterRow>
+                <FilterRow label={t('Tags')} mobileGrid>
+                  <CatalogFilterChip
+                    label={t('All Models')}
+                    selected={modelTypeFilter === FILTER_ALL}
+                    onClick={() => setModelTypeFilter(FILTER_ALL)}
+                    count={availableModelTypeTotal}
+                  />
+                  {([
+                    ['video', t('Video')],
+                    ['image', t('Image')],
+                    ['text', t('Text')],
+                    ['audio', t('Audio')],
+                    ['embedding', t('Embeddings')],
+                  ] as const).filter(([type]) =>
+                    (availableModelTypeCounts.get(type) ?? 0) > 0 || modelTypeFilter === type
+                  ).map(([type, label]) => (
+                    <CatalogFilterChip
+                      key={type}
+                      label={label}
+                      selected={modelTypeFilter === type}
+                      onClick={() => setModelTypeFilter(type)}
+                      count={availableModelTypeCounts.get(type) ?? 0}
                     />
                   ))}
                 </FilterRow>

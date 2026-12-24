@@ -14,6 +14,7 @@ import NewApiSyncDialog from '@/components/admin/NewApiSyncDialog';
 import PaginationBar from '@/components/PaginationBar';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { resolveLocale, type Locale } from '@/lib/locale';
+import { PLAZA_MODEL_TYPE_FILTERS, type PlazaModelTypeFilter } from '@/lib/models/plaza-type-filter';
 
 // ── Types ──
 
@@ -55,6 +56,8 @@ interface ModelsResponse {
     page: number;
     page_size: number;
     total_pages: number;
+    model_type_counts?: Partial<Record<PlazaModelTypeFilter, number>>;
+    model_type_total?: number;
     labels?: RoutingLabels;
 }
 
@@ -104,6 +107,13 @@ function getTexts(locale: Locale) {
               searchPlaceholder: 'Search name or slug…',
               vendorPlaceholder: 'Vendor…',
               allModalities: 'All types',
+              modelTypeFilter: 'Model category',
+              allModelTypes: 'All model types',
+              modelTypeVideo: 'Video',
+              modelTypeImage: 'Image',
+              modelTypeText: 'Text',
+              modelTypeAudio: 'Audio',
+              modelTypeEmbedding: 'Embedding',
               allStatuses: 'All statuses',
               enabledStatus: 'Enabled',
               disabledStatus: 'Disabled',
@@ -185,6 +195,13 @@ function getTexts(locale: Locale) {
               searchPlaceholder: '搜索名称或 Slug…',
               vendorPlaceholder: '厂商…',
               allModalities: '全部类型',
+              modelTypeFilter: '模型分类',
+              allModelTypes: '全部模型类型',
+              modelTypeVideo: '视频',
+              modelTypeImage: '图片',
+              modelTypeText: '文本',
+              modelTypeAudio: '音频',
+              modelTypeEmbedding: '嵌入',
               allStatuses: '全部状态',
               enabledStatus: '启用',
               disabledStatus: '停用',
@@ -294,6 +311,8 @@ function ModelsContent() {
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [totalPages, setTotalPages] = useState(1);
+    const [modelTypeCounts, setModelTypeCounts] = useState<Partial<Record<PlazaModelTypeFilter, number>>>({});
+    const [modelTypeTotal, setModelTypeTotal] = useState(0);
     const [queryInput, setQueryInput] = useState('');
     const [vendorInput, setVendorInput] = useState('');
     const [modalityInput, setModalityInput] = useState('');
@@ -302,6 +321,7 @@ function ModelsContent() {
     const [query, setQuery] = useState('');
     const [vendor, setVendor] = useState('');
     const [modality, setModality] = useState('');
+    const [modelType, setModelType] = useState<PlazaModelTypeFilter | ''>('');
     const [enabled, setEnabled] = useState('');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -335,6 +355,7 @@ function ModelsContent() {
             if (query) params.set('q', query);
             if (vendor) params.set('vendor', vendor);
             if (modality) params.set('modality', modality);
+            if (modelType) params.set('model_type', modelType);
             if (enabled) params.set('enabled', enabled);
             if (showArchived) params.set('archived', 'all');
 
@@ -354,13 +375,15 @@ function ModelsContent() {
             setModels(data.models ?? []);
             setRoutingLabels(data.labels ?? { tiers: {}, channels: {} });
             setTotal(Number(data.total) || 0);
+            setModelTypeCounts(data.model_type_counts ?? {});
+            setModelTypeTotal(Number(data.model_type_total) || 0);
             setTotalPages(Math.max(1, Number(data.total_pages) || 1));
         } catch {
             setError(locale === 'en' ? 'Failed to load models' : '加载模型列表失败');
         } finally {
             setLoading(false);
         }
-    }, [enabled, locale, modality, page, pageSize, query, showArchived, vendor]);
+    }, [enabled, locale, modality, modelType, page, pageSize, query, showArchived, vendor]);
 
     useEffect(() => {
         fetchModels();
@@ -418,10 +441,31 @@ function ModelsContent() {
         setQuery('');
         setVendor('');
         setModality('');
+        setModelType('');
         setEnabled('');
     };
 
-    const hasFilters = Boolean(query || vendor || modality || enabled || showArchived);
+    const hasFilters = Boolean(query || vendor || modality || modelType || enabled || showArchived);
+
+    const modelTypeLabel = (type: PlazaModelTypeFilter) => {
+        switch (type) {
+            case 'video':
+                return t.modelTypeVideo;
+            case 'image':
+                return t.modelTypeImage;
+            case 'text':
+                return t.modelTypeText;
+            case 'audio':
+                return t.modelTypeAudio;
+            case 'embedding':
+                return t.modelTypeEmbedding;
+        }
+    };
+
+    const selectModelType = (type: PlazaModelTypeFilter | '') => {
+        setPage(1);
+        setModelType(type);
+    };
 
     // ── Modal handlers ──
 
@@ -890,6 +934,83 @@ function ModelsContent() {
                     </button>
                 </div>
             </div>
+
+            {(modelTypeTotal > 0 || modelType) && (
+                <section
+                    aria-label={t.modelTypeFilter}
+                    className={`mb-4 rounded-xl border px-4 py-3 ${isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-white'}`}
+                >
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                        <span
+                            className={`shrink-0 pt-2 text-sm font-medium sm:w-28 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}
+                        >
+                            {t.modelTypeFilter}
+                        </span>
+                        <div className="flex flex-1 flex-wrap gap-2" role="group" aria-label={t.modelTypeFilter}>
+                            <button
+                                type="button"
+                                aria-pressed={!modelType}
+                                onClick={() => selectModelType('')}
+                                className={[
+                                    'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm transition-colors',
+                                    !modelType
+                                        ? isDark
+                                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                                            : 'border-slate-900 bg-slate-900 text-white'
+                                        : isDark
+                                          ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-slate-400'
+                                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400',
+                                ].join(' ')}
+                            >
+                                <span>{t.allModelTypes}</span>
+                                <span
+                                    className={
+                                        !modelType ? 'text-white/70' : isDark ? 'text-slate-400' : 'text-slate-500'
+                                    }
+                                >
+                                    {modelTypeTotal}
+                                </span>
+                            </button>
+                            {PLAZA_MODEL_TYPE_FILTERS.filter(
+                                (type) => (modelTypeCounts[type] ?? 0) > 0 || modelType === type,
+                            ).map((type) => {
+                                const selected = modelType === type;
+                                return (
+                                    <button
+                                        key={type}
+                                        type="button"
+                                        aria-pressed={selected}
+                                        onClick={() => selectModelType(type)}
+                                        className={[
+                                            'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm transition-colors',
+                                            selected
+                                                ? isDark
+                                                    ? 'border-emerald-500 bg-emerald-500 text-white'
+                                                    : 'border-slate-900 bg-slate-900 text-white'
+                                                : isDark
+                                                  ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-slate-400'
+                                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400',
+                                        ].join(' ')}
+                                    >
+                                        <span>{modelTypeLabel(type)}</span>
+                                        <span
+                                            className={
+                                                selected
+                                                    ? 'text-white/70'
+                                                    : isDark
+                                                      ? 'text-slate-400'
+                                                      : 'text-slate-500'
+                                            }
+                                        >
+                                            {modelTypeCounts[type] ?? 0}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            )}
 
             {/* Model table */}
             <div
