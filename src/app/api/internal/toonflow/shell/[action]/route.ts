@@ -64,6 +64,9 @@ export async function GET(request: NextRequest, context: Context) {
     const frameOrigin = /^studio-(?:w[0-9a-f]{32}|t[0-9a-f]{40})$/.test(workspaceLabel)
         ? 'https://' + workspaceHost
         : '';
+    // Chromium applies clipboard permissions to cross-origin frames from the iframe allowlist.
+    // The workspace host is validated above, so only the currently authorized workspace receives it.
+    const frameAllow = frameOrigin ? `fullscreen; clipboard-write ${frameOrigin}` : 'fullscreen';
     const nonce = randomBytes(18).toString('base64');
     const brand = account.tenant.brand_name.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${brand} · 创作台</title><style nonce="${nonce}">
@@ -88,7 +91,7 @@ iframe{display:none;flex:1;min-height:0;width:100%;border:0}
   <button id="leave" type="button" hidden>仍然离开</button>
 </header>
 <main id="waiting"><h1>正在准备 ${brand} 创作台</h1><p id="state" aria-live="polite">连接工作台…</p><button id="retry" type="button" hidden>重试</button></main>
-<iframe id="studio" name="studio" title="创作台" allow="fullscreen" allowfullscreen></iframe><script nonce="${nonce}">
+<iframe id="studio" name="studio" title="创作台" allow="${frameAllow}" allowfullscreen></iframe><script nonce="${nonce}">
 const origin = ${JSON.stringify(frameOrigin)};
 let shared = ${workspace?.shared_revision != null};
 let cloudEnabled = ${workspace?.shared_revision == null && process.env.TOONFLOW_LIVE_CHECKPOINTS_ENABLED === 'true'};

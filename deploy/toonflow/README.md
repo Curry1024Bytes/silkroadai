@@ -6,7 +6,7 @@ Portal 的 /studio 仅向已分配工作台且拥有服务权限的账号开放�
 
 ## 固定镜像
 
-生产托管模式基于官方 Toonflow v2.0.12（提交 `2112d7cd65374d11ce67f64790705618c261f597`），应用本仓库的 `integrations/toonflow/model/apply.py` 和 `integrations/toonflow/ui-hosted-account.patch`。使用 `build-toonflow-amd64.yml` 在独立原生 Linux/amd64 环境构建，部署前验证归档校验和、镜像架构、上游及集成 revision 标签。镜像以 bun 用户运行，包含 Bun 及 FFmpeg。保留上游 MIT 许可与版权声明，第三方依赖及素材按各自许可处理。
+生产托管模式基于官方 Toonflow v2.0.12（提交 `2112d7cd65374d11ce67f64790705618c261f597`），应用本仓库的模型托管集成及 `ui-hosted-account.patch`、`ui-hosted-saving.patch`、`studio-performance.patch` 和 `ui-hosted-clipboard.patch`。使用 `build-toonflow-amd64.yml` 在独立原生 Linux/amd64 环境构建，部署前验证归档校验和、镜像架构、上游及集成 revision 标签。镜像以 bun 用户运行，包含 Bun 及 FFmpeg。保留上游 MIT 许可与版权声明，第三方依赖及素材按各自许可处理。
 
 原始 `llmroute/toonflow:v2.0.12-2112d7c` 镜像和本目录的 `compose.yaml` 用于先期试点或独立自管场景。生产托管使用已校验的 `llmroute/toonflow:v2.0.12-hosted-<integration-sha>` 镜像与 `compose.pilot.yaml`。
 
@@ -52,7 +52,7 @@ Portal 启动页用 POST 把 60 秒有效的单次票据发送到该账号的 /_
 
 ## 统一账号、模型和白标权限
 
-使用固定版本源码应用 `integrations/toonflow/model/apply.py` 和 `integrations/toonflow/ui-hosted-account.patch`，由 `build-toonflow-amd64.yml` 构建托管镜像。部署采用 [单账号隔离试点](./PILOT-OFFLINE.md) 的 Unix Socket 模式，并设置 `TOONFLOW_LLMROUTE_HOSTED=true` 和 `TOONFLOW_IMAGE` 为对应归档镜像标签。
+使用固定版本源码应用 `integrations/toonflow/model/apply.py` 和上述 hosted UI patches，由 `build-toonflow-amd64.yml` 构建托管镜像。部署采用 [单账号隔离试点](./PILOT-OFFLINE.md) 的 Unix Socket 模式，并设置 `TOONFLOW_LLMROUTE_HOSTED=true` 和 `TOONFLOW_IMAGE` 为对应归档镜像标签。
 
 启用 Portal 配置 `TOONFLOW_MANAGED_MODELS_ENABLED=true` 之前，为每个工作台独立渲染 `model-service.conf.template`。`${TOONFLOW_MODEL_SOCKET}` 是其数据文件系统内 `gateway/model-api.sock` 的绝对路径，`${TOONFLOW_WORKSPACE_HOST}` 是准确的工作台域名。授予该 socket 目录仅该实例 relay 和 Nginx 所需的文件权限。重载 Nginx 后验证 Unix Socket、同源 `/_llmroute/account`、托管模型目录和模型访问隔离。工作台及 relay 仍无外网路由。真实 Key 仅在 Portal 服务端处理，转发只允许已实现的模型接口。
 

@@ -64,6 +64,8 @@ jobs:
                   git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/studio-performance.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/studio-performance.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-clipboard.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-clipboard.patch"
 
             - name: Build using the upstream Dockerfile
               run: |

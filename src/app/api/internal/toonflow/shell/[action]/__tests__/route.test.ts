@@ -273,6 +273,7 @@ describe('studio shell route', () => {
         expect(res.headers.get('content-security-policy')).toContain(`frame-src https://${host}`);
         expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
         const html = await res.text();
+        expect(html).toContain(`allow="fullscreen; clipboard-write https://${host}"`);
         expect(html).toContain(`${shellAccount.portalOrigin}/studio`);
         expect(html).toContain('<title>云端 &amp; &lt;影像&gt; · 创作台</title>');
     });

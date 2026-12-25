@@ -1,0 +1,64 @@
+diff --git a/apps/web/src/components/agent/conversation.vue b/apps/web/src/components/agent/conversation.vue
+index d628500..ca50475 100644
+--- a/apps/web/src/components/agent/conversation.vue
++++ b/apps/web/src/components/agent/conversation.vue
+@@ -497,7 +497,10 @@ async function copyMessage(content: string) {
+   try {
+     await writeClipboardText(content);
+     ElMessage.success("已复制");
+-  } catch {
+-    ElMessage.error("复制失败，请重试");
++  } catch (error) {
++    ElMessage.error({
++      message: error instanceof Error ? error.message : "复制失败，请允许浏览器剪贴板权限后重试",
++      grouping: true,
++    });
+   }
+ }
+diff --git a/apps/web/src/lib/clipboard.ts b/apps/web/src/lib/clipboard.ts
+index 1a185d5..c6b42ea 100644
+--- a/apps/web/src/lib/clipboard.ts
++++ b/apps/web/src/lib/clipboard.ts
+@@ -109,8 +109,39 @@ export async function writeClipboardImage(image: Blob): Promise<void> {
+   if (!navigator.clipboard?.write) throw new Error("当前环境不支持写入剪贴板图片");
+   await navigator.clipboard.write([new ClipboardItem({ "image/png": await imagePngBlob(image) })]);
+ }
++function writeClipboardTextWithLegacyApi(text: string): boolean {
++  if (typeof document === "undefined" || !document.body) return false;
++  const textarea = document.createElement("textarea");
++  textarea.value = text;
++  textarea.setAttribute("readonly", "");
++  textarea.style.position = "fixed";
++  textarea.style.top = "0";
++  textarea.style.left = "0";
++  textarea.style.opacity = "0";
++  document.body.appendChild(textarea);
++  textarea.select();
++  textarea.setSelectionRange(0, textarea.value.length);
++  try {
++    return document.execCommand("copy");
++  } finally {
++    textarea.remove();
++  }
++}
++
+ export async function writeClipboardText(text: string): Promise<void> {
+-  if (!actualPlatform.isDesktop) return navigator.clipboard.writeText(text);
+-  const { data } = await axios.post<{ code: number; message: string }>("/api/desktop/clipboard/write", { text }, { headers });
+-  if (data.code !== 200) throw new Error(data.message || "写入剪贴板失败");
++  if (actualPlatform.isDesktop) {
++    const { data } = await axios.post<{ code: number; message: string }>("/api/desktop/clipboard/write", { text }, { headers });
++    if (data.code !== 200) throw new Error(data.message || "写入剪贴板失败");
++    return;
++  }
++  try {
++    if (navigator.clipboard?.writeText) {
++      await navigator.clipboard.writeText(text);
++      return;
++    }
++  } catch {
++    // Cross-origin hosted workspaces can be denied by browser clipboard policy.
++  }
++  if (writeClipboardTextWithLegacyApi(text)) return;
++  throw new Error("浏览器拒绝了剪贴板写入，请允许此站点权限后重试");
+ }
