@@ -81,6 +81,9 @@ function controls(node: ReactNode, type: string): Props[] {
     if (!isValidElement<Props>(node)) return [];
     return [...(node.type === type ? [node.props] : []), ...controls(node.props.children, type)];
 }
+function buttons(tree: ReactNode) {
+    return controls(tree, 'button');
+}
 function render() {
     fixture.cursor = 0;
     return ClassifiedPricing({ isDark: false, en: false, initialCategory: 'second' });
@@ -119,6 +122,24 @@ const retailLabel = (name: string) => `${name} 整模型 主站售价 (元/秒)`
 const purchaseLabel = (name: string) => `${name} 整模型 采购价 (元/秒)`;
 
 describe('classified platform pricing', () => {
+    it('filters pricing groups by the same model categories as the model plaza', () => {
+        fixture.view.groups = [
+            group('Video', [row('seedance-2.5-720')], { display_name: '视频定价' }),
+            group('Text', [row('gpt-5.5')], { display_name: '文本定价' }),
+        ];
+
+        const initial = render();
+        expect(buttons(initial).find((props) => props['aria-label'] === '视频')).toBeDefined();
+        expect(buttons(initial).filter((props) => props['aria-expanded'] !== undefined)).toHaveLength(2);
+
+        buttons(initial)
+            .find((props) => props['aria-label'] === '视频')
+            ?.onClick?.();
+        const filtered = render();
+        expect(buttons(filtered).filter((props) => props['aria-expanded'] !== undefined)).toHaveLength(1);
+        expect(buttons(filtered).find((props) => props['aria-expanded'] !== undefined)?.['aria-expanded']).toBe(true);
+    });
+
     it('accepts a direct Seed Audio sale amount without editing the purchase price or group ratio', async () => {
         fixture.view.groups = [
             group('Seed Audio', [row('Seed Audio 1.5', { unit: 'call', purchase: 1.8, retail: 2.178 })], {

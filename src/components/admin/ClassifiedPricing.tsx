@@ -4,6 +4,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { pricingNumberFromInput, pricingNumberInput } from '@/components/admin/pricing-number-input';
 import { PRICING_CATEGORIES, pricingCategoryLabel, type PricingCategory } from '@/lib/pricing-categories';
+import { categorizeByType } from '@/lib/models/categorize';
+import {
+    PLAZA_MODEL_TYPE_FILTERS,
+    plazaModelTypeFilterForType,
+    type PlazaModelTypeFilter,
+} from '@/lib/models/plaza-type-filter';
 import type {
     ClassifiedGroup,
     ClassifiedPriceRow,
@@ -176,6 +182,25 @@ function matchesSearch(group: ClassifiedGroup, row: ClassifiedPriceRow, query: s
     );
 }
 
+function groupModelTypes(group: ClassifiedGroup): Set<PlazaModelTypeFilter> {
+    const models = new Set([
+        ...(group.models ?? []).map((model) => model.model),
+        ...group.rows.map((row) => row.model),
+    ]);
+    return new Set([...models].map((model) => plazaModelTypeFilterForType(categorizeByType(model))));
+}
+
+function modelTypeLabel(type: PlazaModelTypeFilter, en: boolean) {
+    const labels: Record<PlazaModelTypeFilter, [string, string]> = {
+        video: ['Video', '视频'],
+        image: ['Image', '图片'],
+        text: ['Text', '文本'],
+        audio: ['Audio', '音频'],
+        embedding: ['Embedding', '嵌入'],
+    };
+    return labels[type][en ? 0 : 1];
+}
+
 export default function ClassifiedPricing({ isDark, en, initialCategory }: Props) {
     const [view, setView] = useState<View | null>(null);
     const [loading, setLoading] = useState(true);
@@ -184,6 +209,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     const [saveFeedback, setSaveFeedback] = useState<SaveFeedback | null>(null);
     const [category, setCategory] = useState<Filter>(initialCategory ?? 'all');
     const [groupFilter, setGroupFilter] = useState('all');
+    const [modelType, setModelType] = useState<PlazaModelTypeFilter | ''>('');
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
     const [drafts, setDrafts] = useState<Drafts>({});
@@ -231,6 +257,24 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
     }, [refresh]);
 
     const query = search.trim().toLowerCase();
+    const eligibleGroups = groups.filter(
+        (group) =>
+            !(
+                category === 'all' &&
+                group.category === 'component_token' &&
+                group.models?.length &&
+                group.models.every((model) => model.can_convert_image)
+            ) &&
+            (category === 'all' || group.category === category),
+    );
+    const groupTypes = new Map(eligibleGroups.map((group) => [group.id, groupModelTypes(group)]));
+    const modelTypeCounts = Object.fromEntries(
+        PLAZA_MODEL_TYPE_FILTERS.map((type) => [
+            type,
+            eligibleGroups.filter((group) => groupTypes.get(group.id)?.has(type)).length,
+        ]),
+    ) as Record<PlazaModelTypeFilter, number>;
+    const modelTypeTotal = eligibleGroups.filter((group) => groupModelTypes(group).size > 0).length;
     const visibleGroups = groups.filter(
         (group) =>
             !(
@@ -240,6 +284,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                 group.models.every((model) => model.can_convert_image)
             ) &&
             (category === 'all' || group.category === category) &&
+            (!modelType || groupTypes.get(group.id)?.has(modelType)) &&
             (groupFilter === 'all' || group.key === groupFilter) &&
             (!query ||
                 group.display_name.toLowerCase().includes(query) ||
@@ -503,6 +548,92 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
             aria-busy={busy}
             className="space-y-4"
         >
+            {(modelTypeTotal > 0 || modelType) && (
+                <section
+                    aria-label={en ? 'Model category' : '模型类型'}
+                    className={`mb-3 rounded-xl border px-4 py-3 ${
+                        isDark ? 'border-slate-700 bg-slate-800/50' : 'border-slate-200 bg-white'
+                    }`}
+                >
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                        <span
+                            className={`shrink-0 pt-2 text-sm font-medium sm:w-28 ${
+                                isDark ? 'text-slate-300' : 'text-slate-600'
+                            }`}
+                        >
+                            {en ? 'Model category' : '模型类型'}
+                        </span>
+                        <div
+                            className="flex flex-1 flex-wrap gap-2"
+                            role="group"
+                            aria-label={en ? 'Model category' : '模型类型'}
+                        >
+                            <button
+                                type="button"
+                                aria-label={en ? 'All model types' : '全部模型类型'}
+                                aria-pressed={!modelType}
+                                onClick={() => setModelType('')}
+                                className={[
+                                    'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm transition-colors',
+                                    !modelType
+                                        ? isDark
+                                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                                            : 'border-slate-900 bg-slate-900 text-white'
+                                        : isDark
+                                          ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-slate-400'
+                                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400',
+                                ].join(' ')}
+                            >
+                                <span>{en ? 'All model types' : '全部模型类型'}</span>
+                                <span
+                                    className={
+                                        !modelType ? 'text-white/70' : isDark ? 'text-slate-400' : 'text-slate-500'
+                                    }
+                                >
+                                    {modelTypeTotal}
+                                </span>
+                            </button>
+                            {PLAZA_MODEL_TYPE_FILTERS.filter(
+                                (type) => modelTypeCounts[type] > 0 || modelType === type,
+                            ).map((type) => {
+                                const selected = modelType === type;
+                                return (
+                                    <button
+                                        key={type}
+                                        type="button"
+                                        aria-label={modelTypeLabel(type, en)}
+                                        aria-pressed={selected}
+                                        onClick={() => setModelType(type)}
+                                        className={[
+                                            'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm transition-colors',
+                                            selected
+                                                ? isDark
+                                                    ? 'border-emerald-500 bg-emerald-500 text-white'
+                                                    : 'border-slate-900 bg-slate-900 text-white'
+                                                : isDark
+                                                  ? 'border-slate-600 bg-slate-800 text-slate-200 hover:border-slate-400'
+                                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400',
+                                        ].join(' ')}
+                                    >
+                                        <span>{modelTypeLabel(type, en)}</span>
+                                        <span
+                                            className={
+                                                selected
+                                                    ? 'text-white/70'
+                                                    : isDark
+                                                      ? 'text-slate-400'
+                                                      : 'text-slate-500'
+                                            }
+                                        >
+                                            {modelTypeCounts[type]}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+            )}
             <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center flex-wrap gap-2">
                     <label className="sr-only" htmlFor="platform-pricing-category">
