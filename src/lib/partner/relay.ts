@@ -401,7 +401,7 @@ function estimatedCny(
             count > 128 ||
             quote.nativeBaseRateCny === null
         )
-            throw new PartnerPricingError('无法核对按张图片的生成数量。', 400);
+            throw new PartnerPricingError('无法核对按次图片的生成数量。', 400);
         return (count || 1) * quote.nativeBaseRateCny * quote.wholesaleRatio;
     }
     if (quote.basis === 'official_video_token') {
