@@ -278,6 +278,7 @@ async function listModels(account: Account) {
                 ...(audio ? { audio_rate: ratePerCall } : {}),
                 ...(profile ? { supports_reference: profile.reference } : {}),
                 ...(profile?.kind === 'video' ? { supports_reference_audio: profile.referenceAudio } : {}),
+                ...(video?.profile?.audio !== undefined ? { audio: video.profile.audio } : {}),
                 ...(options ? { video_options: options } : {}),
                 object: 'model',
                 owned_by: 'llmroute',

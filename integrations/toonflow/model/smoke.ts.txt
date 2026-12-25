@@ -41,6 +41,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
     {id:"doubao-seedance-2-5-260628", modality:"video", video_options:[{...spec,resolution:"720p",unit:"cny_per_million_tokens",rate:50,tokens_per_second:21600}]},
     {id:"new-image",modality:"image",image_options:{sizes:{"1K":{"1:1":"1024x1024"}},qualities:["medium"],reference:false}},
     {id:"seed-audio-1.5",modality:"audio",audio_rate:0.15,supports_reference:true},
+    {id:"sd-2.5-flash", modality:"video", audio:true, video_options:[spec]},
     {id:"invalid", modality:"video", video_options:[{...spec,min_seconds:50}]},
     {id:"unexpected", modality:"image"},
   ] });
@@ -96,7 +97,7 @@ try {
   assert.equal(settings.customProviders[0].models[0].label, "Text Test");
   assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
   assert.equal(settings.toonflowAccount, null);
-  assert.equal(settings.llmrouteCatalog.length, 10);
+  assert.equal(settings.llmrouteCatalog.length, 11);
   assert.ok(!JSON.stringify(settings).includes("private-key"));
   const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
   preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
@@ -109,9 +110,10 @@ try {
   assert.equal(configured.provider.apiKey,"llmroute-managed");
   await assert.rejects(getConfiguredModel("llmRoute","unexpected"));
   const media = await listMediaProviders();
-  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","new-image","sd-2-mini","wan3.0-1080p-官方版","doubao-seedance-2-5-260628","seed-audio-1.5"]);
+  assert.deepEqual(media[0].models.map(item => item.id),["gpt-image-2","gpt-image-2.5-flare","gpt-image-2.5-sunburst","gpt-image-2-1k","new-image","sd-2-mini","wan3.0-1080p-官方版","doubao-seedance-2-5-260628","sd-2.5-flash","seed-audio-1.5"]);
   const picker = (await listMediaModels()).filter(item=>item.type === "video");
-  assert.equal(picker.length,3);
+  assert.equal(picker.length,4);
+  assert.equal(media[0].models.find(item => item.id === "sd-2.5-flash")?.audio, true);
   assert.ok(picker.every(item=>item.supportsPrice));
   assert.deepEqual(picker[1].durationResolutionMap![0].resolution,["1080p"]);
   assert.equal(picker[1].durationResolutionMap![0].duration.at(-1),30);

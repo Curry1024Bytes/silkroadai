@@ -76,14 +76,36 @@ describe('studio profiles', () => {
     });
     it('keeps reference-audio capability scoped to SD models with recorded successful tasks', () => {
         expect(builtinProfile('sd-2-vip')).toMatchObject({ kind: 'video', referenceAudio: true });
-        expect(builtinProfile('sd-2.5-flash')).toMatchObject({ kind: 'video', referenceAudio: true });
+        expect(builtinProfile('sd-2.5-flash')).toMatchObject({ kind: 'video', referenceAudio: true, audio: true });
         expect(builtinProfile('sd-2-mini')).toMatchObject({ kind: 'video', referenceAudio: false });
+        expect(builtinProfile('sd-2-mini')).not.toHaveProperty('audio');
         expect(
             fitsProfile(
                 { ...defaultProfile('video'), referenceAudio: true } as StudioVideo,
                 builtinProfile('sd-2-mini'),
             ),
         ).toBe(false);
+    });
+    it('does not allow a custom output-audio claim without a matching intrinsic capability', () => {
+        const base: StudioVideo = {
+            ...(defaultProfile('video') as StudioVideo),
+            resolutions: ['480p'],
+            max: 30,
+        };
+        expect(fitsProfile({ ...base, audio: true }, builtinProfile('sd-2-mini'))).toBe(false);
+        expect(fitsProfile({ ...base, audio: true }, builtinProfile('sd-2.5-flash'))).toBe(true);
+        expect(fitsProfile({ ...base, audio: false }, builtinProfile('sd-2.5-flash'))).toBe(false);
+    });
+    it('preserves fixed output audio for legacy custom profiles', () => {
+        const id = 'sd-2.5-flash';
+        const legacy: StudioVideo = { ...(builtinProfile(id) as StudioVideo) };
+        delete legacy.audio;
+        const entries = buildStudioEntries(
+            [row('sd-2.5-flash-480-novideo')],
+            [{ slug: id, revision: 3, policy: { mode: 'custom', profile: legacy } }],
+        );
+        const profile = entries.get(id)?.profile;
+        expect(profile).toMatchObject({ kind: 'video', audio: true });
     });
     it('enforces custom sizes, image count, quality and reference restrictions even on a direct request', () => {
         const spec = {

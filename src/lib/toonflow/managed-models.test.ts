@@ -345,6 +345,11 @@ describe('managed Studio model relay', () => {
             ['sd-2-vip', true],
             ['sd-2.5-flash', true],
         ]);
+        expect(catalog.map((item: { id: string; audio?: boolean | 'optional' }) => [item.id, item.audio])).toEqual([
+            ['sd-2-mini', undefined],
+            ['sd-2-vip', undefined],
+            ['sd-2.5-flash', true],
+        ]);
 
         for (const model of models) {
             const result = await callWorkspace('videos', {

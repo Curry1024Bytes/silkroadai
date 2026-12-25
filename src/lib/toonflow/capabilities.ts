@@ -29,6 +29,7 @@ const video = z
         protocol: z.enum(['seconds', 'seedance']),
         reference: z.boolean(),
         referenceAudio: z.boolean().default(false),
+        audio: z.union([z.boolean(), z.literal('optional')]).optional(),
         resolutions: choices(resolutions),
         ratios: choices(videoRatios),
         min: seconds,
@@ -141,6 +142,9 @@ export function builtinProfile(id: string): StudioProfile | null {
             // These two public model IDs have successful production tasks with
             // reference audio in the SD video acceptance record.
             referenceAudio: id === 'sd-2-vip' || id === 'sd-2.5-flash',
+            // sd-2.5-flash has a directly verified playable audio track. This
+            // is fixed-output audio, so the Toonflow switch must not be exposed.
+            ...(id === 'sd-2.5-flash' ? { audio: true } : {}),
             resolutions: specs.map(([res]) => res),
             min: Math.min(...specs.map(([, spec]) => spec.withoutVideo[1])),
             max: Math.max(...specs.map(([, spec]) => spec.withoutVideo[2])),
@@ -178,6 +182,13 @@ function subset(items: string[], allowed: string[]) {
 export function fitsProfile(request: StudioProfile, limit: StudioProfile | null) {
     if (!limit) return true;
     if (request.protocol !== limit.protocol || (request.reference && !limit.reference)) return false;
+    if (
+        request.kind === 'video' &&
+        limit.kind === 'video' &&
+        request.audio !== undefined &&
+        request.audio !== limit.audio
+    )
+        return false;
     if (request.kind === 'video' && limit.kind === 'video')
         return (
             subset(request.resolutions, limit.resolutions) &&

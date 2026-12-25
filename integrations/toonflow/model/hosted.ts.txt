@@ -22,6 +22,7 @@ const catalogSchema = z.object({ data: z.array(z.object({
   id: z.string(), modality: z.enum(["text", "image", "video", "audio"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
   image_options: imageOptions.optional().catch(undefined),
   supports_reference: z.boolean().optional(), supports_reference_audio: z.boolean().optional(), audio_rate: z.number().nonnegative().finite().optional().catch(undefined),
+  audio: z.union([z.boolean(), z.literal("optional")]).optional(),
   video_options: z.array(videoOption).min(1).max(4).optional().catch(undefined),
   pricing: z.json().optional(), price: z.json().optional(), price_label: z.string().optional(),
   context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
@@ -172,6 +173,7 @@ export async function hostedAudioPrice(modelId: string, fresh: boolean) {
 export function hostedVideoModels() {
   return scopedCatalog().items.filter(item => item.modality === "video").map(item => ({
     id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "video", mode: ["text"],
+    ...(item.audio !== undefined ? { audio: item.audio } : {}),
     durationResolutionMap: item.video_options!.map(spec => ({
       duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),
       resolution: [spec.resolution], ratio: spec.ratios,

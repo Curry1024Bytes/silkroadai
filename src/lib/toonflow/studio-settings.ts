@@ -25,6 +25,17 @@ interface Setting {
     policy: unknown;
 }
 
+function preserveIntrinsicCapabilities(profile: StudioProfile, automatic: StudioProfile | null): StudioProfile {
+    if (
+        profile.kind !== 'video' ||
+        automatic?.kind !== 'video' ||
+        automatic.audio === undefined ||
+        profile.audio !== undefined
+    )
+        return profile;
+    return { ...profile, audio: automatic.audio };
+}
+
 export function buildStudioEntries(rows: CatalogRow[], settings: Setting[]) {
     const policies = new Map(settings.map((row) => [row.slug, row]));
     const entries = new Map<string, StudioEntry>();
@@ -93,8 +104,8 @@ export function buildStudioEntries(rows: CatalogRow[], settings: Setting[]) {
             }
         }
         if (policy.mode === 'custom') {
-            if (fitsProfile(policy.profile, builtinProfile(slug)) && entry.suggested === policy.profile.kind)
-                entry.profile = policy.profile;
+            const profile = preserveIntrinsicCapabilities(policy.profile, entry.automatic);
+            if (fitsProfile(profile, builtinProfile(slug)) && entry.suggested === profile.kind) entry.profile = profile;
         } else if (policy.mode === 'auto') entry.profile = entry.automatic;
     }
     return entries;
