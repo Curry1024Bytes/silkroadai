@@ -28,6 +28,7 @@ const video = z
         kind: z.literal('video'),
         protocol: z.enum(['seconds', 'seedance']),
         reference: z.boolean(),
+        referenceAudio: z.boolean().default(false),
         resolutions: choices(resolutions),
         ratios: choices(videoRatios),
         min: seconds,
@@ -100,6 +101,7 @@ export function defaultProfile(kind: StudioProfile['kind']): StudioProfile {
         kind,
         protocol: 'seconds',
         reference: true,
+        referenceAudio: false,
         resolutions: ['480p', '720p'],
         ratios: ['16:9', '9:16'],
         min: 4,
@@ -136,6 +138,9 @@ export function builtinProfile(id: string): StudioProfile | null {
         if (!specs.length) return null;
         return {
             ...base,
+            // These two public model IDs have successful production tasks with
+            // reference audio in the SD video acceptance record.
+            referenceAudio: id === 'sd-2-vip' || id === 'sd-2.5-flash',
             resolutions: specs.map(([res]) => res),
             min: Math.min(...specs.map(([, spec]) => spec.withoutVideo[1])),
             max: Math.max(...specs.map(([, spec]) => spec.withoutVideo[2])),
@@ -177,6 +182,7 @@ export function fitsProfile(request: StudioProfile, limit: StudioProfile | null)
         return (
             subset(request.resolutions, limit.resolutions) &&
             subset(request.ratios, limit.ratios) &&
+            (!request.referenceAudio || limit.referenceAudio) &&
             request.min >= limit.min &&
             request.max <= limit.max
         );

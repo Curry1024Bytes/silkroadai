@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildStudioEntries } from './studio-settings';
-import { builtinProfile, defaultProfile, fitsProfile, policySchema } from './capabilities';
+import { builtinProfile, defaultProfile, fitsProfile, policySchema, type StudioVideo } from './capabilities';
 import { studioAudioRequest, studioImageRequest } from './media-requests';
 
 vi.mock('@/lib/db', () => ({ prisma: {} }));
@@ -73,6 +73,17 @@ describe('studio profiles', () => {
         );
         expect(entries.size).toBe(1);
         expect(entries.get('sd-2-mini')).toMatchObject({ skus, profile: null, revision: 2 });
+    });
+    it('keeps reference-audio capability scoped to SD models with recorded successful tasks', () => {
+        expect(builtinProfile('sd-2-vip')).toMatchObject({ kind: 'video', referenceAudio: true });
+        expect(builtinProfile('sd-2.5-flash')).toMatchObject({ kind: 'video', referenceAudio: true });
+        expect(builtinProfile('sd-2-mini')).toMatchObject({ kind: 'video', referenceAudio: false });
+        expect(
+            fitsProfile(
+                { ...defaultProfile('video'), referenceAudio: true } as StudioVideo,
+                builtinProfile('sd-2-mini'),
+            ),
+        ).toBe(false);
     });
     it('enforces custom sizes, image count, quality and reference restrictions even on a direct request', () => {
         const spec = {

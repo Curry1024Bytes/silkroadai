@@ -82,8 +82,14 @@ const videoRequest = z
         resolution: z.string(),
         aspect_ratio: z.string().default('16:9'),
         references: z
-            .array(z.object({ type: z.literal('image'), role: z.literal('reference'), url: referenceUrl }).strict())
-            .max(1)
+            .array(
+                z.discriminatedUnion('type', [
+                    z.object({ type: z.literal('image'), role: z.literal('reference'), url: referenceUrl }).strict(),
+                    z.object({ type: z.literal('audio'), role: z.literal('reference'), url: referenceUrl }).strict(),
+                ]),
+            )
+            .max(2)
+            .refine((references) => new Set(references.map((reference) => reference.type)).size === references.length)
             .optional(),
     })
     .strict();
@@ -98,15 +104,26 @@ export function studioVideoRequest(body: Record<string, unknown>, options: Video
     if (!spec || !spec.ratios.includes(aspect_ratio) || duration < spec.min_seconds || duration > spec.max_seconds)
         return null;
     const selected = profile ?? builtinProfile(model);
-    if (!selected?.reference && references?.length) return null;
+    if (
+        references?.some(
+            (reference) =>
+                (reference.type === 'image' && !selected?.reference) ||
+                (reference.type === 'audio' && (selected?.kind !== 'video' || !selected.referenceAudio)),
+        )
+    )
+        return null;
     if (selected?.protocol !== 'seedance') return parsed.data;
-    const url = references?.[0]?.url;
+    const content = references?.map((reference) => {
+        if (reference.type === 'image')
+            return { type: 'image_url', image_url: { url: reference.url }, role: 'reference_image' };
+        return { type: 'audio_url', audio_url: { url: reference.url }, role: 'reference_audio' };
+    });
     return {
         model,
         prompt,
         duration,
         resolution,
         ratio: aspect_ratio,
-        ...(url ? { content: [{ type: 'image_url', image_url: { url }, role: 'reference_image' }] } : {}),
+        ...(content?.length ? { content } : {}),
     };
 }

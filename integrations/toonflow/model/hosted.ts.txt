@@ -21,7 +21,7 @@ const catalogSchema = z.object({ data: z.array(z.object({
   selection_id: z.string().optional(), group_id: z.string().optional(), group_name: z.string().optional(),
   id: z.string(), modality: z.enum(["text", "image", "video", "audio"]), display_name: z.string().optional(), displayName: z.string().optional(), label: z.string().optional(),
   image_options: imageOptions.optional().catch(undefined),
-  supports_reference: z.boolean().optional(), audio_rate: z.number().nonnegative().finite().optional().catch(undefined),
+  supports_reference: z.boolean().optional(), supports_reference_audio: z.boolean().optional(), audio_rate: z.number().nonnegative().finite().optional().catch(undefined),
   video_options: z.array(videoOption).min(1).max(4).optional().catch(undefined),
   pricing: z.json().optional(), price: z.json().optional(), price_label: z.string().optional(),
   context_window: z.number().int().positive().optional(), max_output_tokens: z.number().int().positive().optional(),
@@ -176,7 +176,10 @@ export function hostedVideoModels() {
       duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),
       resolution: [spec.resolution], ratio: spec.ratios,
     })),
-    rules: item.supports_reference === false ? [] : [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }],
+    rules: [
+      ...(item.supports_reference === false ? [] : [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }]),
+      ...(item.supports_reference_audio ? [{ type: "input", field: "referenceAudioUrl", title: "参考音频 HTTPS 地址", value: "", required: false }] : []),
+    ],
   }));
 }
 

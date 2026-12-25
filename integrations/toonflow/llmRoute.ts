@@ -355,6 +355,13 @@ export default {
         const input = request.other?.referenceImageUrl;
         if (input != null && typeof input !== 'string') throw new Error('参考图地址须为 HTTPS URL。');
         const reference = input?.trim() ? publicHttpsUrl(input.trim()) : undefined;
+        const audioInput = request.other?.referenceAudioUrl;
+        if (audioInput != null && typeof audioInput !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
+        const referenceAudio = audioInput?.trim() ? publicHttpsUrl(audioInput.trim()) : undefined;
+        const references = [
+            ...(reference ? [{ type: 'image' as const, role: 'reference' as const, url: reference }] : []),
+            ...(referenceAudio ? [{ type: 'audio' as const, role: 'reference' as const, url: referenceAudio }] : []),
+        ];
         const resolution = request.resolution ?? (reference ? '720p' : '480p');
         if (
             (request.duration ?? 4) !== 4 ||
@@ -370,7 +377,7 @@ export default {
             duration: 4,
             resolution,
             aspect_ratio: '16:9',
-            ...(reference ? { references: [{ type: 'image', role: 'reference', url: reference }] } : {}),
+            ...(references.length ? { references } : {}),
         });
         return waitForTask(this, task, key);
     },

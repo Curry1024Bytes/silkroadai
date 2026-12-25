@@ -122,6 +122,39 @@ describe('LLmRoute Toonflow provider', () => {
         );
     });
 
+    it('forwards a configured reference audio URL alongside a reference image', async () => {
+        const context = mockContext();
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+        const imageUrl = 'https://images.example.com/reference.png';
+        const audioUrl = 'https://assets.example.com/reference.wav';
+
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            other: { referenceImageUrl: imageUrl, referenceAudioUrl: audioUrl },
+        });
+
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({
+                body: JSON.stringify({
+                    model: videoRequest.model,
+                    prompt: videoRequest.prompt,
+                    duration: 4,
+                    resolution: '720p',
+                    aspect_ratio: '16:9',
+                    references: [
+                        { type: 'image', role: 'reference', url: imageUrl },
+                        { type: 'audio', role: 'reference', url: audioUrl },
+                    ],
+                }),
+            }),
+        );
+    });
+
     it('follows a video content redirect without sending the customer key to storage', async () => {
         const context = mockContext();
         const url = 'https://storage.example.com/video.mp4?signature=example';

@@ -307,6 +307,75 @@ describe('managed Studio model relay', () => {
         expect(submissions.createMany).not.toHaveBeenCalled();
         expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
     });
+    it('exposes reference audio only for verified SD models and forwards its HTTPS URL', async () => {
+        const models = ['sd-2-vip', 'sd-2.5-flash'];
+        vi.mocked(getModelGroupMap).mockResolvedValue(
+            new Map([
+                ['sd-2-vip-480-novideo', { group: 'SD特惠' }],
+                ['sd-2.5-flash-480-novideo', { group: 'SD特惠' }],
+                ['sd-2-mini-480-novideo', { group: 'SD特惠' }],
+            ]),
+        );
+        loadPrices.mockResolvedValue({
+            tiers: [],
+            models: ['sd-2-vip', 'sd-2.5-flash', 'sd-2-mini'].map((slug) => ({
+                slug,
+                pricesByTier: { SD特惠: { billing_details: perSecond } },
+            })),
+        });
+        const audioUrl = 'https://assets.example.org/reference.wav';
+        const requests: Record<string, unknown>[] = [];
+        tasks.upsert.mockResolvedValue({ group: 'SD特惠', workspace_id: 'workspace' });
+        fetchMock.mockImplementation(async (_url, init) => {
+            if (init?.method === 'POST') {
+                requests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+                return Response.json({ id: 'task_audio_reference', status: 'queued' });
+            }
+            return Response.json({ data: [videoItem('sd-2-vip'), videoItem('sd-2.5-flash'), videoItem('sd-2-mini')] });
+        });
+
+        const catalog = (await (await callWorkspace('models')).json()).data;
+        expect(
+            catalog.map((item: { id: string; supports_reference_audio?: boolean }) => [
+                item.id,
+                item.supports_reference_audio,
+            ]),
+        ).toEqual([
+            ['sd-2-mini', false],
+            ['sd-2-vip', true],
+            ['sd-2.5-flash', true],
+        ]);
+
+        for (const model of models) {
+            const result = await callWorkspace('videos', {
+                model,
+                prompt: '按参考音频的节奏生成画面',
+                duration: 4,
+                resolution: '480p',
+                aspect_ratio: '16:9',
+                references: [{ type: 'audio', role: 'reference', url: audioUrl }],
+            });
+            expect(result.status).toBe(200);
+        }
+        const rejected = await callWorkspace('videos', {
+            model: 'sd-2-mini',
+            prompt: '按参考音频的节奏生成画面',
+            duration: 4,
+            resolution: '480p',
+            references: [{ type: 'audio', role: 'reference', url: audioUrl }],
+        });
+        expect(rejected.status).toBe(400);
+        expect(requests).toEqual(
+            models.map((model) => ({
+                model,
+                prompt: '按参考音频的节奏生成画面',
+                duration: 4,
+                resolution: '480p',
+                aspect_ratio: '16:9',
+                references: [{ type: 'audio', role: 'reference', url: audioUrl }],
+            })),
+        );
+    });
     it.each([
         ['sd-2-mini', 'SD特惠', perSecond],
         ['doubao-seedance-2-5-260628', 'official', perToken],
