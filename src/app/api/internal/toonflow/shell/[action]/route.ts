@@ -123,6 +123,31 @@ let innerCheckpoint = null;
 function needsUnloadPrompt() {
   return hasLoadedWorkbench && !leaving && (dirty !== false || operation !== null);
 }
+function writeShellClipboardText(text) {
+  let clipboardWrite;
+  try {
+    if (navigator.clipboard?.writeText) clipboardWrite = navigator.clipboard.writeText(text);
+  } catch {}
+  let legacyCopied = false;
+  let textarea;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    legacyCopied = document.execCommand('copy');
+  } catch {}
+  finally { textarea?.remove(); }
+  if (legacyCopied) return Promise.resolve(true);
+  if (!clipboardWrite) return Promise.resolve(false);
+  return Promise.resolve(clipboardWrite).then(() => true, () => false);
+}
 function beforeUnload(event) {
   event.preventDefault();
   event.returnValue = true;
@@ -269,6 +294,15 @@ frame.addEventListener('load', () => {
 window.addEventListener('message', async (event) => {
   if (!started || !channel || event.origin !== origin || event.source !== frame.contentWindow) return;
   const value = event.data;
+  if (ready && value?.type === 'llmroute:studio:clipboard-write-request' &&
+      typeof value.requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.requestId) &&
+      typeof value.text === 'string' && value.text.length <= 1000000) {
+    const currentChannel = channel;
+    const ok = await writeShellClipboardText(value.text);
+    if (channel === currentChannel && ready)
+      frame.contentWindow.postMessage({ type: 'llmroute:studio:clipboard-write-result', requestId: value.requestId, ok }, origin);
+    return;
+  }
   if (!value || value.channel !== channel) return;
   if (value.type === 'llmroute:studio:ready' && typeof value.dirty === 'boolean') {
     ready = true;

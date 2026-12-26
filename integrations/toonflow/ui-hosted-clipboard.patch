@@ -19,7 +19,7 @@ diff --git a/apps/web/src/lib/clipboard.ts b/apps/web/src/lib/clipboard.ts
 index 1a185d5..b800108 100644
 --- a/apps/web/src/lib/clipboard.ts
 +++ b/apps/web/src/lib/clipboard.ts
-@@ -109,8 +109,42 @@ export async function writeClipboardImage(image: Blob): Promise<void> {
+@@ -109,8 +109,63 @@ export async function writeClipboardImage(image: Blob): Promise<void> {
    if (!navigator.clipboard?.write) throw new Error("当前环境不支持写入剪贴板图片");
    await navigator.clipboard.write([new ClipboardItem({ "image/png": await imagePngBlob(image) })]);
  }
@@ -51,9 +51,30 @@ index 1a185d5..b800108 100644
 +    if (data.code !== 200) throw new Error(data.message || "写入剪贴板失败");
 +    return;
 +  }
-+  // In hosted cross-origin iframes, some Chromium builds resolve writeText without
-+  // replacing the system clipboard. Keep the legacy copy inside the click gesture first.
-+  if (window.parent !== window && writeClipboardTextWithLegacyApi(text)) return;
++  if (window.parent !== window) {
++    const workspace = /^studio-[a-z0-9]{20,64}\.(.+)$/.exec(window.location.hostname);
++    if (workspace) {
++      const parentOrigin = `https://studio.${workspace[1]}`;
++      const requestId = crypto.randomUUID();
++      const copied = await new Promise<boolean>((resolve) => {
++        const timeout = window.setTimeout(() => finish(false), 3000);
++        function finish(ok: boolean) {
++          window.clearTimeout(timeout);
++          window.removeEventListener("message", receive);
++          resolve(ok);
++        }
++        function receive(event: MessageEvent) {
++          if (event.origin !== parentOrigin || event.source !== window.parent) return;
++          const data = event.data;
++          if (data?.type !== "llmroute:studio:clipboard-write-result" || data.requestId !== requestId || typeof data.ok !== "boolean") return;
++          finish(data.ok);
++        }
++        window.addEventListener("message", receive);
++        window.parent.postMessage({ type: "llmroute:studio:clipboard-write-request", requestId, text }, parentOrigin);
++      });
++      if (copied) return;
++    }
++  }
 +  try {
 +    if (navigator.clipboard?.writeText) {
 +      await navigator.clipboard.writeText(text);

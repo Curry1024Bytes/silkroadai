@@ -85,7 +85,14 @@ function request(action: string, method = 'POST', overrides: Record<string, stri
 function ctx(action: string) {
     return { params: Promise.resolve({ action }) };
 }
-type FrameMessage = { type: string; channel: string; requestId?: string; dirty?: boolean; ok?: boolean };
+type FrameMessage = {
+    type: string;
+    channel?: string;
+    requestId?: string;
+    dirty?: boolean;
+    ok?: boolean;
+    text?: string;
+};
 type BrowserEvent = { data?: FrameMessage; origin?: string; source?: object; preventDefault: () => void };
 async function shellBrowser(replies: string[], checkpointReplies: Array<{ state: string; captured?: boolean }> = []) {
     const page = await GET(request('page', 'GET'), ctx('page'));
@@ -122,6 +129,7 @@ async function shellBrowser(replies: string[], checkpointReplies: Array<{ state:
         'cloud-state': element(),
     };
     const form = { submit: vi.fn(), append: vi.fn(), remove: vi.fn() };
+    const clipboardWriteText = vi.fn(async () => undefined);
     const poll = vi.fn(async (url: string, options: { headers: Record<string, string> }) => {
         expect(url).toBe('/_llmroute/status');
         if (options.headers['X-Toonflow-Checkpoint-Action']) {
@@ -150,9 +158,21 @@ async function shellBrowser(replies: string[], checkpointReplies: Array<{ state:
         fetch: poll,
         document: {
             getElementById: (name: keyof typeof elements) => elements[name],
-            createElement: (tag: string) => (tag === 'form' ? form : {}),
-            body: { append: vi.fn() },
+            createElement: (tag: string) =>
+                tag === 'form'
+                    ? form
+                    : {
+                          value: '',
+                          style: {} as Record<string, string>,
+                          setAttribute: vi.fn(),
+                          select: vi.fn(),
+                          setSelectionRange: vi.fn(),
+                          remove: vi.fn(),
+                      },
+            body: { append: vi.fn(), appendChild: vi.fn() },
+            execCommand: vi.fn(() => true),
         },
+        navigator: { clipboard: { writeText: clipboardWriteText } },
         location,
         confirm: vi.fn(() => true),
         AbortSignal,
@@ -179,9 +199,16 @@ async function shellBrowser(replies: string[], checkpointReplies: Array<{ state:
         location,
         listeners,
         messages: frameWindow.postMessage,
-        message(data: FrameMessage, overrides: Partial<BrowserEvent> = {}) {
-            listeners.get('message')?.({ data, origin, source: frameWindow, preventDefault: vi.fn(), ...overrides });
+        async message(data: FrameMessage, overrides: Partial<BrowserEvent> = {}) {
+            await listeners.get('message')?.({
+                data,
+                origin,
+                source: frameWindow,
+                preventDefault: vi.fn(),
+                ...overrides,
+            });
         },
+        clipboardWriteText,
         timeout(delay: number) {
             const entry = [...timeouts].find(([, timer]) => timer.delay === delay);
             expect(entry).toBeDefined();
@@ -452,6 +479,26 @@ describe('studio shell route', () => {
         expect(elements.studio.style.display).toBe('block');
         expect(elements.waiting.style.display).toBe('none');
         expect(elements.save.hidden).toBe(false);
+    });
+
+    it('writes hosted iframe clipboard requests in the trusted shell and ignores other sources', async () => {
+        const browser = await shellBrowser(['ready']);
+        browser.elements.studio.dispatch('load');
+        const { channel } = browser.messages.mock.calls[0][0];
+        await browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+        browser.clipboardWriteText.mockRejectedValueOnce(new Error('Clipboard API denied'));
+
+        const request = { type: 'llmroute:studio:clipboard-write-request', requestId: checkpointId, text: '消息内容' };
+        await browser.message(request, { origin: 'https://attacker.test' });
+        await browser.message(request, { source: {} });
+        expect(browser.clipboardWriteText).not.toHaveBeenCalled();
+
+        await browser.message(request);
+        expect(browser.clipboardWriteText).toHaveBeenCalledWith('消息内容');
+        expect(browser.messages).toHaveBeenLastCalledWith(
+            { type: 'llmroute:studio:clipboard-write-result', requestId: checkpointId, ok: true },
+            'https://' + host,
+        );
     });
 
     it('offers a retry when the iframe does not send its ready handshake', async () => {
