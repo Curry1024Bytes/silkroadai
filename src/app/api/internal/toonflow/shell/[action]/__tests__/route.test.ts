@@ -481,7 +481,7 @@ describe('studio shell route', () => {
         expect(elements.save.hidden).toBe(false);
     });
 
-    it('writes hosted iframe clipboard requests in the trusted shell and ignores other sources', async () => {
+    it('reports a clipboard API rejection instead of treating the legacy copy command as success', async () => {
         const browser = await shellBrowser(['ready']);
         browser.elements.studio.dispatch('load');
         const { channel } = browser.messages.mock.calls[0][0];
@@ -494,6 +494,25 @@ describe('studio shell route', () => {
         expect(browser.clipboardWriteText).not.toHaveBeenCalled();
 
         await browser.message(request);
+        expect(browser.clipboardWriteText).toHaveBeenCalledWith('消息内容');
+        expect(browser.messages).toHaveBeenLastCalledWith(
+            { type: 'llmroute:studio:clipboard-write-result', requestId: checkpointId, ok: false },
+            'https://' + host,
+        );
+    });
+
+    it('confirms hosted iframe clipboard writes only after the browser API resolves', async () => {
+        const browser = await shellBrowser(['ready']);
+        browser.elements.studio.dispatch('load');
+        const { channel } = browser.messages.mock.calls[0][0];
+        await browser.message({ type: 'llmroute:studio:ready', channel, dirty: false });
+
+        await browser.message({
+            type: 'llmroute:studio:clipboard-write-request',
+            requestId: checkpointId,
+            text: '消息内容',
+        });
+
         expect(browser.clipboardWriteText).toHaveBeenCalledWith('消息内容');
         expect(browser.messages).toHaveBeenLastCalledWith(
             { type: 'llmroute:studio:clipboard-write-result', requestId: checkpointId, ok: true },

@@ -123,30 +123,14 @@ let innerCheckpoint = null;
 function needsUnloadPrompt() {
   return hasLoadedWorkbench && !leaving && (dirty !== false || operation !== null);
 }
-function writeShellClipboardText(text) {
-  let clipboardWrite;
+async function writeShellClipboardText(text) {
   try {
-    if (navigator.clipboard?.writeText) clipboardWrite = navigator.clipboard.writeText(text);
-  } catch {}
-  let legacyCopied = false;
-  let textarea;
-  try {
-    textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.top = '0';
-    textarea.style.left = '0';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    textarea.setSelectionRange(0, textarea.value.length);
-    legacyCopied = document.execCommand('copy');
-  } catch {}
-  finally { textarea?.remove(); }
-  if (legacyCopied) return Promise.resolve(true);
-  if (!clipboardWrite) return Promise.resolve(false);
-  return Promise.resolve(clipboardWrite).then(() => true, () => false);
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 function beforeUnload(event) {
   event.preventDefault();
