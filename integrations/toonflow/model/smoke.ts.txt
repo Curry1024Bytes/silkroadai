@@ -114,6 +114,7 @@ try {
   const picker = (await listMediaModels()).filter(item=>item.type === "video");
   assert.equal(picker.length,4);
   assert.equal(media[0].models.find(item => item.id === "sd-2.5-flash")?.audio, true);
+  assert.deepEqual(media[0].models.find(item => item.id === "sd-2.5-flash")?.mode, ["text", "singleImage"]);
   assert.ok(picker.every(item=>item.supportsPrice));
   assert.deepEqual(picker[1].durationResolutionMap![0].resolution,["1080p"]);
   assert.equal(picker[1].durationResolutionMap![0].duration.at(-1),30);
@@ -167,6 +168,8 @@ try {
   assert.equal(requests.filter(item=>item.startsWith("POST")).length,5);
   await provider.generateVideo!({model:wan.modelId,prompt:wan.prompt,duration:wan.duration,resolution:wan.resolution,ratio:wan.ratio});
   assert.deepEqual(videoSubmissions[1],{model:wan.modelId,prompt:"test",duration:20,resolution:"1080p",aspect_ratio:"9:16"});
+  await provider.generateVideo!({model:"sd-2.5-flash",prompt:"test",duration:4,resolution:"480p",ratio:"16:9",other:{referenceImageUrl:"https://example.org/frame.png"}});
+  assert.deepEqual(videoSubmissions[2],{model:"sd-2.5-flash",prompt:"test",duration:4,resolution:"480p",aspect_ratio:"16:9",references:[{type:"image",role:"reference",url:"https://example.org/frame.png"}]});
   imageSubmitFails = true;
   const requestsBeforeFailure = requests.length;
   await assert.rejects(provider.generateImage!({model:"gpt-image-2",prompt:"test",size:"1K",ratio:"1:1"}), /提交结果未知/);

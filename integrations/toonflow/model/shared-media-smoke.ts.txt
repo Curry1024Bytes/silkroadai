@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
+import { getMediaProvider, loadMediaProviderSource } from "@/utils/media/provider";
+import { sharedAccess } from "@/utils/llmroute/shared";
+
+const workspaceKey = "w" + "a".repeat(32);
+const imagePath = "workspaces/story/frame.png";
+const imageBytes = Buffer.from("AQID", "base64");
+const imageSha256 = createHash("sha256").update(imageBytes).digest("hex");
+const signedUrl = "https://objects.example.test/private/frame.png?signature=fixture";
+let signRequests = 0;
+let modelRequests = 0;
+let submittedPayload: Record<string, unknown> | undefined;
+
+const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(request) {
+  const url = new URL(request.url);
+  const prefix = `/${workspaceKey}/`;
+  assert.ok(url.pathname.startsWith(prefix));
+  const action = url.pathname.slice(prefix.length);
+  if (action === "open") {
+    return Response.json({ revision: 1, quota: 1024, entries: [{
+      path: imagePath, kind: "media", size: imageBytes.length, sha256: imageSha256, content: null, mtime_ms: Date.now(),
+    }] });
+  }
+  if (action === "sign") {
+    const body = await request.json() as { path: string; sha256: string };
+    assert.deepEqual(body, { path: imagePath, sha256: imageSha256 });
+    signRequests++;
+    return Response.json({ url: signedUrl });
+  }
+  return new Response(null, { status: 404 });
+} });
+
+const model = Bun.serve({ unix: "/run/toonflow/model-api.sock", async fetch(request) {
+  const url = new URL(request.url);
+  assert.ok(url.pathname.startsWith(`/${workspaceKey}/v1/`));
+  assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
+  assert.equal(request.method, "GET");
+  assert.equal(url.pathname.slice(workspaceKey.length + 2), "/v1/models");
+  modelRequests++;
+  return Response.json({ data: [{
+    id: "sd-2.5-flash", modality: "video", audio: true,
+    video_options: [{ resolution: "480p", min_seconds: 4, max_seconds: 15, ratios: ["16:9"], unit: "cny_per_second", rate: 0.5 }],
+  }] });
+} });
+
+try {
+  const response = new EventEmitter() as EventEmitter & { destroyed: boolean };
+  response.destroyed = false;
+  let workspaceRun: Promise<void> | undefined;
+  await sharedAccess({
+    method: "GET",
+    path: "/api/ai/media/models",
+    get: (name: string) => name === "x-llmroute-workspace" ? workspaceKey : "",
+  } as never, response as never, () => {
+    workspaceRun = (async () => {
+    const info = await getMediaProvider("llmRoute");
+    const provider = await loadMediaProviderSource(info.source, {}, undefined, async (input, init) => {
+      const request = new Request(input, init);
+      assert.equal(new URL(request.url).pathname, "/v1/videos");
+      assert.equal(request.method, "POST");
+      submittedPayload = await request.json() as Record<string, unknown>;
+      return Response.json({ error: { message: "intentional no-charge smoke stop" } }, { status: 402 });
+    }, undefined, async () => undefined);
+
+    await assert.rejects(provider.generateVideo!({
+      model: "sd-2.5-flash",
+      prompt: "canvas reference smoke",
+      duration: 4,
+      resolution: "480p",
+      ratio: "16:9",
+      images: [{ type: "base64", mimeType: "image/png", data: "AQID", name: imagePath }],
+    }), /HTTP 402/);
+    })();
+  });
+  await workspaceRun;
+
+  assert.equal(modelRequests, 1);
+  assert.equal(signRequests, 1);
+  assert.deepEqual(submittedPayload?.references, [{ type: "image", role: "reference", url: signedUrl }]);
+  console.log("Shared workspace canvas image -> storage.sock authorization -> signed URL -> mocked video request passed (no upstream request)");
+} finally {
+  storage.stop(true);
+  model.stop(true);
+}

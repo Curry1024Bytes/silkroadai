@@ -71,6 +71,24 @@ class SharedStore:
         require(value is not None and len(value) == entry['size'] and digest(value) == sha, 'corrupt_media')
         return value
 
+    def sign_media(self, key, path, sha):
+        path = str(document_path(path))
+        require(SHA256.fullmatch(sha), 'invalid_digest')
+        require(PurePosixPath(path).suffix.lower() in {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic', '.tiff'}, 'invalid_media_reference')
+        with self.connect() as db:
+            row = self.workspace(db, key)
+            entry = db.execute('''SELECT kind, size, sha256 FROM toonflow_shared_entries
+                WHERE workspace_id=%s AND tenant_id=%s AND user_id=%s AND path=%s''',
+                               (*identity(row), path)).fetchone()
+            require(entry is not None and entry['kind'] == 'media' and entry['sha256'] == sha,
+                    'unknown_media')
+            require(0 < entry['size'] <= 100 * 1024**2, 'invalid_media_reference')
+            object_key = self.media_key(row, entry['sha256'])
+        url = self.storage.backend.presign_get(object_key)
+        require(isinstance(url, str) and url.startswith('https://') and len(url) <= 8192,
+                'storage_sign_failed')
+        return {'url': url}
+
     def prepare(self, row, item, media=None):
         path = document_path(item['path'])
         modified = item['mtime_ms']

@@ -163,6 +163,19 @@ class CosBackend:
         except Exception:
             raise StorageError("storage_write_failed") from None
 
+    def presign_get(self, key, expires=900):
+        """Create a short-lived GET capability for one already-authorized object."""
+        require(isinstance(expires, int) and 60 <= expires <= 1800, "storage_invalid_expiry")
+        try:
+            return self.client.get_presigned_url(
+                Bucket=self.bucket,
+                Key=key,
+                Method="GET",
+                Expired=expires,
+            )
+        except Exception:
+            raise StorageError("storage_sign_failed") from None
+
 
 class WorkspaceStorage:
     def __init__(self, backend, prefix, node_id, owner=(1000, 1000), budget=None):

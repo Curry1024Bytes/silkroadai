@@ -63,6 +63,67 @@ class SharedGatewayTests(unittest.TestCase):
             SharedStore.check_tree({'storage_quota_bytes': 10}, {'assets': {'size': 11}})
 
 
+class SharedMediaSigningTests(unittest.TestCase):
+    def make_store(self, *, entry=None, workspace=True):
+        workspace_id, tenant_id, user_id = uuid4(), uuid4(), uuid4()
+        row = {'id': workspace_id, 'tenant_id': tenant_id, 'user_id': user_id}
+        self.entry_parameters = None
+
+        class Result:
+            def __init__(self, value):
+                self.value = value
+
+            def fetchone(self):
+                return self.value
+
+        class Database:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(inner, query, parameters):
+                if 'SELECT w.*' in query:
+                    return Result(row if workspace else None)
+                self.entry_parameters = parameters
+                return Result(entry)
+
+        backend = MemoryBackend()
+        storage = type('Storage', (), {'prefix': PREFIX, 'backend': backend})()
+        return SharedStore(Database, storage, str(uuid4())), row, backend
+
+    def test_signs_only_a_current_workspace_media_record(self):
+        content = b'GIF image bytes'
+        sha = digest(content)
+        entry = {'kind': 'media', 'size': len(content), 'sha256': sha}
+        store, row, backend = self.make_store(entry=entry)
+
+        signed = store.sign_media('w' + uuid4().hex, 'workspaces/story/frame.gif', sha)
+
+        expected_key = f'{PREFIX}/shared/{row["id"].hex}/{sha}'
+        self.assertIn(expected_key, signed['url'])
+        self.assertIn('expires=900', signed['url'])
+        self.assertEqual(self.entry_parameters, (row['id'], row['tenant_id'], row['user_id'], 'workspaces/story/frame.gif'))
+        self.assertEqual(backend.created, [])
+
+    def test_rejects_untrusted_or_unavailable_media_without_signing(self):
+        sha = digest(b'image')
+        store, _, backend = self.make_store(entry={'kind': 'media', 'size': 5, 'sha256': sha}, workspace=False)
+        with self.assertRaisesRegex(StorageError, 'unknown_workspace'):
+            store.sign_media('w' + uuid4().hex, 'workspaces/story/frame.png', sha)
+        self.assertEqual(backend.created, [])
+
+        store, _, backend = self.make_store(entry={'kind': 'document', 'size': 5, 'sha256': sha})
+        with self.assertRaisesRegex(StorageError, 'invalid_media_reference'):
+            store.sign_media('w' + uuid4().hex, 'settings.json', sha)
+        with self.assertRaisesRegex(StorageError, 'invalid_digest'):
+            store.sign_media('w' + uuid4().hex, 'workspaces/story/frame.png', 'invalid')
+        with self.assertRaisesRegex(StorageError, 'unknown_media'):
+            store.sign_media('w' + uuid4().hex, 'workspaces/story/frame.png', digest(b'foreign'))
+        self.assertEqual(backend.created, [])
+
+
 @unittest.skipUnless(os.getenv('STUDIO_STORAGE_TEST_DATABASE_URL'), 'requires an isolated PostgreSQL database')
 class SharedStorageTests(unittest.TestCase):
     def connect(self):
@@ -166,6 +227,18 @@ class SharedStorageTests(unittest.TestCase):
         entries = {entry['path']: entry for entry in self.store.open(self.key)['entries']}
         self.assertNotIn(source, entries)
         self.assertEqual(entries[change['path']]['size'], 5)
+
+    def test_sign_media_requires_current_workspace_owned_image(self):
+        import_workspace(self.store, self.key)
+        sha = digest(b'image')
+        signed = self.store.sign_media(self.key, 'workspaces/中文项目/frame.png', sha)
+        self.assertIn('expires=900', signed['url'])
+        with self.assertRaisesRegex(StorageError, 'unknown_media'):
+            self.store.sign_media(self.key, 'workspaces/中文项目/frame.png', digest(b'foreign'))
+        with self.assertRaisesRegex(StorageError, 'invalid_media_reference'):
+            self.store.sign_media(self.key, 'workspaces/中文项目/分镜.json', sha)
+        with self.assertRaisesRegex(StorageError, 'unknown_workspace'):
+            self.store.sign_media('w' + uuid4().hex, 'workspaces/中文项目/frame.png', sha)
 
     def test_reject_changed_or_corrupt_snapshot(self):
         blob = self.storage.base_key(self.record) + '/blobs/' + digest(b'image')

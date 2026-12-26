@@ -13,6 +13,7 @@ function mockContext() {
     return {
         config: { imageApiKey: 'Bearer sk-image-example', videoApiKey: 'sk-video-example' },
         saveTaskData,
+        signWorkspaceMedia: vi.fn(async (_path: string, _base64: string) => ''),
         tool: { fetch, errorMessage: (value: unknown) => JSON.stringify(value) ?? '' },
     };
 }
@@ -213,11 +214,111 @@ describe('LLmRoute Toonflow provider', () => {
         expect(context.saveTaskData).not.toHaveBeenCalled();
     });
 
-    it('rejects a local video reference before issuing a request', async () => {
+    it('signs one canvas reference through the current workspace bridge', async () => {
         const context = mockContext();
-        const request = { ...videoRequest, images: [{ type: 'base64' as const, mimeType: 'image/png', data: 'AQID' }] };
+        const path = 'workspaces/story/frame.png';
+        const base64 = 'AQID';
+        const url = 'https://objects.example.test/private/frame.png?signature=short-lived';
+        context.signWorkspaceMedia.mockResolvedValueOnce(url);
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
 
-        await expect(provider.generateVideo.call(context, request)).rejects.toThrow('公网 HTTPS');
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            prompt: '参考 @image1 的构图',
+            images: [{ type: 'base64', mimeType: 'image/png', data: base64, name: path }],
+        });
+
+        expect(context.signWorkspaceMedia).toHaveBeenCalledOnce();
+        expect(context.signWorkspaceMedia).toHaveBeenCalledWith(path, base64);
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({
+                body: JSON.stringify({
+                    model: videoRequest.model,
+                    prompt: '参考 @image1 的构图',
+                    duration: 4,
+                    resolution: '720p',
+                    aspect_ratio: '16:9',
+                    references: [{ type: 'image', role: 'reference', url }],
+                }),
+            }),
+        );
+    });
+
+    it('forwards sd-2.5-flash with a signed canvas reference', async () => {
+        const context = mockContext();
+        const path = 'workspaces/story/frame.png';
+        const url = 'https://objects.example.test/private/frame.png?signature=short-lived';
+        context.signWorkspaceMedia.mockResolvedValueOnce(url);
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            model: 'sd-2.5-flash',
+            resolution: '480p',
+            images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID', name: path }],
+        });
+
+        expect(context.signWorkspaceMedia).toHaveBeenCalledWith(path, 'AQID');
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({
+                body: JSON.stringify({
+                    model: 'sd-2.5-flash',
+                    prompt: videoRequest.prompt,
+                    duration: 4,
+                    resolution: '480p',
+                    aspect_ratio: '16:9',
+                    references: [{ type: 'image', role: 'reference', url }],
+                }),
+            }),
+        );
+    });
+
+    it('rejects multiple canvas references and a canvas/manual URL conflict before generation', async () => {
+        const context = mockContext();
+        const canvasImage = {
+            type: 'base64' as const,
+            mimeType: 'image/png',
+            data: 'AQID',
+            name: 'workspaces/story/frame.png',
+        };
+        const twoImages = { ...videoRequest, images: [canvasImage, canvasImage] };
+        await expect(provider.generateVideo.call(context, twoImages)).rejects.toThrow('一张参考图');
+
+        const conflict = {
+            ...videoRequest,
+            images: [canvasImage],
+            other: { referenceImageUrl: 'https://images.example.test/manual.png' },
+        };
+        await expect(provider.generateVideo.call(context, conflict)).rejects.toThrow('不能同时使用两种方式');
+        expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
+        expect(context.tool.fetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects a pathless canvas image and an insecure manual URL before generation', async () => {
+        const context = mockContext();
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID' }],
+            }),
+        ).rejects.toThrow('当前工作区');
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                other: { referenceImageUrl: 'http://images.example.test/frame.png' },
+            }),
+        ).rejects.toThrow('HTTPS');
+        expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
         expect(context.tool.fetch).not.toHaveBeenCalled();
     });
 });

@@ -205,6 +205,13 @@ export function current() {
 }
 export function dataRoot(fallback: string) { return shared ? current().root : fallback; }
 export function catalogKey() { return shared ? current().key : "legacy"; }
+export async function signWorkspaceMedia(path: string, sha256: string) {
+  if (!shared) throw unavailable(403);
+  const response = await storage(current().key, "sign", { path, sha256 });
+  const result = await response.json() as { url?: unknown };
+  if (typeof result.url !== "string") throw unavailable();
+  return result.url;
+}
 export async function sharedWrite(action?: () => Promise<void>) {
   if (!shared) return action?.();
   const space = current();

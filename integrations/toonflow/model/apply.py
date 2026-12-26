@@ -144,7 +144,7 @@ def managed_media_source():
     source = configure_hosted_images(source)
     source = configure_hosted_audio(source)
     # The hosted picker supplies the selected spec. Only Portal can authorize it.
-    source = replace_once(source, "        if (request.model !== 'sd-2-mini') throw new Error('请选择 sd-2-mini。');\n", "")
+    source = replace_once(source, "        if (request.model !== 'sd-2-mini' && !this.signWorkspaceMedia) throw new Error('请选择 sd-2-mini。');\n", "")
     start = source.index("        const resolution = request.resolution ??")
     end = source.index("        const key = keyFor();", start)
     source = source[:start] + source[end:]
@@ -230,8 +230,23 @@ def apply(root):
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
         ('import { createHash } from "node:crypto";', 'import { createHash, randomUUID } from "node:crypto";'),
-        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, hostedImageSpec, hostedImages, hostedAudioModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { shared } from "@/utils/llmroute/shared";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, hostedImageSpec, hostedImages, hostedAudioModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
         ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID }, llmrouteImageSpec: hostedImageSpec } : {}),\n  }, { codeGeneration:'),
+        ('  const provider = {\n    ...definition,', '''  const provider = {
+    ...definition,
+    ...(hostedEnabled() && shared ? {
+      signWorkspaceMedia: async (path: string, data: string) => {
+        if (typeof path !== "string" || !path || typeof data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          invalid("画布参考图片无效");
+        }
+        const bytes = Buffer.from(data, "base64");
+        if (!bytes.length || bytes.length > 100 * 1024 * 1024 || bytes.toString("base64") !== data) {
+          invalid("画布参考图片无效或超过 100 MiB");
+        }
+        return shared.signWorkspaceMedia(path, createHash("sha256").update(bytes).digest("hex"));
+      },
+    } : {}),'''),
+
         ('export async function getMediaProvider(id: string) {', '''export async function getMediaProvider(id: string) {
   if (hostedEnabled()) {
     if (id !== "llmRoute") invalid("当前工作台只支持 LLmRoute 统一模型供应商", 403);

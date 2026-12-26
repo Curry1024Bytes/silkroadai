@@ -35,6 +35,8 @@ class StorageHandler(BaseHTTPRequestHandler):
                 data = store.open(key)
             elif action == 'read':
                 data = store.read(key, body['sha256'])
+            elif action == 'sign':
+                data = store.sign_media(key, body['path'], body['sha256'])
             elif action == 'commit':
                 data = store.commit(key, body['revision'], body['changes'], body['removed'])
             else:
@@ -42,7 +44,8 @@ class StorageHandler(BaseHTTPRequestHandler):
             payload = data if isinstance(data, bytes) else json.dumps(data, separators=(',', ':')).encode()
         except StorageError as exc:
             self.send_error({'quota_exceeded': 413, 'stale_revision': 409, 'unknown_workspace': 403,
-                             'too_large': 413, 'unknown_media': 404}.get(str(exc), 503))
+                             'too_large': 413, 'unknown_media': 404, 'storage_invalid_path': 400, 'invalid_digest': 400,
+                             'invalid_media_reference': 400, 'invalid_root': 400}.get(str(exc), 503))
             return
         except (TypeError, ValueError, KeyError):
             self.send_error(400)

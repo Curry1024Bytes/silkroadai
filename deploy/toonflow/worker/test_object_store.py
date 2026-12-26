@@ -35,6 +35,9 @@ class MemoryBackend:
         self.created.append(key)
         return True
 
+    def presign_get(self, key, expires=900):
+        return f'https://objects.example.test/{key}?expires={expires}'
+
 
 class WorkspaceStorageTests(unittest.TestCase):
     def setUp(self):
@@ -187,6 +190,21 @@ class CosBackendTests(unittest.TestCase):
         self.assertTrue(backend.create('private/object', b'data'))
         self.assertEqual(backend.client.request['ForbidOverwrite'], 'true')
         self.assertTrue(backend.client.request['EnableMD5'])
+
+    def test_presigns_only_get_with_bounded_expiry(self):
+        class Client:
+            def get_presigned_url(self, **kwargs):
+                self.request = kwargs
+                return 'https://objects.example.test/private.png?signature=fixture'
+
+        backend = CosBackend.__new__(CosBackend)
+        backend.client = Client()
+        backend.bucket = 'fixture-1234567890'
+        self.assertIn('signature=fixture', backend.presign_get('creative-studio/v1/shared/a/image'))
+        self.assertEqual(backend.client.request['Method'], 'GET')
+        self.assertEqual(backend.client.request['Expired'], 900)
+        with self.assertRaisesRegex(StorageError, 'storage_invalid_expiry'):
+            backend.presign_get('creative-studio/v1/shared/a/image', expires=30)
 
 
 if __name__ == '__main__':

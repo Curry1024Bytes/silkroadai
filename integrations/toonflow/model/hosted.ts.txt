@@ -172,7 +172,8 @@ export async function hostedAudioPrice(modelId: string, fresh: boolean) {
 // Keep provider code immutable. Only data from this workspace's catalog enters the picker.
 export function hostedVideoModels() {
   return scopedCatalog().items.filter(item => item.modality === "video").map(item => ({
-    id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "video", mode: ["text"],
+    id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "video",
+    mode: item.supports_reference === false ? ["text"] : ["text", "singleImage"],
     ...(item.audio !== undefined ? { audio: item.audio } : {}),
     durationResolutionMap: item.video_options!.map(spec => ({
       duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),

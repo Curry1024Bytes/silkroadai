@@ -95,6 +95,20 @@ jobs:
                   docker run --rm --platform linux/amd64 --network none --read-only \
                     --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/catalog-smoke.ts.txt,dst=/app/catalog-smoke.ts,readonly" \
                     --entrypoint bun "$BUILD_IMAGE" /app/catalog-smoke.ts
+                  docker run --rm --platform linux/amd64 --network none --read-only --tmpfs /tmp \
+                    --env TOONFLOW_LLMROUTE_HOSTED=true \
+                    --env TOONFLOW_SHARED_RUNTIME=false \
+                    --env TOONFLOW_DATA_DIR=/tmp/toonflow-managed \
+                    --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/smoke.ts.txt,dst=/app/apps/server/src/managed-model-smoke.ts,readonly" \
+                    --entrypoint bun "$BUILD_IMAGE" --cwd apps/server run src/managed-model-smoke.ts
+                  docker run --rm --platform linux/amd64 --network none --read-only \
+                    --tmpfs /run/toonflow:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700 \
+                    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,uid=1000,gid=1000,mode=0700 \
+                    --env TOONFLOW_LLMROUTE_HOSTED=true \
+                    --env TOONFLOW_SHARED_RUNTIME=true \
+                    --env TOONFLOW_DATA_DIR=/tmp/toonflow-managed \
+                    --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/shared-media-smoke.ts.txt,dst=/app/apps/server/src/shared-media-smoke.ts,readonly" \
+                    --entrypoint bun "$BUILD_IMAGE" --cwd apps/server run src/shared-media-smoke.ts
                   docker run --rm --platform linux/amd64 --network none --read-only \
                     --env TOONFLOW_SHARED_RUNTIME=false \
                     --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/shared-error-smoke.ts.txt,dst=/app/apps/server/src/shared-error-smoke.ts,readonly" \

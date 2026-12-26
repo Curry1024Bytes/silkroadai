@@ -1,6 +1,6 @@
 type MediaInput =
     | { type: 'url'; url: string }
-    | { type: 'base64'; data: string; mimeType: string }
+    | { type: 'base64'; data: string; mimeType: string; name?: string }
     | { type: 'binary'; data: Uint8Array; mimeType: string };
 
 type MediaRequest = { model: string; prompt: string; images?: MediaInput[]; ratio?: string };
@@ -24,6 +24,7 @@ type Task = { kind: 'image' | 'video'; taskId: string };
 type ProviderContext = {
     config: Record<string, unknown>;
     signal?: AbortSignal;
+    signWorkspaceMedia?: (path: string, base64: string) => Promise<string>;
     saveTaskData?: (data: Task) => Promise<void>;
     tool: { fetch: typeof fetch; errorMessage: (value: unknown) => string };
 };
@@ -173,6 +174,21 @@ function inputImageUrl(input: MediaInput): string {
     const encoded = input.type === 'binary' ? Buffer.from(input.data).toString('base64') : input.data;
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('参考图片的 base64 内容无效。');
     return `data:${input.mimeType};base64,${encoded}`;
+}
+
+async function workspaceImageUrl(context: ProviderContext, input: MediaInput): Promise<string> {
+    if (input.type !== 'base64' || typeof input.name !== 'string' || !input.name.trim()) {
+        throw new Error('画布参考图必须来自当前工作区中的图片文件。');
+    }
+    if (
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(input.data) ||
+        input.data.length % 4 === 1 ||
+        input.data.length > Math.ceil(maxAssetBytes / 3) * 4
+    ) {
+        throw new Error('画布参考图片的内容无效或超过 100 MiB。');
+    }
+    if (!context.signWorkspaceMedia) throw new Error('当前工作区暂不能安全读取画布参考图，请重新进入工作台。');
+    return publicHttpsUrl(await context.signWorkspaceMedia(input.name, input.data));
 }
 
 function imageAssets(result: unknown) {
@@ -341,9 +357,9 @@ export default {
         return waitForTask(this, task, key);
     },
     async generateVideo(this: ProviderContext, request: VideoRequest) {
-        if (request.model !== 'sd-2-mini') throw new Error('请选择 sd-2-mini。');
+        if (request.model !== 'sd-2-mini' && !this.signWorkspaceMedia) throw new Error('请选择 sd-2-mini。');
         if (
-            request.images?.length ||
+            (request.images?.length ?? 0) > 1 ||
             request.firstFrame ||
             request.lastFrame ||
             request.videos?.length ||
@@ -354,7 +370,10 @@ export default {
         }
         const input = request.other?.referenceImageUrl;
         if (input != null && typeof input !== 'string') throw new Error('参考图地址须为 HTTPS URL。');
-        const reference = input?.trim() ? publicHttpsUrl(input.trim()) : undefined;
+        const manualReference = input?.trim() ? publicHttpsUrl(input.trim()) : undefined;
+        if (request.images?.length && manualReference)
+            throw new Error('请只选择一张画布参考图，或填写参考图 HTTPS 地址，不能同时使用两种方式。');
+        const reference = request.images?.[0] ? await workspaceImageUrl(this, request.images[0]) : manualReference;
         const audioInput = request.other?.referenceAudioUrl;
         if (audioInput != null && typeof audioInput !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
         const referenceAudio = audioInput?.trim() ? publicHttpsUrl(audioInput.trim()) : undefined;
