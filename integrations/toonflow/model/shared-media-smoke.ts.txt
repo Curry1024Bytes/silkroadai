@@ -63,6 +63,7 @@ try {
       submittedPayload = await request.json() as Record<string, unknown>;
       return Response.json({ error: { message: "intentional no-charge smoke stop" } }, { status: 402 });
     }, undefined, async () => undefined);
+    assert.equal(typeof provider.signWorkspaceMedia, "function");
 
     await assert.rejects(provider.generateVideo!({
       model: "sd-2.5-flash",

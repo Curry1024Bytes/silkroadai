@@ -230,7 +230,7 @@ def apply(root):
     media = "apps/server/src/utils/media/provider.ts"
     edit(media, [
         ('import { createHash } from "node:crypto";', 'import { createHash, randomUUID } from "node:crypto";'),
-        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { shared } from "@/utils/llmroute/shared";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, hostedImageSpec, hostedImages, hostedAudioModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
+        ('import { convertAudio } from "@/utils/media/audioProcessor";', 'import { convertAudio } from "@/utils/media/audioProcessor";\nimport { shared, signWorkspaceMedia } from "@/utils/llmroute/shared";\nimport { hostedEnabled, hostedMediaAvailable, hostedMediaLabel, hostedMediaSource, hostedVideoModels, hostedImageSpec, hostedImages, hostedAudioModels, refreshHostedCatalog } from "@/utils/llmroute/hosted";'),
         ('    AbortController, AbortSignal, setTimeout, clearTimeout,\n  }, { codeGeneration:', '    AbortController, AbortSignal, setTimeout, clearTimeout,\n    ...(hostedEnabled() ? { crypto: { randomUUID }, llmrouteImageSpec: hostedImageSpec } : {}),\n  }, { codeGeneration:'),
         ('  const provider = {\n    ...definition,', '''  const provider = {
     ...definition,
@@ -243,7 +243,7 @@ def apply(root):
         if (!bytes.length || bytes.length > 100 * 1024 * 1024 || bytes.toString("base64") !== data) {
           invalid("画布参考图片无效或超过 100 MiB");
         }
-        return shared.signWorkspaceMedia(path, createHash("sha256").update(bytes).digest("hex"));
+        return signWorkspaceMedia(path, createHash("sha256").update(bytes).digest("hex"));
       },
     } : {}),'''),
 
