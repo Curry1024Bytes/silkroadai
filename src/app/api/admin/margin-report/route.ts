@@ -4,6 +4,7 @@ import { unauthorizedResponse } from '@/lib/admin-auth';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { buildActualMargin, type MarginChargeDetail } from '@/lib/billing/actual-margin';
 import { loadMarginEvents, MarginSourceError } from '@/lib/billing/margin-source';
+import { buildProfitOverview, buildProfitTransactions, type PartnerMarginEvent } from '@/lib/billing/profit-overview';
 import { prisma } from '@/lib/db';
 import {
     isSdSpecialLegacyModel,
@@ -41,7 +42,10 @@ export async function GET(request: NextRequest) {
 
     try {
         const [users, catalog, groupRows, replicas] = await Promise.all([
-            prisma.user.findMany({ where: { newapi_user_id: { not: null } }, select: { newapi_user_id: true } }),
+            prisma.user.findMany({
+                where: { newapi_user_id: { not: null } },
+                select: { id: true, newapi_user_id: true, tenant_id: true, email: true, nickname: true },
+            }),
             prisma.catalogModel.findMany({
                 where: { enabled: true, archived: false },
                 select: { slug: true, display_name: true, upstream_map: true },
@@ -57,6 +61,44 @@ export async function GET(request: NextRequest) {
             users.flatMap(({ newapi_user_id: id }) => (id == null ? [] : [id])),
             start,
             end,
+        );
+        const tenantIds = [...new Set(users.flatMap((user) => (user.tenant_id ? [user.tenant_id] : [])))];
+        const userIds = users.map((user) => user.id);
+        const tenants =
+            tenantIds.length || userIds.length
+                ? await prisma.tenant.findMany({
+                      where: {
+                          OR: [
+                              ...(tenantIds.length ? [{ id: { in: tenantIds } }] : []),
+                              ...(userIds.length ? [{ partner_owner_id: { in: userIds } }] : []),
+                          ],
+                      },
+                      select: { id: true, brand_name: true, partner_owner_id: true },
+                  })
+                : [];
+        const tenantsById = new Map(tenants.map((tenant) => [tenant.id, tenant]));
+        const partnerOwnerIds = new Set(
+            tenants.flatMap((tenant) => (tenant.partner_owner_id ? [tenant.partner_owner_id] : [])),
+        );
+        const ownerTenantsByUser = new Map(
+            tenants.flatMap((tenant) => (tenant.partner_owner_id ? [[tenant.partner_owner_id, tenant] as const] : [])),
+        );
+        const identities = users.flatMap((user) =>
+            user.newapi_user_id == null
+                ? []
+                : [
+                      {
+                          newapiUserId: user.newapi_user_id,
+                          tenantId: user.tenant_id,
+                          tenantName: partnerOwnerIds.has(user.id)
+                              ? (ownerTenantsByUser.get(user.id)?.brand_name ?? null)
+                              : user.tenant_id
+                                ? (tenantsById.get(user.tenant_id)?.brand_name ?? null)
+                                : null,
+                          customerLabel: user.nickname?.trim() || user.email,
+                          partnerOwner: partnerOwnerIds.has(user.id),
+                      },
+                  ],
         );
         const groupNames = new Map(groupRows.map((group) => [group.newapi_group, group.display_name]));
         const platformDescriptions = new Map(
@@ -108,6 +150,41 @@ export async function GET(request: NextRequest) {
             );
         }
 
+        const logIds = events.flatMap((event) => {
+            const id = Number(event.id);
+            return Number.isSafeInteger(id) && id > 0 ? [id] : [];
+        });
+        const partnerEvents: PartnerMarginEvent[] = [];
+        for (let i = 0; i < logIds.length; i += 4_000) {
+            const rows = await prisma.partnerRequestEvent.findMany({
+                where: { newapi_log_id: { in: logIds.slice(i, i + 4_000) } },
+                select: {
+                    newapi_log_id: true,
+                    request_id: true,
+                    retail_cny: true,
+                    wholesale_cny: true,
+                    request: {
+                        select: {
+                            owner_call: true,
+                            status: true,
+                            tenant: { select: { brand_name: true } },
+                        },
+                    },
+                },
+            });
+            partnerEvents.push(
+                ...rows.map((row) => ({
+                    logId: String(row.newapi_log_id),
+                    requestId: row.request_id,
+                    tenantName: row.request.tenant.brand_name,
+                    ownerCall: row.request.owner_call,
+                    requestStatus: row.request.status,
+                    retailCny: row.retail_cny.toString(),
+                    wholesaleCny: row.wholesale_cny.toString(),
+                })),
+            );
+        }
+
         const detailModel = params.get('model');
         const detailChannel = Number(params.get('channel'));
         const detailGroup = params.get('group');
@@ -118,8 +195,8 @@ export async function GET(request: NextRequest) {
             Number.isSafeInteger(detailChannel) &&
             detailGroup &&
             Number.isSafeInteger(detailPage);
-        const charges: MarginChargeDetail[] = [];
-        const report = buildActualMargin(
+        const allCharges: MarginChargeDetail[] = [];
+        buildActualMargin(
             events,
             tasks,
             costs,
@@ -145,14 +222,13 @@ export async function GET(request: NextRequest) {
                     };
                 },
             },
-            detail
-                ? (model, channel, group, charge) => {
-                      if (model === detailModel && channel === detailChannel && group === detailGroup)
-                          charges.push(charge);
-                  }
-                : undefined,
+            (_model, _channel, _group, charge) => allCharges.push(charge),
         );
         if (detail) {
+            const charges = allCharges.filter(
+                (charge) =>
+                    charge.model === detailModel && charge.channelId === detailChannel && charge.group === detailGroup,
+            );
             const pageSize = 25;
             charges.sort((a, b) => b.time - a.time);
             return NextResponse.json(
@@ -164,8 +240,76 @@ export async function GET(request: NextRequest) {
                 { headers: { 'Cache-Control': 'no-store' } },
             );
         }
+        const transactions = buildProfitTransactions(allCharges, partnerEvents, identities, PLATFORM_TENANT_ID);
+        if (params.get('view') === 'transactions') {
+            const selectedType = params.get('type');
+            const filtered =
+                selectedType === 'main_customer' ||
+                selectedType === 'partner_customer' ||
+                selectedType === 'partner_self'
+                    ? transactions.filter((transaction) => transaction.business === selectedType)
+                    : transactions;
+            const pageSize = 25;
+            const page = Math.min(Math.max(Number(params.get('page')) || 1, 1), 8_000);
+            filtered.sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
+            return NextResponse.json(
+                {
+                    transactions: filtered.slice((page - 1) * pageSize, page * pageSize),
+                    total: filtered.length,
+                    page,
+                    pageSize,
+                },
+                { headers: { 'Cache-Control': 'no-store' } },
+            );
+        }
+        const platformUserIds = new Set(
+            identities
+                .filter(
+                    (identity) =>
+                        !identity.partnerOwner &&
+                        (identity.tenantId == null || identity.tenantId === PLATFORM_TENANT_ID),
+                )
+                .map((identity) => String(identity.newapiUserId)),
+        );
+        const report = buildActualMargin(
+            events.filter((event) => platformUserIds.has(event.user_id)),
+            tasks.filter((task) => platformUserIds.has(task.user_id)),
+            costs,
+            start,
+            end,
+            {
+                activeModels: [...activeModels].map(([model, name]) => ({ model, name })),
+                modelKey: (model, group) =>
+                    group === SD_SPECIAL_GROUP ? (sdSpecialTaskModelForSku(model) ?? model) : model,
+                groupPresentation: (group, channel) => {
+                    const actualGroup = replicaGroups.get(JSON.stringify([group, channel])) ?? group;
+                    const description = platformDescriptions.get(actualGroup);
+                    const display = groupNames.get(actualGroup) ?? actualGroup;
+                    return {
+                        group: actualGroup === group ? display : `${display} · 客户专属`,
+                        groupName: actualGroup,
+                        groupDescription: [
+                            description === actualGroup ? null : description,
+                            actualGroup !== group && '客户专属',
+                        ]
+                            .filter(Boolean)
+                            .join(' · '),
+                    };
+                },
+            },
+        );
+        const profitOverview = buildProfitOverview(
+            transactions,
+            tz.format(new Date(start * 1_000)),
+            tz.format(new Date(lastDay * 1_000)),
+        );
         return NextResponse.json(
-            { ...report, start: tz.format(new Date(start * 1000)), end: tz.format(new Date(lastDay * 1000)) },
+            {
+                ...report,
+                profitOverview,
+                start: tz.format(new Date(start * 1_000)),
+                end: tz.format(new Date(lastDay * 1_000)),
+            },
             { headers: { 'Cache-Control': 'no-store' } },
         );
     } catch (error) {

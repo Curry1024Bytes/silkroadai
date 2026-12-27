@@ -2,8 +2,21 @@
 
 import { Fragment, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
+import {
+    Bar,
+    BarChart,
+    CartesianGrid,
+    Legend,
+    Line,
+    LineChart,
+    ResponsiveContainer,
+    Tooltip,
+    XAxis,
+    YAxis,
+} from 'recharts';
 import { BillingGroupLabel } from '@/components/admin/BillingGroupLabel';
 import type { ActualMarginReport, MarginChargeDetail, MarginTotals } from '@/lib/billing/actual-margin';
+import type { ProfitOverview, ProfitTransaction } from '@/lib/billing/profit-overview';
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
 const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -187,6 +200,267 @@ const chargeTime = new Intl.DateTimeFormat('sv-SE', {
 const refLabel = { task: '任务 ID', upstream: '上游请求 ID', request: '请求 ID' };
 const detailStatus = { verified: '已对账', estimated: '估算', pending: '待对账' };
 
+type MarginDashboardData = ActualMarginReport & { profitOverview: ProfitOverview };
+
+function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: boolean }) {
+    const axis = theme ? '#94a3b8' : '#64748b';
+    const grid = theme ? '#334155' : '#e2e8f0';
+    const interval = data.length > 30 ? Math.ceil(data.length / 12) - 1 : 0;
+    return (
+        <section className="p-4" aria-label="每日平台与代理利润趋势">
+            <h2 className="mb-3 text-base font-semibold">每日利润趋势</h2>
+            <div className="mb-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
+                <span className="text-indigo-500">平台已对账毛利</span>
+                <span className="text-amber-500">平台估算毛利</span>
+                <span className="text-emerald-500">代理零售毛利</span>
+            </div>
+            <ResponsiveContainer width="100%" height={320}>
+                <LineChart data={data} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
+                    <CartesianGrid stroke={grid} strokeDasharray="3 3" />
+                    <XAxis dataKey="date" tick={{ fill: axis, fontSize: 12 }} tickLine={false} interval={interval} />
+                    <YAxis tickFormatter={(value: number) => '¥' + value.toLocaleString()} tick={{ fill: axis }} />
+                    <Tooltip
+                        formatter={(value, name) => ['¥' + Number(value ?? 0).toFixed(4), String(name)]}
+                        labelFormatter={(label) => '北京时间 ' + label}
+                    />
+                    <Line
+                        type="monotone"
+                        dataKey="platformProfitCny"
+                        name="平台已对账毛利"
+                        stroke="#6366f1"
+                        strokeWidth={2}
+                        dot={false}
+                    />
+                    <Line
+                        type="monotone"
+                        dataKey="estimatedPlatformProfitCny"
+                        name="平台估算毛利"
+                        stroke="#f59e0b"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                        dot={false}
+                    />
+                    <Line
+                        type="monotone"
+                        dataKey="agentProfitCny"
+                        name="代理零售毛利"
+                        stroke="#10b981"
+                        strokeWidth={2}
+                        dot={false}
+                    />
+                </LineChart>
+            </ResponsiveContainer>
+            <h3 className="mb-3 mt-7 text-sm font-semibold">每日各层毛利对比</h3>
+            <ResponsiveContainer width="100%" height={320}>
+                <BarChart data={data} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
+                    <CartesianGrid stroke={grid} strokeDasharray="3 3" />
+                    <XAxis dataKey="date" tick={{ fill: axis, fontSize: 12 }} tickLine={false} interval={interval} />
+                    <YAxis tickFormatter={(value: number) => '¥' + value.toLocaleString()} tick={{ fill: axis }} />
+                    <Tooltip
+                        formatter={(value, name) => ['¥' + Number(value ?? 0).toFixed(4), String(name)]}
+                        labelFormatter={(label) => '北京时间 ' + label}
+                    />
+                    <Legend />
+                    <Bar dataKey="mainPlatformProfitCny" name="主站客户毛利" fill="#6366f1" />
+                    <Bar dataKey="partnerPlatformProfitCny" name="代理批发毛利" fill="#f59e0b" />
+                    <Bar dataKey="agentProfitCny" name="代理客户毛利" fill="#10b981" />
+                </BarChart>
+            </ResponsiveContainer>
+            <p className="mt-2 text-xs opacity-70">待对账金额不计入已对账曲线；图表按结算发生日汇总。</p>
+        </section>
+    );
+}
+
+function ProfitTransactions({
+    query,
+    theme,
+    panel,
+    button,
+}: {
+    query: string;
+    theme: boolean;
+    panel: string;
+    button: string;
+}) {
+    const [page, setPage] = useState(1);
+    const [type, setType] = useState('all');
+    const [result, setResult] = useState<{
+        key: string;
+        transactions: ProfitTransaction[];
+        total: number;
+        failed?: boolean;
+    }>();
+    const key = query + ':' + type + ':' + page;
+    useEffect(() => {
+        const controller = new AbortController();
+        const params = new URLSearchParams(query);
+        params.set('view', 'transactions');
+        params.set('page', String(page));
+        if (type !== 'all') params.set('type', type);
+        async function load() {
+            try {
+                const response = await fetch('/api/admin/margin-report?' + params, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                });
+                if (!response.ok) throw new Error();
+                const payload = await response.json();
+                if (!controller.signal.aborted)
+                    setResult({ key, transactions: payload.transactions, total: payload.total });
+            } catch {
+                if (!controller.signal.aborted) setResult({ key, transactions: [], total: 0, failed: true });
+            }
+        }
+        void load();
+        return () => controller.abort();
+    }, [key, page, query, type]);
+    const textMuted = theme ? 'text-slate-400' : 'text-slate-600';
+    const transactions = result?.key === key ? result.transactions : undefined;
+    return (
+        <section className={panel}>
+            <div className="flex flex-wrap items-end justify-between gap-3 p-4">
+                <div>
+                    <h2 className="text-base font-semibold">逐笔结算利润</h2>
+                    <p className={'mt-1 text-xs ' + textMuted}>
+                        平台毛利按实际供应商成本计算，代理毛利按零售与批发结算差计算。
+                    </p>
+                </div>
+                <label className="flex flex-col gap-1 text-sm">
+                    业务范围
+                    <select
+                        className={button}
+                        value={type}
+                        onChange={(event) => {
+                            setType(event.target.value);
+                            setPage(1);
+                        }}
+                    >
+                        <option value="all">全部</option>
+                        <option value="main_customer">主站客户</option>
+                        <option value="partner_customer">代理客户</option>
+                        <option value="partner_self">代理自用</option>
+                    </select>
+                </label>
+            </div>
+            {transactions === undefined ? (
+                <p role="status" className="p-4 text-sm">
+                    正在读取逐笔利润…
+                </p>
+            ) : result?.failed ? (
+                <p role="alert" className="p-4 text-sm">
+                    逐笔利润读取失败，请刷新后重试。
+                </p>
+            ) : transactions.length === 0 ? (
+                <p className={'p-4 text-sm ' + textMuted}>所选期间没有结算记录。</p>
+            ) : (
+                <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="逐笔结算利润表">
+                    <table className="w-full min-w-[1120px] text-left text-xs">
+                        <thead className={textMuted}>
+                            <tr>
+                                {[
+                                    '结算时间',
+                                    '业务 / 代理',
+                                    '模型 / 分组 / 渠道',
+                                    '客户净收',
+                                    '平台收入',
+                                    '采购成本',
+                                    '平台毛利',
+                                    '代理毛利',
+                                    '核对状态',
+                                ].map((label) => (
+                                    <th key={label} scope="col" className="whitespace-nowrap px-3 py-3 font-medium">
+                                        {label}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {transactions.map((transaction) => {
+                                const platformProfit =
+                                    transaction.platformStatus === 'estimated'
+                                        ? transaction.estimatedPlatformProfitCny
+                                        : transaction.platformProfitCny;
+                                const profitLabel =
+                                    transaction.platformStatus === 'estimated' && platformProfit !== null
+                                        ? '约 ' + fmt(platformProfit)
+                                        : fmt(platformProfit);
+                                return (
+                                    <tr key={transaction.id} className="border-t border-slate-200/70 align-top">
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            {chargeTime.format(new Date(transaction.time * 1_000))}
+                                        </td>
+                                        <td className="px-3 py-3">
+                                            <div className="font-medium">{transaction.businessLabel}</div>
+                                            <div className={textMuted}>{transaction.customerLabel}</div>
+                                            {transaction.partnerName && (
+                                                <div className={textMuted}>{transaction.partnerName}</div>
+                                            )}
+                                        </td>
+                                        <td className="px-3 py-3">
+                                            <div>{transaction.model}</div>
+                                            <div className={textMuted}>
+                                                {transaction.group} · #{transaction.channelId} {transaction.channelName}
+                                            </div>
+                                            <details className="mt-1">
+                                                <summary className="cursor-pointer underline">结算编号</summary>
+                                                {transaction.references.map(([kind, reference]) => (
+                                                    <div key={kind + ':' + reference}>
+                                                        {refLabel[kind]} <code>{reference}</code>
+                                                    </div>
+                                                ))}
+                                                {!transaction.references.length && '无可用编号'}
+                                            </details>
+                                        </td>
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            {fmt(transaction.customerRevenueCny)}
+                                        </td>
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            {fmt(transaction.platformRevenueCny)}
+                                        </td>
+                                        <td className="whitespace-nowrap px-3 py-3">{fmt(transaction.costCny)}</td>
+                                        <td className="whitespace-nowrap px-3 py-3 font-medium">{profitLabel}</td>
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            {transaction.business === 'partner_customer'
+                                                ? fmt(transaction.partnerProfitCny)
+                                                : '—'}
+                                        </td>
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            <span>{detailStatus[transaction.platformStatus]}</span>
+                                            {transaction.business === 'partner_customer' && (
+                                                <span className="block">
+                                                    代理{' '}
+                                                    {transaction.partnerStatus === 'verified' ? '已结算' : '待结算'}
+                                                </span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                    <div className="flex items-center justify-end gap-3 p-3">
+                        <button type="button" className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                            上一页
+                        </button>
+                        <span className="text-xs">
+                            {page} / {Math.max(1, Math.ceil((result?.total ?? 0) / 25))} · 共{' '}
+                            {result?.total.toLocaleString()} 笔
+                        </span>
+                        <button
+                            type="button"
+                            className={button}
+                            disabled={page * 25 >= (result?.total ?? 0)}
+                            onClick={() => setPage(page + 1)}
+                        >
+                            下一页
+                        </button>
+                    </div>
+                </div>
+            )}
+        </section>
+    );
+}
+
 function ChannelCharges({ query, button }: { query: string; button: string }) {
     const [page, setPage] = useState(1);
     const [result, setResult] = useState<{
@@ -283,7 +557,7 @@ function Dashboard() {
     const [focus, setFocus] = useState('all');
     const [open, setOpen] = useState<Set<string>>(() => new Set());
     const [channelDetail, setChannelDetail] = useState('');
-    const [result, setResult] = useState<{ key: string; data?: ActualMarginReport; error?: string }>();
+    const [result, setResult] = useState<{ key: string; data?: MarginDashboardData; error?: string }>();
     const query = new URLSearchParams(range).toString();
     const key = query + ':' + refresh;
     const data = result?.key === key ? result.data : undefined;
@@ -318,6 +592,7 @@ function Dashboard() {
         (theme ? ' hover:bg-slate-800' : ' hover:bg-slate-100');
     const field = 'min-h-10 rounded-lg border bg-transparent px-3 text-sm ' + border + (theme ? ' scheme-dark' : '');
     const totals = data?.summary;
+    const profit = data?.profitOverview;
     const models = (data?.models ?? []).filter((model) => {
         const term = search.trim().toLowerCase();
         return (
@@ -349,7 +624,7 @@ function Dashboard() {
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h1 className="text-2xl font-semibold">模型毛利</h1>
-                    <p className={'mt-1 text-sm ' + muted}>客户净扣按结算流水日期统计，毛利取同一批已对账请求。</p>
+                    <p className={'mt-1 text-sm ' + muted}>按结算流水日期统计，平台与代理客户利润分层展示。</p>
                 </div>
                 <a
                     className={button + ' inline-flex items-center'}
@@ -389,6 +664,9 @@ function Dashboard() {
                 <button type="submit" className={button}>
                     查询
                 </button>
+                <button type="button" className={button} onClick={() => setPeriod(1)}>
+                    今天
+                </button>
                 <button type="button" className={button} onClick={() => setPeriod(7)}>
                     近 7 天
                 </button>
@@ -407,7 +685,127 @@ function Dashboard() {
                 </p>
             ) : (
                 <>
-                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    {profit && (
+                        <>
+                            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                                {[
+                                    [
+                                        '平台已对账毛利',
+                                        fmt(profit.platformTotal.verifiedProfitCny),
+                                        `主站 ${fmt(profit.mainCustomers.verifiedProfitCny)} · 代理批发 ${fmt(profit.partnerWholesale.verifiedProfitCny)}`,
+                                    ],
+                                    [
+                                        '主站客户毛利',
+                                        fmt(profit.mainCustomers.verifiedProfitCny),
+                                        `${profit.mainCustomers.verifiedCalls.toLocaleString()} 笔已对账 · ${profit.mainCustomers.pendingCalls.toLocaleString()} 笔待对账`,
+                                    ],
+                                    [
+                                        '代理批发毛利',
+                                        fmt(profit.partnerWholesale.verifiedProfitCny),
+                                        `${profit.partnerWholesale.verifiedCalls.toLocaleString()} 笔已对账 · ${profit.partnerWholesale.pendingCalls.toLocaleString()} 笔待对账`,
+                                    ],
+                                    [
+                                        '代理客户毛利',
+                                        fmt(profit.agentRetail.verifiedProfitCny),
+                                        `${profit.agentRetail.verifiedCalls.toLocaleString()} 笔已结算 · ${profit.agentRetail.pendingCalls.toLocaleString()} 笔待结算`,
+                                    ],
+                                    [
+                                        '平台估算毛利',
+                                        fmt(profit.platformTotal.estimatedProfitCny),
+                                        `${profit.mainCustomers.estimatedCalls + profit.partnerWholesale.estimatedCalls} 笔按估算采购价计算`,
+                                    ],
+                                    [
+                                        '平台已对账采购成本',
+                                        fmt(profit.platformTotal.verifiedCostCny),
+                                        `已对账收入 ${fmt(profit.platformTotal.verifiedRevenueCny)}`,
+                                    ],
+                                ].map(([label, value, hint]) => (
+                                    <section key={label} className={panel + ' p-4'}>
+                                        <h2 className={'text-sm ' + muted}>{label}</h2>
+                                        <p
+                                            className={
+                                                'mt-2 text-2xl font-semibold tabular-nums ' +
+                                                (label.includes('毛利') && Number(value.replace(/[¥,]/g, '')) < 0
+                                                    ? 'text-red-600 dark:text-red-300'
+                                                    : '')
+                                            }
+                                        >
+                                            {value}
+                                        </p>
+                                        <p className={'mt-1 text-xs ' + muted}>{hint}</p>
+                                    </section>
+                                ))}
+                            </div>
+                            <p className={panel + ' px-4 py-3 text-xs ' + muted}>
+                                平台毛利 = 主站净收或代理批发收入 − 上游采购成本。代理毛利 = 代理客户零售净收 −
+                                代理批发结算。待对账单不计入已对账毛利，以上为模型毛利，不含支付手续费、人工和其他运营成本。
+                            </p>
+                            <section className={panel}>
+                                <ProfitChart data={profit.daily} theme={theme} />
+                            </section>
+                            <section className={panel + ' overflow-x-auto'}>
+                                <div className="p-4">
+                                    <h2 className="text-base font-semibold">每日利润汇总</h2>
+                                    <p className={'mt-1 text-xs ' + muted}>
+                                        已对账平台毛利包含主站直售与代理批发，代理毛利单独列示。
+                                    </p>
+                                </div>
+                                <table className="w-full min-w-[760px] text-sm">
+                                    <thead className={muted}>
+                                        <tr>
+                                            {[
+                                                '日期（北京时间）',
+                                                '主站客户毛利',
+                                                '代理批发毛利',
+                                                '平台合计毛利',
+                                                '代理客户毛利',
+                                                '待核笔数',
+                                            ].map((label) => (
+                                                <th
+                                                    key={label}
+                                                    scope="col"
+                                                    className="whitespace-nowrap px-4 py-3 text-right font-medium first:text-left"
+                                                >
+                                                    {label}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {profit.daily
+                                            .slice()
+                                            .reverse()
+                                            .map((day) => (
+                                                <tr key={day.date} className={'border-t ' + border}>
+                                                    <td className="px-4 py-3">{day.date}</td>
+                                                    <td className="px-4 py-3 text-right tabular-nums">
+                                                        {fmt(day.mainPlatformProfitCny)}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right tabular-nums">
+                                                        {fmt(day.partnerPlatformProfitCny)}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right font-medium tabular-nums">
+                                                        {fmt(day.platformProfitCny)}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right tabular-nums">
+                                                        {fmt(day.agentProfitCny)}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right tabular-nums">
+                                                        {day.pendingTransactions.toLocaleString()}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                    </tbody>
+                                </table>
+                            </section>
+                            <ProfitTransactions query={query} theme={theme} panel={panel} button={button} />
+                        </>
+                    )}
+                    <div className="sr-only" aria-live="polite">
+                        {profit?.platformTotal.pendingCalls.toLocaleString()} 笔平台业务待核对。
+                    </div>
+                    {/* The model table below is restricted to main-site customers. */}
+                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 sr-only">
                         {[
                             ['客户净扣', fmt(totals.netCny), totals.calls.toLocaleString() + ' 笔'],
                             [
@@ -442,16 +840,11 @@ function Dashboard() {
                             </section>
                         ))}
                     </div>
-                    {totals.estimatedCalls > 0 && (
-                        <p className={panel + ' px-4 py-3 text-sm'}>
-                            {totals.estimatedCalls.toLocaleString()} 笔有采购估算，估算成本{' '}
-                            {fmt(totals.estimatedCostCny)}，对应估算毛利 {fmt(totals.estimatedProfitCny)}。
-                        </p>
-                    )}
                     <section className={panel}>
                         <div className="flex flex-wrap items-end justify-between gap-3 p-4">
                             <h2 className="text-base font-semibold">
-                                按模型 <span className={'text-sm font-normal ' + muted}>{models.length} 个</span>
+                                主站客户按模型{' '}
+                                <span className={'text-sm font-normal ' + muted}>{models.length} 个</span>
                             </h2>
                             <div className="flex flex-wrap gap-3">
                                 <label className="flex flex-col gap-1 text-sm">
@@ -476,7 +869,12 @@ function Dashboard() {
                         {models.length === 0 ? (
                             <p className={'p-4 text-sm ' + muted}>没有符合条件的模型。</p>
                         ) : (
-                            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="模型毛利明细">
+                            <div
+                                className="overflow-x-auto"
+                                tabIndex={0}
+                                role="region"
+                                aria-label="主站客户模型毛利明细"
+                            >
                                 <table className="w-full min-w-[880px] text-sm">
                                     <thead className={muted}>
                                         <tr>

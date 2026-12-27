@@ -72,7 +72,13 @@ export interface ActualMarginReport {
 }
 export interface MarginChargeDetail {
     id: string;
+    eventIds: string[];
+    userId: string;
     time: number;
+    model: string;
+    channelId: number;
+    channelName: string;
+    group: string;
     references: Reference[];
     netCny: string;
     costCny: string | null;
@@ -95,6 +101,8 @@ export function costReferenceKey(channel: number, kind: string, id: string) {
 
 interface Charge {
     id: string;
+    eventIds: string[];
+    userId: string;
     time: number;
     channel: number;
     channelName: string;
@@ -151,6 +159,8 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
                 );
             charge = {
                 id: row.id,
+                eventIds: [],
+                userId: row.user_id,
                 time: Number(row.created_at),
                 channel,
                 channelName: row.channel_name || (channel ? '#' + channel : '未归属渠道'),
@@ -165,6 +175,8 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
             };
             charges.set(key, charge);
         }
+        if (type === 2 || type === 6) charge.eventIds.push(row.id);
+        charge.time = Math.max(charge.time, Number(row.created_at));
         // Submit/consume rows carry the model and group that the customer actually used.
         if (type === 2 && !charge.hasDebit) {
             charge.model = row.model_name || charge.model;
@@ -317,7 +329,13 @@ export function buildActualMargin(
         if (onCharge) {
             onCharge(modelKey, charge.channel, group, {
                 id: charge.id,
+                eventIds: charge.eventIds,
+                userId: charge.userId,
                 time: charge.time,
+                model: modelKey,
+                channelId: charge.channel,
+                channelName: charge.channelName,
+                group,
                 references: charge.references,
                 netCny: cny(charge.quota).toFixed(),
                 costCny: cost ? decimal(cost.amount).times(cost.cny_per_unit).toFixed() : null,
