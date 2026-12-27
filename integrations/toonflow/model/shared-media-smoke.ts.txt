@@ -20,6 +20,7 @@ const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(requ
   const action = url.pathname.slice(prefix.length);
   if (action === "open") {
     return Response.json({ revision: 1, quota: 1024, entries: [
+      { path: "workspaces", kind: "directory", size: 0, sha256: "", content: "", mtime_ms: Date.now() },
       { path: "workspaces/story", kind: "directory", size: 0, sha256: "", content: "", mtime_ms: Date.now() },
       { path: imagePath, kind: "media", size: imageBytes.length, sha256: imageSha256, content: null, mtime_ms: Date.now() },
     ] });
