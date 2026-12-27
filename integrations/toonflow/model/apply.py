@@ -280,6 +280,8 @@ def apply(root):
     price_signature = 'export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal, fresh = false, videoDurations?: number[]) {'
     edit("apps/server/src/utils/media/generation.ts", [
         ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice, hostedAudioPrice, hostedSelection } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        ('// ACT: 仅向已适配引用映射的内置供应商传递，其他第三方适配器仍接收原有公共参数。', '// ACT: 仅向已适配引用映射的供应商传递，其他第三方适配器仍接收原有公共参数。'),
+        ('["toonflow", "apiMart", "metaso", "compshare"].includes(request.providerId)', '["toonflow", "apiMart", "metaso", "compshare", "llmRoute"].includes(request.providerId)'),
         ('modelId: model.id, label: model.label, type: model.type,', 'modelId: model.id, label: model.label, type: model.type, ...hostedSelection(model.id),'),
         ('supportsPrice: "supportsPrice" in provider', 'supportsPrice: hostedEnabled() ? model.type === "video" || model.type === "audio" : "supportsPrice" in provider'),
         (price_signature + '\n  signal?.throwIfAborted();', price_signature + '\n  signal?.throwIfAborted();' + """

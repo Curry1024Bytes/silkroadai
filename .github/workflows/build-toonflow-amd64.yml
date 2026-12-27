@@ -58,6 +58,8 @@ jobs:
               run: |
                   set -euo pipefail
                   python3 integrations/toonflow/model/apply.py "$RUNNER_TEMP/toonflow-source"
+                  grep -Fq '["toonflow", "apiMart", "metaso", "compshare", "llmRoute"].includes(request.providerId)' \
+                    "$RUNNER_TEMP/toonflow-source/apps/server/src/utils/media/generation.ts"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"

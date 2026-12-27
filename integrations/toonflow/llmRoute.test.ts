@@ -249,7 +249,7 @@ describe('LLmRoute Toonflow provider', () => {
         );
     });
 
-    it('forwards sd-2.5-flash with a signed canvas reference', async () => {
+    it('maps a Toonflow single-image reference marker and forwards the signed canvas image', async () => {
         const context = mockContext();
         const path = 'workspaces/story/frame.png';
         const url = 'https://objects.example.test/private/frame.png?signature=short-lived';
@@ -262,8 +262,10 @@ describe('LLmRoute Toonflow provider', () => {
         await provider.generateVideo.call(context, {
             ...videoRequest,
             model: 'sd-2.5-flash',
+            prompt: '让画面参考 {{ref 1}} 的构图',
             resolution: '480p',
             images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID', name: path }],
+            referenceOrder: [{ type: 'image', index: 0 }],
         });
 
         expect(context.signWorkspaceMedia).toHaveBeenCalledWith(path, 'AQID');
@@ -273,7 +275,7 @@ describe('LLmRoute Toonflow provider', () => {
             expect.objectContaining({
                 body: JSON.stringify({
                     model: 'sd-2.5-flash',
-                    prompt: videoRequest.prompt,
+                    prompt: '让画面参考 @image1 的构图',
                     duration: 4,
                     resolution: '480p',
                     aspect_ratio: '16:9',
@@ -283,7 +285,43 @@ describe('LLmRoute Toonflow provider', () => {
         );
     });
 
-    it('rejects multiple canvas references and a canvas/manual URL conflict before generation', async () => {
+    it('maps the sole image reference when Toonflow omits referenceOrder for the custom provider', async () => {
+        const context = mockContext();
+        const path = 'workspaces/story/frame.png';
+        const url = 'https://objects.example.test/private/frame.png?signature=short-lived';
+        context.signWorkspaceMedia.mockResolvedValueOnce(url);
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            model: 'sd-2.5-flash',
+            prompt: '让画面参考 {{ref 1}} 的构图',
+            resolution: '480p',
+            images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID', name: path }],
+        });
+
+        expect(context.signWorkspaceMedia).toHaveBeenCalledOnce();
+        expect(context.signWorkspaceMedia).toHaveBeenCalledWith(path, 'AQID');
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({
+                body: JSON.stringify({
+                    model: 'sd-2.5-flash',
+                    prompt: '让画面参考 @image1 的构图',
+                    duration: 4,
+                    resolution: '480p',
+                    aspect_ratio: '16:9',
+                    references: [{ type: 'image', role: 'reference', url }],
+                }),
+            }),
+        );
+    });
+
+    it('rejects multiple images and unsupported video reference shapes before generation', async () => {
         const context = mockContext();
         const canvasImage = {
             type: 'base64' as const,
@@ -294,12 +332,48 @@ describe('LLmRoute Toonflow provider', () => {
         const twoImages = { ...videoRequest, images: [canvasImage, canvasImage] };
         await expect(provider.generateVideo.call(context, twoImages)).rejects.toThrow('一张参考图');
 
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                firstFrame: canvasImage,
+                referenceOrder: [{ type: 'firstFrame' }],
+            }),
+        ).rejects.toThrow('首帧或尾帧');
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                videos: [{ type: 'base64', mimeType: 'video/mp4', data: 'AQID' }],
+                referenceOrder: [{ type: 'video', index: 0 }],
+            }),
+        ).rejects.toThrow('参考视频');
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                audios: [{ type: 'base64', mimeType: 'audio/wav', data: 'AQID' }],
+                referenceOrder: [{ type: 'audio', index: 0 }],
+            }),
+        ).rejects.toThrow('参考音频');
+
         const conflict = {
             ...videoRequest,
             images: [canvasImage],
             other: { referenceImageUrl: 'https://images.example.test/manual.png' },
         };
         await expect(provider.generateVideo.call(context, conflict)).rejects.toThrow('不能同时使用两种方式');
+        expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
+        expect(context.tool.fetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reference marker with no matching image before generation', async () => {
+        const context = mockContext();
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                prompt: '参考 {{ref 2}}',
+                images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID', name: 'workspaces/story/frame.png' }],
+                referenceOrder: [{ type: 'image', index: 0 }],
+            }),
+        ).rejects.toThrow('{{ref 2}}');
         expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
         expect(context.tool.fetch).not.toHaveBeenCalled();
     });

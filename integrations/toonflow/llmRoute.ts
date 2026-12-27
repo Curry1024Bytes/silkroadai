@@ -11,6 +11,8 @@ type ImageRequest = MediaRequest & {
     quality?: string;
     outputFormat?: string;
 };
+type VideoReferenceOrderItem =
+    { type: 'image' | 'video' | 'audio'; index: number } | { type: 'firstFrame' | 'lastFrame' | 'text' };
 type VideoRequest = MediaRequest & {
     duration?: number;
     resolution?: string;
@@ -18,6 +20,7 @@ type VideoRequest = MediaRequest & {
     lastFrame?: MediaInput;
     videos?: MediaInput[];
     audios?: MediaInput[];
+    referenceOrder?: VideoReferenceOrderItem[];
     other?: Record<string, unknown>;
 };
 type Task = { kind: 'image' | 'video'; taskId: string };
@@ -48,6 +51,20 @@ function publicHttpsUrl(raw: string): string {
         throw new Error('素材地址须为可公开读取的 HTTPS URL。');
     }
     return url.href;
+}
+
+function singleImagePrompt(prompt: string, imageCount: number, referenceOrder?: VideoReferenceOrderItem[]): string {
+    return prompt.replace(/\{\{ref (\d+)\}\}/g, (marker, rawIndex: string) => {
+        const reference = referenceOrder?.[Number(rawIndex) - 1];
+        if (reference?.type === 'image') {
+            if (imageCount === 1 && reference.index === 0) return '@image1';
+            throw new Error(`提示词中的 ${marker} 没有对应的单张参考图。`);
+        }
+        if (reference?.type === 'text') return `参考${rawIndex}`;
+        // Keep compatibility with runtimes that have not applied the referenceOrder passthrough patch.
+        if (!referenceOrder && imageCount === 1 && Number(rawIndex) === 1) return '@image1';
+        throw new Error(`提示词中的 ${marker} 没有可用的参考素材。`);
+    });
 }
 
 function keyFor(context: ProviderContext, kind: Task['kind']): string {
@@ -358,16 +375,11 @@ export default {
     },
     async generateVideo(this: ProviderContext, request: VideoRequest) {
         if (request.model !== 'sd-2-mini' && !this.signWorkspaceMedia) throw new Error('请选择 sd-2-mini。');
-        if (
-            (request.images?.length ?? 0) > 1 ||
-            request.firstFrame ||
-            request.lastFrame ||
-            request.videos?.length ||
-            request.audios?.length ||
-            /\{\{ref \d+\}\}/.test(request.prompt)
-        ) {
-            throw new Error('请在模型参数中填写一张参考图的公网 HTTPS 地址，并在提示词里使用 @image1。');
-        }
+        if ((request.images?.length ?? 0) > 1) throw new Error('当前视频节点只支持一张参考图。');
+        if (request.firstFrame || request.lastFrame) throw new Error('当前视频节点暂不支持首帧或尾帧输入。');
+        if (request.videos?.length) throw new Error('当前视频节点暂不支持参考视频输入。');
+        if (request.audios?.length) throw new Error('当前视频节点暂不支持参考音频输入。');
+        const prompt = singleImagePrompt(request.prompt, request.images?.length ?? 0, request.referenceOrder);
         const input = request.other?.referenceImageUrl;
         if (input != null && typeof input !== 'string') throw new Error('参考图地址须为 HTTPS URL。');
         const manualReference = input?.trim() ? publicHttpsUrl(input.trim()) : undefined;
@@ -392,7 +404,7 @@ export default {
         const key = keyFor(this, 'video');
         const task = await submit(this, 'video', key, '/videos', {
             model: request.model,
-            prompt: request.prompt,
+            prompt,
             duration: 4,
             resolution,
             aspect_ratio: '16:9',
