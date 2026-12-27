@@ -39,7 +39,7 @@ const model = Bun.serve({ unix: "/run/toonflow/model-api.sock", async fetch(requ
   assert.ok(url.pathname.startsWith(`/${workspaceKey}/v1/`));
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
   assert.equal(request.method, "GET");
-  assert.equal(url.pathname.slice(workspaceKey.length + 2), "/v1/models");
+  assert.equal(url.pathname.slice(workspaceKey.length + 2), "v1/models");
   modelRequests++;
   return Response.json({ data: [{
     id: "sd-2.5-flash", modality: "video", audio: true,
