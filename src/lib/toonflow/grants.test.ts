@@ -184,6 +184,26 @@ describe('Studio tenant-bound grants', () => {
         );
     });
 
+    it('keeps Studio sessions active for up to the bound Portal session lifetime', async () => {
+        const portalExpiresAt = new Date(Date.now() + 3 * 60 * 60 * 1000);
+        const currentGrant = { ...grant(), portal_expires_at: portalExpiresAt };
+
+        db.toonflowGrant.findUnique.mockResolvedValue(currentGrant);
+        const direct = await exchangeLaunchTicket(userId, credential, partnerOrigin);
+        expect(direct?.expiresAt).toEqual(portalExpiresAt);
+
+        vi.stubEnv('TOONFLOW_SELF_SERVICE_ENABLED', 'true');
+        vi.stubEnv('TOONFLOW_ACCOUNTS', '');
+        db.toonflowLaunchTicket.findUnique.mockResolvedValue({
+            kind: 'shell',
+            expires_at: new Date(Date.now() + 10_000),
+            portal_session_hash: 'grant',
+            grant: currentGrant,
+        });
+        const sharedShell = await exchangeSelfServiceTicket('shell', credential, partnerOrigin);
+        expect(sharedShell?.expiresAt).toEqual(portalExpiresAt);
+    });
+
     it('rejects old grants if the account changes tenant even if the new tenant is provisioned', async () => {
         const moved = { ...partnerUser, tenant: platform, tenant_id: PLATFORM_TENANT_ID };
         vi.stubEnv('TOONFLOW_ACCOUNTS', userId);

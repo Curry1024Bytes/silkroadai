@@ -6,7 +6,7 @@ import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { verifySessionWithExpiry } from '@/lib/auth/jwt';
 import { getToonflowConfig, studioPortalOrigin, studioTenantId } from './access';
 
-export const STUDIO_SESSION_SECONDS = 2 * 60 * 60;
+export const STUDIO_SESSION_SECONDS = 7 * 24 * 60 * 60;
 export const STUDIO_SHELL_COOKIE = '__Host-llmroute_studio_shell';
 export const STUDIO_SHELL_PENDING_COOKIE = '__Host-llmroute_studio_shell_pending';
 const TICKET_MS = 60_000;

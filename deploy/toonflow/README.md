@@ -41,7 +41,7 @@ docker compose -p "toonflow-$TOONFLOW_TENANT" -f deploy/toonflow/compose.pilot.y
 - `20261208110000_add_toonflow_tenant_entitlement`
 - `20261208110100_add_toonflow_model_tasks`
 
-Portal 启动页用 POST 把 60 秒有效的单次票据发送到该账号的 /_llmroute/bootstrap。Portal 签发仅对该子域生效的会话 Cookie，最长有效两小时，且不会超过 Portal 会话的有效期。每个工作台请求在网关用 Portal 校验 Cookie 和 Host。工作台上游收不到 Portal Cookie、网关密钥或身份请求头。保留 Toonflow 自身的 Authorization 头以支持它内部的插件与控制连接。
+Portal 启动页用 POST 把 60 秒有效的单次票据发送到该账号的 /_llmroute/bootstrap。Portal 签发仅对该子域生效的会话 Cookie，最长有效七天，且不会超过 Portal 会话的有效期。每个工作台请求在网关用 Portal 校验 Cookie 和 Host。工作台上游收不到 Portal Cookie、网关密钥或身份请求头。保留 Toonflow 自身的 Authorization 头以支持它内部的插件与控制连接。
 
 ## 验收和停用
 
