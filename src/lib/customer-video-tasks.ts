@@ -9,6 +9,9 @@ import { safeVideoRequestSummary, type CustomerVideoTask, type VideoTaskStatus }
 const taskIdPattern = /^task_[A-Za-z0-9]{32}$/;
 const mediaOrigins = new Set([
     'https://oss.aigasapi.com',
+    'https://v26-dreamina-de.jianying.com',
+    'https://v3-dreamina-de.jianying.com',
+    'https://video.sdkkwsys1122.live',
     'https://v5-octo-download.jianying.com',
     'https://v11-octo-download.jianying.com',
     'https://v26-octo-download.jianying.com',

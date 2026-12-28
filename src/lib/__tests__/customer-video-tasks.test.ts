@@ -10,6 +10,11 @@ import { readCustomerVideoTasks } from '@/lib/customer-video-tasks';
 
 const taskId = `task_${'a'.repeat(32)}`;
 const source = 'https://v26-octo-download.jianying.com/video/clip.mp4?signature=fixture';
+const aigasSources = [
+    'https://video.sdkkwsys1122.live/video/clip.mp4?signature=fixture',
+    'https://v26-dreamina-de.jianying.com/video/clip.mp4?signature=fixture',
+    'https://v3-dreamina-de.jianying.com/video/clip.mp4?signature=fixture',
+];
 
 function row(mediaUrl: string) {
     return {
@@ -42,6 +47,19 @@ describe('readCustomerVideoTasks source URL', () => {
         expect(task?.mediaUrl?.href).toBe(source);
     });
 
+    it.each(aigasSources)(
+        'accepts the exact AIGAS video source used by completed production tasks %s',
+        async (aigasSource) => {
+            query.mockResolvedValue({ rows: [row(aigasSource)] });
+
+            const task = (await readCustomerVideoTasks(812, [taskId])).get(taskId);
+
+            expect(task?.sourceUrl?.href).toBe(aigasSource);
+            expect(task?.mediaUrl?.href).toBe(aigasSource);
+            expect(task?.display.mediaAvailable).toBe(true);
+        },
+    );
+
     it.each([
         ['sd-2.5-flash-720P', 'sd-2.5-flash'],
         ['sd-2.5-flash-720-novideo', 'sd-2.5-flash'],
@@ -56,6 +74,19 @@ describe('readCustomerVideoTasks source URL', () => {
 
     it('does not expose a non-allowlisted source URL', async () => {
         query.mockResolvedValue({ rows: [row('https://attacker.example/video.mp4?signature=fixture')] });
+
+        const task = (await readCustomerVideoTasks(812, [taskId])).get(taskId);
+
+        expect(task?.sourceUrl).toBeNull();
+        expect(task?.mediaUrl).toBeNull();
+    });
+
+    it.each([
+        'https://evilvideo.sdkkwsys1122.live/video/clip.mp4?signature=fixture',
+        'https://video.sdkkwsys1122.live.attacker.example/video/clip.mp4?signature=fixture',
+        'http://video.sdkkwsys1122.live/video/clip.mp4?signature=fixture',
+    ])('rejects an untrusted variation of the AIGAS source %s', async (untrustedUrl) => {
+        query.mockResolvedValue({ rows: [row(untrustedUrl)] });
 
         const task = (await readCustomerVideoTasks(812, [taskId])).get(taskId);
 
