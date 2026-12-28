@@ -29,6 +29,18 @@ describe('Turnstile challenge', () => {
         expect((await verifyTurnstileToken('test', '203.0.113.7', 'llmroute.club')).ok).toBe(ok);
     });
 
+    it.each([
+        ['register', 'llmroute.club'],
+        ['login', 'other.example.com'],
+    ])('rejects a mismatched login proof: %s on %s', async (action, hostname) => {
+        vi.stubEnv('TURNSTILE_SECRET_KEY', 'unit-test');
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ success: true, action, hostname })));
+        expect(await verifyTurnstileToken('test', null, 'llmroute.club', 'login')).toEqual({
+            ok: false,
+            reason: 'invalid',
+        });
+    });
+
     it('accepts a successful login action when login is the expected action', async () => {
         vi.stubEnv('TURNSTILE_SECRET_KEY', 'unit-test');
         vi.stubGlobal(

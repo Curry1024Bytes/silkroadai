@@ -5,7 +5,7 @@ const VERIFY_TIMEOUT_MS = 5_000;
 
 export type TurnstileVerification = { ok: true } | { ok: false; reason: 'not_configured' | 'invalid' | 'unavailable' };
 
-/** Public widget key; safe to pass from a server component to the register form. */
+/** Public widget key; safe to pass from a server component to an authentication form. */
 export function getTurnstileSiteKey(): string {
     return process.env.TURNSTILE_SITE_KEY?.trim() ?? '';
 }

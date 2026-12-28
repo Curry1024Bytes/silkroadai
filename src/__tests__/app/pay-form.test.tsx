@@ -10,6 +10,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { PayForm } from '@/app/pay/pay-form';
+import { AdminLoginForm } from '@/app/admin/login/login-form';
+import { EnterpriseLoginForm } from '@/app/enterprise/login/login-form';
+import { AdminLoginForm as EnterpriseAdminLoginForm } from '@/app/enterprise-admin/login/login-form';
 import { LoginForm } from '@/app/login/login-form';
 import { FirstRechargeBonusBanner } from '@/app/pay/first-recharge-bonus-banner';
 
@@ -87,6 +90,24 @@ describe('<LoginForm /> initial render (W4-1 D2)', () => {
         expect(html).toContain('id="login-human-verification"');
         expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
     });
+
+    it('omits the challenge on partner login forms', () => {
+        const html = renderToString(<LoginForm next="/dashboard" requiresHumanVerification={false} />);
+        expect(html).not.toContain('login-human-verification');
+        expect(html).not.toContain('人机验证');
+    });
+
+    it.each([AdminLoginForm, EnterpriseLoginForm, EnterpriseAdminLoginForm])(
+        'protects other platform password forms: %s',
+        (Form) => {
+            const html = renderToString(<Form requiresHumanVerification turnstileSiteKey="test-site-key" />);
+            expect(html).toContain('id="login-human-verification"');
+            expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+            expect(renderToString(<Form requiresHumanVerification={false} />)).not.toContain(
+                'login-human-verification',
+            );
+        },
+    );
 
     it('shows an unavailable message and keeps login disabled without a site key', () => {
         const html = renderToString(<LoginForm next="/dashboard" requiresHumanVerification />);

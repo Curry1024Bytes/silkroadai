@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
-import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
+import { useLoginChallenge, type LoginChallengeProps } from '@/components/auth/useLoginChallenge';
 
 /**
  * Admin login form. Reuses the customer `POST /api/auth/login` (same
@@ -15,33 +15,16 @@ import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
  * a notice). No OAuth / register affordances — admins are provisioned via
  * scripts/grant-admin.ts, not self-signup.
  */
-export function AdminLoginForm({
-    requiresHumanVerification = false,
-    turnstileSiteKey = '',
-}: {
-    requiresHumanVerification?: boolean;
-    turnstileSiteKey?: string;
-}) {
+export function AdminLoginForm(verification: LoginChallengeProps) {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [humanToken, setHumanToken] = useState('');
-    const [challengeVersion, setChallengeVersion] = useState(0);
-
-    function resetChallenge() {
-        if (!requiresHumanVerification) return;
-        setHumanToken('');
-        setChallengeVersion((version) => version + 1);
-    }
+    const challenge = useLoginChallenge(verification);
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        if (submitting) return;
-        if (requiresHumanVerification && !humanToken) {
-            setError('请先完成人机验证。');
-            return;
-        }
+        if (submitting || !challenge.ready) return;
         setSubmitting(true);
         setError(null);
         try {
@@ -52,7 +35,7 @@ export function AdminLoginForm({
                 body: JSON.stringify({
                     email,
                     password,
-                    ...(requiresHumanVerification ? { human_token: humanToken } : {}),
+                    ...challenge.fields,
                 }),
             });
             if (r.ok) {
@@ -60,23 +43,20 @@ export function AdminLoginForm({
                 return;
             }
             const data = await r.json().catch(() => ({}));
-            resetChallenge();
+            challenge.reset();
             setError(
-                typeof data?.error === 'string'
-                    ? data.error === 'human_verification_failed'
-                        ? '人机验证未通过，请重新验证。'
-                        : data.error === 'human_verification_unavailable'
-                          ? '人机验证暂不可用，请稍后重试。'
-                          : data.error === 'invalid_credentials'
+                challenge.errorMessage(data?.error) ??
+                    (typeof data?.error === 'string'
+                        ? data.error === 'invalid_credentials'
                             ? '邮箱或密码错误'
                             : data.error === 'invalid_input'
                               ? '请检查邮箱格式或密码长度'
                               : `登录失败:${data.error}`
-                    : `登录失败 (${r.status})`,
+                        : `登录失败 (${r.status})`),
             );
             setSubmitting(false);
         } catch (err) {
-            resetChallenge();
+            challenge.reset();
             setError(err instanceof Error ? err.message : '网络错误,请稍后重试');
             setSubmitting(false);
         }
@@ -109,41 +89,13 @@ export function AdminLoginForm({
                     error={!!error}
                 />
             </div>
-            {requiresHumanVerification ? (
-                <div className="pt-1">
-                    <Label htmlFor="login-human-verification" required>
-                        人机验证
-                    </Label>
-                    {turnstileSiteKey ? (
-                        <TurnstileWidget
-                            action="login"
-                            siteKey={turnstileSiteKey}
-                            resetVersion={challengeVersion}
-                            onToken={(token) => {
-                                setHumanToken(token);
-                                if (token) setError(null);
-                            }}
-                            onError={() => {
-                                setHumanToken('');
-                                setError('人机验证暂不可用，请稍后重试。');
-                            }}
-                        />
-                    ) : (
-                        <p className="m-0 mt-1 text-sm text-red-600">人机验证暂不可用，请稍后重试。</p>
-                    )}
-                </div>
-            ) : null}
+            {challenge.widget}
             <FormError>{error}</FormError>
             <Button
                 type="submit"
                 block
                 loading={submitting}
-                disabled={
-                    submitting ||
-                    !email ||
-                    !password ||
-                    (requiresHumanVerification && (!turnstileSiteKey || !humanToken))
-                }
+                disabled={submitting || !email || !password || !challenge.ready}
             >
                 {submitting ? '登录中…' : '登录'}
             </Button>

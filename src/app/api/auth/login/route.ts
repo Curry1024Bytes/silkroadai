@@ -68,12 +68,14 @@ async function handleLogin(req: NextRequest) {
     const { email, password, human_token } = parsed.data;
 
     const host = req.headers.get('host');
-    const tenant = host ? await resolveTenantByHost(host, true) : null;
-    if (tenant?.id === PLATFORM_TENANT_ID) {
+    const domain = normalizeHost(host);
+    if (!domain) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+    const tenant = await resolveTenantByHost(host, true);
+    if (tenant.id === PLATFORM_TENANT_ID) {
         if (!human_token) {
             return NextResponse.json({ error: 'human_verification_failed' }, { status: 400 });
         }
-        const captcha = await verifyTurnstileToken(human_token, extractClientIP(req), normalizeHost(host), 'login');
+        const captcha = await verifyTurnstileToken(human_token, extractClientIP(req), domain, 'login');
         if (!captcha.ok) {
             if (captcha.reason === 'not_configured' || captcha.reason === 'unavailable') {
                 return NextResponse.json({ error: 'human_verification_unavailable' }, { status: 503 });
@@ -106,8 +108,7 @@ async function handleLogin(req: NextRequest) {
     const ok = await compare(password, hashToCheck);
 
     if (pending && ok && pending.expires_at > new Date()) {
-        const requestTenant = tenant ?? (await resolveTenantByHost(host, true));
-        if (requestTenant.id === pending.tenant_id && registrationOrigin(host, requestTenant)) {
+        if (tenant.id === pending.tenant_id && registrationOrigin(host, tenant)) {
             return NextResponse.json({ error: 'email_not_verified' }, { status: 403 });
         }
     }
@@ -121,14 +122,8 @@ async function handleLogin(req: NextRequest) {
         return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
     }
 
-    if (host) {
-        const requestTenant = tenant ?? (await resolveTenantByHost(host, true));
-        if (
-            requestTenant.id !== PLATFORM_TENANT_ID &&
-            (user.tenant_id !== requestTenant.id || requestTenant.status !== 'active')
-        ) {
-            return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
-        }
+    if (tenant.id !== PLATFORM_TENANT_ID && (user.tenant_id !== tenant.id || tenant.status !== 'active')) {
+        return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
     }
 
     // Existing cookies remain valid. Only a new password login triggers the

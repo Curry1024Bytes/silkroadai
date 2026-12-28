@@ -63,7 +63,7 @@ import { POST } from '../route';
 function makeReq(body: unknown, headers: Record<string, string> = {}): NextRequest {
     return new NextRequest('http://localhost/api/auth/login', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
+        headers: { 'content-type': 'application/json', host: 'llmroute.club', ...headers },
         body: typeof body === 'string' ? body : JSON.stringify(body),
     });
 }
@@ -161,7 +161,9 @@ describe('POST /api/auth/login', () => {
         });
         mockCompare.mockResolvedValue(true);
 
-        const res = await POST(makeReq({ email: 'Happy@LLmRoute.club', password: 'goodpass123' }));
+        const res = await POST(
+            makeReq({ email: 'Happy@LLmRoute.club', password: 'goodpass123', human_token: 'valid-login-token' }),
+        );
         const body = await res.json();
 
         expect(res.status).toBe(200);
@@ -198,6 +200,16 @@ describe('POST /api/auth/login', () => {
                 }),
             }),
         );
+    });
+
+    it('rejects a missing host before attempting to authenticate', async () => {
+        const req = makeReq({ email: 'customer@example.com', password: 'password' });
+        req.headers.delete('host');
+        const response = await POST(req);
+        expect(response.status).toBe(400);
+        expect(mockUserFindUnique).not.toHaveBeenCalled();
+        expect(mockVerifyTurnstile).not.toHaveBeenCalled();
+        expect(response.headers.get('set-cookie')).toBeNull();
     });
 
     it('requires a Turnstile challenge before password lookup on the platform host', async () => {
@@ -250,6 +262,32 @@ describe('POST /api/auth/login', () => {
         expect(mockUserFindUnique).not.toHaveBeenCalled();
     });
 
+    it('allows retry with a fresh challenge after a token expires, without sending mail twice', async () => {
+        const credentials = { email: 'legacy@llmroute.club', password: 'password' };
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: credentials.email,
+            password_hash: 'hash',
+            email_verified: false,
+            status: 'active',
+            keys: [],
+        });
+        mockCompare.mockResolvedValue(true);
+        mockVerifyTurnstile.mockResolvedValueOnce({ ok: false, reason: 'invalid' });
+        const expired = await POST(makeReq({ ...credentials, human_token: 'expired' }));
+        expect(expired.status).toBe(400);
+        expect(expired.headers.get('set-cookie')).toBeNull();
+        expect(mockCompare).not.toHaveBeenCalled();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+
+        const retry = await POST(makeReq({ ...credentials, human_token: 'fresh' }));
+        expect(retry.status).toBe(403);
+        expect(await retry.json()).toMatchObject({ error: 'email_not_verified' });
+        expect(mockVerifyTurnstile).toHaveBeenLastCalledWith('fresh', null, 'llmroute.club', 'login');
+        expect(mockSendVerificationEmail).toHaveBeenCalledOnce();
+        expect(retry.headers.get('set-cookie')).toBeNull();
+    });
+
     it('writes last_login_ip from x-forwarded-for on success (W5 D4)', async () => {
         // Same happy-path mock setup as the prior test, just adding a
         // proxy header to verify the IP makes it into the prisma update.
@@ -273,14 +311,10 @@ describe('POST /api/auth/login', () => {
         });
         mockCompare.mockResolvedValue(true);
 
-        const req = new NextRequest('http://localhost/api/auth/login', {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-                'x-forwarded-for': '203.0.113.7, 10.0.0.1',
-            },
-            body: JSON.stringify({ email: 'happy@llmroute.club', password: 'goodpass123' }),
-        });
+        const req = makeReq(
+            { email: 'happy@llmroute.club', password: 'goodpass123', human_token: 'valid-login-token' },
+            { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' },
+        );
         await POST(req);
 
         expect(mockUserUpdate).toHaveBeenCalledWith(
@@ -304,7 +338,9 @@ describe('POST /api/auth/login', () => {
         });
         mockCompare.mockResolvedValue(true);
 
-        const response = await POST(makeReq({ email: 'legacy@llmroute.club', password: 'correct-password' }));
+        const response = await POST(
+            makeReq({ email: 'legacy@llmroute.club', password: 'correct-password', human_token: 'valid-login-token' }),
+        );
         const body = await response.json();
 
         expect(response.status).toBe(403);
@@ -331,7 +367,9 @@ describe('POST /api/auth/login', () => {
         });
         mockCompare.mockResolvedValue(false);
 
-        const res = await POST(makeReq({ email: 'wrongpass@llmroute.club', password: 'badguess' }));
+        const res = await POST(
+            makeReq({ email: 'wrongpass@llmroute.club', password: 'badguess', human_token: 'valid-login-token' }),
+        );
         const body = await res.json();
 
         expect(res.status).toBe(401);
@@ -345,7 +383,9 @@ describe('POST /api/auth/login', () => {
         mockUserFindUnique.mockResolvedValue(null);
         mockCompare.mockResolvedValue(false);
 
-        const res = await POST(makeReq({ email: 'ghost@llmroute.club', password: 'whatever' }));
+        const res = await POST(
+            makeReq({ email: 'ghost@llmroute.club', password: 'whatever', human_token: 'valid-login-token' }),
+        );
         const body = await res.json();
 
         expect(res.status).toBe(401);
@@ -367,7 +407,9 @@ describe('POST /api/auth/login', () => {
         });
         mockCompare.mockResolvedValue(true); // password is right but account is banned
 
-        const res = await POST(makeReq({ email: 'banned@llmroute.club', password: 'rightpass' }));
+        const res = await POST(
+            makeReq({ email: 'banned@llmroute.club', password: 'rightpass', human_token: 'valid-login-token' }),
+        );
         const body = await res.json();
 
         expect(res.status).toBe(401);
@@ -377,7 +419,9 @@ describe('POST /api/auth/login', () => {
     });
 
     it('400 when body has malformed email', async () => {
-        const res = await POST(makeReq({ email: 'not-an-email', password: 'goodpass123' }));
+        const res = await POST(
+            makeReq({ email: 'not-an-email', password: 'goodpass123', human_token: 'valid-login-token' }),
+        );
         const body = await res.json();
 
         expect(res.status).toBe(400);
@@ -398,7 +442,7 @@ describe('POST /api/auth/login', () => {
 });
 
 describe('verification policy on fresh password logins', () => {
-    const body = { email: 'legacy@example.com', password: 'correct-password' };
+    const body = { email: 'legacy@example.com', password: 'correct-password', human_token: 'valid-login-token' };
     const staff = {
         id: PORTAL_USER_ID,
         email: body.email,

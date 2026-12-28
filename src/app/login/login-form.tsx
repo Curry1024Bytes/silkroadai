@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { LogIn } from 'lucide-react';
 import { OAuthButtons } from '@/components/auth/OAuthButtons';
-import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
+import { useLoginChallenge, type LoginChallengeProps } from '@/components/auth/useLoginChallenge';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
@@ -14,14 +14,8 @@ import { authMessages } from '@/lib/i18n/messages/auth';
 export function LoginForm({
     next,
     allowOAuth = true,
-    requiresHumanVerification = false,
-    turnstileSiteKey = '',
-}: {
-    next: string;
-    allowOAuth?: boolean;
-    requiresHumanVerification?: boolean;
-    turnstileSiteKey?: string;
-}) {
+    ...verification
+}: { next: string; allowOAuth?: boolean } & LoginChallengeProps) {
     const m = useMessages(authMessages).loginForm;
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -30,22 +24,11 @@ export function LoginForm({
     const [requiresVerification, setRequiresVerification] = useState(false);
     const [resendingVerification, setResendingVerification] = useState(false);
     const [verificationResent, setVerificationResent] = useState(false);
-    const [humanToken, setHumanToken] = useState('');
-    const [challengeVersion, setChallengeVersion] = useState(0);
-
-    function resetChallenge() {
-        if (!requiresHumanVerification) return;
-        setHumanToken('');
-        setChallengeVersion((version) => version + 1);
-    }
+    const challenge = useLoginChallenge(verification);
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        if (submitting) return;
-        if (requiresHumanVerification && !humanToken) {
-            setError(m.humanVerificationFailed);
-            return;
-        }
+        if (submitting || !challenge.ready) return;
         setSubmitting(true);
         setError(null);
         setRequiresVerification(false);
@@ -58,7 +41,7 @@ export function LoginForm({
                 body: JSON.stringify({
                     email,
                     password,
-                    ...(requiresHumanVerification ? { human_token: humanToken } : {}),
+                    ...challenge.fields,
                 }),
             });
             if (r.ok) {
@@ -66,14 +49,10 @@ export function LoginForm({
                 return;
             }
             const data = await r.json().catch(() => ({}));
-            resetChallenge();
-            if (data?.error === 'human_verification_failed') {
-                setError(m.humanVerificationFailed);
-                setSubmitting(false);
-                return;
-            }
-            if (data?.error === 'human_verification_unavailable') {
-                setError(m.humanVerificationUnavailable);
+            challenge.reset();
+            const challengeError = challenge.errorMessage(data?.error);
+            if (challengeError) {
+                setError(challengeError);
                 setSubmitting(false);
                 return;
             }
@@ -103,7 +82,7 @@ export function LoginForm({
             );
             setSubmitting(false);
         } catch (err) {
-            resetChallenge();
+            challenge.reset();
             setError(err instanceof Error ? err.message : m.networkError);
             setSubmitting(false);
         }
@@ -171,30 +150,7 @@ export function LoginForm({
                         </a>
                     </div>
                 </div>
-                {requiresHumanVerification ? (
-                    <div className="pt-1">
-                        <Label htmlFor="login-human-verification" required>
-                            {m.humanVerification}
-                        </Label>
-                        {turnstileSiteKey ? (
-                            <TurnstileWidget
-                                action="login"
-                                siteKey={turnstileSiteKey}
-                                resetVersion={challengeVersion}
-                                onToken={(token) => {
-                                    setHumanToken(token);
-                                    if (token) setError(null);
-                                }}
-                                onError={() => {
-                                    setHumanToken('');
-                                    setError(m.humanVerificationUnavailable);
-                                }}
-                            />
-                        ) : (
-                            <p className="m-0 mt-1 text-sm text-status-error-text">{m.humanVerificationUnavailable}</p>
-                        )}
-                    </div>
-                ) : null}
+                {challenge.widget}
                 <FormError>{error}</FormError>
                 {requiresVerification ? (
                     <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -216,12 +172,7 @@ export function LoginForm({
                     type="submit"
                     block
                     loading={submitting}
-                    disabled={
-                        submitting ||
-                        !email ||
-                        !password ||
-                        (requiresHumanVerification && (!turnstileSiteKey || !humanToken))
-                    }
+                    disabled={submitting || !email || !password || !challenge.ready}
                 >
                     {!submitting ? <LogIn size={17} strokeWidth={1.8} aria-hidden="true" /> : null}
                     {submitting ? m.submitting : m.submit}
