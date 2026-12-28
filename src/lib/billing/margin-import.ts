@@ -51,7 +51,11 @@ export async function importMarginCosts(tx: Prisma.TransactionClient, entries: E
         ),
     );
     const inserted = await tx.upstreamMarginCost.createMany({
-        data: ordered.map((row) => ({ ...row, imported_by: actorId })),
+        data: ordered.map((row) => ({
+            ...row,
+            imported_by: actorId,
+            verified_at: row.status === 'verified' ? new Date() : null,
+        })),
         skipDuplicates: true,
     });
     const rows = await tx.upstreamMarginCost.findMany({ where: { OR: ordered.map(identity) } });
@@ -73,7 +77,12 @@ export async function importMarginCosts(tx: Prisma.TransactionClient, entries: E
         if (existing.status === 'estimated' && row.status === 'verified') {
             const change = await tx.upstreamMarginCost.updateMany({
                 where: { id: existing.id, status: 'estimated' },
-                data: { ...fields(row), imported_by: actorId },
+                data: {
+                    ...fields(row),
+                    imported_by: actorId,
+                    estimate_cny: existing.amount.times(existing.cny_per_unit),
+                    verified_at: new Date(),
+                },
             });
             if (change.count === 1) {
                 promoted++;

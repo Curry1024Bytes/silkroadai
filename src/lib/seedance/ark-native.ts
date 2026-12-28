@@ -24,6 +24,7 @@
  * 部署配套:宿主机 Nginx 的 API 子域只把提交和单任务查询两条路径转到 portal;middleware.ts 的
  * matcher 已排除 `api/v3/`(带 base64 参考图的大请求体不会被 10MB 缓冲截断)。
  */
+import { UPSTREAM_TO_CLIENT_MODEL } from './upstream-models';
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardHeaders, STRIP_RESPONSE_HEADERS } from '@/lib/proxy/forward';
 import {
@@ -50,20 +51,7 @@ const PLUGIN_TASKS_PATH = '/api/v3/contents/generations/tasks';
 const TASK_RECORD_PATH = '/v1/video/generations';
 const TASKS_PATH = '/contents/generations/tasks';
 
-/**
- * 上游模型名 → 对客模型名。必须与 new-api 渠道的模型重定向逐条互逆
- * (渠道里是 对客名 → 上游名);加模型时两处一起改。
- */
-export const UPSTREAM_TO_CLIENT_MODEL: Readonly<Record<string, string>> = {
-    'artsdance-2-5-pro-260801': 'doubao-seedance-2-5-260628',
-    'artsdance-2-5-pro-261101': 'doubao-seedance-2-5-260628',
-    'artsdance-2-0-pro-260801': 'doubao-seedance-2-0-260128',
-    'artsdance-2-0-pro-261101': 'doubao-seedance-2-0-260128',
-    'artsdance-2-0-fast-260801': 'doubao-seedance-2-0-fast-260128',
-    'artsdance-2-0-mini-260801': 'doubao-seedance-2-0-mini-260615',
-    // Flash: 渠道 model_mapping 把对客名映射到上游名,这里做逆映射。
-    'artsdance-2-5-flash-261101': 'doubao-seedance-flash-261101',
-};
+export { UPSTREAM_TO_CLIENT_MODEL };
 
 /** new-api 公开任务号是 `task_` 加随机字符;只放行安全字符,防止拼进上游路径时被改写。 */
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;

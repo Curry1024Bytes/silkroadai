@@ -132,4 +132,6 @@ export async function register() {
     // 结算代理利润，写 PartnerEarning + 累加 PartnerWallet。newapi_log_id @unique 保幂等。
     const { startPartnerEarningScheduler } = await import('@/lib/scheduler/partner-earning');
     startPartnerEarningScheduler();
+    const { startMarginReviewScheduler } = await import('@/lib/scheduler/margin-review');
+    startMarginReviewScheduler();
 }

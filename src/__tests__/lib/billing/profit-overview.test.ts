@@ -103,6 +103,8 @@ describe('profit overview', () => {
         expect(overview.partnerWholesale.pendingCalls).toBe(1);
         expect(overview.agentRetail.pendingCalls).toBe(1);
         expect(overview.platformTotal.verifiedProfitCny).toBe('0');
+        expect(overview.daily[0]).toMatchObject({ agentProfitCny: null, platformProfitCny: null });
+        expect(transactions[0].partnerProfitCny).toBeNull();
     });
 
     it('keeps partially matched partner charges pending', () => {

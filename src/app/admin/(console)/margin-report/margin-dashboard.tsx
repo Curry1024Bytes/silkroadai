@@ -19,8 +19,8 @@ import type { ActualMarginReport, MarginChargeDetail, MarginTotals } from '@/lib
 import type { ProfitOverview, ProfitTransaction } from '@/lib/billing/profit-overview';
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
-const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-const fmt = (value: string | null) => (value === null ? '待对账' : '¥' + money.format(Number(value)));
+const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+const fmt = (value: string | null) => (value === null ? '—' : '¥' + money.format(Number(value)));
 
 function period(days: number) {
     const now = Date.now();
@@ -165,13 +165,9 @@ function Coverage({ total }: { total: MarginTotals }) {
 }
 
 function Amounts({ total }: { total: MarginTotals }) {
-    const cost =
-        total.verifiedCostCny === null
-            ? total.estimatedCostCny === null
-                ? '待对账'
-                : '约 ' + fmt(total.estimatedCostCny)
-            : fmt(total.verifiedCostCny);
-    const profit = total.profitCny === null ? total.estimatedProfitCny : total.profitCny;
+    const prefix = total.estimatedCalls > 0 ? '约 ' : '';
+    const cost = prefix + fmt(total.combinedCostCny);
+    const profit = total.combinedProfitCny;
     const amountClass = 'whitespace-nowrap px-3 py-3 text-right tabular-nums';
     const lossClass = profit !== null && Number(profit) < 0 ? ' text-red-600 dark:text-red-300' : '';
     return (
@@ -179,11 +175,9 @@ function Amounts({ total }: { total: MarginTotals }) {
             <td className={amountClass}>{total.calls.toLocaleString()}</td>
             <td className={amountClass}>{fmt(total.netCny)}</td>
             <td className={amountClass}>{total.calls ? cost : '—'}</td>
-            <td className={amountClass + ' font-medium' + lossClass}>
-                {total.calls ? (total.profitCny === null && profit !== null ? '约 ' : '') + fmt(profit) : '—'}
-            </td>
+            <td className={amountClass + ' font-medium' + lossClass}>{total.calls ? prefix + fmt(profit) : '—'}</td>
             <td className={amountClass + lossClass}>
-                {total.marginPct === null ? '—' : Number(total.marginPct).toFixed(1) + '%'}
+                {total.combinedMarginPct === null ? '—' : Number(total.combinedMarginPct).toFixed(1) + '%'}
             </td>
             <td className="px-3 py-3 text-right text-xs">
                 <Coverage total={total} />
@@ -200,7 +194,77 @@ const chargeTime = new Intl.DateTimeFormat('sv-SE', {
 const refLabel = { task: '任务 ID', upstream: '上游请求 ID', request: '请求 ID' };
 const detailStatus = { verified: '已对账', estimated: '估算', pending: '待对账' };
 
-type MarginDashboardData = ActualMarginReport & { profitOverview: ProfitOverview };
+type MarginDashboardData = ActualMarginReport & {
+    profitOverview: ProfitOverview;
+    review: {
+        day: string;
+        status: 'running' | 'done' | 'partial' | 'failed';
+        started_at: string;
+        finished_at: string | null;
+        result: {
+            verified: number;
+            matched: number;
+            corrected: number;
+            conflict: number;
+            unmatched: number;
+            failed: number;
+            unconfigured: number;
+            unlinked: number;
+            deferred: number;
+            kemei: boolean;
+            aigas: boolean;
+        } | null;
+    } | null;
+};
+
+function ReviewStatus({ review }: { review: MarginDashboardData['review'] }) {
+    const status = { running: '复核中', done: '复核完成', partial: '仍有待核项', failed: '复核异常' };
+    const counts = review?.result;
+    return (
+        <div className="space-y-1">
+            <p className="font-medium">
+                每天北京时间 09:00 复核供应商实扣 ·{' '}
+                {review
+                    ? chargeTime.format(new Date(review.finished_at ?? review.started_at)) + ' ' + status[review.status]
+                    : '尚无复核记录'}
+            </p>
+            {counts && (
+                <>
+                    <p>
+                        可美{counts.kemei ? '已配置' : '待配置'} · AIGAS{counts.aigas ? '已配置' : '待配置'} ·
+                        派大星等其他渠道按导入账单核对
+                    </p>
+                    <p>
+                        本轮新增 {counts.verified} 笔 · 一致 {counts.matched} 笔 · 冲正 {counts.corrected} 笔 · 冲突{' '}
+                        {counts.conflict} 笔 · 匹配待核 {counts.unmatched} 笔 · 缺配置 {counts.unconfigured} 笔 ·
+                        缺关联或需导入 {counts.unlinked} 笔 · 暂缓核对 {counts.deferred} 笔 · 查询异常 {counts.failed}{' '}
+                        笔
+                    </p>
+                </>
+            )}
+        </div>
+    );
+}
+
+function CostDetail({
+    row,
+}: {
+    row: Pick<MarginChargeDetail, 'estimateCny' | 'costCny' | 'costDeltaCny' | 'verifiedAt' | 'roundingOnly'>;
+}) {
+    return (
+        <>
+            {row.estimateCny != null && !row.verifiedAt && row.costDeltaCny == null ? '约 ' : ''}
+            {fmt(row.costCny)}
+            {row.costDeltaCny != null && (
+                <div className="text-xs opacity-80">
+                    预估 {fmt(row.estimateCny ?? null)}
+                    <br />
+                    {row.roundingOnly ? '舍入差额' : '差额'} {fmt(row.costDeltaCny)}
+                </div>
+            )}
+        </>
+    );
+}
 
 function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: boolean }) {
     const axis = theme ? '#94a3b8' : '#64748b';
@@ -210,8 +274,8 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
         <section className="p-4" aria-label="每日平台与代理利润趋势">
             <h2 className="mb-3 text-base font-semibold">每日利润趋势</h2>
             <div className="mb-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
-                <span className="text-indigo-500">平台已对账毛利</span>
-                <span className="text-amber-500">平台估算毛利</span>
+                <span className="text-indigo-500">平台合计毛利</span>
+                <span className="text-amber-500">其中估算毛利</span>
                 <span className="text-emerald-500">代理零售毛利</span>
             </div>
             <ResponsiveContainer width="100%" height={320}>
@@ -226,7 +290,7 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
                     <Line
                         type="monotone"
                         dataKey="platformProfitCny"
-                        name="平台已对账毛利"
+                        name="平台合计毛利"
                         stroke="#6366f1"
                         strokeWidth={2}
                         dot={false}
@@ -234,7 +298,7 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
                     <Line
                         type="monotone"
                         dataKey="estimatedPlatformProfitCny"
-                        name="平台估算毛利"
+                        name="其中估算毛利"
                         stroke="#f59e0b"
                         strokeWidth={2}
                         strokeDasharray="5 4"
@@ -266,7 +330,7 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
                     <Bar dataKey="agentProfitCny" name="代理客户毛利" fill="#10b981" />
                 </BarChart>
             </ResponsiveContainer>
-            <p className="mt-2 text-xs opacity-70">待对账金额不计入已对账曲线；图表按结算发生日汇总。</p>
+            <p className="mt-2 text-xs opacity-70">按结算日汇总，平台合计包含估算部分。</p>
         </section>
     );
 }
@@ -284,18 +348,20 @@ function ProfitTransactions({
 }) {
     const [page, setPage] = useState(1);
     const [type, setType] = useState('all');
+    const [status, setStatus] = useState('all');
     const [result, setResult] = useState<{
         key: string;
         transactions: ProfitTransaction[];
         total: number;
         failed?: boolean;
     }>();
-    const key = query + ':' + type + ':' + page;
+    const key = query + ':' + type + ':' + status + ':' + page;
     useEffect(() => {
         const controller = new AbortController();
         const params = new URLSearchParams(query);
         params.set('view', 'transactions');
         params.set('page', String(page));
+        params.set('status', status);
         if (type !== 'all') params.set('type', type);
         async function load() {
             try {
@@ -313,7 +379,7 @@ function ProfitTransactions({
         }
         void load();
         return () => controller.abort();
-    }, [key, page, query, type]);
+    }, [key, page, query, status, type]);
     const textMuted = theme ? 'text-slate-400' : 'text-slate-600';
     const transactions = result?.key === key ? result.transactions : undefined;
     return (
@@ -321,10 +387,26 @@ function ProfitTransactions({
             <div className="flex flex-wrap items-end justify-between gap-3 p-4">
                 <div>
                     <h2 className="text-base font-semibold">逐笔结算利润</h2>
-                    <p className={'mt-1 text-xs ' + textMuted}>
-                        平台毛利按实际供应商成本计算，代理毛利按零售与批发结算差计算。
-                    </p>
+                    <p className={'mt-1 text-xs ' + textMuted}>预估按采购价和用量计算，差额为供应商实扣减预估成本。</p>
                 </div>
+                <label className="ml-auto flex flex-col gap-1 text-sm">
+                    采购核对
+                    <select
+                        className={button}
+                        value={status}
+                        onChange={(event) => {
+                            setStatus(event.target.value);
+                            setPage(1);
+                        }}
+                    >
+                        <option value="all">全部</option>
+                        <option value="estimated">估算</option>
+                        <option value="verified">已对账</option>
+                        <option value="difference">实扣差额（排除舍入）</option>
+                        <option value="pending">待核</option>
+                        <option value="missing">缺采购价</option>
+                    </select>
+                </label>
                 <label className="flex flex-col gap-1 text-sm">
                     业务范围
                     <select
@@ -417,7 +499,9 @@ function ProfitTransactions({
                                         <td className="whitespace-nowrap px-3 py-3">
                                             {fmt(transaction.platformRevenueCny)}
                                         </td>
-                                        <td className="whitespace-nowrap px-3 py-3">{fmt(transaction.costCny)}</td>
+                                        <td className="whitespace-nowrap px-3 py-3">
+                                            <CostDetail row={transaction} />
+                                        </td>
                                         <td className="whitespace-nowrap px-3 py-3 font-medium">{profitLabel}</td>
                                         <td className="whitespace-nowrap px-3 py-3">
                                             {transaction.business === 'partner_customer'
@@ -425,7 +509,14 @@ function ProfitTransactions({
                                                 : '—'}
                                         </td>
                                         <td className="whitespace-nowrap px-3 py-3">
-                                            <span>{detailStatus[transaction.platformStatus]}</span>
+                                            <span>
+                                                {transaction.pendingReason ?? detailStatus[transaction.platformStatus]}
+                                            </span>
+                                            {transaction.verifiedAt && (
+                                                <span className="block text-xs opacity-80">
+                                                    {chargeTime.format(new Date(transaction.verifiedAt))}
+                                                </span>
+                                            )}
                                             {transaction.business === 'partner_customer' && (
                                                 <span className="block">
                                                     代理{' '}
@@ -522,8 +613,10 @@ function ChannelCharges({ query, button }: { query: string; button: string }) {
                                 {!charge.references.length && '—'}
                             </td>
                             <td className="text-right">{fmt(charge.netCny)}</td>
-                            <td className="text-right">{fmt(charge.costCny)}</td>
-                            <td className="text-right">{detailStatus[charge.status]}</td>
+                            <td className="text-right">
+                                <CostDetail row={charge} />
+                            </td>
+                            <td className="text-right">{charge.pendingReason ?? detailStatus[charge.status]}</td>
                         </tr>
                     ))}
                 </tbody>
@@ -598,8 +691,8 @@ function Dashboard() {
         return (
             (!term || model.model.toLowerCase().includes(term) || model.name.toLowerCase().includes(term)) &&
             (focus === 'all' ||
-                (focus === 'loss' && model.profitCny !== null && Number(model.profitCny) < 0) ||
-                (focus === 'pending' && model.calls > model.verifiedCalls))
+                (focus === 'loss' && model.combinedProfitCny !== null && Number(model.combinedProfitCny) < 0) ||
+                (focus === 'pending' && model.pendingCalls > 0))
         );
     });
     const setPeriod = (days: number) => {
@@ -624,7 +717,9 @@ function Dashboard() {
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h1 className="text-2xl font-semibold">模型毛利</h1>
-                    <p className={'mt-1 text-sm ' + muted}>按结算流水日期统计，平台与代理客户利润分层展示。</p>
+                    <p className={'mt-1 text-sm ' + muted}>
+                        按北京时间结算日统计，主站收入含管理员日常消费，已排除自动巡检。
+                    </p>
                 </div>
                 <a
                     className={button + ' inline-flex items-center'}
@@ -690,34 +785,42 @@ function Dashboard() {
                             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                                 {[
                                     [
-                                        '平台已对账毛利',
-                                        fmt(profit.platformTotal.verifiedProfitCny),
-                                        `主站 ${fmt(profit.mainCustomers.verifiedProfitCny)} · 代理批发 ${fmt(profit.partnerWholesale.verifiedProfitCny)}`,
+                                        '平台合计毛利',
+                                        fmt(profit.platformTotal.combinedProfitCny),
+                                        `含 ${profit.mainCustomers.estimatedCalls + profit.partnerWholesale.estimatedCalls} 笔估算 · ${profit.platformTotal.pendingCalls} 笔待核，其中 ${profit.platformTotal.missingPriceCalls} 笔缺采购价`,
                                     ],
                                     [
                                         '主站客户毛利',
-                                        fmt(profit.mainCustomers.verifiedProfitCny),
-                                        `${profit.mainCustomers.verifiedCalls.toLocaleString()} 笔已对账 · ${profit.mainCustomers.pendingCalls.toLocaleString()} 笔待对账`,
+                                        fmt(profit.mainCustomers.combinedProfitCny),
+                                        `${profit.mainCustomers.verifiedCalls} 笔已对账 · ${profit.mainCustomers.estimatedCalls} 笔估算 · ${profit.mainCustomers.pendingCalls} 笔待核`,
                                     ],
                                     [
                                         '代理批发毛利',
-                                        fmt(profit.partnerWholesale.verifiedProfitCny),
-                                        `${profit.partnerWholesale.verifiedCalls.toLocaleString()} 笔已对账 · ${profit.partnerWholesale.pendingCalls.toLocaleString()} 笔待对账`,
+                                        fmt(profit.partnerWholesale.combinedProfitCny),
+                                        `含代理自用 · ${profit.partnerWholesale.verifiedCalls} 笔已对账 · ${profit.partnerWholesale.estimatedCalls} 笔估算 · ${profit.partnerWholesale.pendingCalls} 笔待核`,
                                     ],
                                     [
                                         '代理客户毛利',
-                                        fmt(profit.agentRetail.verifiedProfitCny),
-                                        `${profit.agentRetail.verifiedCalls.toLocaleString()} 笔已结算 · ${profit.agentRetail.pendingCalls.toLocaleString()} 笔待结算`,
+                                        fmt(
+                                            profit.agentRetail.verifiedCalls
+                                                ? profit.agentRetail.verifiedProfitCny
+                                                : null,
+                                        ),
+                                        `${profit.agentRetail.verifiedCalls} 笔已结算 · ${profit.agentRetail.pendingCalls} 笔待结算`,
                                     ],
                                     [
-                                        '平台估算毛利',
-                                        fmt(profit.platformTotal.estimatedProfitCny),
-                                        `${profit.mainCustomers.estimatedCalls + profit.partnerWholesale.estimatedCalls} 笔按估算采购价计算`,
+                                        '平台已对账毛利',
+                                        fmt(
+                                            profit.mainCustomers.verifiedCalls + profit.partnerWholesale.verifiedCalls
+                                                ? profit.platformTotal.verifiedProfitCny
+                                                : null,
+                                        ),
+                                        `${profit.mainCustomers.verifiedCalls + profit.partnerWholesale.verifiedCalls} 笔按供应商实扣计算`,
                                     ],
                                     [
-                                        '平台已对账采购成本',
-                                        fmt(profit.platformTotal.verifiedCostCny),
-                                        `已对账收入 ${fmt(profit.platformTotal.verifiedRevenueCny)}`,
+                                        '采购实扣与预估差额',
+                                        fmt(profit.platformTotal.costDeltaCny),
+                                        `${profit.platformTotal.comparedCalls} 笔可比较 · 正数表示采购成本比预估高`,
                                     ],
                                 ].map(([label, value, hint]) => (
                                     <section key={label} className={panel + ' p-4'}>
@@ -736,10 +839,12 @@ function Dashboard() {
                                     </section>
                                 ))}
                             </div>
-                            <p className={panel + ' px-4 py-3 text-xs ' + muted}>
-                                平台毛利 = 主站净收或代理批发收入 − 上游采购成本。代理毛利 = 代理客户零售净收 −
-                                代理批发结算。待对账单不计入已对账毛利，以上为模型毛利，不含支付手续费、人工和其他运营成本。
-                            </p>
+                            <section className={panel + ' space-y-2 px-4 py-3 text-xs ' + muted}>
+                                <ReviewStatus review={data.review} />
+                                <p>
+                                    平台毛利按主站净收或代理批发收入减采购成本计算。实扣优先，尚未核实的按采购价估算，待核订单暂不计入。代理毛利按零售净收减批发结算计算。
+                                </p>
+                            </section>
                             <section className={panel}>
                                 <ProfitChart data={profit.daily} theme={theme} />
                             </section>
@@ -747,7 +852,7 @@ function Dashboard() {
                                 <div className="p-4">
                                     <h2 className="text-base font-semibold">每日利润汇总</h2>
                                     <p className={'mt-1 text-xs ' + muted}>
-                                        已对账平台毛利包含主站直售与代理批发，代理毛利单独列示。
+                                        主站和代理批发毛利均含估算，实扣核实后计入原结算日。
                                     </p>
                                 </div>
                                 <table className="w-full min-w-[760px] text-sm">
@@ -759,7 +864,7 @@ function Dashboard() {
                                                 '代理批发毛利',
                                                 '平台合计毛利',
                                                 '代理客户毛利',
-                                                '待核笔数',
+                                                '已核 / 估算 / 待核',
                                             ].map((label) => (
                                                 <th
                                                     key={label}
@@ -791,14 +896,15 @@ function Dashboard() {
                                                         {fmt(day.agentProfitCny)}
                                                     </td>
                                                     <td className="px-4 py-3 text-right tabular-nums">
-                                                        {day.pendingTransactions.toLocaleString()}
+                                                        {day.verifiedCalls} / {day.estimatedCalls} /{' '}
+                                                        {day.pendingTransactions}
                                                     </td>
                                                 </tr>
                                             ))}
                                     </tbody>
                                 </table>
                             </section>
-                            <ProfitTransactions query={query} theme={theme} panel={panel} button={button} />
+                            <ProfitTransactions key={key} query={query} theme={theme} panel={panel} button={button} />
                         </>
                     )}
                     <div className="sr-only" aria-live="polite">

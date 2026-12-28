@@ -2313,12 +2313,43 @@ model UpstreamMarginCost {
   cny_per_unit   Decimal  @db.Decimal(20, 8)
   status         String   @db.VarChar(12)
   evidence       String   @db.VarChar(240)
+  estimate_cny   Decimal? @db.Decimal(32, 16)
+  verified_at    DateTime?
+  supplier_ref   String?  @unique @db.VarChar(240)
+  corrections    Json     @default("[]")
   imported_by    String?  @db.Uuid
   created_at     DateTime @default(now())
 
   @@unique([channel_id, reference_kind, reference_id], map: "upstream_margin_costs_reference_key")
   @@index([reference_id])
   @@map("upstream_margin_costs")
+}
+
+// Preserve the effective interval of fixed procurement overrides, including resets.
+model MarginMediaPrice {
+  id             BigInt   @id @default(autoincrement())
+  tier           String
+  channel_id     Int
+  model          String
+  unit           String
+  condition      String
+  purchase_cny   Decimal? @db.Decimal(20, 8)
+  effective_at   DateTime
+
+  @@map("margin_media_prices")
+}
+
+// One leased job per Beijing business date. Counts only, no provider payloads.
+model MarginReviewRun {
+  day            String    @id @db.VarChar(10)
+  started_at     DateTime
+  heartbeat_at   DateTime
+  finished_at    DateTime?
+  status         String
+  result         Json?
+  attempts       Int       @default(1)
+
+  @@map("margin_review_runs")
 }
 
 // ───────────────────────────────────────────────────────────────

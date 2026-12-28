@@ -16,6 +16,9 @@ export interface MarginEvent {
     upstream_request_id: string | null;
     task_id: string | null;
     is_task: boolean;
+    prompt_tokens?: number | string;
+    completion_tokens?: number | string;
+    billing?: Record<string, unknown>;
 }
 export interface MarginTask {
     task_id: string;
@@ -27,12 +30,26 @@ export interface MarginTask {
     last_charge_at: string | null;
     status: string | null;
     upstream_task_id: string | null;
+    supplier?: 'kemei' | 'aigas' | null;
+    lifecycle_loaded?: boolean;
+    origin_model?: string | null;
+    upstream_model?: string | null;
+    delivered_model?: string | null;
+    final_tokens?: string | null;
+    final_resolution?: string | null;
+    final_seconds?: string | null;
+    resolution?: string | null;
+    video_input?: string | null;
+    seconds?: string | null;
+    calls?: string | null;
 }
 export interface MarginCost {
     channel_id: number;
     reference_kind: string;
     reference_id: string;
     amount: Prisma.Decimal | string;
+    estimate_cny?: Prisma.Decimal | string | null;
+    verified_at?: Date | null;
     cny_per_unit: Prisma.Decimal | string;
     status: string;
 }
@@ -53,6 +70,9 @@ export interface MarginTotals {
     estimatedCalls: number;
     estimatedCostCny: string | null;
     estimatedProfitCny: string | null;
+    combinedProfitCny: string | null;
+    combinedCostCny: string | null;
+    combinedMarginPct: string | null;
 }
 export interface MarginChannel extends MarginTotals {
     id: number;
@@ -83,10 +103,25 @@ export interface MarginChargeDetail {
     netCny: string;
     costCny: string | null;
     status: 'verified' | 'estimated' | 'pending';
+    estimateCny?: string | null;
+    costDeltaCny?: string | null;
+    roundingOnly?: boolean;
+    verifiedAt?: string | null;
+    pendingReason?: string;
+}
+
+export type ProcurementEstimate = { amount: string } | { reason: string };
+export type EstimateCost = (event: MarginEvent, task?: MarginTask) => ProcurementEstimate;
+
+export interface ReviewCandidate {
+    task: MarginTask;
+    charge: MarginChargeDetail;
 }
 
 type ModelLabels = {
     activeModels: ActiveMarginModel[];
+    estimateCost?: EstimateCost;
+    includeInReport?: (userId: string) => boolean;
     modelKey?: (name: string, group: string) => string;
     groupPresentation?: (
         group: string,
@@ -110,6 +145,9 @@ interface Charge {
     model: string;
     quota: bigint;
     hasDebit: boolean;
+    hasRefund: boolean;
+    debit?: MarginEvent;
+    taskRecord?: MarginTask;
     hasFailure: boolean;
     task: boolean;
     settledInPeriod: boolean;
@@ -143,17 +181,21 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
         if (!charge) {
             const submitted = Number(task?.submit_time);
             const finished = Number(task?.finish_time);
+            const terminal = submitted > 0 && (task?.status === 'SUCCESS' || task?.status === 'FAILURE');
+            const settledAt = Math.max(finished, Number(task?.last_charge_at));
+            if (task?.lifecycle_loaded && terminal && finished >= submitted && (settledAt < start || settledAt >= end))
+                continue;
             const settledInPeriod =
                 !asyncTask ||
                 Boolean(
                     task &&
-                    (task.status === 'SUCCESS' || task.status === 'FAILURE') &&
-                    submitted >= start &&
+                    terminal &&
+                    (task.lifecycle_loaded || submitted >= start) &&
                     submitted < end &&
                     finished >= submitted &&
                     finished < end &&
                     task.first_charge_at != null &&
-                    Number(task.first_charge_at) >= start &&
+                    (task.lifecycle_loaded || Number(task.first_charge_at) >= start) &&
                     task.last_charge_at != null &&
                     Number(task.last_charge_at) < end,
                 );
@@ -161,13 +203,15 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
                 id: row.id,
                 eventIds: [],
                 userId: row.user_id,
-                time: Number(row.created_at),
+                time: asyncTask && settledInPeriod ? settledAt : Number(row.created_at),
+                taskRecord: task,
                 channel,
                 channelName: row.channel_name || (channel ? '#' + channel : '未归属渠道'),
                 group: row.group_name || '未归属分组',
                 model: row.model_name || '（未记录模型）',
                 quota: BigInt(0),
                 hasDebit: false,
+                hasRefund: false,
                 hasFailure: false,
                 task: asyncTask,
                 settledInPeriod,
@@ -179,6 +223,7 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
         charge.time = Math.max(charge.time, Number(row.created_at));
         // Submit/consume rows carry the model and group that the customer actually used.
         if (type === 2 && !charge.hasDebit) {
+            charge.debit = row;
             charge.model = row.model_name || charge.model;
             charge.group = row.group_name || charge.group;
             charge.channelName = row.channel_name || charge.channelName;
@@ -189,6 +234,7 @@ function accumulateCharges(events: MarginEvent[], tasks: MarginTask[], start: nu
             charge.quota += type === 2 ? quota : -quota;
         }
         charge.hasDebit ||= type === 2;
+        charge.hasRefund ||= type === 6;
         charge.hasFailure ||= type === 5;
         const references: Reference[] = [];
         if (asyncTask) {
@@ -227,7 +273,7 @@ function empty() {
 
 type Bucket = ReturnType<typeof empty>;
 
-function add(bucket: Bucket, charge: Charge, cost: MarginCost | undefined) {
+function add(bucket: Bucket, charge: Charge, cost: Pick<MarginCost, 'status' | 'amount' | 'cny_per_unit'> | undefined) {
     bucket.calls++;
     bucket.quota += charge.quota;
     if (cost?.status === 'verified') {
@@ -251,7 +297,14 @@ function cny(quota: bigint) {
 function totals(bucket: Bucket): MarginTotals {
     const verifiedNet = cny(bucket.verifiedQuota);
     const profit = verifiedNet.minus(bucket.verifiedCost);
+    const combinedCost = bucket.verifiedCost.plus(bucket.estimatedCost);
+    const combinedNet = cny(bucket.verifiedQuota + bucket.estimatedQuota);
+    const combinedProfit = combinedNet.minus(combinedCost);
+    const covered = bucket.verified + bucket.estimated;
     return {
+        combinedCostCny: covered ? combinedCost.toFixed() : null,
+        combinedProfitCny: covered ? combinedProfit.toFixed() : null,
+        combinedMarginPct: combinedNet.gt(0) ? combinedProfit.times(100).div(combinedNet).toFixed(4) : null,
         calls: bucket.calls,
         netCny: cny(bucket.quota).toFixed(),
         verifiedCalls: bucket.verified,
@@ -268,10 +321,19 @@ function totals(bucket: Bucket): MarginTotals {
 }
 
 export function marginRanking(a: MarginTotals, b: MarginTotals) {
-    if (a.profitCny !== null && b.profitCny !== null) return decimal(a.profitCny).comparedTo(b.profitCny);
-    if (a.profitCny !== null) return -1;
-    if (b.profitCny !== null) return 1;
+    if (a.combinedProfitCny !== null && b.combinedProfitCny !== null)
+        return decimal(a.combinedProfitCny).comparedTo(b.combinedProfitCny);
+    if (a.combinedProfitCny !== null) return -1;
+    if (b.combinedProfitCny !== null) return 1;
     return decimal(b.netCny).comparedTo(a.netCny) || b.calls - a.calls;
+}
+
+function unconfirmedReason(charge: Charge, ambiguous: boolean, success: boolean, estimate?: ProcurementEstimate) {
+    if (ambiguous) return '编号匹配不唯一';
+    if (!charge.settledInPeriod || !charge.hasDebit) return '结算待核';
+    if (charge.quota === BigInt(0)) return charge.hasRefund ? '全额退款，采购待核' : '零扣费，采购待核';
+    if (!success) return '结算待核';
+    return estimate && 'reason' in estimate ? estimate.reason : '用量待核';
 }
 
 export function buildActualMargin(
@@ -281,7 +343,13 @@ export function buildActualMargin(
     start: number,
     end: number,
     labels: ModelLabels,
-    onCharge?: (model: string, channel: number, group: string, detail: MarginChargeDetail) => void,
+    onCharge?: (
+        model: string,
+        channel: number,
+        group: string,
+        detail: MarginChargeDetail,
+        reviewableTask?: MarginTask,
+    ) => void,
 ): ActualMarginReport {
     const byCostKey = new Map(
         costs.map((cost) => [costReferenceKey(cost.channel_id, cost.reference_kind, cost.reference_id), cost]),
@@ -308,7 +376,7 @@ export function buildActualMargin(
         const multiAttempt = !charge.task && charge.references.filter(([kind]) => kind === 'upstream').length > 1;
         // Multiple supplier aliases for one settlement are ambiguous. Pick a single invoice only when its identity is unique.
         const hasSettlement = charge.hasDebit || (charge.hasFailure && charge.quota === BigInt(0));
-        const cost =
+        const invoice =
             hasSettlement &&
             charge.settledInPeriod &&
             !multiAttempt &&
@@ -316,18 +384,49 @@ export function buildActualMargin(
             referenceUses.get(found[0]) === 1
                 ? byCostKey.get(found[0])
                 : undefined;
-        if (!charge.hasDebit && charge.quota === BigInt(0) && (!charge.hasFailure || !cost)) continue;
+        if (!charge.hasDebit && charge.quota === BigInt(0) && (!charge.hasFailure || !invoice)) continue;
 
+        const ambiguous = multiAttempt || found.length > 1 || references.some((key) => referenceUses.get(key)! > 1);
+        const success =
+            charge.settledInPeriod &&
+            !charge.hasFailure &&
+            charge.hasDebit &&
+            (!charge.task || charge.taskRecord?.status === 'SUCCESS') &&
+            charge.quota > BigInt(0);
+        const canEstimate = success && !ambiguous && (charge.task || charge.eventIds.length === 1);
+        const estimate =
+            canEstimate && charge.debit ? labels.estimateCost?.(charge.debit, charge.taskRecord) : undefined;
+        const estimateCny =
+            invoice?.status === 'estimated'
+                ? decimal(invoice.amount).times(invoice.cny_per_unit).toFixed()
+                : (invoice?.estimate_cny?.toString() ?? (estimate && 'amount' in estimate ? estimate.amount : null));
+        const cost =
+            invoice ??
+            (estimateCny === null
+                ? undefined
+                : {
+                      status: 'estimated',
+                      amount: estimateCny,
+                      cny_per_unit: '1',
+                  });
         const modelKey = labels.modelKey?.(charge.model, charge.group) ?? charge.model;
-        let model = models.get(modelKey);
-        if (!model) {
-            model = { totals: empty(), channels: new Map() };
-            models.set(modelKey, model);
-        }
         const presentation = labels.groupPresentation?.(charge.group, charge.channel) ?? { group: charge.group };
         const { group } = presentation;
         if (onCharge) {
-            onCharge(modelKey, charge.channel, group, {
+            const costCny = cost ? decimal(cost.amount).times(cost.cny_per_unit) : null;
+            const delta =
+                invoice?.status === 'verified' && estimateCny !== null && costCny ? costCny.minus(estimateCny) : null;
+            const supplier = charge.taskRecord?.supplier;
+            const billingUnits = supplier === 'kemei' ? 1_000_000 : supplier === 'aigas' ? 500_000 : null;
+            const roundingOnly = !!(
+                billingUnits &&
+                estimateCny &&
+                costCny &&
+                delta &&
+                !delta.isZero() &&
+                decimal(estimateCny).times(billingUnits).round().equals(costCny.times(billingUnits))
+            );
+            const detail: MarginChargeDetail = {
                 id: charge.id,
                 eventIds: charge.eventIds,
                 userId: charge.userId,
@@ -338,9 +437,21 @@ export function buildActualMargin(
                 group,
                 references: charge.references,
                 netCny: cny(charge.quota).toFixed(),
-                costCny: cost ? decimal(cost.amount).times(cost.cny_per_unit).toFixed() : null,
+                costCny: costCny?.toFixed() ?? null,
+                estimateCny,
+                costDeltaCny: delta?.toFixed() ?? null,
+                roundingOnly,
+                verifiedAt: invoice?.verified_at?.toISOString() ?? null,
+                ...(!cost && { pendingReason: unconfirmedReason(charge, ambiguous, success, estimate) }),
                 status: cost?.status === 'verified' || cost?.status === 'estimated' ? cost.status : 'pending',
-            });
+            };
+            onCharge(modelKey, charge.channel, group, detail, success && !ambiguous ? charge.taskRecord : undefined);
+        }
+        if (labels.includeInReport && !labels.includeInReport(charge.userId)) continue;
+        let model = models.get(modelKey);
+        if (!model) {
+            model = { totals: empty(), channels: new Map() };
+            models.set(modelKey, model);
         }
         const channelKey = JSON.stringify([charge.channel, group]);
         let channel = model.channels.get(channelKey);

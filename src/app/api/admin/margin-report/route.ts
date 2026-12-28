@@ -6,6 +6,7 @@ import { buildActualMargin, type MarginChargeDetail } from '@/lib/billing/actual
 import { loadMarginEvents, MarginSourceError } from '@/lib/billing/margin-source';
 import { buildProfitOverview, buildProfitTransactions, type PartnerMarginEvent } from '@/lib/billing/profit-overview';
 import { prisma } from '@/lib/db';
+import { loadMarginCosts, loadProcurement, relayOwners } from '@/lib/billing/margin-ledger';
 import {
     isSdSpecialLegacyModel,
     sdSpecialPublicModelForSku,
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
     }
 
     try {
-        const [users, catalog, groupRows, replicas] = await Promise.all([
+        const [users, catalog, { groups: groupRows, replicas, estimateCost, monitorIds }, owners] = await Promise.all([
             prisma.user.findMany({
                 where: { newapi_user_id: { not: null } },
                 select: { id: true, newapi_user_id: true, tenant_id: true, email: true, nickname: true },
@@ -50,17 +51,14 @@ export async function GET(request: NextRequest) {
                 where: { enabled: true, archived: false },
                 select: { slug: true, display_name: true, upstream_map: true },
             }),
-            prisma.channelGroup.findMany({
-                select: { key: true, newapi_group: true, display_name: true, enabled: true, tenant_id: true },
-            }),
-            prisma.customerModelBillingGroup.findMany({
-                select: { internal_group: true, public_group: true, replica_channel_ids: true },
-            }),
+            loadProcurement(),
+            relayOwners(),
         ]);
         const { events, tasks } = await loadMarginEvents(
-            users.flatMap(({ newapi_user_id: id }) => (id == null ? [] : [id])),
+            [...users, ...owners].flatMap(({ newapi_user_id: id }) => (id == null ? [] : [id])),
             start,
             end,
+            monitorIds,
         );
         const tenantIds = [...new Set(users.flatMap((user) => (user.tenant_id ? [user.tenant_id] : [])))];
         const userIds = users.map((user) => user.id);
@@ -100,12 +98,17 @@ export async function GET(request: NextRequest) {
                       },
                   ],
         );
+        for (const owner of owners) {
+            if (owner.newapi_user_id == null) continue;
+            identities.push({
+                newapiUserId: owner.newapi_user_id,
+                tenantId: owner.tenant_id,
+                tenantName: owner.tenant.brand_name,
+                customerLabel: owner.tenant.brand_name,
+                partnerOwner: true,
+            });
+        }
         const groupNames = new Map(groupRows.map((group) => [group.newapi_group, group.display_name]));
-        const platformDescriptions = new Map(
-            groupRows
-                .filter((group) => group.tenant_id === PLATFORM_TENANT_ID || group.tenant_id === null)
-                .map((group) => [group.newapi_group, group.display_name]),
-        );
         const groupsByKey = new Map(
             groupRows.filter((group) => group.enabled).map((group) => [group.key, group.newapi_group]),
         );
@@ -126,29 +129,7 @@ export async function GET(request: NextRequest) {
             if (sdOnly && !publicModel && isSdSpecialLegacyModel(row.slug)) continue;
             activeModels.set(publicModel ?? row.slug, publicModel ?? row.display_name);
         }
-        const ids = new Set<string>();
-        for (const event of events) {
-            for (const id of [event.task_id, event.request_id, event.upstream_request_id])
-                if (id?.trim()) ids.add(id.trim());
-        }
-        for (const task of tasks) if (task.upstream_task_id) ids.add(task.upstream_task_id);
-        const refs = [...ids];
-        const costs = [];
-        for (let i = 0; i < refs.length; i += 4_000) {
-            costs.push(
-                ...(await prisma.upstreamMarginCost.findMany({
-                    where: { reference_id: { in: refs.slice(i, i + 4_000) } },
-                    select: {
-                        channel_id: true,
-                        reference_kind: true,
-                        reference_id: true,
-                        amount: true,
-                        status: true,
-                        cny_per_unit: true,
-                    },
-                })),
-            );
-        }
+        const costs = await loadMarginCosts(events, tasks);
 
         const logIds = events.flatMap((event) => {
             const id = Number(event.id);
@@ -195,26 +176,36 @@ export async function GET(request: NextRequest) {
             Number.isSafeInteger(detailChannel) &&
             detailGroup &&
             Number.isSafeInteger(detailPage);
+        const platformUserIds = new Set(
+            identities
+                .filter(
+                    (identity) =>
+                        !identity.partnerOwner &&
+                        (identity.tenantId == null || identity.tenantId === PLATFORM_TENANT_ID),
+                )
+                .map((identity) => String(identity.newapiUserId)),
+        );
         const allCharges: MarginChargeDetail[] = [];
-        buildActualMargin(
+        const report = buildActualMargin(
             events,
             tasks,
             costs,
             start,
             end,
             {
+                estimateCost,
+                includeInReport: (userId) => platformUserIds.has(userId),
                 activeModels: [...activeModels].map(([model, name]) => ({ model, name })),
                 modelKey: (model, group) =>
                     group === SD_SPECIAL_GROUP ? (sdSpecialTaskModelForSku(model) ?? model) : model,
                 groupPresentation: (group, channel) => {
                     const actualGroup = replicaGroups.get(JSON.stringify([group, channel])) ?? group;
-                    const description = platformDescriptions.get(actualGroup);
                     const display = groupNames.get(actualGroup) ?? actualGroup;
                     return {
                         group: actualGroup === group ? display : `${display} · 客户专属`,
                         groupName: actualGroup,
                         groupDescription: [
-                            description === actualGroup ? null : description,
+                            display === actualGroup ? null : display,
                             actualGroup !== group && '客户专属',
                         ]
                             .filter(Boolean)
@@ -227,7 +218,10 @@ export async function GET(request: NextRequest) {
         if (detail) {
             const charges = allCharges.filter(
                 (charge) =>
-                    charge.model === detailModel && charge.channelId === detailChannel && charge.group === detailGroup,
+                    platformUserIds.has(charge.userId) &&
+                    charge.model === detailModel &&
+                    charge.channelId === detailChannel &&
+                    charge.group === detailGroup,
             );
             const pageSize = 25;
             charges.sort((a, b) => b.time - a.time);
@@ -243,12 +237,19 @@ export async function GET(request: NextRequest) {
         const transactions = buildProfitTransactions(allCharges, partnerEvents, identities, PLATFORM_TENANT_ID);
         if (params.get('view') === 'transactions') {
             const selectedType = params.get('type');
-            const filtered =
-                selectedType === 'main_customer' ||
-                selectedType === 'partner_customer' ||
-                selectedType === 'partner_self'
-                    ? transactions.filter((transaction) => transaction.business === selectedType)
-                    : transactions;
+            const status = params.get('status');
+            const filtered = transactions.filter((row) => {
+                if (
+                    selectedType &&
+                    ['main_customer', 'partner_customer', 'partner_self'].includes(selectedType) &&
+                    row.business !== selectedType
+                )
+                    return false;
+                if (status === 'missing') return row.pendingReason === '缺采购价';
+                if (status === 'difference')
+                    return !row.roundingOnly && row.costDeltaCny !== null && Number(row.costDeltaCny) !== 0;
+                return !status || status === 'all' || row.platformStatus === status;
+            });
             const pageSize = 25;
             const page = Math.min(Math.max(Number(params.get('page')) || 1, 1), 8_000);
             filtered.sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
@@ -262,42 +263,10 @@ export async function GET(request: NextRequest) {
                 { headers: { 'Cache-Control': 'no-store' } },
             );
         }
-        const platformUserIds = new Set(
-            identities
-                .filter(
-                    (identity) =>
-                        !identity.partnerOwner &&
-                        (identity.tenantId == null || identity.tenantId === PLATFORM_TENANT_ID),
-                )
-                .map((identity) => String(identity.newapiUserId)),
-        );
-        const report = buildActualMargin(
-            events.filter((event) => platformUserIds.has(event.user_id)),
-            tasks.filter((task) => platformUserIds.has(task.user_id)),
-            costs,
-            start,
-            end,
-            {
-                activeModels: [...activeModels].map(([model, name]) => ({ model, name })),
-                modelKey: (model, group) =>
-                    group === SD_SPECIAL_GROUP ? (sdSpecialTaskModelForSku(model) ?? model) : model,
-                groupPresentation: (group, channel) => {
-                    const actualGroup = replicaGroups.get(JSON.stringify([group, channel])) ?? group;
-                    const description = platformDescriptions.get(actualGroup);
-                    const display = groupNames.get(actualGroup) ?? actualGroup;
-                    return {
-                        group: actualGroup === group ? display : `${display} · 客户专属`,
-                        groupName: actualGroup,
-                        groupDescription: [
-                            description === actualGroup ? null : description,
-                            actualGroup !== group && '客户专属',
-                        ]
-                            .filter(Boolean)
-                            .join(' · '),
-                    };
-                },
-            },
-        );
+        const review = await prisma.marginReviewRun.findFirst({
+            orderBy: { day: 'desc' },
+            select: { day: true, status: true, started_at: true, finished_at: true, result: true },
+        });
         const profitOverview = buildProfitOverview(
             transactions,
             tz.format(new Date(start * 1_000)),
@@ -307,6 +276,7 @@ export async function GET(request: NextRequest) {
             {
                 ...report,
                 profitOverview,
+                review,
                 start: tz.format(new Date(start * 1_000)),
                 end: tz.format(new Date(lastDay * 1_000)),
             },

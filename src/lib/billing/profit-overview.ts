@@ -39,6 +39,11 @@ export interface ProfitTransaction {
     costCny: string | null;
     platformProfitCny: string | null;
     estimatedPlatformProfitCny: string | null;
+    estimateCny: string | null;
+    costDeltaCny: string | null;
+    roundingOnly: boolean;
+    verifiedAt: string | null;
+    pendingReason?: string;
     platformStatus: ProfitStatus;
     partnerProfitCny: string | null;
     partnerStatus: ProfitStatus | 'not_applicable';
@@ -50,6 +55,7 @@ export interface ProfitBucket {
     verifiedCostCny: string;
     verifiedProfitCny: string;
     estimatedProfitCny: string;
+    combinedProfitCny: string | null;
     verifiedCalls: number;
     estimatedCalls: number;
     pendingCalls: number;
@@ -57,11 +63,13 @@ export interface ProfitBucket {
 
 export interface ProfitDailyPoint {
     date: string;
-    mainPlatformProfitCny: string;
-    partnerPlatformProfitCny: string;
-    platformProfitCny: string;
+    mainPlatformProfitCny: string | null;
+    partnerPlatformProfitCny: string | null;
+    platformProfitCny: string | null;
+    verifiedCalls: number;
+    estimatedCalls: number;
     estimatedPlatformProfitCny: string;
-    agentProfitCny: string;
+    agentProfitCny: string | null;
     pendingTransactions: number;
 }
 
@@ -73,6 +81,10 @@ export interface ProfitOverview {
         verifiedCostCny: string;
         verifiedProfitCny: string;
         estimatedProfitCny: string;
+        combinedProfitCny: string | null;
+        costDeltaCny: string | null;
+        comparedCalls: number;
+        missingPriceCalls: number;
         pendingCalls: number;
     };
     agentRetail: {
@@ -113,7 +125,9 @@ export function buildProfitTransactions(
         const request = matched ? matchedEvents[0] : undefined;
         const identity = identityByUserId.get(charge.userId);
         const tenantId = identity?.tenantId ?? null;
-        const isPartner = Boolean(request || identity?.partnerOwner || (tenantId && tenantId !== platformTenantId));
+        const isPartner = Boolean(
+            matchedEvents.length || identity?.partnerOwner || (tenantId && tenantId !== platformTenantId),
+        );
         const ownerCall = request?.ownerCall ?? Boolean(identity?.partnerOwner);
         const business: ProfitBusiness = !isPartner ? 'main_customer' : ownerCall ? 'partner_self' : 'partner_customer';
         const businessLabel =
@@ -129,13 +143,13 @@ export function buildProfitTransactions(
             : business === 'main_customer'
               ? amount(charge.netCny)
               : undefined;
-        const partnerProfit =
-            matched && business === 'partner_customer'
-                ? matchedEvents.reduce((total, event) => total.plus(event.retailCny).minus(event.wholesaleCny), zero())
-                : undefined;
         const partnerSettled =
             matched && request !== undefined && matchedEvents.every((event) => event.requestStatus === 'settled');
-        const platformStatus: ProfitStatus = isPartner ? (!partnerSettled ? 'pending' : charge.status) : charge.status;
+        const partnerProfit =
+            partnerSettled && business === 'partner_customer' && platformRevenue
+                ? customerRevenue.minus(platformRevenue)
+                : undefined;
+        const platformStatus: ProfitStatus = isPartner && !partnerSettled ? 'pending' : charge.status;
         const cost = charge.costCny === null ? undefined : amount(charge.costCny);
         const platformProfit =
             platformStatus === 'verified' && platformRevenue && cost ? platformRevenue.minus(cost) : undefined;
@@ -161,6 +175,11 @@ export function buildProfitTransactions(
             platformProfitCny: platformProfit?.toFixed() ?? null,
             estimatedPlatformProfitCny: estimatedProfit?.toFixed() ?? null,
             platformStatus,
+            estimateCny: charge.estimateCny ?? null,
+            costDeltaCny: charge.costDeltaCny ?? null,
+            roundingOnly: charge.roundingOnly ?? false,
+            verifiedAt: charge.verifiedAt ?? null,
+            pendingReason: isPartner && !partnerSettled ? '代理待结算' : charge.pendingReason,
             partnerProfitCny: partnerProfit?.toFixed() ?? null,
             partnerStatus: business === 'main_customer' ? 'not_applicable' : partnerSettled ? 'verified' : 'pending',
         };
@@ -207,15 +226,18 @@ export function buildProfitOverview(
             estimatedPlatformProfitCny: '0',
             agentProfitCny: '0',
             pendingTransactions: 0,
+            verifiedCalls: 0,
+            estimatedCalls: 0,
         });
     }
     const profitByDay = new Map<string, Map<string, Prisma.Decimal>>();
-    const pendingByDay = new Map<string, number>();
+    const formatDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
+    let missingPriceCalls = 0;
+    let comparedCalls = 0;
+    let costDelta = zero();
 
     for (const transaction of transactions) {
-        const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(
-            new Date(transaction.time * 1_000),
-        );
+        const date = formatDay.format(new Date(transaction.time * 1_000));
         const point = daily.get(date);
         if (!point) continue;
         const isMain = transaction.business === 'main_customer';
@@ -223,27 +245,33 @@ export function buildProfitOverview(
         bucket.calls++;
         if (transaction.platformRevenueCny !== null)
             bucket.revenue = bucket.revenue.plus(transaction.platformRevenueCny);
+        const field = isMain ? 'mainPlatformProfitCny' : 'partnerPlatformProfitCny';
+        const values = profitForDate(profitByDay, date);
         if (transaction.platformStatus === 'verified') {
             bucket.verifiedCalls++;
+            point.verifiedCalls++;
             if (transaction.costCny !== null) bucket.verifiedCost = bucket.verifiedCost.plus(transaction.costCny);
-            if (transaction.platformProfitCny !== null)
-                bucket.verifiedProfit = bucket.verifiedProfit.plus(transaction.platformProfitCny);
             if (transaction.platformProfitCny !== null) {
-                const field = isMain ? 'mainPlatformProfitCny' : 'partnerPlatformProfitCny';
-                plus(profitForDate(profitByDay, date), field, amount(transaction.platformProfitCny));
+                bucket.verifiedProfit = bucket.verifiedProfit.plus(transaction.platformProfitCny);
+                plus(values, field, amount(transaction.platformProfitCny));
+            }
+            if (transaction.costDeltaCny !== null) {
+                costDelta = costDelta.plus(transaction.costDeltaCny);
+                comparedCalls++;
             }
         } else if (transaction.platformStatus === 'estimated') {
             bucket.estimatedCalls++;
+            point.estimatedCalls++;
             if (transaction.estimatedPlatformProfitCny !== null) {
                 bucket.estimatedProfit = bucket.estimatedProfit.plus(transaction.estimatedPlatformProfitCny);
-                plus(
-                    profitForDate(profitByDay, date),
-                    'estimatedPlatformProfitCny',
-                    amount(transaction.estimatedPlatformProfitCny),
-                );
+                plus(values, field, amount(transaction.estimatedPlatformProfitCny));
+                plus(values, 'estimatedPlatformProfitCny', amount(transaction.estimatedPlatformProfitCny));
             }
         } else {
             bucket.pendingCalls++;
+            point.pendingTransactions++;
+            if (transaction.pendingReason === '缺采购价') missingPriceCalls++;
+            values.set(field + 'Pending', zero());
         }
         if (transaction.business === 'partner_customer') {
             agent.calls++;
@@ -259,10 +287,9 @@ export function buildProfitOverview(
                 }
             } else {
                 agent.pendingCalls++;
+                values.set('agentPending', zero());
             }
         }
-        if (transaction.platformStatus === 'pending' || transaction.partnerStatus === 'pending')
-            pendingByDay.set(date, (pendingByDay.get(date) ?? 0) + 1);
     }
 
     for (const [date, point] of daily) {
@@ -272,16 +299,28 @@ export function buildProfitOverview(
         const platformProfit = mainProfit.plus(partnerProfit);
         daily.set(date, {
             ...point,
-            mainPlatformProfitCny: mainProfit.toFixed(),
-            partnerPlatformProfitCny: partnerProfit.toFixed(),
-            platformProfitCny: platformProfit.toFixed(),
+            mainPlatformProfitCny:
+                values?.has('mainPlatformProfitCnyPending') && !values.has('mainPlatformProfitCny')
+                    ? null
+                    : mainProfit.toFixed(),
+            partnerPlatformProfitCny:
+                values?.has('partnerPlatformProfitCnyPending') && !values.has('partnerPlatformProfitCny')
+                    ? null
+                    : partnerProfit.toFixed(),
+            platformProfitCny:
+                point.pendingTransactions && !point.verifiedCalls && !point.estimatedCalls
+                    ? null
+                    : platformProfit.toFixed(),
             estimatedPlatformProfitCny: (values?.get('estimatedPlatformProfitCny') ?? zero()).toFixed(),
-            agentProfitCny: (values?.get('agentProfitCny') ?? zero()).toFixed(),
-            pendingTransactions: pendingByDay.get(date) ?? 0,
+            agentProfitCny: values?.get('agentProfitCny')?.toFixed() ?? (values?.has('agentPending') ? null : '0'),
         });
     }
 
     const bucket = (value: ReturnType<typeof emptyBucket>): ProfitBucket => ({
+        combinedProfitCny:
+            value.verifiedCalls + value.estimatedCalls
+                ? value.verifiedProfit.plus(value.estimatedProfit).toFixed()
+                : null,
         calls: value.calls,
         platformRevenueCny: value.revenue.toFixed(),
         verifiedCostCny: value.verifiedCalls ? value.verifiedCost.toFixed() : '0',
@@ -303,6 +342,17 @@ export function buildProfitOverview(
             verifiedCostCny: main.verifiedCost.plus(partner.verifiedCost).toFixed(),
             verifiedProfitCny: main.verifiedProfit.plus(partner.verifiedProfit).toFixed(),
             estimatedProfitCny: main.estimatedProfit.plus(partner.estimatedProfit).toFixed(),
+            combinedProfitCny:
+                main.verifiedCalls + partner.verifiedCalls + main.estimatedCalls + partner.estimatedCalls
+                    ? main.verifiedProfit
+                          .plus(partner.verifiedProfit)
+                          .plus(main.estimatedProfit)
+                          .plus(partner.estimatedProfit)
+                          .toFixed()
+                    : null,
+            costDeltaCny: comparedCalls ? costDelta.toFixed() : null,
+            comparedCalls,
+            missingPriceCalls,
             pendingCalls: main.pendingCalls + partner.pendingCalls,
         },
         agentRetail: {
