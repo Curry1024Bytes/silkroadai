@@ -24,6 +24,7 @@ vi.mock('@/lib/i18n/server', () => ({
 
 vi.mock('next/navigation', () => ({
     useSearchParams: () => null,
+    useRouter: () => ({ replace: vi.fn() }),
     redirect: (url: string) => {
         throw Object.assign(new Error('REDIRECT'), { _redirectUrl: url });
     },
@@ -103,7 +104,11 @@ describe('auth client islands in English', () => {
         expect(html).toContain('Privacy Policy');
         expect(html).toContain('Create account');
         expect(html).toContain('Already have an account?');
+        expect(html).not.toContain('Human verification');
         expect(html).not.toContain('邀请码');
+
+        const platformHtml = en(<RegisterForm requiresHumanVerification turnstileSiteKey="test-site-key" />);
+        expect(platformHtml).toContain('Human verification');
     });
 
     it('<ForgotPasswordForm /> — intro + send button + back link', () => {
@@ -120,9 +125,11 @@ describe('auth client islands in English', () => {
         expect(html).toMatch(/<button[^>]*type="submit"[^>]*>Submit</);
     });
 
-    it('<VerifyEmailRunner /> — pending copy', () => {
+    it('<VerifyEmailRunner /> — explicit confirmation copy', () => {
         const html = en(<VerifyEmailRunner token={'a'.repeat(64)} />);
-        expect(html).toContain('Verifying your email…');
+        expect(html).toContain('Click the button below to confirm your email address.');
+        expect(html).toContain('Verify email');
+        expect(html).not.toContain('Verifying your email…');
     });
 });
 

@@ -8,6 +8,7 @@ import { setSessionCookie } from '@/lib/auth/session';
 import { extractClientIP } from '@/lib/auth/extract-ip';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
+import { registrationOrigin, sendUserEmailVerification } from '@/lib/auth/email-verification';
 
 // bcryptjs + prisma adapter-pg are Node-native; pin runtime so Next doesn't
 // try to put this on the Edge.
@@ -63,6 +64,7 @@ async function handleLogin(req: NextRequest) {
     const user = await prisma.user.findUnique({
         where: { email },
         include: {
+            owned_partner_tenant: { select: { id: true } },
             keys: {
                 where: { status: 'active' },
                 orderBy: { created_at: 'asc' },
@@ -73,8 +75,22 @@ async function handleLogin(req: NextRequest) {
 
     // Always run bcrypt.compare even when the user doesn't exist, so timing
     // doesn't leak existence. The fallback hash is unreachable.
-    const hashToCheck = user?.password_hash ?? TIMING_DEFENSE_HASH;
+    const pending = user
+        ? null
+        : await prisma.pendingCustomerRegistration.findUnique({
+              where: { email },
+              select: { password_hash: true, tenant_id: true, expires_at: true },
+          });
+    const hashToCheck = user?.password_hash ?? pending?.password_hash ?? TIMING_DEFENSE_HASH;
     const ok = await compare(password, hashToCheck);
+
+    const host = req.headers.get('host');
+    if (pending && ok && pending.expires_at > new Date()) {
+        const tenant = await resolveTenantByHost(host, true);
+        if (tenant.id === pending.tenant_id && registrationOrigin(host, tenant)) {
+            return NextResponse.json({ error: 'email_not_verified' }, { status: 403 });
+        }
+    }
 
     if (!user?.password_hash || !ok) {
         return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
@@ -85,12 +101,25 @@ async function handleLogin(req: NextRequest) {
         return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
     }
 
-    const host = req.headers.get('host');
     if (host) {
-        const tenant = await resolveTenantByHost(host);
+        const tenant = await resolveTenantByHost(host, true);
         if (tenant.id !== PLATFORM_TENANT_ID && (user.tenant_id !== tenant.id || tenant.status !== 'active')) {
             return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
         }
+    }
+
+    // Existing cookies remain valid. Only a new password login triggers the
+    // gate. Staff status alone is not proof of owning this partner tenant.
+    const ownsPartner =
+        user.owned_partner_tenant != null &&
+        user.owned_partner_tenant.id !== PLATFORM_TENANT_ID &&
+        user.owned_partner_tenant.id === user.tenant_id;
+    if (!user.email_verified && !ownsPartner) {
+        const delivery = await sendUserEmailVerification(user, extractClientIP(req)).catch(() => {
+            console.warn('[login] unable to issue verification email');
+            return 'failed';
+        });
+        return NextResponse.json({ error: 'email_not_verified', delivery }, { status: 403 });
     }
 
     // Best-effort last_login_at + last_login_ip touch (W5 D4: ip captured

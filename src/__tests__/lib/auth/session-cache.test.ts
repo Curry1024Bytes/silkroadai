@@ -64,6 +64,7 @@ describe('getCurrentUser — behavioral (cache() impact transparent)', () => {
             id: PORTAL_USER_ID,
             email: 'happy@llmroute.club',
             session_token_version: 1,
+            email_verified: true,
         });
 
         const u = await getCurrentUser(makeReq('jwt-aaa'));
@@ -72,7 +73,12 @@ describe('getCurrentUser — behavioral (cache() impact transparent)', () => {
 
     it('scopes authenticated requests on a white-label host to that active tenant', async () => {
         mockVerifySession.mockResolvedValue({ userId: PORTAL_USER_ID, tokenVersion: 1 });
-        mockUserFindUnique.mockResolvedValue({ id: PORTAL_USER_ID, session_token_version: 1, tenant_id: 'partner-a' });
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            session_token_version: 1,
+            tenant_id: 'partner-a',
+            email_verified: true,
+        });
         const request = makeReq('jwt-a', 'partner.example.com');
 
         mockTenantFindMany.mockResolvedValue([{ id: 'partner-b', status: 'active' }]);
@@ -117,6 +123,20 @@ describe('getCurrentUser — behavioral (cache() impact transparent)', () => {
 
         const u = await getCurrentUser(makeReq('jwt-ghost'));
         expect(u).toBeNull();
+    });
+
+    it('keeps a valid pre-existing session for an unverified customer', async () => {
+        mockVerifySession.mockResolvedValue({ userId: PORTAL_USER_ID, tokenVersion: 1 });
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            session_token_version: 1,
+            email_verified: false,
+        });
+
+        await expect(getCurrentUser(makeReq('jwt-unverified'))).resolves.toMatchObject({
+            id: PORTAL_USER_ID,
+            email_verified: false,
+        });
     });
 });
 

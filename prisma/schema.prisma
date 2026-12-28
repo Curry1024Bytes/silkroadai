@@ -824,6 +824,45 @@ model PasswordResetToken {
   @@map("password_reset_tokens")
 }
 
+// A customer registration is not materialized as a User (and cannot enqueue
+// new-api provisioning) until the mailbox owner follows the verification link.
+// The password is bcrypt-hashed; the short-lived row is deleted on activation.
+model PendingCustomerRegistration {
+  id                          String   @id @default(uuid()) @db.Uuid
+  email                       String   @unique @db.VarChar(254)
+  password_hash               String
+  nickname                    String?  @db.VarChar(64)
+  tenant_id                   String   @db.Uuid
+  signup_ip                   String?
+  signup_ua                   String?  @db.VarChar(500)
+  invite_code                 String?
+  inviter_code_id             String?  @db.Uuid
+  inviter_reseller_id         String?  @db.Uuid
+  attribution_expires_at      DateTime?
+  token_hash                  String   @unique @db.VarChar(64)
+  expires_at                  DateTime
+  verification_sent_at        DateTime @default(now())
+  created_at                  DateTime @default(now())
+  updated_at                  DateTime @updatedAt
+
+  @@index([expires_at])
+  @@map("pending_customer_registrations")
+}
+
+// Separate from pending accounts: verification must not reset the IP limit.
+// Only one hour of sending events is needed; no plaintext email or IP.
+model VerificationMailEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  ip_hash    String   @db.VarChar(64)
+  email_hash String   @db.VarChar(64)
+  sent_at    DateTime @default(now())
+
+  @@index([ip_hash, sent_at])
+  @@index([email_hash, sent_at])
+  @@index([sent_at])
+  @@map("verification_mail_events")
+}
+
 // ── 邮箱验证 token(W3 D5) ──
 // 完全镜像 PasswordResetToken 设计。Token 24h 过期(reset 1h,verification 24h —
 // 客户首次注册到点验证邮件可能延迟)。User.email_verified_at = null = 未验证。

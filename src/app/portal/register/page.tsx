@@ -4,8 +4,8 @@
  * Server component. If the visitor is already logged in we send them on
  * to /dashboard (mirror of /login's gate). The form itself is a client
  * component for interactivity; it posts to /api/auth/register, which
- * handles user creation, new-api provisioning, verification email, and
- * the optional invite_code path.
+ * stores a pending signup and sends the verification link. Account
+ * creation and provisioning happen only after confirmation.
  *
  * Visual: warm-paper backdrop + Card layout matching /login (W7 P2A).
  */
@@ -24,6 +24,7 @@ import { authMessages } from '@/lib/i18n/messages/auth';
 import { RegisterForm } from './register-form';
 import { getCurrentTenant } from '@/lib/tenant/resolve';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getTurnstileSiteKey } from '@/lib/auth/turnstile';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -68,7 +69,10 @@ export default async function RegisterPage() {
                     </a>
                 </p>
                 <Suspense fallback={<p className="text-sm text-muted-ink">{all.loading}</p>}>
-                    <RegisterForm />
+                    <RegisterForm
+                        requiresHumanVerification={isPlatform}
+                        turnstileSiteKey={isPlatform ? getTurnstileSiteKey() : ''}
+                    />
                 </Suspense>
                 {!isPlatform && tenant.status === 'active' && tenant.signup_enabled && <OAuthButtons signup />}
             </Card>

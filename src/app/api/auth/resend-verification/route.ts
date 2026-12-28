@@ -1,20 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { randomBytes, createHash } from 'crypto';
 import { prisma } from '@/lib/db';
-import { sendVerificationEmail } from '@/lib/email/send';
-import { getAppUrl } from '@/lib/url/app-url';
+import { extractClientIP } from '@/lib/auth/extract-ip';
 import { getBoundPartnerOrigin } from '@/lib/tenant/checkout';
 import { resolveTenantByHost } from '@/lib/tenant/resolve';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import {
+    registrationOrigin,
+    resendPendingVerification,
+    sendUserEmailVerification,
+} from '@/lib/auth/email-verification';
 
-// nodemailer + prisma adapter-pg are Node-native; pin runtime so Next doesn't
-// try to put this on the Edge.
 export const runtime = 'nodejs';
-
-const TOKEN_TTL_HOURS = 24;
-const THROTTLE_WINDOW_MINUTES = 5;
-const TOKEN_BYTES = 32;
 
 const ResendVerificationSchema = z.object({
     email: z
@@ -23,10 +20,6 @@ const ResendVerificationSchema = z.object({
         .max(255)
         .transform((s) => s.trim().toLowerCase()),
 });
-
-function hashToken(rawToken: string): string {
-    return createHash('sha256').update(rawToken).digest('hex');
-}
 
 export async function POST(req: NextRequest) {
     let body: unknown;
@@ -44,70 +37,32 @@ export async function POST(req: NextRequest) {
         );
     }
     const { email } = parsed.data;
+    const host = req.headers.get('host');
+    const tenant = await resolveTenantByHost(host, true);
 
     const user = await prisma.user.findUnique({
         where: { email },
         select: { id: true, email: true, email_verified_at: true, status: true, tenant_id: true },
     });
-
-    // Quietly noop for: missing user, already-verified user, banned/disabled
-    // user. Outward response is always 200 — same shape as forgot-password,
-    // for the same no-existence-leak reason.
-    if (user && user.status === 'active' && user.email_verified_at === null) {
-        const host = req.headers.get('host');
-        const tenant = await resolveTenantByHost(host);
-        if (
-            tenant.id !== PLATFORM_TENANT_ID &&
-            (user.tenant_id !== tenant.id || !getBoundPartnerOrigin(host, tenant))
-        ) {
-            return NextResponse.json({ ok: true });
-        }
-        // 5min throttle: if there's a still-valid unused token issued recently,
-        // don't issue a new one and don't send a new email.
-        const throttleSince = new Date(Date.now() - THROTTLE_WINDOW_MINUTES * 60 * 1000);
-        const recent = await prisma.emailVerificationToken.findFirst({
-            where: {
-                user_id: user.id,
-                used_at: null,
-                expires_at: { gt: new Date() },
-                created_at: { gt: throttleSince },
-            },
-            select: { id: true },
-        });
-
-        if (!recent) {
-            const rawToken = randomBytes(TOKEN_BYTES).toString('hex');
-            const tokenHash = hashToken(rawToken);
-            const expiresAt = new Date(Date.now() + TOKEN_TTL_HOURS * 60 * 60 * 1000);
-
-            try {
-                await prisma.emailVerificationToken.create({
-                    data: {
-                        user_id: user.id,
-                        token_hash: tokenHash,
-                        expires_at: expiresAt,
-                    },
-                });
-
-                const verifyUrl = `${getAppUrl()}/verify-email?token=${rawToken}`;
-
-                try {
-                    await sendVerificationEmail({
-                        to: user.email,
-                        verifyUrl,
-                        expiresInHours: TOKEN_TTL_HOURS,
-                    });
-                } catch (mailErr) {
-                    console.warn(
-                        `[resend-verification] mail send failed for ${user.email} (token row stays valid):`,
-                        mailErr,
-                    );
-                }
-            } catch (dbErr) {
-                console.error(`[resend-verification] DB write failed for ${user.email}:`, dbErr);
+    try {
+        if (user) {
+            const allowed =
+                tenant.id === PLATFORM_TENANT_ID ||
+                (user.tenant_id === tenant.id && getBoundPartnerOrigin(host, tenant));
+            if (allowed && user.status === 'active' && user.email_verified_at === null) {
+                await sendUserEmailVerification(user, extractClientIP(req));
+            }
+        } else {
+            const origin = registrationOrigin(host, tenant);
+            const pending = origin ? await prisma.pendingCustomerRegistration.findUnique({ where: { email } }) : null;
+            if (origin && pending && pending.tenant_id === tenant.id && pending.expires_at > new Date()) {
+                await resendPendingVerification(pending, origin, extractClientIP(req));
             }
         }
+    } catch {
+        console.warn('[resend-verification] unable to issue verification');
     }
-
+    // Same response for missing, verified, disabled, wrong-tenant, throttled
+    // and pending addresses. The UI acknowledges the request, not delivery.
     return NextResponse.json({ ok: true });
 }

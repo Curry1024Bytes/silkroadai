@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/Label';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { useMessages } from '@/lib/i18n/client';
 import { authMessages } from '@/lib/i18n/messages/auth';
 
@@ -32,9 +33,9 @@ import { authMessages } from '@/lib/i18n/messages/auth';
  *   - Field stays editable — user can clear / change without friction
  *   - On successful registration the sessionStorage key is cleared
  *
- * On 200, /api/auth/register has already set the session cookie + queued
- * the verification email. We hard-nav to /dashboard so any client cache
- * picks up the fresh login state.
+ * A successful response creates only a short-lived pending registration.
+ * The customer account and new-api provisioning job are created only after
+ * the email verification link is opened.
  */
 const SESSION_STORAGE_KEY = 'pendingInviteCode';
 
@@ -51,7 +52,13 @@ function fireAnalytics(eventType: string, properties: Record<string, unknown> = 
     });
 }
 
-export function RegisterForm() {
+export function RegisterForm({
+    turnstileSiteKey = '',
+    requiresHumanVerification = false,
+}: {
+    turnstileSiteKey?: string;
+    requiresHumanVerification?: boolean;
+}) {
     const m = useMessages(authMessages).registerForm;
     // `useSearchParams` returns null in test envs that render this form
     // without a NextRouter context (e.g. auth-handoff-link.test.tsx
@@ -100,10 +107,21 @@ export function RegisterForm() {
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [inviteError, setInviteError] = useState<string | null>(null);
+    const [humanToken, setHumanToken] = useState('');
+    const [challengeVersion, setChallengeVersion] = useState(0);
+    const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
+    const [resending, setResending] = useState(false);
+    const [resendDone, setResendDone] = useState(false);
 
     const passwordsMatch = password.length === 0 || password === confirm;
     const passwordLongEnough = password.length === 0 || password.length >= 8;
-    const formValid = email.length > 0 && password.length >= 8 && passwordsMatch && tosAccepted && !submitting;
+    const formValid =
+        email.length > 0 &&
+        password.length >= 8 &&
+        passwordsMatch &&
+        tosAccepted &&
+        (!requiresHumanVerification || (!!turnstileSiteKey && !!humanToken)) &&
+        !submitting;
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
@@ -121,6 +139,7 @@ export function RegisterForm() {
                     email,
                     password,
                     ...(trimmedCode ? { invite_code: trimmedCode } : {}),
+                    ...(requiresHumanVerification ? { human_token: humanToken } : {}),
                 }),
             });
             if (r.ok) {
@@ -133,7 +152,9 @@ export function RegisterForm() {
                      *  not fatal — the code was already consumed by the
                      *  successful register call. */
                 }
-                window.location.href = '/dashboard';
+                setPassword('');
+                setConfirm('');
+                setVerificationEmail(email.trim().toLowerCase());
                 return;
             }
             const data = await r.json().catch(() => ({}));
@@ -144,18 +165,78 @@ export function RegisterForm() {
                 setInviteError(typeof data?.message === 'string' ? data.message : m.inviteInvalid);
             } else if (code === 'email_already_registered') {
                 setError(m.emailTaken);
+            } else if (code === 'verification_delivery_failed') {
+                setError(m.deliveryFailed);
+            } else if (code === 'registration_pending_conflict') {
+                setError(m.pendingConflict);
             } else if (code === 'validation_failed') {
                 setError(m.validationFailed);
-            } else if (code === 'provisioning_failed') {
+            } else if (code === 'human_verification_failed') {
+                setError(m.humanVerificationFailed);
+            } else if (code === 'human_verification_unavailable') {
+                setError(m.humanVerificationUnavailable);
+            } else if (code === 'registration_rate_limited') {
+                setError(m.registrationRateLimited);
+            } else if (code === 'registration_unavailable' || code === 'provisioning_failed') {
                 setError(m.provisioningFailed);
             } else {
                 setError(m.failedWithCode(code));
             }
+            if (requiresHumanVerification) {
+                setHumanToken('');
+                setChallengeVersion((value) => value + 1);
+            }
             setSubmitting(false);
         } catch (err) {
             setError(err instanceof Error ? err.message : m.networkError);
+            if (requiresHumanVerification) {
+                setHumanToken('');
+                setChallengeVersion((value) => value + 1);
+            }
             setSubmitting(false);
         }
+    }
+
+    async function handleResend() {
+        if (!verificationEmail || resending) return;
+        setResending(true);
+        setError(null);
+        setResendDone(false);
+        try {
+            const response = await fetch('/api/auth/resend-verification', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ email: verificationEmail }),
+            });
+            if (response.ok) setResendDone(true);
+            else setError(m.failedWithCode(`resend_${response.status}`));
+        } catch {
+            setError(m.networkError);
+        } finally {
+            setResending(false);
+        }
+    }
+
+    if (verificationEmail) {
+        return (
+            <div className="space-y-4" role="status">
+                <p className="m-0 text-sm leading-6 text-muted-ink">{m.verificationSentTo(verificationEmail)}</p>
+                <p className="m-0 text-xs text-minor-ink">{m.verificationExpiry}</p>
+                <div className="flex flex-wrap items-center gap-3">
+                    <Button type="button" variant="secondary" size="sm" onClick={handleResend} loading={resending}>
+                        {resending ? m.resending : m.resend}
+                    </Button>
+                    {resendDone ? <span className="text-sm text-status-success-text">{m.resendDone}</span> : null}
+                    {error ? <FormError>{error}</FormError> : null}
+                </div>
+                <p className="m-0 text-sm">
+                    <a href="/login" className="font-medium text-navy hover:text-brand-accent">
+                        {m.goLogin}
+                    </a>
+                </p>
+            </div>
+        );
     }
 
     return (
@@ -237,6 +318,24 @@ export function RegisterForm() {
                         <p className="m-0 mt-1 text-xs text-minor-ink">{m.inviteHint}</p>
                     )}
                 </div>
+
+                {requiresHumanVerification ? (
+                    <div className="pt-1">
+                        <Label htmlFor="register-human-verification" required>
+                            {m.humanVerification}
+                        </Label>
+                        {turnstileSiteKey ? (
+                            <TurnstileWidget
+                                siteKey={turnstileSiteKey}
+                                resetVersion={challengeVersion}
+                                onToken={setHumanToken}
+                                onError={() => setError(m.humanVerificationUnavailable)}
+                            />
+                        ) : (
+                            <p className="m-0 text-sm text-status-error-text">{m.humanVerificationUnavailable}</p>
+                        )}
+                    </div>
+                ) : null}
 
                 <label className="flex items-start gap-2 text-sm text-muted-ink pt-1">
                     <input

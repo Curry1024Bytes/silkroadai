@@ -4,6 +4,10 @@ import { NextRequest } from 'next/server';
 const mockUserFindUnique = vi.fn();
 const mockTokenFindFirst = vi.fn();
 const mockTokenCreate = vi.fn();
+const mockTokenDelete = vi.fn();
+const mockPendingFindUnique = vi.fn();
+const mockPendingDeleteMany = vi.fn();
+const mockPendingUpdateMany = vi.fn();
 const mockResolveTenant = vi.fn();
 
 vi.mock('@/lib/tenant/resolve', async (importActual) => ({
@@ -11,14 +15,31 @@ vi.mock('@/lib/tenant/resolve', async (importActual) => ({
     resolveTenantByHost: (...args: unknown[]) => mockResolveTenant(...args),
 }));
 
+const mailQuota = vi.hoisted(() => ({
+    count: vi.fn(async () => 0),
+    create: vi.fn(async () => ({ id: 'event-1' })),
+    findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+    deleteMany: vi.fn(),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: {
+        async $transaction(work: (tx: unknown) => Promise<unknown>) {
+            return work(this);
+        },
+        $queryRaw: vi.fn(),
+        verificationMailEvent: mailQuota,
         user: {
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
         },
         emailVerificationToken: {
             findFirst: (...args: unknown[]) => mockTokenFindFirst(...args),
             create: (...args: unknown[]) => mockTokenCreate(...args),
+            deleteMany: (...args: unknown[]) => mockTokenDelete(...args),
+        },
+        pendingCustomerRegistration: {
+            findUnique: (...args: unknown[]) => mockPendingFindUnique(...args),
+            deleteMany: (...args: unknown[]) => mockPendingDeleteMany(...args),
+            updateMany: (...args: unknown[]) => mockPendingUpdateMany(...args),
         },
     },
 }));
@@ -32,7 +53,7 @@ import { POST } from '../route';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { getAppUrl } from '@/lib/url/app-url';
 
-function makeReq(body: unknown, host = 'localhost'): NextRequest {
+function makeReq(body: unknown, host = 'llmroute.club'): NextRequest {
     return new NextRequest('http://localhost/api/auth/resend-verification', {
         method: 'POST',
         headers: { 'content-type': 'application/json', host },
@@ -45,7 +66,11 @@ const PORTAL_USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 beforeEach(() => {
     vi.clearAllMocks();
     mockTokenCreate.mockResolvedValue({ id: 'tok-1' });
-    mockResolveTenant.mockResolvedValue({ id: PLATFORM_TENANT_ID });
+    mockPendingFindUnique.mockResolvedValue(null);
+    mockPendingDeleteMany.mockResolvedValue({ count: 0 });
+    mockPendingUpdateMany.mockResolvedValue({ count: 1 });
+    vi.stubEnv('APP_URL', 'https://llmroute.club');
+    mockResolveTenant.mockResolvedValue({ id: PLATFORM_TENANT_ID, status: 'active', signup_enabled: true });
     mockSendVerificationEmail.mockResolvedValue({
         messageId: '<test@example>',
         accepted: ['ok'],
@@ -88,6 +113,35 @@ describe('POST /api/auth/resend-verification', () => {
         expect(mailArgs.to).toBe('unverified@llmroute.club');
         expect(mailArgs.verifyUrl).toMatch(/\/verify-email\?token=[a-f0-9]{64}$/);
         expect(mailArgs.expiresInHours).toBe(24);
+    });
+
+    it('resends for a pending registration by rotating its token after the cooldown', async () => {
+        mockUserFindUnique.mockResolvedValue(null);
+        mockPendingFindUnique.mockResolvedValue({
+            id: 'pending-1',
+            email: 'pending@llmroute.club',
+            tenant_id: PLATFORM_TENANT_ID,
+            token_hash: 'b'.repeat(64),
+            expires_at: new Date(Date.now() + 60 * 60 * 1_000),
+            verification_sent_at: new Date(Date.now() - 6 * 60 * 1_000),
+        });
+
+        const response = await POST(makeReq({ email: 'pending@llmroute.club' }));
+
+        expect(response.status).toBe(200);
+        expect(mockPendingUpdateMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { id: 'pending-1', token_hash: 'b'.repeat(64), expires_at: { gt: expect.any(Date) } },
+                data: expect.objectContaining({
+                    token_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+                    expires_at: expect.any(Date),
+                    verification_sent_at: expect.any(Date),
+                }),
+            }),
+        );
+        expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+            expect.objectContaining({ to: 'pending@llmroute.club', expiresInHours: 24 }),
+        );
     });
 
     it('sends a platform link for a white-label member and ignores a different tenant', async () => {
@@ -177,7 +231,7 @@ describe('POST /api/auth/resend-verification', () => {
         expect(mockSendVerificationEmail).toHaveBeenCalledTimes(1);
     });
 
-    it('200 when SMTP fails: token row stays for retry, response still 200', async () => {
+    it('200 when SMTP fails: remove failed token for retry without disclosure', async () => {
         mockUserFindUnique.mockResolvedValue({
             id: PORTAL_USER_ID,
             email: 'smtpdown@llmroute.club',
@@ -192,6 +246,7 @@ describe('POST /api/auth/resend-verification', () => {
 
         expect(res.status).toBe(200);
         expect(mockTokenCreate).toHaveBeenCalledTimes(1);
+        expect(mockTokenDelete).toHaveBeenCalledOnce();
         expect(warnSpy).toHaveBeenCalled();
         warnSpy.mockRestore();
     });
@@ -211,5 +266,74 @@ describe('POST /api/auth/resend-verification', () => {
 
         expect(res.status).toBe(400);
         expect(body.error).toBe('invalid_input');
+    });
+});
+
+describe('resend delivery protections', () => {
+    const email = 'person@example.com';
+    const pending = {
+        email,
+        id: 'p1',
+        token_hash: 'b'.repeat(64),
+        tenant_id: 'partner-a',
+        expires_at: new Date(Date.now() + 900000),
+        verification_sent_at: new Date(Date.now() - 360000),
+    };
+    const host = 'shop.example.com';
+    beforeEach(() => {
+        mockUserFindUnique.mockResolvedValue(null);
+        mockPendingFindUnique.mockResolvedValue(pending);
+        mockResolveTenant.mockResolvedValue({
+            id: 'partner-a',
+            primary_domain: host,
+            domains: [],
+            status: 'active',
+            signup_enabled: true,
+        });
+    });
+    it('keeps a pending partner signup on a verified bound origin', async () => {
+        await POST(makeReq({ email }, host));
+        expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+            expect.objectContaining({
+                verifyUrl: expect.stringMatching(/^https:\/\/shop\.example\.com\/verify-email\?token=/),
+            }),
+        );
+        expect(mailQuota.create).toHaveBeenCalledOnce();
+    });
+    it('does not rotate partner registrations from the platform or another partner', async () => {
+        mockResolveTenant.mockResolvedValueOnce({ id: PLATFORM_TENANT_ID, status: 'active', signup_enabled: true });
+        await POST(makeReq({ email }));
+        mockPendingFindUnique.mockResolvedValue({ ...pending, tenant_id: 'partner-b' });
+        await POST(makeReq({ email }, host));
+        expect(mockPendingUpdateMany).not.toHaveBeenCalled();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+    it('honors both the shared mail cooldown and the IP quota, including after activation', async () => {
+        mailQuota.findFirst.mockResolvedValueOnce({ id: 'prior-send' });
+        await POST(makeReq({ email }, host));
+        mailQuota.count.mockResolvedValueOnce(10);
+        await POST(makeReq({ email }, host));
+        expect(mockPendingUpdateMany).not.toHaveBeenCalled();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+    it('does not send if a concurrent confirmation already claimed the row', async () => {
+        mockPendingUpdateMany.mockResolvedValueOnce({ count: 0 });
+        await POST(makeReq({ email }, host));
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+        expect(mailQuota.create).not.toHaveBeenCalled();
+    });
+    it('keeps the previous link valid on failed delivery and releases quota', async () => {
+        mockSendVerificationEmail.mockResolvedValueOnce({ accepted: [], rejected: [email] });
+        const res = await POST(makeReq({ email }, host));
+        expect(await res.json()).toEqual({ ok: true });
+        expect(mockPendingUpdateMany).toHaveBeenLastCalledWith({
+            where: { id: pending.id, token_hash: mockPendingUpdateMany.mock.calls[0][0].data.token_hash },
+            data: {
+                token_hash: pending.token_hash,
+                verification_sent_at: pending.verification_sent_at,
+                expires_at: pending.expires_at,
+            },
+        });
+        expect(mailQuota.deleteMany).toHaveBeenLastCalledWith({ where: { id: 'event-1' } });
     });
 });

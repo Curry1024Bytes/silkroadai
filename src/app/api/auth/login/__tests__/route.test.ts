@@ -5,16 +5,40 @@ import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
 const mockUserUpdate = vi.fn();
+const mockVerificationFindFirst = vi.fn();
+const mockVerificationCreate = vi.fn();
 const mockTenantFindMany = vi.fn();
+const mockPending = vi.fn();
 
+const mailQuota = vi.hoisted(() => ({
+    count: vi.fn(async () => 0),
+    create: vi.fn(async () => ({ id: 'event-1' })),
+    findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+    deleteMany: vi.fn(),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: {
+        async $transaction(work: (tx: unknown) => Promise<unknown>) {
+            return work(this);
+        },
+        $queryRaw: vi.fn(),
+        verificationMailEvent: mailQuota,
         user: {
             findUnique: (...args: unknown[]) => mockUserFindUnique(...args),
             update: (...args: unknown[]) => mockUserUpdate(...args),
         },
+        emailVerificationToken: {
+            findFirst: (...args: unknown[]) => mockVerificationFindFirst(...args),
+            create: (...args: unknown[]) => mockVerificationCreate(...args),
+        },
+        pendingCustomerRegistration: { findUnique: (...args: unknown[]) => mockPending(...args) },
         tenant: { findMany: (...args: unknown[]) => mockTenantFindMany(...args) },
     },
+}));
+
+const mockSendVerificationEmail = vi.fn();
+vi.mock('@/lib/email/send', () => ({
+    sendVerificationEmail: (...args: unknown[]) => mockSendVerificationEmail(...args),
 }));
 
 const mockCompare = vi.fn();
@@ -42,7 +66,12 @@ beforeEach(() => {
     // last_login_at update is fire-and-forget; default to resolving so the
     // promise doesn't dangle as unhandled rejection across tests.
     mockUserUpdate.mockResolvedValue({});
+    mockVerificationFindFirst.mockResolvedValue(null);
+    mockVerificationCreate.mockResolvedValue({ id: 'verification-token' });
+    mockSendVerificationEmail.mockResolvedValue({ accepted: ['customer@example.com'], rejected: [] });
     mockTenantFindMany.mockResolvedValue([]);
+    mockPending.mockResolvedValue(null);
+    vi.stubEnv('APP_URL', 'https://llmroute.club');
 });
 
 describe('POST /api/auth/login', () => {
@@ -54,6 +83,7 @@ describe('POST /api/auth/login', () => {
                 id: PORTAL_USER_ID,
                 tenant_id: 'partner-a',
                 password_hash: '$2a$12$realhashstoredinDB',
+                email_verified: true,
                 status: 'active',
                 session_token_version: 1,
                 keys: [],
@@ -81,6 +111,7 @@ describe('POST /api/auth/login', () => {
             id: PORTAL_USER_ID,
             tenant_id: 'partner-b',
             password_hash: '$2a$12$realhashstoredinDB',
+            email_verified: true,
             status: 'active',
             keys: [],
         });
@@ -200,6 +231,33 @@ describe('POST /api/auth/login', () => {
         );
     });
 
+    it('blocks a correct password until the legacy account verifies its email', async () => {
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'legacy@llmroute.club',
+            password_hash: '$2a$12$realhashstoredinDB',
+            email_verified: false,
+            status: 'active',
+            keys: [],
+        });
+        mockCompare.mockResolvedValue(true);
+
+        const response = await POST(makeReq({ email: 'legacy@llmroute.club', password: 'correct-password' }));
+        const body = await response.json();
+
+        expect(response.status).toBe(403);
+        expect(body.error).toBe('email_not_verified');
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(mockVerificationCreate).toHaveBeenCalledOnce();
+        expect(mockSendVerificationEmail).toHaveBeenCalledWith(
+            expect.objectContaining({
+                to: 'legacy@llmroute.club',
+                verifyUrl: expect.stringContaining('/verify-email?token='),
+            }),
+        );
+        expect(mockUserUpdate).not.toHaveBeenCalled();
+    });
+
     it('401 when password wrong (no Set-Cookie, no last_login_at update)', async () => {
         mockUserFindUnique.mockResolvedValue({
             id: PORTAL_USER_ID,
@@ -274,4 +332,95 @@ describe('POST /api/auth/login', () => {
         expect(body.error).toBe('invalid_input');
         expect(mockUserFindUnique).not.toHaveBeenCalled();
     });
+});
+
+describe('verification policy on fresh password logins', () => {
+    const body = { email: 'legacy@example.com', password: 'correct-password' };
+    const staff = {
+        id: PORTAL_USER_ID,
+        email: body.email,
+        role: 'staff',
+        status: 'active',
+        tenant_id: 'partner-a',
+        password_hash: 'hash',
+        email_verified: false,
+        session_token_version: 2,
+        keys: [],
+    };
+
+    it('keeps the existing login policy only for the owner of their own partner tenant', async () => {
+        mockUserFindUnique.mockResolvedValue({ ...staff, owned_partner_tenant: { id: 'partner-a' } });
+        mockCompare.mockResolvedValue(true);
+        const res = await POST(makeReq(body));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('set-cookie')).toContain('silkroad_session=');
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+        expect(mockUserFindUnique).toHaveBeenCalledWith(
+            expect.objectContaining({
+                include: expect.objectContaining({ owned_partner_tenant: { select: { id: true } } }),
+            }),
+        );
+    });
+
+    it.each([null, { id: 'partner-b' }])(
+        'requires verification for staff without matching ownership: %j',
+        async (owner) => {
+            mockUserFindUnique.mockResolvedValue({ ...staff, owned_partner_tenant: owner });
+            mockCompare.mockResolvedValue(true);
+            const res = await POST(makeReq(body));
+            expect(res.status).toBe(403);
+            expect(res.headers.get('set-cookie')).toBeNull();
+            expect(mockSendVerificationEmail).toHaveBeenCalledOnce();
+        },
+    );
+
+    it('never sends mail on a bad password even for a real unverified account', async () => {
+        mockUserFindUnique.mockResolvedValue(staff);
+        mockCompare.mockResolvedValue(false);
+        expect((await POST(makeReq(body))).status).toBe(401);
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+
+    it('keeps the login blocked and reports the shared hourly limit', async () => {
+        mockUserFindUnique.mockResolvedValue(staff);
+        mockCompare.mockResolvedValue(true);
+        mailQuota.count.mockResolvedValueOnce(10);
+        const res = await POST(makeReq(body, { 'x-real-ip': '203.0.113.1' }));
+        expect(await res.json()).toMatchObject({ error: 'email_not_verified', delivery: 'rate_limited' });
+        expect(res.headers.get('set-cookie')).toBeNull();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [true, 'partner-a', 60000, 403],
+        [false, 'partner-a', 60000, 401],
+        [true, 'partner-b', 60000, 401],
+        [true, 'partner-a', -1, 401],
+    ] as const)(
+        'offers resend only for the correct pending password on its own active site %s %s %d',
+        async (ok, tenant, ttl, status) => {
+            mockUserFindUnique.mockResolvedValue(null);
+            mockTenantFindMany.mockResolvedValue([
+                {
+                    id: 'partner-a',
+                    primary_domain: 'shop.example.org',
+                    domains: [],
+                    signup_enabled: true,
+                    status: 'active',
+                },
+            ]);
+            mockPending.mockResolvedValue({
+                tenant_id: tenant,
+                password_hash: 'pending-hash',
+                expires_at: new Date(Date.now() + ttl),
+            });
+            mockCompare.mockResolvedValue(ok);
+            const res = await POST(makeReq(body, { host: 'shop.example.org' }));
+            expect(mockCompare).toHaveBeenCalledWith(body.password, 'pending-hash');
+            expect(res.status).toBe(status);
+            expect((await res.json()).error).toBe(status === 403 ? 'email_not_verified' : 'invalid_credentials');
+            expect(res.headers.get('set-cookie')).toBeNull();
+            expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+        },
+    );
 });
