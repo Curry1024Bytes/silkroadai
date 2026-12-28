@@ -6,6 +6,18 @@ Apply this integration to a fresh checkout at `2112d7cd65374d11ce67f64790705618c
 python3 integrations/toonflow/model/apply.py /path/to/toonflow-source
 ```
 
+For local verification, apply the UI patches in the order used by `build-toonflow-amd64.yml`. Run these commands from the patched Toonflow checkout with Bun 1.4.5. The `--bun` flag runs Vite under Bun so it can load the TypeScript scaffold entry points even when Node is installed.
+
+```sh
+bun install --frozen-lockfile
+bun run --bun build
+bun run --bun build:server
+bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
+bun run typecheck
+```
+
+The full type check includes the desktop SDK. If Hutch cannot download its runtime, use the platform-specific core archive listed in the Electrobun 2.0.7 release manifest `electrobun-artifacts.json`. Verify its size and SHA-256 against the manifest, then extract the archive's `api/` directory into `.hutch/devkit/` for type checking. Keep that SDK local to the verification checkout.
+
 Build the patched Toonflow source with its official Dockerfile. Enable the managed provider in the Studio container using `TOONFLOW_LLMROUTE_HOSTED=true`. It contacts the single fixed loopback address `http://127.0.0.1:39101/v1` with the public marker `llmroute-managed`. The trusted bridge supplies the account's applicable server-side model credential.
 
 - The model catalog uses the actual GET /v1/models response, with all permitted chat/vision models and the implemented image/video adapters when their corresponding model is active.
@@ -27,7 +39,7 @@ TOONFLOW_LLMROUTE_HOSTED=true TOONFLOW_DATA_DIR=/tmp/toonflow-managed \
 
 The smoke binds the local bridge port, uses a fake catalog and mocked media results, and checks model configuration, managed read-only settings, submission, task checkpoints and polling. It incurs no real model costs.
 
-Copy `recovery-smoke.ts.txt` as `apps/server/src/recovery-smoke.ts` to exercise the persistent task manager through five fresh Bun processes sharing an isolated data directory. The mock covers a lost accepted response, delayed media delivery, reopening and repeating the same task, and a disconnected wait. It checks that recovery uses GET requests and creates only the three intended media submissions.
+Copy `recovery-smoke.ts.txt` as `apps/server/src/recovery-smoke.ts` to exercise the persistent task manager through ten fresh Bun processes sharing an isolated data directory. The mock covers lost image and reference-video submission responses, confirmed rejections, delayed media delivery and a disconnected wait. It checks that the six original submissions each issue one POST and every recovery uses only GET requests.
 
 ```sh
 TOONFLOW_LLMROUTE_HOSTED=true TOONFLOW_DATA_DIR=/tmp/toonflow-recovery \

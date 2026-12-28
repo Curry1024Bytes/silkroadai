@@ -25,6 +25,7 @@ import { type VideoRoute, pricedVideoOptions, studioVideoRequest, studioVideoRou
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const SUBMISSION_STATE_HEADER = 'X-LLmRoute-Submission-State';
 const BODY_LIMIT = 16 * 1024 * 1024;
 const MEDIA_LIMIT = 100 * 1024 * 1024;
 type Kind = 'image' | 'video' | 'audio';
@@ -36,6 +37,17 @@ function error(message: string, status: number) {
         { error: { message, type: 'studio_model_error' } },
         { status, headers: { 'Cache-Control': 'no-store' } },
     );
+}
+
+function notSubmitted(message: string, status: 400 | 403 | 413) {
+    const result = error(message, status);
+    result.headers.set(SUBMISSION_STATE_HEADER, 'not_submitted');
+    return result;
+}
+
+// A timeout, duplicate claim or client disconnect can still leave a running task.
+function isSubmissionRefused(status: number | null) {
+    return status !== null && status >= 400 && status < 500 && ![408, 409, 499].includes(status);
 }
 
 function record(value: unknown): JsonObject {
@@ -326,7 +338,11 @@ async function acceptTask(
             data: { request_id: requestId, status_code: upstream.status },
         });
     }
-    if (!upstream.ok) return response(upstream);
+    if (!upstream.ok) {
+        const result = response(upstream);
+        if (isSubmissionRefused(upstream.status)) result.headers.set(SUBMISSION_STATE_HEADER, 'rejected');
+        return result;
+    }
     let payload: JsonObject;
     try {
         const bytes = await readBytes(upstream.body, BODY_LIMIT);
@@ -457,19 +473,27 @@ export async function handleManagedModelsForUser(
             const isVideo = ['videos', 'video/generations'].includes(path) && !search;
             const isAudio = path === 'audio/generations' && !search;
             if (!isText && !isImage && !isVideo && !isAudio) return error('该模型接口未开放。', 404);
-            let body = await readJson(req);
+            const rejectInput = isText ? error : notSubmitted;
+            let body: JsonObject;
+            try {
+                body = await readJson(req);
+            } catch (err) {
+                if (err instanceof Error && ['content_type', 'invalid_json', 'body_too_large'].includes(err.message))
+                    return rejectInput('请求格式或大小无效。', err.message === 'body_too_large' ? 413 : 400);
+                throw err;
+            }
             const submissionId = body.studio_submission_id;
             if (
                 submissionId !== undefined &&
                 (isText || typeof submissionId !== 'string' || !SUBMISSION_ID.test(submissionId))
             )
-                return error('工作台任务标识无效。', 400);
+                return rejectInput('工作台任务标识无效。', 400);
             delete body.studio_submission_id;
             if (submissionId && (await findSubmission(account, submissionId, workspaceId)))
                 return error('该工作台已登记提交，待核对原任务。', 409);
             const selection = body.model;
             if (typeof selection !== 'string' || isSdSpecialLegacyModel(selection))
-                return error('该模型未在工作台开放。', 400);
+                return rejectInput('该模型未在工作台开放。', 400);
             const { routes, legacy, profiles } = await routesFor(account);
             const route = routes.get(selection) ?? legacy.get(selection);
             if (route === null) return error('该型号有多个计费分组，请重新选择分组和模型。', 409);
@@ -477,8 +501,8 @@ export async function handleManagedModelsForUser(
             const profile = profiles.get(expectedModel);
             const kind: Kind = isImage ? 'image' : isAudio ? 'audio' : 'video';
             if (isText ? profiles.has(expectedModel) || !!suggestedKind(expectedModel) : profile?.kind !== kind)
-                return error('该模型未在工作台开放。', 400);
-            if (!route) return error('所选分组或模型已不可用，请重新选择。', 403);
+                return rejectInput('该模型未在工作台开放。', 400);
+            if (!route) return rejectInput('所选分组或模型已不可用，请重新选择。', 403);
             const { group } = route;
             body.model = expectedModel;
             const key = await token(account, group);
@@ -492,26 +516,26 @@ export async function handleManagedModelsForUser(
                 const model = catalog.find((item) => item.id === expectedModel);
                 const meta = record(model?.silkroadai);
                 if (!model || !matchesMediaType(profile.kind, meta.type))
-                    return error('当前账号没有可用的模型或对应协议。', 403);
+                    return rejectInput('当前账号没有可用的模型或对应协议。', 403);
                 if (profile.kind === 'image') {
                     if (imagePriceLabel(meta.pricing) === undefined)
-                        return error('当前账号没有可用图片模型价格或路由。', 403);
+                        return rejectInput('当前账号没有可用图片模型价格或路由。', 403);
                     const request = studioImageRequest(body, profile, path === 'images/edits');
-                    if (!request) return error('图片参数与当前模型配置不符。', 400);
+                    if (!request) return rejectInput('图片参数与当前模型配置不符。', 400);
                     body = request;
                 } else if (profile.kind === 'audio') {
                     if (audioRate(record(meta.pricing).billing_details) == null)
-                        return error('当前账号没有可用音频模型价格或路由。', 403);
+                        return rejectInput('当前账号没有可用音频模型价格或路由。', 403);
                     const request = studioAudioRequest(body, profile.reference);
-                    if (!request) return error('音频参数与当前模型配置不符。', 400);
+                    if (!request) return rejectInput('音频参数与当前模型配置不符。', 400);
                     body = request;
                 } else {
                     const options =
                         route.video &&
                         pricedVideoOptions(expectedModel, route.video, record(meta.pricing).billing_details);
-                    if (!options?.length) return error('当前账号没有可用视频模型价格或路由。', 403);
+                    if (!options?.length) return rejectInput('当前账号没有可用视频模型价格或路由。', 403);
                     const request = studioVideoRequest(body, options, profile);
-                    if (!request) return error('视频参数或参考图无效，请按当前型号的可用规格重新选择。', 400);
+                    if (!request) return rejectInput('视频参数或参考图无效，请按当前型号的可用规格重新选择。', 400);
                     body = request;
                 }
             }
@@ -550,6 +574,9 @@ export async function handleManagedModelsForUser(
                         task_id: row.task_id,
                         request_id: row.request_id,
                         status_code: row.status_code,
+                        ...(row.task_id === null && isSubmissionRefused(row.status_code)
+                            ? { submission_outcome: 'rejected' }
+                            : {}),
                     },
                     { headers: { 'Cache-Control': 'no-store' } },
                 );
@@ -595,8 +622,7 @@ export async function handleManagedModelsForUser(
         }
         return error('该模型接口未开放。', 404);
     } catch (err) {
-        if (err instanceof Error && ['content_type', 'invalid_json', 'body_too_large'].includes(err.message))
-            return error('请求格式或大小无效。', err.message === 'body_too_large' ? 413 : 400);
+        if (err instanceof Error && err.message === 'body_too_large') return error('请求格式或大小无效。', 413);
         return error(
             req.method === 'POST' ? '模型请求结果未知，请先检查调用日志再决定是否重试。' : '模型服务暂时不可用。',
             502,

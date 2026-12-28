@@ -9,13 +9,35 @@ const request = { providerId: "llmRoute", modelId: "gpt-image-2-1k", prompt: "de
 const lostTask = "46e7e828-0c64-4290-be84-8782542a2e42";
 const deliveryTask = "1112db2d-a1de-4067-b058-1b5767c554c4";
 const detachedTask = "6b9cdcf7-005f-473b-961b-427a019c6321";
+const refusedTask = "287832fd-3ad7-4a14-977e-53d49e669d13";
+const invalidTask = "c525647f-b082-46fc-93f8-0a6e867cf246";
+const lostVideoTask = "7641da43-8b1d-4166-99ae-729d4ae34dc1";
 const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const video = Buffer.from("recovered-video-fixture");
+const referenceUrl = "https://objects.example.test/private/frame.png?signature=fixture";
+const videoRequest = {
+  providerId: "llmRoute",
+  modelId: "sd-2.5-flash",
+  prompt: "保持参考图构图并让蓝色圆形向右移动",
+  duration: 4,
+  resolution: "480p",
+  ratio: "16:9",
+  other: { referenceImageUrl: referenceUrl },
+};
 
 async function complete(taskId: string) {
   const files = await mediaTasks.wait(cwd, taskId);
   assert.equal(files.length, 1);
   assert.equal(files[0].mimeType, "image/png");
   assert.deepEqual(await readFile(join(cwd, files[0].path)), Buffer.from(image, "base64"));
+  assert.equal((await mediaTasks.status(cwd, [taskId]))[0].state, "succeeded");
+}
+
+async function completeVideo(taskId: string) {
+  const files = await mediaTasks.wait(cwd, taskId);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].mimeType, "video/mp4");
+  assert.deepEqual(await readFile(join(cwd, files[0].path)), video);
   assert.equal((await mediaTasks.status(cwd, [taskId]))[0].state, "succeeded");
 }
 
@@ -28,8 +50,9 @@ if (stage) {
     const state = (await mediaTasks.status(cwd, [taskId]))[0];
     assert.equal(state.state, "interrupted");
     assert.equal(state.resumable, true);
-    if (stage === "lost") assert.equal(typeof state.providerData?.submissionId, "string");
-    else assert.equal(state.providerData?.taskId, "image_2");
+    const providerData = "providerData" in state ? state.providerData : undefined;
+    if (stage === "lost") assert.equal(typeof providerData?.submissionId, "string");
+    else assert.equal(providerData?.taskId, "image_2");
   } else if (stage === "recover-lost" || stage === "recover-delivery") {
     const taskId = stage === "recover-lost" ? lostTask : deliveryTask;
     const before = (await mediaTasks.status(cwd, [taskId]))[0];
@@ -39,6 +62,38 @@ if (stage) {
     await complete(taskId);
     await mediaTasks.start(cwd, taskId, "image", request);
     await complete(taskId);
+  } else if (stage === "invalid") {
+    await mediaTasks.start(cwd, invalidTask, "image", request);
+    await assert.rejects(mediaTasks.wait(cwd, invalidTask), /未提交到模型.*图片参数/);
+    const [state] = await mediaTasks.status(cwd, [invalidTask], true);
+    assert.equal(state.state, "failed");
+    assert.equal(state.resumable, false);
+  } else if (stage === "lost-refusal") {
+    await mediaTasks.start(cwd, refusedTask, "image", request);
+    await assert.rejects(mediaTasks.wait(cwd, refusedTask), /提交结果未知/);
+    const [state] = await mediaTasks.status(cwd, [refusedTask]);
+    assert.equal(state.state, "interrupted");
+    assert.equal(state.resumable, true);
+  } else if (stage === "recover-refusal") {
+    await mediaTasks.status(cwd, [refusedTask], true);
+    await assert.rejects(mediaTasks.wait(cwd, refusedTask), /已被拒绝.*429/);
+    const [state] = await mediaTasks.status(cwd, [refusedTask], true);
+    assert.equal(state.state, "failed");
+    assert.equal(state.resumable, false);
+  } else if (stage === "video-lost") {
+    await mediaTasks.start(cwd, lostVideoTask, "video", videoRequest);
+    await assert.rejects(mediaTasks.wait(cwd, lostVideoTask), /提交结果未知/);
+    const [state] = await mediaTasks.status(cwd, [lostVideoTask]);
+    assert.equal(state.state, "interrupted");
+    assert.equal(state.resumable, true);
+    const providerData = "providerData" in state ? state.providerData : undefined;
+    assert.equal(typeof providerData?.submissionId, "string");
+  } else if (stage === "recover-video-lost") {
+    const [before] = await mediaTasks.status(cwd, [lostVideoTask]);
+    assert.equal(before.state, "interrupted");
+    assert.equal(before.resumable, true);
+    await mediaTasks.status(cwd, [lostVideoTask], true);
+    await completeVideo(lostVideoTask);
   } else if (stage === "detach") {
     await mediaTasks.start(cwd, detachedTask, "image", request);
     const controller = new AbortController();
@@ -59,7 +114,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(req) 
   const path = new URL(req.url).pathname;
   requests.push(req.method + " " + path);
   assert.equal(req.headers.get("authorization"), "Bearer llmroute-managed");
-  if (path === "/v1/models") return Response.json({ data: [{ id: "gpt-image-2-1k", modality: "image" }] });
+  if (path === "/v1/models") return Response.json({ data: [
+    { id: "gpt-image-2-1k", modality: "image" },
+    { id: "sd-2.5-flash", modality: "video", supports_reference: true, video_options: [
+      { resolution: "480p", min_seconds: 4, max_seconds: 4, ratios: ["16:9"], unit: "cny_per_second", rate: 0.5 },
+    ] },
+  ] });
   if (req.method === "POST" && path === "/v1/images/generations") {
     const payload = await req.json() as Record<string, unknown>;
     const submissionId = String(payload.studio_submission_id);
@@ -67,24 +127,53 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(req) 
     assert.equal(submissions.has(submissionId), false);
     const taskId = "image_" + (submissions.size + 1);
     submissions.set(submissionId, taskId);
-    if (scenario === "lost") return Response.json({error: {message: "response lost after acceptance"}}, {status: 503});
+    if (scenario === "lost" || scenario === "lost-refusal") {
+      return Response.json({error: {message: "response lost"}}, {status: 503});
+    }
+    if (scenario === "invalid") {
+      return Response.json({error: {message: "图片参数错误"}}, {
+        status: 400, headers: { "X-LLmRoute-Submission-State": "not_submitted" },
+      });
+    }
     if (scenario === "detach") await Bun.sleep(250);
     return Response.json({data: {task_id: taskId}});
   }
+  if (req.method === "POST" && path === "/v1/videos") {
+    const payload = await req.json() as Record<string, unknown>;
+    const submissionId = String(payload.studio_submission_id);
+    assert.match(submissionId, /^[a-f0-9-]{36}$/);
+    assert.equal(submissions.has(submissionId), false);
+    assert.deepEqual(payload.references, [{ type: "image", role: "reference", url: referenceUrl }]);
+    assert.equal(payload.model, "sd-2.5-flash");
+    const taskId = "video_" + (submissions.size + 1);
+    submissions.set(submissionId, taskId);
+    return Response.json({error: {message: "response lost after video acceptance"}}, {status: 503});
+  }
   if (path.startsWith("/v1/studio-submissions/")) {
-    const taskId = submissions.get(path.split("/").at(-1)!);
-    return Response.json({kind: "image", task_id: taskId});
+    const submissionId = path.split("/").at(-1)!;
+    const taskId = submissions.get(submissionId);
+    if (scenario === "recover-refusal") {
+      assert.ok(taskId);
+      return Response.json({kind: "image", task_id: null, status_code: 429, submission_outcome: "rejected"});
+    }
+    return Response.json({kind: scenario === "recover-video-lost" ? "video" : "image", task_id: taskId});
   }
   if (path.startsWith("/v1/images/tasks/")) {
     const taskId = path.split("/").at(-1);
     const item = scenario === "delivery" ? {} : {b64_json: image};
     return Response.json({data: {task_id: taskId, status: "SUCCESS", data: {data: [item]}}});
   }
+  if (path.startsWith("/v1/videos/") && path.endsWith("/content")) {
+    return new Response(video, {headers: {"Content-Type": "video/mp4"}});
+  }
+  if (path.startsWith("/v1/videos/")) {
+    return Response.json({id: path.split("/").at(-1), status: "completed"});
+  }
   return new Response(null, {status: 404});
 }});
 
 try {
-  for (const phase of ["lost", "recover-lost", "delivery", "recover-delivery", "detach"]) {
+  for (const phase of ["lost", "recover-lost", "delivery", "recover-delivery", "detach", "invalid", "lost-refusal", "recover-refusal", "video-lost", "recover-video-lost"]) {
     scenario = phase;
     const first = requests.length;
     const proc = Bun.spawn([process.execPath, "run", import.meta.path, phase], {stdout: "inherit", stderr: "inherit"});
@@ -96,8 +185,15 @@ try {
       assert.ok(phaseRequests.includes("GET /v1/images/tasks/image_1"));
     } else if (phase === "recover-delivery") {
       assert.ok(phaseRequests.includes("GET /v1/images/tasks/image_2"));
+    } else if (phase === "recover-refusal") {
+      assert.equal(phaseRequests.filter(value => value.startsWith("GET /v1/studio-submissions/")).length, 1);
+      assert.ok(!phaseRequests.some(value => value.startsWith("GET /v1/images/tasks/")));
+    } else if (phase === "recover-video-lost") {
+      assert.equal(phaseRequests.filter(value => value.startsWith("GET /v1/studio-submissions/")).length, 1);
+      assert.ok(phaseRequests.includes("GET /v1/videos/video_6"));
+      assert.ok(phaseRequests.includes("GET /v1/videos/video_6/content"));
     }
   }
-  assert.equal(submissions.size, 3);
-  console.log("Persistent media task recovery across five fresh processes passed; three POSTs total");
+  assert.equal(submissions.size, 6);
+  console.log("Persistent image/video recovery, confirmed refusal and no duplicate POSTs passed across ten processes");
 } finally { server.stop(true); }

@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const accounts = ['a', 'b', 'c', 'd', 'e'];
+const workspaceKey = (account: string) => 'w' + account.repeat(32);
+const filenames = (account: string) => [`${account}-frame-1.png`, `${account}-frame-2.png`];
+const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'toonflow-assets-')));
+process.env.TOONFLOW_DATA_DIR = dataDir;
+process.env.TOONFLOW_SHARED_RUNTIME = 'true';
+process.env.TOONFLOW_LLMROUTE_HOSTED = 'true';
+
+// shared.ts captures fetch on import. Only serve fixture manifests, even on a host with a live storage socket.
+const originalFetch = globalThis.fetch;
+globalThis.fetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        assert.equal(init?.method, 'POST');
+        const socket = (init as (RequestInit & { unix?: string }) | undefined)?.unix;
+        assert.ok(socket?.endsWith('/storage.sock'));
+        if (process.platform === 'linux') assert.equal(socket, '/run/toonflow/storage.sock');
+        const account = accounts.find((name) => input === `http://localhost/${workspaceKey(name)}/open`);
+        assert.ok(account, 'Unexpected storage or model request');
+        const entries = filenames(account).map((name) => ({
+            path: 'assets/' + name,
+            kind: 'media',
+            size: 1,
+            sha256: '0'.repeat(64),
+            mtime_ms: Date.now(),
+        }));
+        return Response.json({ revision: 1, entries: [{ path: 'assets', kind: 'directory' }, ...entries] });
+    },
+    { preconnect: originalFetch.preconnect },
+) as typeof fetch;
+
+try {
+    const { sharedAccess } = await import('@/utils/llmroute/shared');
+    const { queryAssets } = await import('@/utils/assets');
+
+    async function page(account: string, cursor?: string) {
+        const response = new EventEmitter();
+        let result: ReturnType<typeof queryAssets> | undefined;
+        try {
+            await sharedAccess(
+                {
+                    method: 'GET',
+                    path: '/api/agent/mentionSource',
+                    get: (name: string) => (name === 'x-llmroute-workspace' ? workspaceKey(account) : ''),
+                } as never,
+                response as never,
+                () => {
+                    result = queryAssets({ query: 'frame', limit: cursor ? 2 : 1, cursor });
+                },
+            );
+            assert.ok(result, 'Shared workspace access failed');
+            return await result;
+        } finally {
+            response.emit('finish');
+        }
+    }
+
+    async function start(account: string) {
+        const first = await page(account);
+        assert.equal(first.items.length, 1);
+        assert.ok(first.nextCursor);
+        return { account, first: first.items[0].name, cursor: first.nextCursor };
+    }
+
+    async function finish({ account, first, cursor }: Awaited<ReturnType<typeof start>>) {
+        const last = await page(account, cursor);
+        assert.equal(last.nextCursor, undefined);
+        assert.deepEqual([first, ...last.items.map((item) => item.name)].sort(), filenames(account));
+    }
+
+    // Keep all five cursors alive before consuming any of them.
+    const searches = await Promise.all(accounts.map(start));
+    const expired = { status: 409, message: '分页已失效，请重新搜索' };
+    await assert.rejects(page('b', searches[0].cursor), expired);
+    await Promise.all(searches.map(finish));
+
+    const other = await start('b');
+    const sameAccount = [];
+    for (let i = 0; i < 5; i++) sameAccount.push(await start('a'));
+    await assert.rejects(page('a', sameAccount[0].cursor), expired);
+    for (const search of sameAccount.slice(1)) await finish(search);
+    await finish(other);
+    console.log('Shared asset search passed: five workspaces, cursor ownership and per-workspace eviction');
+} finally {
+    globalThis.fetch = originalFetch;
+    await rm(dataDir, { recursive: true, force: true });
+}

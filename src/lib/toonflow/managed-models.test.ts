@@ -42,6 +42,7 @@ vi.mock('@/lib/seedance/tools-proxy-base', () => ({ PORTAL_SELF_V1_BASE: 'http:/
 
 const account = { id: 'customer', tenant_id: 'partner' };
 const submissionId = 'e32ea3f4-63c3-4c24-9344-9179280c215e';
+const outcomeHeader = 'x-llmroute-submission-state';
 const fetchMock = vi.fn<typeof fetch>();
 const perSecond = {
     version: 1,
@@ -298,12 +299,18 @@ describe('managed Studio model relay', () => {
             { metadata: { duration: 15 } },
             { references: [{ type: 'video', role: 'reference', url: 'https://example.org/file.mp4' }] },
         ]) {
-            expect((await callWorkspace('videos', { ...params, ...fields })).status).toBe(400);
+            const invalid = await callWorkspace('videos', { ...params, ...fields });
+            expect(invalid.status).toBe(400);
+            expect(invalid.headers.get(outcomeHeader)).toBe('not_submitted');
         }
-        expect((await callWorkspace('chat/completions', params)).status).toBe(400);
+        const chat = await callWorkspace('chat/completions', params);
+        expect(chat.status).toBe(400);
+        expect(chat.headers.has(outcomeHeader)).toBe(false);
         expect((await callWorkspace('videos', { ...params, model: 'sd-2-mini-480-novideo' })).status).toBe(400);
         fetchMock.mockResolvedValueOnce(Response.json({ data: [videoItem(params.model, perToken)] }));
-        expect((await callWorkspace('videos', params)).status).toBe(403);
+        const unavailable = await callWorkspace('videos', params);
+        expect(unavailable.status).toBe(403);
+        expect(unavailable.headers.get(outcomeHeader)).toBe('not_submitted');
         expect(submissions.createMany).not.toHaveBeenCalled();
         expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
     });
@@ -734,7 +741,9 @@ describe('managed Studio model relay', () => {
     it('keeps a durable unknown outcome when the generation response cannot be received and refuses duplicate claims', async () => {
         const body = { model: 'gpt-image-2-1k', studio_submission_id: submissionId };
         fetchMock.mockResolvedValueOnce(imageCatalog()).mockRejectedValueOnce(new Error('connection closed'));
-        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(502);
+        const disconnected = await callWorkspace('images/generations?async=true', body);
+        expect(disconnected.status).toBe(502);
+        expect(disconnected.headers.has(outcomeHeader)).toBe(false);
         submissions.findUnique.mockResolvedValue({
             workspace_id: 'workspace',
             kind: 'image',
@@ -743,7 +752,9 @@ describe('managed Studio model relay', () => {
             request_id: null,
             status_code: null,
         });
-        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(409);
+        const existing = await callWorkspace('images/generations?async=true', body);
+        expect(existing.status).toBe(409);
+        expect(existing.headers.has(outcomeHeader)).toBe(false);
         expect(await (await callWorkspace('studio-submissions/' + submissionId)).json()).toEqual({
             kind: 'image',
             task_id: null,
@@ -755,7 +766,9 @@ describe('managed Studio model relay', () => {
         submissions.findUnique.mockResolvedValue(null);
         submissions.createMany.mockResolvedValue({ count: 0 });
         fetchMock.mockResolvedValueOnce(imageCatalog());
-        expect((await callWorkspace('images/generations?async=true', body)).status).toBe(409);
+        const concurrent = await callWorkspace('images/generations?async=true', body);
+        expect(concurrent.status).toBe(409);
+        expect(concurrent.headers.has(outcomeHeader)).toBe(false);
         expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
     });
     it('returns an insufficient balance refusal from the normal model path without extra charged calls', async () => {
@@ -768,13 +781,56 @@ describe('managed Studio model relay', () => {
             studio_submission_id: submissionId,
         });
         expect(refused.status).toBe(429);
+        expect(refused.headers.get(outcomeHeader)).toBe('rejected');
         expect(await refused.json()).toEqual(insufficient);
         expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
         expect(tasks.upsert).not.toHaveBeenCalled();
         expect(submissions.update).toHaveBeenCalledWith(
             expect.objectContaining({ data: { request_id: null, status_code: 429 } }),
         );
+        const row = { workspace_id: 'workspace', kind: 'image', request_id: null, status_code: 429 };
+        submissions.findUnique.mockResolvedValueOnce({ ...row, task_id: null });
+        const refusal = await callWorkspace('studio-submissions/' + submissionId);
+        expect(await refusal.json()).toMatchObject({ task_id: null, status_code: 429, submission_outcome: 'rejected' });
+        submissions.findUnique.mockResolvedValueOnce({ ...row, task_id: 'accepted_image' });
+        const accepted = await callWorkspace('studio-submissions/' + submissionId);
+        expect(await accepted.json()).not.toHaveProperty('submission_outcome');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+    it.each([200, 408, 409, 499, 500, 503])(
+        'preserves an unknown submission on HTTP %i without a task ID despite a spoofed outcome',
+        async (status) => {
+            fetchMock
+                .mockResolvedValueOnce(imageCatalog())
+                .mockResolvedValueOnce(
+                    Response.json({ error: 'unknown' }, { status, headers: { [outcomeHeader]: 'not_submitted' } }),
+                );
+            const result = await callWorkspace('images/generations?async=true', {
+                model: 'gpt-image-2-1k',
+                studio_submission_id: submissionId,
+            });
+            expect(result.status).toBe(status === 200 ? 502 : status);
+            expect(result.headers.has(outcomeHeader)).toBe(false);
+            expect(submissions.update).toHaveBeenCalledWith(
+                expect.objectContaining({ data: { request_id: null, status_code: status } }),
+            );
+            submissions.findUnique.mockResolvedValueOnce({
+                workspace_id: 'workspace',
+                kind: 'image',
+                task_id: null,
+                request_id: null,
+                status_code: status,
+            });
+            const recovered = await callWorkspace('studio-submissions/' + submissionId);
+            expect(await recovered.json()).toEqual({
+                kind: 'image',
+                task_id: null,
+                request_id: null,
+                status_code: status,
+            });
+            expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+        },
+    );
     it('refuses unapproved media redirects with zero secondary fetches', async () => {
         tasks.findUnique.mockResolvedValue({ group: 'original-group' });
         fetchMock.mockResolvedValue(

@@ -94,10 +94,11 @@ try {
   const settings = await hostedSettings({ customProviders: [{id:"private", apiKey:"private-key"}], toonflowAccount: {token: "private-token"}, helloCompleted:false });
   assert.equal(settings.llmrouteHosted, true);
   assert.equal(settings.helloCompleted, true);
-  assert.equal(settings.customProviders[0].models[0].label, "Text Test");
-  assert.equal(settings.customProviders[0].apiKey, "llmroute-managed");
+  const customProviders = settings.customProviders as { models: { label: string }[]; apiKey: string }[];
+  assert.equal(customProviders[0].models[0].label, "Text Test");
+  assert.equal(customProviders[0].apiKey, "llmroute-managed");
   assert.equal(settings.toonflowAccount, null);
-  assert.equal(settings.llmrouteCatalog.length, 11);
+  assert.equal((settings.llmrouteCatalog as unknown[]).length, 11);
   assert.ok(!JSON.stringify(settings).includes("private-key"));
   const saved = { customProviders: [{id:"forged"}], llmrouteHosted:false, helloCompleted:false };
   preserveUnmanagedSettings(saved, { customProviders:[{id:"original"}], helloCompleted:false });
@@ -128,8 +129,12 @@ try {
   assert.equal(gpt2.label, "GPT Image 2");
   assert.deepEqual(gpt2.imageSizes, ["1K", "2K", "4K"]);
   assert.deepEqual(gpt2.imageRatios, ["1:1", "3:2", "2:3", "16:9", "9:16"]);
-  assert.deepEqual(gpt2.rules?.[0]?.options?.map(item => item.value), ["low", "medium", "high"]);
-  assert.deepEqual(flare.rules?.[0]?.options?.map(item => item.value), ["low", "medium", "high", "xhigh", "max"]);
+  const qualityValues = (model: typeof gpt2) => {
+    const rule = model.rules?.[0] as { options?: { value: string }[] } | undefined;
+    return rule?.options?.map(item => item.value);
+  };
+  assert.deepEqual(qualityValues(gpt2), ["low", "medium", "high"]);
+  assert.deepEqual(qualityValues(flare), ["low", "medium", "high", "xhigh", "max"]);
   await assert.rejects(getMediaProvider("unmanaged"));
   const info = await getMediaProvider("llmRoute");
   await assert.rejects(addMediaProvider(info.source));
@@ -193,6 +198,7 @@ try {
   const result = await provider.generateAudio!({model:sound.modelId,text:sound.prompt,other:{referenceAudioUrl:"https://example.org/sample.mp3"}});
   assert.equal(result[0].mimeType,"audio/mpeg");
   assert.equal(result[0].mediaType,"audio");
+  assert.ok(checkpointSubmissionId);
   const resumed = await provider.resumeTask!({kind:"audio",submissionId:checkpointSubmissionId});
   assert.equal(resumed[0].mimeType,"audio/mpeg");
   assert.equal(requests.filter(item=>item==="POST /v1/audio/generations").length,1);

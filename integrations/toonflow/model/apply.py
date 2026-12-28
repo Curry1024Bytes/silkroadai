@@ -111,6 +111,11 @@ def managed_media_source():
         if (!id && typeof payload.submissionId === 'string' && /^[a-f0-9-]{36}$/.test(payload.submissionId)) {
             const submission = await readTask(this, '/studio-submissions/' + payload.submissionId, keyFor());
             if (submission.kind === kind) id = taskId(submission.task_id);
+            if (submission.kind === kind && submission.task_id === null && submission.submission_outcome === 'rejected') {
+                throw Object.assign(new Error('原生成请求已被拒绝（HTTP ' + submission.status_code + '）。'), {
+                    code: 'MEDIA_TASK_FAILED', status: submission.status_code,
+                });
+            }
             if (!id) throw new Error('LLmRoute 原提交暂未获得任务 ID，请检查调用日志后再决定是否重新生成。提交 ID ' + payload.submissionId);
             await this.saveTaskData?.({ kind, taskId: id });
         }
@@ -243,7 +248,7 @@ def apply(root):
         if (!bytes.length || bytes.length > 100 * 1024 * 1024 || bytes.toString("base64") !== data) {
           invalid("画布参考图片无效或超过 100 MiB");
         }
-        return signWorkspaceMedia(path, createHash("sha256").update(bytes).digest("hex"));
+        return signWorkspaceMedia(cwd, path, createHash("sha256").update(bytes).digest("hex"));
       },
     } : {}),'''),
 
@@ -280,6 +285,16 @@ def apply(root):
     price_signature = 'export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal, fresh = false, videoDurations?: number[]) {'
     edit("apps/server/src/utils/media/generation.ts", [
         ('import { beginGeneration, getProviderPrice }', 'import { hostedEnabled, hostedVideoPrice, hostedAudioPrice, hostedSelection } from "@/utils/llmroute/hosted";\nimport { beginGeneration, getProviderPrice }'),
+        # Hosted providers sign references first, then persist a submission ID immediately before POST.
+        ('if (!task?.modelRouteCipher || submitted) throw cause;',
+         'if (!task || submitted || (!task.modelRouteCipher && !hostedEnabled())) throw cause;'),
+        ('task ? data => task.save({ providerData: data }) : undefined, false, modelRouteCipher);',
+         '''task ? async data => {
+          await task.save({ providerData: data });
+          markSubmitted();
+        } : undefined, false, modelRouteCipher);'''),
+        ('      markSubmitted();\n      assets = type ===',
+         '      if (!hostedEnabled() || !task) markSubmitted();\n      assets = type ==='),
         ('// ACT: 仅向已适配引用映射的内置供应商传递，其他第三方适配器仍接收原有公共参数。', '// ACT: 仅向已适配引用映射的供应商传递，其他第三方适配器仍接收原有公共参数。'),
         ('["toonflow", "apiMart", "metaso", "compshare"].includes(request.providerId)', '["toonflow", "apiMart", "metaso", "compshare", "llmRoute"].includes(request.providerId)'),
         ('modelId: model.id, label: model.label, type: model.type,', 'modelId: model.id, label: model.label, type: model.type, ...hostedSelection(model.id),'),
@@ -324,7 +339,19 @@ if (shared) {
         path = root / ('apps/server/src/utils/' + component + '.ts')
         imported = 'dataRoot, withWorkspaceTask, sharedWrite' if component == 'media/tasks' else 'dataRoot'
         changes[path] = 'import { ' + imported + ' } from "@/utils/llmroute/shared";\n' + changes.get(path, path.read_text()).replace('dirname(conf.path)', 'dataRoot(dirname(conf.path))')
+    edit('apps/server/src/utils/assets/index.ts', [
+        ('type AssetSearch = { key: string; directory: string;', 'type AssetSearch = { key: string; root: string; directory: string;'),
+        ('assetSearches.set(id, { key, directory: resolved.path,', 'assetSearches.set(id, { key, root: directory, directory: resolved.path,'),
+        ('''      while (assetSearches.size > 4) {
+        const oldest = assetSearches.keys().next().value!;
+        await closeAssetSearch(oldest, assetSearches.get(oldest)!);
+      }''', '''      const owned = [...assetSearches].filter(([, search]) => search.root === directory);
+      for (const [oldest, search] of owned.slice(0, -4)) await closeAssetSearch(oldest, search);'''),
+    ])
     edit('apps/server/src/utils/media/tasks.ts', [
+        ('const result = errorFromCause(cause);',
+         '''const result = errorFromCause(cause);
+        if (notSubmitted && !record.modelRouteCipher) result.message = "未提交到模型。" + result.message;'''),
         ('async function persist(task: MediaTask, exclusive = false) {',
          'async function persist(task: MediaTask, exclusive = false) {\n  return sharedWrite(() => persistRecord(task, exclusive));\n}\n\nasync function persistRecord(task: MediaTask, exclusive: boolean) {'),
         ('task.completion = execute(task, resume);', 'task.completion = withWorkspaceTask(() => execute(task, resume));'),

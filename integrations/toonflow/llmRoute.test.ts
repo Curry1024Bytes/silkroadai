@@ -205,6 +205,35 @@ describe('LLmRoute Toonflow provider', () => {
         expect(context.tool.fetch).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        [400, 'not_submitted', '未提交到模型'],
+        [429, 'rejected', '生成请求已被拒绝'],
+    ] as const)('reports a confirmed %i submission failure without resubmitting', async (status, state, reason) => {
+        const context = mockContext();
+        context.tool.fetch.mockResolvedValueOnce(
+            Response.json(
+                { error: { message: '校验未通过' } },
+                { status, headers: { 'X-LLmRoute-Submission-State': state } },
+            ),
+        );
+        await expect(provider.generateVideo.call(context, videoRequest)).rejects.toMatchObject({
+            status,
+            code: 'MEDIA_TASK_FAILED',
+            message: expect.stringContaining(reason),
+        });
+        expect(context.tool.fetch).toHaveBeenCalledTimes(1);
+        expect(context.saveTaskData).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unmarked error recoverable without a second POST', async () => {
+        const context = mockContext();
+        context.tool.fetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+        const submission = provider.generateVideo.call(context, videoRequest);
+        await expect(submission).rejects.toThrow('HTTP 409');
+        expect(context.tool.fetch).toHaveBeenCalledTimes(1);
+        expect(context.saveTaskData).not.toHaveBeenCalled();
+    });
+
     it('does not retry a timed out submission whose charging outcome is unknown', async () => {
         const context = mockContext();
         context.tool.fetch.mockRejectedValueOnce(new Error('network timeout'));

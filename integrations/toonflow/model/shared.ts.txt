@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile, rename, rm, lstat, truncate, utimes } from "node:fs/promises";
 import { renameSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { extname, join, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Request, Response, NextFunction } from "express";
 
 export const shared = process.env.TOONFLOW_SHARED_RUNTIME === "true";
@@ -205,9 +205,21 @@ export function current() {
 }
 export function dataRoot(fallback: string) { return shared ? current().root : fallback; }
 export function catalogKey() { return shared ? current().key : "legacy"; }
-export async function signWorkspaceMedia(path: string, sha256: string) {
-  if (!shared) throw unavailable(403);
-  const response = await storage(current().key, "sign", { path, sha256 });
+export async function signWorkspaceMedia(cwd: string | undefined, name: string, sha256: string) {
+  const space = current();
+  // readReference supplies a project-relative name. The worker indexes files from the account root.
+  if (!shared || !cwd || isAbsolute(name) || name.split(/[\\/]/).includes("..")) throw unavailable(403);
+  const directory = resolve(cwd);
+  const file = resolve(directory, name);
+  if (!directory.startsWith(join(space.root, "workspaces") + sep) || !file.startsWith(directory + sep)) {
+    throw unavailable(403);
+  }
+  const path = relative(space.root, file).split(sep).join("/");
+  const response = await storage(space.key, "sign", { path, sha256 }).catch(cause => {
+    const status = sharedErrorStatus(cause);
+    const message = status >= 500 ? "参考图暂时无法读取，请稍后再试。" : "参考图校验失败，请确认图片已保存后重新选择。";
+    throw Object.assign(new Error(message), { status });
+  });
   const result = await response.json() as { url?: unknown };
   if (typeof result.url !== "string") throw unavailable();
   return result.url;

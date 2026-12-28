@@ -139,6 +139,14 @@ async function submit(
     }
     if (!response.ok) {
         const error = await httpError(context, response, '提交');
+        const state = response.headers.get('x-llmroute-submission-state');
+        if (state === 'not_submitted' || state === 'rejected') {
+            const reason = state === 'not_submitted' ? '未提交到模型。' : '生成请求已被拒绝。';
+            throw Object.assign(new Error(reason + error.message), {
+                code: 'MEDIA_TASK_FAILED',
+                status: response.status,
+            });
+        }
         throw response.status >= 500 ? new Error(`${unknownState} ${error.message}`) : error;
     }
     const result = fields(await response.json().catch(() => undefined));

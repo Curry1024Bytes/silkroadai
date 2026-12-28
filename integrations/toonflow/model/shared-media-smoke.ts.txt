@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createHash } from "node:crypto";
-import { getMediaProvider, loadMediaProviderSource } from "@/utils/media/provider";
-import { sharedAccess } from "@/utils/llmroute/shared";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import * as mediaTasks from "@/utils/media/tasks";
+import { current, sharedAccess, signWorkspaceMedia } from "@/utils/llmroute/shared";
 
 const workspaceKey = "w" + "a".repeat(32);
-const imagePath = "workspaces/story/frame.png";
-const imageBytes = Buffer.from("AQID", "base64");
+const groupId = "b".repeat(24);
+const selectionId = "lr-" + groupId + "-" + createHash("sha256").update("sd-2.5-flash").digest("hex").slice(0, 24);
+const name = "assets/generated/分镜.png";
+const imagePath = "workspaces/story/" + name;
+const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const imageSha256 = createHash("sha256").update(imageBytes).digest("hex");
 const signedUrl = "https://objects.example.test/private/frame.png?signature=fixture";
+let revision = 1;
+let readRequests = 0;
 let signRequests = 0;
-let modelRequests = 0;
-let submittedPayload: Record<string, unknown> | undefined;
+let signStatus = 404;
+let checkpoint: string | undefined;
+const submissions: Record<string, unknown>[] = [];
 
 const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(request) {
   const url = new URL(request.url);
@@ -19,16 +26,32 @@ const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(requ
   assert.ok(url.pathname.startsWith(prefix));
   const action = url.pathname.slice(prefix.length);
   if (action === "open") {
-    return Response.json({ revision: 1, quota: 1024, entries: [
-      { path: "workspaces", kind: "directory", size: 0, sha256: "", content: "", mtime_ms: Date.now() },
-      { path: "workspaces/story", kind: "directory", size: 0, sha256: "", content: "", mtime_ms: Date.now() },
+    const dirs = ["workspaces", "workspaces/story", "workspaces/story/assets", "workspaces/story/assets/generated"];
+    return Response.json({ revision, entries: [
+      ...dirs.map(path => ({ path, kind: "directory" })),
       { path: imagePath, kind: "media", size: imageBytes.length, sha256: imageSha256, content: null, mtime_ms: Date.now() },
     ] });
+  }
+  if (action === "read") {
+    assert.deepEqual(await request.json(), { sha256: imageSha256 });
+    readRequests++;
+    return new Response(imageBytes);
+  }
+  if (action === "commit") {
+    const body = await request.json() as { revision: number; changes: { path: string; content?: string }[] };
+    assert.equal(body.revision, revision);
+    for (const change of body.changes) {
+      if (!change.content || !change.path.endsWith(".json")) continue;
+      const task = JSON.parse(Buffer.from(change.content, "base64").toString("utf8"));
+      if (task.checkpoint?.providerData) checkpoint = task.checkpoint.providerData.submissionId;
+    }
+    return Response.json({ revision: ++revision, media: [[imagePath, imageSha256]] });
   }
   if (action === "sign") {
     const body = await request.json() as { path: string; sha256: string };
     assert.deepEqual(body, { path: imagePath, sha256: imageSha256 });
     signRequests++;
+    if (signStatus !== 200) return new Response(null, { status: signStatus });
     return Response.json({ url: signedUrl });
   }
   return new Response(null, { status: 404 });
@@ -38,54 +61,81 @@ const model = Bun.serve({ unix: "/run/toonflow/model-api.sock", async fetch(requ
   const url = new URL(request.url);
   assert.ok(url.pathname.startsWith(`/${workspaceKey}/v1/`));
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
-  assert.equal(request.method, "GET");
-  assert.equal(url.pathname.slice(workspaceKey.length + 2), "v1/models");
-  modelRequests++;
+  if (request.method === "POST") {
+    assert.equal(url.pathname, `/${workspaceKey}/v1/videos`);
+    submissions.push(await request.json() as Record<string, unknown>);
+    assert.ok(checkpoint);
+    assert.equal(submissions.at(-1)?.studio_submission_id, checkpoint);
+    return Response.json({ error: { message: "余额不足" } }, {
+      status: 429, headers: { "X-LLmRoute-Submission-State": "rejected" },
+    });
+  }
+  assert.equal(url.pathname, `/${workspaceKey}/v1/models`);
   return Response.json({ data: [{
-    id: "sd-2.5-flash", modality: "video", audio: true,
+    id: "sd-2.5-flash", selection_id: selectionId, group_id: groupId, group_name: "SD特惠",
+    modality: "video", audio: true, supports_reference: true,
     video_options: [{ resolution: "480p", min_seconds: 4, max_seconds: 15, ratios: ["16:9"], unit: "cny_per_second", rate: 0.5 }],
   }] });
 } });
 
+async function exerciseCanvas() {
+  const cwd = join(current().root, "workspaces", "story");
+  const request = {
+    providerId: "llmRoute", modelId: selectionId, prompt: "让画面参考 {{ref 1}} 的构图",
+    duration: 4, resolution: "480p", ratio: "16:9", mode: "singleImage" as const,
+    images: [{ path: name, mimeType: "image/png" }],
+    referenceOrder: [{ type: "image" as const, index: 0 }],
+  };
+  await assert.rejects(signWorkspaceMedia(cwd, "../other/frame.png", imageSha256), { status: 403 });
+  await assert.rejects(signWorkspaceMedia(cwd, join(cwd, name), imageSha256), { status: 403 });
+  await assert.rejects(signWorkspaceMedia(join(current().root + "0", "workspaces", "story"), name, imageSha256), { status: 403 });
+  assert.equal(signRequests, 0);
+
+  async function run(expected: RegExp) {
+    const id = randomUUID();
+    await mediaTasks.start(cwd, id, "video", request);
+    await assert.rejects(mediaTasks.wait(cwd, id), expected);
+    const [state] = await mediaTasks.status(cwd, [id], true);
+    assert.equal(state.state, "failed");
+    assert.equal(state.resumable, false);
+    assert.match(state.result!.message, expected);
+    return state;
+  }
+  const refused = await run(/未提交到模型.*参考图校验失败/);
+  assert.equal(refused.providerData, undefined);
+  signStatus = 503;
+  await run(/未提交到模型.*参考图暂时无法读取/);
+  assert.equal(checkpoint, undefined);
+  assert.equal(submissions.length, 0);
+  assert.equal(signRequests, 2);
+  signStatus = 200;
+  await run(/生成请求已被拒绝.*余额不足/);
+  assert.equal(readRequests, 1);
+  assert.equal(signRequests, 3);
+  assert.match(checkpoint!, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(submissions, [{
+    studio_submission_id: checkpoint, model: selectionId, duration: 4, resolution: "480p", aspect_ratio: "16:9",
+    prompt: "让画面参考 @image1 的构图",
+    references: [{ type: "image", role: "reference", url: signedUrl }],
+  }]);
+}
+
+const response = new EventEmitter() as EventEmitter & { destroyed: boolean };
+response.destroyed = false;
 try {
-  const response = new EventEmitter() as EventEmitter & { destroyed: boolean };
-  response.destroyed = false;
   let workspaceRun: Promise<void> | undefined;
   await sharedAccess({
     method: "GET",
     path: "/api/ai/media/models",
     get: (name: string) => name === "x-llmroute-workspace" ? workspaceKey : "",
   } as never, response as never, () => {
-    workspaceRun = (async () => {
-    const info = await getMediaProvider("llmRoute");
-    const provider = await loadMediaProviderSource(info.source, {}, undefined, async (input, init) => {
-      const request = new Request(input, init);
-      assert.equal(new URL(request.url).pathname, "/v1/videos");
-      assert.equal(request.method, "POST");
-      submittedPayload = await request.json() as Record<string, unknown>;
-      return Response.json({ error: { message: "intentional no-charge smoke stop" } }, { status: 402 });
-    }, undefined, async () => undefined);
-    assert.equal(typeof provider.signWorkspaceMedia, "function");
-
-    await assert.rejects(provider.generateVideo!({
-      model: "sd-2.5-flash",
-      prompt: "让画面参考 {{ref 1}} 的构图",
-      duration: 4,
-      resolution: "480p",
-      ratio: "16:9",
-      images: [{ type: "base64", mimeType: "image/png", data: "AQID", name: imagePath }],
-      referenceOrder: [{ type: "image", index: 0 }],
-    }), /HTTP 402/);
-    })();
+    workspaceRun = exerciseCanvas();
   });
+  assert.ok(workspaceRun);
   await workspaceRun;
-
-  assert.equal(modelRequests, 1);
-  assert.equal(signRequests, 1);
-  assert.equal(submittedPayload?.prompt, "让画面参考 @image1 的构图");
-  assert.deepEqual(submittedPayload?.references, [{ type: "image", role: "reference", url: signedUrl }]);
-  console.log("Shared workspace canvas image -> storage.sock authorization -> signed URL -> mocked video request passed (no upstream request)");
+  console.log("Canvas image read, signing rejection, persisted checkpoint and mocked Flash submission passed");
 } finally {
+  response.emit("finish");
   storage.stop(true);
   model.stop(true);
 }
