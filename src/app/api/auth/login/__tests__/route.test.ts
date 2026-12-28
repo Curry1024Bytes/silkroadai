@@ -252,6 +252,7 @@ describe('POST /api/auth/login', () => {
         expect(mockSendVerificationEmail).toHaveBeenCalledWith(
             expect.objectContaining({
                 to: 'legacy@llmroute.club',
+                expiresInMinutes: 5,
                 verifyUrl: expect.stringContaining('/verify-email?token='),
             }),
         );

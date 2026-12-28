@@ -99,18 +99,16 @@ function fallbackUrlBlock(url: string): string {
 /* verify-email (W3 D5)                                                */
 /* ─────────────────────────────────────────────────────────────────── */
 
-export function emailVerificationTemplate(verifyUrl: string, expiresInHours: number): EmailContent {
+export function emailVerificationTemplate(verifyUrl: string, expiresInMinutes: number): EmailContent {
     const subject = '[LLmRoute] 邮箱验证';
 
-    // text body kept verbatim from the W3 D5 release — plain-text mail
-    // readers should see exactly the same content they did before.
     const text = `
 欢迎使用 LLmRoute!
 
-请点击以下链接完成邮箱验证(${expiresInHours} 小时内有效):
+请点击以下链接完成邮箱验证(${expiresInMinutes} 分钟内有效):
 ${verifyUrl}
 
-如果不是您本人注册,请忽略本邮件。
+如果不是您本人发起的注册或登录，请忽略本邮件。
 
 — LLmRoute
 https://llmroute.club
@@ -119,7 +117,7 @@ https://llmroute.club
     const bodyHtml = `
       <p style="margin:0 0 12px;font-size:14.5px;color:#1d1d1f;">欢迎使用 LLmRoute!请点击下方按钮完成邮箱验证。</p>
       ${ctaButton(verifyUrl, '验证邮箱')}
-      <p style="margin:0;font-size:13px;color:#515154;">链接 ${expiresInHours} 小时内有效。如果不是您本人注册,请忽略本邮件。</p>
+      <p style="margin:0;font-size:13px;color:#515154;">链接 ${expiresInMinutes} 分钟内有效。如果不是您本人发起的注册或登录，请忽略本邮件。</p>
       ${fallbackUrlBlock(verifyUrl)}
     `;
 

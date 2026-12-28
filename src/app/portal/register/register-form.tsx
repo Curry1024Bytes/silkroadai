@@ -230,7 +230,23 @@ export function RegisterForm({
                     {resendDone ? <span className="text-sm text-status-success-text">{m.resendDone}</span> : null}
                     {error ? <FormError>{error}</FormError> : null}
                 </div>
-                <p className="m-0 text-sm">
+                <p className="m-0 flex gap-4 text-sm">
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={resending}
+                        onClick={() => {
+                            setVerificationEmail(null);
+                            setResendDone(false);
+                            setError(null);
+                            setHumanToken('');
+                            setChallengeVersion((value) => value + 1);
+                            setSubmitting(false);
+                        }}
+                    >
+                        {m.restart}
+                    </Button>
                     <a href="/login" className="font-medium text-navy hover:text-brand-accent">
                         {m.goLogin}
                     </a>

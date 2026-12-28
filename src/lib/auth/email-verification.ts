@@ -3,15 +3,16 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import type { PendingCustomerRegistration, Prisma, Tenant } from '@prisma/client';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { VERIFICATION_COOLDOWN_MINUTES, VERIFICATION_TTL_MINUTES } from './email-verification-policy';
 import { prisma } from '@/lib/db';
 import { sendVerificationEmail } from '@/lib/email/send';
 import { getBoundPartnerOrigin } from '@/lib/tenant/checkout';
 import { normalizeHost } from '@/lib/tenant/resolve';
 import { getAppUrl } from '@/lib/url/app-url';
 
-const TTL_HOURS = 24;
-const HOUR_MS = 60 * 60 * 1_000;
-const COOLDOWN_MS = 5 * 60 * 1_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const COOLDOWN_MS = VERIFICATION_COOLDOWN_MINUTES * MINUTE_MS;
 const PER_IP_LIMIT = 10;
 
 export function hashEmailVerificationToken(token: string): string {
@@ -66,7 +67,7 @@ async function issueVerification(
             tx,
             {
                 token_hash: hashEmailVerificationToken(raw),
-                expires_at: new Date(now.getTime() + TTL_HOURS * HOUR_MS),
+                expires_at: new Date(now.getTime() + VERIFICATION_TTL_MINUTES * MINUTE_MS),
             },
             now,
         );
@@ -83,7 +84,7 @@ async function issueVerification(
         const result = await sendVerificationEmail({
             to: email,
             verifyUrl: `${origin}/verify-email?token=${raw}`,
-            expiresInHours: TTL_HOURS,
+            expiresInMinutes: VERIFICATION_TTL_MINUTES,
         });
         if (result?.accepted.length) return 'sent';
     } catch {

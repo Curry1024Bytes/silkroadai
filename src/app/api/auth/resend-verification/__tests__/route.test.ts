@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const mockUserFindUnique = vi.fn();
@@ -63,8 +63,13 @@ function makeReq(body: unknown, host = 'llmroute.club'): NextRequest {
 
 const PORTAL_USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
+afterEach(() => {
+    vi.useRealTimers();
+});
+
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
     mockTokenCreate.mockResolvedValue({ id: 'tok-1' });
     mockPendingFindUnique.mockResolvedValue(null);
     mockPendingDeleteMany.mockResolvedValue({ count: 0 });
@@ -102,30 +107,41 @@ describe('POST /api/auth/resend-verification', () => {
         };
         expect(createArgs.data.user_id).toBe(PORTAL_USER_ID);
         expect(createArgs.data.token_hash).toMatch(/^[a-f0-9]{64}$/);
-        // 24h TTL — at least 23h in the future
-        expect(createArgs.data.expires_at.getTime()).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
+        expect(createArgs.data.expires_at.getTime() - Date.now()).toBe(300_000);
+        expect(mockTokenFindFirst).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({ created_at: { gt: new Date(Date.now() - 60_000) } }),
+            }),
+        );
         expect(mockSendVerificationEmail).toHaveBeenCalledTimes(1);
         const mailArgs = mockSendVerificationEmail.mock.calls[0][0] as {
             to: string;
             verifyUrl: string;
-            expiresInHours: number;
+            expiresInMinutes: number;
         };
         expect(mailArgs.to).toBe('unverified@llmroute.club');
         expect(mailArgs.verifyUrl).toMatch(/\/verify-email\?token=[a-f0-9]{64}$/);
-        expect(mailArgs.expiresInHours).toBe(24);
+        expect(mailArgs.expiresInMinutes).toBe(5);
     });
 
-    it('resends for a pending registration by rotating its token after the cooldown', async () => {
+    it('blocks pending resends at 59,999 ms, then rotates the link for five minutes at 60,000 ms', async () => {
         mockUserFindUnique.mockResolvedValue(null);
         mockPendingFindUnique.mockResolvedValue({
             id: 'pending-1',
             email: 'pending@llmroute.club',
             tenant_id: PLATFORM_TENANT_ID,
             token_hash: 'b'.repeat(64),
-            expires_at: new Date(Date.now() + 60 * 60 * 1_000),
-            verification_sent_at: new Date(Date.now() - 6 * 60 * 1_000),
+            expires_at: new Date(Date.now() + 300_000),
+            verification_sent_at: new Date(),
         });
 
+        vi.advanceTimersByTime(59_999);
+        await POST(makeReq({ email: 'pending@llmroute.club' }));
+        expect(mockPendingUpdateMany).not.toHaveBeenCalled();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+        expect(mailQuota.create).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1);
         const response = await POST(makeReq({ email: 'pending@llmroute.club' }));
 
         expect(response.status).toBe(200);
@@ -134,13 +150,13 @@ describe('POST /api/auth/resend-verification', () => {
                 where: { id: 'pending-1', token_hash: 'b'.repeat(64), expires_at: { gt: expect.any(Date) } },
                 data: expect.objectContaining({
                     token_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
-                    expires_at: expect.any(Date),
-                    verification_sent_at: expect.any(Date),
+                    expires_at: new Date(Date.now() + 300_000),
+                    verification_sent_at: new Date(),
                 }),
             }),
         );
         expect(mockSendVerificationEmail).toHaveBeenCalledWith(
-            expect.objectContaining({ to: 'pending@llmroute.club', expiresInHours: 24 }),
+            expect.objectContaining({ to: 'pending@llmroute.club', expiresInMinutes: 5 }),
         );
     });
 
@@ -212,7 +228,7 @@ describe('POST /api/auth/resend-verification', () => {
         expect(mockSendVerificationEmail).not.toHaveBeenCalled();
     });
 
-    it('throttle: 2 calls in 5min window → 1 token, 1 email', async () => {
+    it('throttle: 2 calls in 1min window → 1 token, 1 email', async () => {
         mockUserFindUnique.mockResolvedValue({
             id: PORTAL_USER_ID,
             email: 'busy@llmroute.club',
@@ -291,6 +307,28 @@ describe('resend delivery protections', () => {
             signup_enabled: true,
         });
     });
+    it('enforces the shared one-minute email cooldown at the exact boundary', async () => {
+        mockPendingFindUnique.mockResolvedValue({
+            ...pending,
+            verification_sent_at: new Date(Date.now() - 59_999),
+        });
+
+        await POST(makeReq({ email }, host));
+        expect(mockPendingUpdateMany).not.toHaveBeenCalled();
+        expect(mailQuota.create).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1);
+        mockPendingFindUnique.mockResolvedValue({
+            ...pending,
+            verification_sent_at: new Date(Date.now() - 60_000),
+        });
+        await POST(makeReq({ email }, host));
+        expect(mockPendingUpdateMany).toHaveBeenCalledOnce();
+        expect(mockSendVerificationEmail).toHaveBeenCalledOnce();
+        expect(mailQuota.count).toHaveBeenCalledWith({
+            where: { ip_hash: expect.any(String), sent_at: { gt: new Date(Date.now() - 3_600_000) } },
+        });
+    });
     it('keeps a pending partner signup on a verified bound origin', async () => {
         await POST(makeReq({ email }, host));
         expect(mockSendVerificationEmail).toHaveBeenCalledWith(
@@ -311,8 +349,22 @@ describe('resend delivery protections', () => {
     it('honors both the shared mail cooldown and the IP quota, including after activation', async () => {
         mailQuota.findFirst.mockResolvedValueOnce({ id: 'prior-send' });
         await POST(makeReq({ email }, host));
+        expect(mailQuota.findFirst).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { email_hash: expect.any(String), sent_at: { gt: new Date(Date.now() - 60_000) } },
+            }),
+        );
         mailQuota.count.mockResolvedValueOnce(10);
         await POST(makeReq({ email }, host));
+        expect(mailQuota.count).toHaveBeenCalledWith({
+            where: { ip_hash: expect.any(String), sent_at: { gt: new Date(Date.now() - 3_600_000) } },
+        });
+        expect(mockPendingUpdateMany).not.toHaveBeenCalled();
+        expect(mockSendVerificationEmail).not.toHaveBeenCalled();
+    });
+    it('does not revive an expired registration when resend is requested', async () => {
+        mockPendingFindUnique.mockResolvedValue({ ...pending, expires_at: new Date() });
+        expect(await (await POST(makeReq({ email }, host))).json()).toEqual({ ok: true });
         expect(mockPendingUpdateMany).not.toHaveBeenCalled();
         expect(mockSendVerificationEmail).not.toHaveBeenCalled();
     });

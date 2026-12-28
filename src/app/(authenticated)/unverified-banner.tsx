@@ -19,7 +19,7 @@ import { commonMessages } from '@/lib/i18n/messages/common';
  * `invalid_input` every time — the fix here threads the logged-in user's
  * email through from layout.tsx into the body.
  *
- * The server-side throttle still applies (5-min window per user), so
+ * The server-side throttle still applies (1-minute window per email address), so
  * spamming this button has no additional effect beyond the first valid call.
  */
 type SendStatus = 'idle' | 'sending' | 'sent' | 'error';

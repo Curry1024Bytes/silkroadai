@@ -83,12 +83,12 @@ export async function sendPasswordResetEmail(opts: {
 export async function sendVerificationEmail(opts: {
     to: string;
     verifyUrl: string;
-    expiresInHours: number;
+    expiresInMinutes: number;
 }): Promise<SendResult | null> {
     return sendTemplated({
         to: opts.to,
         debugUrl: opts.verifyUrl,
-        content: emailVerificationTemplate(opts.verifyUrl, opts.expiresInHours),
+        content: emailVerificationTemplate(opts.verifyUrl, opts.expiresInMinutes),
     });
 }
 

@@ -180,7 +180,7 @@ describe('POST /api/auth/register', () => {
         expect((await unavailable.json()).error).toBe('human_verification_unavailable');
     });
 
-    it('stores only a pending registration and sends a 24-hour verification link', async () => {
+    it('stores only a pending registration and sends a 5-minute verification link', async () => {
         const response = await POST(makeReq({ ...validBody, nickname: 'New Customer' }));
         const body = await response.json();
 
@@ -203,13 +203,13 @@ describe('POST /api/auth/register', () => {
                 signup_ua: 'register-test/1.0',
             }),
         });
-        const expiresAt = mockPendingCreate.mock.calls[0][0].data.expires_at as Date;
-        expect(expiresAt.getTime()).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1_000);
+        const { expires_at, verification_sent_at } = mockPendingCreate.mock.calls[0][0].data;
+        expect(expires_at.getTime() - verification_sent_at.getTime()).toBe(300_000);
         expect(mockSendVerificationEmail).toHaveBeenCalledWith(
             expect.objectContaining({
                 to: 'new@llmroute.club',
                 verifyUrl: expect.stringMatching(/\/verify-email\?token=[a-f0-9]{64}$/),
-                expiresInHours: 24,
+                expiresInMinutes: 5,
             }),
         );
         expect(JSON.stringify(body)).not.toContain('password');

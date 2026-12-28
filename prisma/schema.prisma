@@ -864,8 +864,7 @@ model VerificationMailEvent {
 }
 
 // ── 邮箱验证 token(W3 D5) ──
-// 完全镜像 PasswordResetToken 设计。Token 24h 过期(reset 1h,verification 24h —
-// 客户首次注册到点验证邮件可能延迟)。User.email_verified_at = null = 未验证。
+// 现有账户的邮箱验证链接按签发时写入的 expires_at 过期，独立于密码重置链接。
 model EmailVerificationToken {
   id         String    @id @default(uuid()) @db.Uuid
   user_id    String    @db.Uuid

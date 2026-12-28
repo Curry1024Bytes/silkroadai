@@ -177,6 +177,32 @@ describe('POST /api/auth/verify-email', () => {
         expect(mockEmailTokenFindUnique).not.toHaveBeenCalled();
     });
 
+    it.each(['pending', 'existing'])('rejects a %s link at the exact five-minute deadline', async (kind) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const expires_at = new Date(Date.now() + 300_000);
+            if (kind === 'pending') {
+                mockPendingFindUnique.mockResolvedValue({ id: 'pending-1', expires_at, tenant_id: PLATFORM_TENANT_ID });
+            } else {
+                mockEmailTokenFindUnique.mockResolvedValue({
+                    id: 'old',
+                    user_id: PORTAL_USER_ID,
+                    used_at: null,
+                    expires_at,
+                });
+            }
+            vi.advanceTimersByTime(300_000);
+            const response = await POST(makeReq({ token: VALID_TOKEN }));
+            expect(response.status).toBe(400);
+            expect((await response.json()).error).toBe('invalid_or_expired_token');
+            expect(mockUserCreate).not.toHaveBeenCalled();
+            expect(mockEmailTokenUpdate).not.toHaveBeenCalled();
+            expect(mockEnqueue).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('does not activate an expired pending registration', async () => {
         mockPendingFindUnique.mockResolvedValue({
             id: 'pending-1',

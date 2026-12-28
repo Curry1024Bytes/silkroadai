@@ -6,7 +6,13 @@
  * No SMTP involved — pure string assertions on the rendered output.
  */
 import { describe, expect, it } from 'vitest';
-import { balanceAlertTemplate } from '@/lib/email/templates';
+import { balanceAlertTemplate, emailVerificationTemplate } from '@/lib/email/templates';
+
+it('states the five-minute verification deadline in both email formats', () => {
+    const email = emailVerificationTemplate('https://llmroute.club/verify-email?token=x', 5);
+    expect(email.text).toContain('5 分钟内有效');
+    expect(email.html).toContain('5 分钟内有效');
+});
 
 describe('balanceAlertTemplate (W6 D2)', () => {
     it('renders subject with current balance interpolated', () => {
@@ -64,14 +70,10 @@ describe('W7 D4 brand-shell consistency across all 3 templates', () => {
     const cases: Array<{ name: string; html: string }> = [];
 
     it('renders all 3 templates with the shared shell', async () => {
-        const {
-            emailVerificationTemplate,
-            passwordResetTemplate,
-            balanceAlertTemplate: bat,
-        } = await import('@/lib/email/templates');
+        const { passwordResetTemplate, balanceAlertTemplate: bat } = await import('@/lib/email/templates');
         cases.push({
             name: 'verify-email',
-            html: emailVerificationTemplate('https://llmroute.club/verify-email?token=x', 24).html,
+            html: emailVerificationTemplate('https://llmroute.club/verify-email?token=x', 5).html,
         });
         cases.push({
             name: 'reset-password',
