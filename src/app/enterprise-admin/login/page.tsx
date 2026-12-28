@@ -8,12 +8,16 @@ import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/session';
 import { roleAtLeast } from '@/lib/admin/roles';
 import { AdminLoginForm } from './login-form';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getTurnstileSiteKey } from '@/lib/auth/turnstile';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata = { title: 'Seedance 企业端口 · 运营后台登录' };
 
 export default async function EnterpriseAdminLoginPage() {
+    const tenant = await getCurrentTenant();
     const h = await headers();
     const req = new NextRequest('http://internal/enterprise-admin', {
         method: 'GET',
@@ -32,7 +36,10 @@ export default async function EnterpriseAdminLoginPage() {
                         当前账号({user.email})权限不足,请用管理员账号登录。
                     </p>
                 )}
-                <AdminLoginForm />
+                <AdminLoginForm
+                    requiresHumanVerification={tenant.id === PLATFORM_TENANT_ID}
+                    turnstileSiteKey={tenant.id === PLATFORM_TENANT_ID ? getTurnstileSiteKey() : ''}
+                />
             </div>
         </main>
     );

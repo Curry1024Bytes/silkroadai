@@ -17,6 +17,9 @@ import { getAdminUser } from '@/lib/admin/auth';
 import { Logo } from '@/components/brand/Logo';
 import { Card } from '@/components/ui/Card';
 import { AdminLoginForm } from './login-form';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getTurnstileSiteKey } from '@/lib/auth/turnstile';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: '管理员登录 — LLmRoute' };
@@ -32,7 +35,7 @@ async function getSession() {
 }
 
 export default async function AdminLoginPage() {
-    const { user, admin } = await getSession();
+    const [{ user, admin }, tenant] = await Promise.all([getSession(), getCurrentTenant()]);
     if (admin) redirect('/admin');
 
     const loggedInButNotAdmin = !!user && !admin;
@@ -54,7 +57,10 @@ export default async function AdminLoginPage() {
                     </div>
                 ) : null}
                 <Suspense fallback={<p className="text-sm text-muted-ink">加载中…</p>}>
-                    <AdminLoginForm />
+                    <AdminLoginForm
+                        requiresHumanVerification={tenant.id === PLATFORM_TENANT_ID}
+                        turnstileSiteKey={tenant.id === PLATFORM_TENANT_ID ? getTurnstileSiteKey() : ''}
+                    />
                 </Suspense>
             </Card>
         </main>

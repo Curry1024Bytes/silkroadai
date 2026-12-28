@@ -8,7 +8,9 @@ const mockUserUpdate = vi.fn();
 const mockVerificationFindFirst = vi.fn();
 const mockVerificationCreate = vi.fn();
 const mockTenantFindMany = vi.fn();
+const mockTenantFindUnique = vi.fn();
 const mockPending = vi.fn();
+const mockVerifyTurnstile = vi.fn();
 
 const mailQuota = vi.hoisted(() => ({
     count: vi.fn(async () => 0),
@@ -32,8 +34,15 @@ vi.mock('@/lib/db', () => ({
             create: (...args: unknown[]) => mockVerificationCreate(...args),
         },
         pendingCustomerRegistration: { findUnique: (...args: unknown[]) => mockPending(...args) },
-        tenant: { findMany: (...args: unknown[]) => mockTenantFindMany(...args) },
+        tenant: {
+            findMany: (...args: unknown[]) => mockTenantFindMany(...args),
+            findUnique: (...args: unknown[]) => mockTenantFindUnique(...args),
+        },
     },
+}));
+
+vi.mock('@/lib/auth/turnstile', () => ({
+    verifyTurnstileToken: (...args: unknown[]) => mockVerifyTurnstile(...args),
 }));
 
 const mockSendVerificationEmail = vi.fn();
@@ -70,6 +79,8 @@ beforeEach(() => {
     mockVerificationCreate.mockResolvedValue({ id: 'verification-token' });
     mockSendVerificationEmail.mockResolvedValue({ accepted: ['customer@example.com'], rejected: [] });
     mockTenantFindMany.mockResolvedValue([]);
+    mockTenantFindUnique.mockResolvedValue(null);
+    mockVerifyTurnstile.mockResolvedValue({ ok: true });
     mockPending.mockResolvedValue(null);
     vi.stubEnv('APP_URL', 'https://llmroute.club');
 });
@@ -100,6 +111,7 @@ describe('POST /api/auth/login', () => {
             expect(cookie).toContain('silkroad_session=');
             expect(cookie).toContain('Secure');
             expect(cookie).not.toContain('Domain=');
+            expect(mockVerifyTurnstile).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllEnvs();
         }
@@ -186,6 +198,56 @@ describe('POST /api/auth/login', () => {
                 }),
             }),
         );
+    });
+
+    it('requires a Turnstile challenge before password lookup on the platform host', async () => {
+        const response = await POST(
+            makeReq({ email: 'customer@example.com', password: 'password' }, { host: 'llmroute.club' }),
+        );
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'human_verification_failed' });
+        expect(mockVerifyTurnstile).not.toHaveBeenCalled();
+        expect(mockUserFindUnique).not.toHaveBeenCalled();
+    });
+
+    it('validates the login action on the platform host before authenticating', async () => {
+        mockUserFindUnique.mockResolvedValue({
+            id: PORTAL_USER_ID,
+            email: 'happy@llmroute.club',
+            password_hash: '$2a$12$realhashstoredinDB',
+            email_verified: true,
+            status: 'active',
+            session_token_version: 1,
+            keys: [],
+        });
+        mockCompare.mockResolvedValue(true);
+
+        const response = await POST(
+            makeReq(
+                { email: 'happy@llmroute.club', password: 'goodpass123', human_token: 'valid-login-token' },
+                { host: 'llmroute.club:443', 'x-forwarded-for': '203.0.113.7' },
+            ),
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockVerifyTurnstile).toHaveBeenCalledWith('valid-login-token', '203.0.113.7', 'llmroute.club', 'login');
+    });
+
+    it.each([
+        [{ ok: false, reason: 'invalid' }, 400, 'human_verification_failed'],
+        [{ ok: false, reason: 'unavailable' }, 503, 'human_verification_unavailable'],
+        [{ ok: false, reason: 'not_configured' }, 503, 'human_verification_unavailable'],
+    ] as const)('fails closed when platform Turnstile verification returns %j', async (result, status, error) => {
+        mockVerifyTurnstile.mockResolvedValue(result);
+        const response = await POST(
+            makeReq(
+                { email: 'customer@example.com', password: 'password', human_token: 'invalid-token' },
+                { host: 'llmroute.club' },
+            ),
+        );
+        expect(response.status).toBe(status);
+        expect(await response.json()).toEqual({ error });
+        expect(mockUserFindUnique).not.toHaveBeenCalled();
     });
 
     it('writes last_login_ip from x-forwarded-for on success (W5 D4)', async () => {

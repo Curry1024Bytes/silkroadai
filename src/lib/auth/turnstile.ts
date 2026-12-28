@@ -11,7 +11,7 @@ export function getTurnstileSiteKey(): string {
 }
 
 /**
- * Verify a Turnstile response on the server. Registration fails closed when
+ * Verify a Turnstile response on the server. Authentication flows fail closed when
  * keys are absent or Siteverify is unavailable; browser-side success alone is
  * never trusted.
  */
@@ -19,6 +19,7 @@ export async function verifyTurnstileToken(
     token: string,
     remoteIp: string | null,
     expectedHost: string,
+    expectedAction: 'register' | 'login' = 'register',
 ): Promise<TurnstileVerification> {
     const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
     if (!secret) return { ok: false, reason: 'not_configured' };
@@ -37,7 +38,7 @@ export async function verifyTurnstileToken(
         });
         if (!response.ok) return { ok: false, reason: 'unavailable' };
         const result = (await response.json()) as { success?: unknown; hostname?: unknown; action?: unknown };
-        return result.success === true && result.hostname === expectedHost && result.action === 'register'
+        return result.success === true && result.hostname === expectedHost && result.action === expectedAction
             ? { ok: true }
             : { ok: false, reason: 'invalid' };
     } catch {

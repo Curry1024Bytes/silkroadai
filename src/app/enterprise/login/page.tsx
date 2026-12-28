@@ -5,13 +5,16 @@
 import { redirect } from 'next/navigation';
 import { getEnterpriseSessionUser } from '@/lib/enterprise/session';
 import { EnterpriseLoginForm } from './login-form';
+import { getCurrentTenant } from '@/lib/tenant/resolve';
+import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
+import { getTurnstileSiteKey } from '@/lib/auth/turnstile';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata = { title: 'Seedance 企业端口 · 登录' };
 
 export default async function EnterpriseLoginPage() {
-    const user = await getEnterpriseSessionUser();
+    const [user, tenant] = await Promise.all([getEnterpriseSessionUser(), getCurrentTenant()]);
     if (user) redirect('/enterprise');
 
     return (
@@ -19,7 +22,10 @@ export default async function EnterpriseLoginPage() {
             <div className="w-full max-w-sm rounded-xl border border-gray-200 bg-white p-8 shadow-sm">
                 <h1 className="text-lg font-semibold text-gray-900">Seedance 企业端口</h1>
                 <p className="mb-6 mt-1 text-sm text-gray-500">大客户专属控制台</p>
-                <EnterpriseLoginForm />
+                <EnterpriseLoginForm
+                    requiresHumanVerification={tenant.id === PLATFORM_TENANT_ID}
+                    turnstileSiteKey={tenant.id === PLATFORM_TENANT_ID ? getTurnstileSiteKey() : ''}
+                />
             </div>
         </main>
     );

@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 
 type TurnstileOptions = {
     sitekey: string;
-    action: 'register';
+    action: 'register' | 'login';
     callback: (token: string) => void;
     'expired-callback': () => void;
     'error-callback': () => void;
@@ -25,11 +25,13 @@ const SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render
 
 export function TurnstileWidget({
     siteKey,
+    action = 'register',
     resetVersion,
     onToken,
     onError,
 }: {
     siteKey: string;
+    action?: 'register' | 'login';
     resetVersion: number;
     onToken: (token: string) => void;
     onError: () => void;
@@ -54,7 +56,7 @@ export function TurnstileWidget({
             if (widgetId || !window.turnstile) return;
             widgetId = window.turnstile.render(container, {
                 sitekey: siteKey,
-                action: 'register',
+                action,
                 callback: (token) => callbacksRef.current.onToken(token),
                 'expired-callback': () => callbacksRef.current.onToken(''),
                 'error-callback': () => {
@@ -85,11 +87,11 @@ export function TurnstileWidget({
             script?.removeEventListener('error', onScriptError);
             if (widgetId) window.turnstile?.remove(widgetId);
         };
-    }, [siteKey, resetVersion]);
+    }, [siteKey, action, resetVersion]);
 
     return (
         <div
-            id="register-human-verification"
+            id={`${action}-human-verification`}
             ref={containerRef}
             className="min-h-[65px]"
             aria-label="Human verification"

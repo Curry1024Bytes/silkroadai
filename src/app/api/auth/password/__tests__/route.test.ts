@@ -6,7 +6,13 @@ import { getCurrentUser } from '@/lib/auth/session';
 import { POST } from '../route';
 import { POST as login } from '../../login/route';
 
-const mocks = vi.hoisted(() => ({ user: vi.fn(), write: vi.fn(), invalidate: vi.fn(), tenant: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+    user: vi.fn(),
+    write: vi.fn(),
+    invalidate: vi.fn(),
+    tenant: vi.fn(),
+    turnstile: vi.fn(async () => ({ ok: true as const })),
+}));
 vi.mock('@/lib/db', () => ({
     prisma: {
         user: { findUnique: mocks.user, update: async () => ({}) },
@@ -15,6 +21,7 @@ vi.mock('@/lib/db', () => ({
             run({ user: { updateMany: mocks.write }, passwordResetToken: { updateMany: mocks.invalidate } }),
     },
 }));
+vi.mock('@/lib/auth/turnstile', () => ({ verifyTurnstileToken: mocks.turnstile }));
 
 const email = 'example@test.com';
 const passwords = { email, newPassword: 'new-pass-123', confirmPassword: 'new-pass-123' };
@@ -80,7 +87,9 @@ describe('password settings', () => {
             mocks.user.mockResolvedValue({ ...account, session_token_version: 8, password_hash: data.password_hash });
             expect(await getCurrentUser(req(original))).toBeNull();
             expect(await getCurrentUser(req(session))).toMatchObject({ id: account.id });
-            const loggedIn = await login(req('', { email, password: passwords.newPassword }));
+            const loggedIn = await login(
+                req('', { email, password: passwords.newPassword, human_token: 'valid-token' }),
+            );
             expect(loggedIn.status).toBe(200);
             expect(await verifySession(loggedIn.cookies.get('silkroad_session')!.value)).toEqual({
                 userId: account.id,

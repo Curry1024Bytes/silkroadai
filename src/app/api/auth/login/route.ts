@@ -6,8 +6,9 @@ import { prisma } from '@/lib/db';
 import { signSession } from '@/lib/auth/jwt';
 import { setSessionCookie } from '@/lib/auth/session';
 import { extractClientIP } from '@/lib/auth/extract-ip';
+import { verifyTurnstileToken } from '@/lib/auth/turnstile';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
-import { resolveTenantByHost } from '@/lib/tenant/resolve';
+import { normalizeHost, resolveTenantByHost } from '@/lib/tenant/resolve';
 import { registrationOrigin, sendUserEmailVerification } from '@/lib/auth/email-verification';
 
 // bcryptjs + prisma adapter-pg are Node-native; pin runtime so Next doesn't
@@ -28,6 +29,11 @@ const LoginSchema = z.object({
         .max(254)
         .transform((s) => s.trim().toLowerCase()),
     password: z.string().min(1).max(128),
+    human_token: z
+        .string()
+        .max(2_048)
+        .optional()
+        .transform((token) => token?.trim() || undefined),
 });
 
 export async function POST(req: NextRequest) {
@@ -59,7 +65,22 @@ async function handleLogin(req: NextRequest) {
             { status: 400 },
         );
     }
-    const { email, password } = parsed.data;
+    const { email, password, human_token } = parsed.data;
+
+    const host = req.headers.get('host');
+    const tenant = host ? await resolveTenantByHost(host, true) : null;
+    if (tenant?.id === PLATFORM_TENANT_ID) {
+        if (!human_token) {
+            return NextResponse.json({ error: 'human_verification_failed' }, { status: 400 });
+        }
+        const captcha = await verifyTurnstileToken(human_token, extractClientIP(req), normalizeHost(host), 'login');
+        if (!captcha.ok) {
+            if (captcha.reason === 'not_configured' || captcha.reason === 'unavailable') {
+                return NextResponse.json({ error: 'human_verification_unavailable' }, { status: 503 });
+            }
+            return NextResponse.json({ error: 'human_verification_failed' }, { status: 400 });
+        }
+    }
 
     const user = await prisma.user.findUnique({
         where: { email },
@@ -84,10 +105,9 @@ async function handleLogin(req: NextRequest) {
     const hashToCheck = user?.password_hash ?? pending?.password_hash ?? TIMING_DEFENSE_HASH;
     const ok = await compare(password, hashToCheck);
 
-    const host = req.headers.get('host');
     if (pending && ok && pending.expires_at > new Date()) {
-        const tenant = await resolveTenantByHost(host, true);
-        if (tenant.id === pending.tenant_id && registrationOrigin(host, tenant)) {
+        const requestTenant = tenant ?? (await resolveTenantByHost(host, true));
+        if (requestTenant.id === pending.tenant_id && registrationOrigin(host, requestTenant)) {
             return NextResponse.json({ error: 'email_not_verified' }, { status: 403 });
         }
     }
@@ -102,8 +122,11 @@ async function handleLogin(req: NextRequest) {
     }
 
     if (host) {
-        const tenant = await resolveTenantByHost(host, true);
-        if (tenant.id !== PLATFORM_TENANT_ID && (user.tenant_id !== tenant.id || tenant.status !== 'active')) {
+        const requestTenant = tenant ?? (await resolveTenantByHost(host, true));
+        if (
+            requestTenant.id !== PLATFORM_TENANT_ID &&
+            (user.tenant_id !== requestTenant.id || requestTenant.status !== 'active')
+        ) {
             return NextResponse.json({ error: 'invalid_credentials' }, { status: 401 });
         }
     }

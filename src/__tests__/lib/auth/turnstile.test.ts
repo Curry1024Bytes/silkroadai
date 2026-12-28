@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyTurnstileToken } from '@/lib/auth/turnstile';
 
-describe('registration challenge', () => {
+describe('Turnstile challenge', () => {
     afterEach(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
@@ -27,5 +27,14 @@ describe('registration challenge', () => {
         vi.stubEnv('TURNSTILE_SECRET_KEY', 'unit-test');
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ success, action, hostname })));
         expect((await verifyTurnstileToken('test', '203.0.113.7', 'llmroute.club')).ok).toBe(ok);
+    });
+
+    it('accepts a successful login action when login is the expected action', async () => {
+        vi.stubEnv('TURNSTILE_SECRET_KEY', 'unit-test');
+        vi.stubGlobal(
+            'fetch',
+            vi.fn().mockResolvedValue(Response.json({ success: true, action: 'login', hostname: 'llmroute.club' })),
+        );
+        expect(await verifyTurnstileToken('test', '203.0.113.7', 'llmroute.club', 'login')).toEqual({ ok: true });
     });
 });

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { LogIn } from 'lucide-react';
 import { OAuthButtons } from '@/components/auth/OAuthButtons';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { Button } from '@/components/ui/Button';
 import { FormError } from '@/components/ui/FormError';
 import { Input } from '@/components/ui/Input';
@@ -10,7 +11,17 @@ import { Label } from '@/components/ui/Label';
 import { useMessages } from '@/lib/i18n/client';
 import { authMessages } from '@/lib/i18n/messages/auth';
 
-export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAuth?: boolean }) {
+export function LoginForm({
+    next,
+    allowOAuth = true,
+    requiresHumanVerification = false,
+    turnstileSiteKey = '',
+}: {
+    next: string;
+    allowOAuth?: boolean;
+    requiresHumanVerification?: boolean;
+    turnstileSiteKey?: string;
+}) {
     const m = useMessages(authMessages).loginForm;
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -19,10 +30,22 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
     const [requiresVerification, setRequiresVerification] = useState(false);
     const [resendingVerification, setResendingVerification] = useState(false);
     const [verificationResent, setVerificationResent] = useState(false);
+    const [humanToken, setHumanToken] = useState('');
+    const [challengeVersion, setChallengeVersion] = useState(0);
+
+    function resetChallenge() {
+        if (!requiresHumanVerification) return;
+        setHumanToken('');
+        setChallengeVersion((version) => version + 1);
+    }
 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
         if (submitting) return;
+        if (requiresHumanVerification && !humanToken) {
+            setError(m.humanVerificationFailed);
+            return;
+        }
         setSubmitting(true);
         setError(null);
         setRequiresVerification(false);
@@ -32,13 +55,28 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'same-origin',
-                body: JSON.stringify({ email, password }),
+                body: JSON.stringify({
+                    email,
+                    password,
+                    ...(requiresHumanVerification ? { human_token: humanToken } : {}),
+                }),
             });
             if (r.ok) {
                 window.location.href = next;
                 return;
             }
             const data = await r.json().catch(() => ({}));
+            resetChallenge();
+            if (data?.error === 'human_verification_failed') {
+                setError(m.humanVerificationFailed);
+                setSubmitting(false);
+                return;
+            }
+            if (data?.error === 'human_verification_unavailable') {
+                setError(m.humanVerificationUnavailable);
+                setSubmitting(false);
+                return;
+            }
             if (data?.error === 'email_not_verified') {
                 setRequiresVerification(true);
                 setError(
@@ -65,6 +103,7 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
             );
             setSubmitting(false);
         } catch (err) {
+            resetChallenge();
             setError(err instanceof Error ? err.message : m.networkError);
             setSubmitting(false);
         }
@@ -132,6 +171,30 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
                         </a>
                     </div>
                 </div>
+                {requiresHumanVerification ? (
+                    <div className="pt-1">
+                        <Label htmlFor="login-human-verification" required>
+                            {m.humanVerification}
+                        </Label>
+                        {turnstileSiteKey ? (
+                            <TurnstileWidget
+                                action="login"
+                                siteKey={turnstileSiteKey}
+                                resetVersion={challengeVersion}
+                                onToken={(token) => {
+                                    setHumanToken(token);
+                                    if (token) setError(null);
+                                }}
+                                onError={() => {
+                                    setHumanToken('');
+                                    setError(m.humanVerificationUnavailable);
+                                }}
+                            />
+                        ) : (
+                            <p className="m-0 mt-1 text-sm text-status-error-text">{m.humanVerificationUnavailable}</p>
+                        )}
+                    </div>
+                ) : null}
                 <FormError>{error}</FormError>
                 {requiresVerification ? (
                     <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -149,7 +212,17 @@ export function LoginForm({ next, allowOAuth = true }: { next: string; allowOAut
                         ) : null}
                     </div>
                 ) : null}
-                <Button type="submit" block loading={submitting} disabled={submitting || !email || !password}>
+                <Button
+                    type="submit"
+                    block
+                    loading={submitting}
+                    disabled={
+                        submitting ||
+                        !email ||
+                        !password ||
+                        (requiresHumanVerification && (!turnstileSiteKey || !humanToken))
+                    }
+                >
                     {!submitting ? <LogIn size={17} strokeWidth={1.8} aria-hidden="true" /> : null}
                     {submitting ? m.submitting : m.submit}
                 </Button>

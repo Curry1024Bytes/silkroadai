@@ -31,6 +31,7 @@ import { LoginForm } from './login-form';
 import { getCurrentTenant } from '@/lib/tenant/resolve';
 import { PLATFORM_TENANT_ID } from '@/lib/admin/tenant-scope';
 import { isPublicPartnerActivationEnabled } from '@/lib/order/partner-activation-access';
+import { getTurnstileSiteKey } from '@/lib/auth/turnstile';
 
 export const dynamic = 'force-dynamic';
 export async function generateMetadata() {
@@ -104,7 +105,12 @@ export default async function LoginPage({
                         </div>
                     ) : null}
                     <Suspense fallback={<p className="text-sm text-muted-ink">{m.loading}</p>}>
-                        <LoginForm next={next} allowOAuth={isPlatform || tenant.status === 'active'} />
+                        <LoginForm
+                            next={next}
+                            allowOAuth={isPlatform || tenant.status === 'active'}
+                            requiresHumanVerification={isPlatform}
+                            turnstileSiteKey={isPlatform ? getTurnstileSiteKey() : ''}
+                        />
                     </Suspense>
                     {isPlatform && next !== '/become-partner' && (await isPublicPartnerActivationEnabled()) && (
                         <p className="m-0 mt-3 text-center text-sm">

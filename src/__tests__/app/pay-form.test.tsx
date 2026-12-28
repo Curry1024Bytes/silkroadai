@@ -78,6 +78,21 @@ describe('<LoginForm /> initial render (W4-1 D2)', () => {
         // Initial state: empty inputs → button disabled
         expect(html).toMatch(/disabled=""/);
     });
+
+    it('renders and requires Turnstile on the platform login form when configured', () => {
+        const html = renderToString(
+            <LoginForm next="/dashboard" requiresHumanVerification turnstileSiteKey="test-site-key" />,
+        );
+        expect(html).toContain('人机验证');
+        expect(html).toContain('id="login-human-verification"');
+        expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+    });
+
+    it('shows an unavailable message and keeps login disabled without a site key', () => {
+        const html = renderToString(<LoginForm next="/dashboard" requiresHumanVerification />);
+        expect(html).toContain('人机验证暂不可用');
+        expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+    });
 });
 
 describe('<FirstRechargeBonusBanner /> SSR (W6 D1)', () => {
