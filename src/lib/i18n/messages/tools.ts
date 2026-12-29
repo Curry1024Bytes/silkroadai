@@ -212,6 +212,8 @@ export const toolsMessages = defineMessages(
             download: '下载视频',
             jsonInvalid: '请求 JSON 格式错误',
             needMedia: '这个玩法需要参考素材 —— 请在上方重新选择参考图 / 首尾帧 / 音频后再生成',
+            uploadNeedKey: '请先填写 API Key，再上传参考素材',
+            uploadFailed: (status: number) => `参考素材上传失败 (${status})`,
             submitFailed: (status: number) => `提交失败 (${status})`,
             noTaskId: (raw: string) => `未拿到 task_id:${raw}`,
             progress: (status: string, seconds: number) => `生成中… ${status}(已等 ${seconds}s)`,
@@ -381,6 +383,8 @@ export const toolsMessages = defineMessages(
             jsonInvalid: 'Request JSON is malformed',
             needMedia:
                 'This mode needs reference media — re-select the reference image / frames / audio above, then generate again',
+            uploadNeedKey: 'Enter your API key before uploading reference media',
+            uploadFailed: (status: number) => `Reference media upload failed (${status})`,
             submitFailed: (status: number) => `Submit failed (${status})`,
             noTaskId: (raw: string) => `No task_id returned: ${raw}`,
             progress: (status: string, seconds: number) => `Generating… ${status} (${seconds}s elapsed)`,

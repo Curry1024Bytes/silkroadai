@@ -74,7 +74,14 @@ class SharedStore:
     def sign_media(self, key, path, sha):
         path = str(document_path(path))
         require(SHA256.fullmatch(sha), 'invalid_digest')
-        require(PurePosixPath(path).suffix.lower() in {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic', '.tiff'}, 'invalid_media_reference')
+        require(
+            PurePosixPath(path).suffix.lower()
+            in {
+                '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic', '.tiff',
+                '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.webm',
+            },
+            'invalid_media_reference',
+        )
         with self.connect() as db:
             row = self.workspace(db, key)
             entry = db.execute('''SELECT kind, size, sha256 FROM toonflow_shared_entries

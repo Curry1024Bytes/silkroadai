@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMessages } from '@/lib/i18n/client';
 import { toolsMessages } from '@/lib/i18n/messages/tools';
-import { isSdSpecialPublicModel, sdSpecialZone } from '@/lib/sd-special-video';
+import { isSdSpecialPublicModel, sdSpecialZone, supportsSdSpecialReferenceAudio } from '@/lib/sd-special-video';
 
 type Mode = 'text' | 'image' | 'multi' | 'frames' | 'audio';
 type Source = 'overseas' | 'reverse' | 'cn' | 'official' | 'special' | 'normal';
@@ -51,9 +51,15 @@ function modelForMode(model: string, mode: Mode): string {
     return mode === 'text' ? base : `${base}-ref`;
 }
 
-function modesForModel(model: string, models: string[]): Mode[] {
+export function modesForModel(model: string, models: string[]): Mode[] {
     return MODE_KEYS.filter((mode) => {
+        // SD 特惠上游 accepts at most one reference image per request. The
+        // workbench's `multi` payload would emit two entries with the same
+        // `type: "image"`, which studioVideoRequest rejects. Keep the UI in
+        // sync with that request contract and expose only single-image mode.
+        if (isSdSpecialPublicModel(model) && mode === 'multi') return false;
         if (isSdSpecialPublicModel(model) && mode === 'frames') return false;
+        if (isSdSpecialPublicModel(model) && mode === 'audio' && !supportsSdSpecialReferenceAudio(model)) return false;
         return models.includes(modelForMode(model, mode));
     });
 }
@@ -102,7 +108,7 @@ export function buildBody(
     if (src === 'special') {
         const references: Record<string, string>[] = [];
         if (mode !== 'text') {
-            const count = mode === 'multi' ? 9 : 1;
+            const count = mode === 'multi' ? 2 : 1;
             for (const url of images.slice(0, count)) {
                 if (url) references.push({ type: 'image', role: 'reference', url });
             }
@@ -212,6 +218,7 @@ export function SeedanceTool() {
     const [specialResolutions, setSpecialResolutions] = useState<Record<string, string[]>>({});
     const [images, setImages] = useState<string[]>([]);
     const [audio, setAudio] = useState('');
+    const [uploading, setUploading] = useState(false);
     const [bodyJson, setBodyJson] = useState('');
     const [manualEdit, setManualEdit] = useState(false); // 用户手改过请求 JSON → 提交用文本框而非表单重建
     const [status, setStatus] = useState<'idle' | 'running' | 'done' | 'error'>('idle');
@@ -304,29 +311,67 @@ export function SeedanceTool() {
         }
     }, [key, m, t, selectModel]);
 
-    const onUpload = useCallback((files: FileList | null, multi: boolean) => {
-        if (!files || !files.length) return;
-        const arr = Array.from(files).slice(0, multi ? 9 : 1);
-        Promise.all(
-            arr.map(
-                (f) =>
-                    new Promise<string>((res, rej) => {
-                        const fr = new FileReader();
-                        fr.onload = () => res(String(fr.result));
-                        fr.onerror = rej;
-                        fr.readAsDataURL(f);
-                    }),
-            ),
-        ).then((urls) => setImages((prev) => (multi ? [...prev, ...urls].slice(0, 9) : urls)));
-    }, []);
+    const uploadReference = useCallback(
+        async (file: File): Promise<string> => {
+            if (!key.trim()) throw new Error(t.uploadNeedKey);
+            const form = new FormData();
+            form.append('file', file);
+            const response = await fetch('/api/tools/seedance/upload', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${key.trim()}` },
+                body: form,
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok) {
+                throw new Error(
+                    m.shared.apiError(payload?.error?.message || payload?.message || t.uploadFailed(response.status)),
+                );
+            }
+            if (typeof payload?.url !== 'string' || !/^https:\/\/\S+$/i.test(payload.url)) {
+                throw new Error(t.uploadFailed(502));
+            }
+            return payload.url;
+        },
+        [key, m, t],
+    );
 
-    const onAudio = useCallback((files: FileList | null) => {
-        const f = files?.[0];
-        if (!f) return;
-        const fr = new FileReader();
-        fr.onload = () => setAudio(String(fr.result));
-        fr.readAsDataURL(f);
-    }, []);
+    const onUpload = useCallback(
+        async (files: FileList | null, multi: boolean) => {
+            if (!files || !files.length) return;
+            const limit = multi && isSdSpecialPublicModel(model) ? 2 : multi ? 9 : 1;
+            const available = multi ? Math.max(0, limit - images.length) : 1;
+            const arr = Array.from(files).slice(0, available);
+            if (!arr.length) return;
+            setErr('');
+            setUploading(true);
+            try {
+                const urls = await Promise.all(arr.map((file) => uploadReference(file)));
+                setImages((prev) => (multi ? [...prev, ...urls].slice(0, limit) : urls));
+            } catch (e) {
+                setErr(String(e instanceof Error ? e.message : e));
+            } finally {
+                setUploading(false);
+            }
+        },
+        [images.length, model, uploadReference],
+    );
+
+    const onAudio = useCallback(
+        async (files: FileList | null) => {
+            const file = files?.[0];
+            if (!file) return;
+            setErr('');
+            setUploading(true);
+            try {
+                setAudio(await uploadReference(file));
+            } catch (e) {
+                setErr(String(e instanceof Error ? e.message : e));
+            } finally {
+                setUploading(false);
+            }
+        },
+        [uploadReference],
+    );
 
     const generate = useCallback(async () => {
         if (!key.trim() || !model) return;
@@ -440,7 +485,7 @@ export function SeedanceTool() {
     }, [manualEdit, bodyJson, key, model, mode, prompt, seconds, ratio, images, audio, resolution, m, t]);
 
     const needImages = mode !== 'text';
-    const imgCount = mode === 'frames' ? 2 : mode === 'multi' ? 9 : 1;
+    const imgCount = mode === 'frames' ? 2 : mode === 'multi' ? (src === 'special' ? 2 : 9) : 1;
 
     return (
         <div className="space-y-5">
@@ -462,7 +507,7 @@ export function SeedanceTool() {
                             setProgress('');
                             setStatus('idle');
                         }}
-                        disabled={loadingModels || status === 'running'}
+                        disabled={loadingModels || uploading || status === 'running'}
                         placeholder={m.shared.apiKeyPlaceholder}
                         className="flex-1 rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                     />
@@ -474,7 +519,7 @@ export function SeedanceTool() {
                     </button>
                     <button
                         onClick={loadModels}
-                        disabled={!key.trim() || loadingModels || status === 'running'}
+                        disabled={!key.trim() || loadingModels || uploading || status === 'running'}
                         className="rounded bg-brand-accent px-4 text-sm font-medium text-white disabled:opacity-50"
                     >
                         {loadingModels ? m.shared.loading : m.shared.loadModels}
@@ -491,7 +536,7 @@ export function SeedanceTool() {
                         <select
                             value={model}
                             onChange={(e) => selectModel(e.target.value, models, specialResolutions)}
-                            disabled={status === 'running' || loadingModels}
+                            disabled={status === 'running' || loadingModels || uploading}
                             className="w-full rounded border border-brand-border bg-paper px-3 py-2 text-sm font-mono"
                         >
                             {grouped.map((g) => (
@@ -529,6 +574,7 @@ export function SeedanceTool() {
                                         setAudio('');
                                         setRatio(defaultRatio(model, k, ratio));
                                     }}
+                                    disabled={uploading || status === 'running'}
                                     className={`rounded-full px-3 py-1 text-sm border ${mode === k ? 'bg-brand-accent text-white border-brand-accent' : 'border-brand-border text-muted-ink'}`}
                                     title={t.modes[k].hint}
                                 >
@@ -596,25 +642,29 @@ export function SeedanceTool() {
                                           ? t.multiLabel
                                           : t.singleLabel}
                                 </label>
-                                {src === 'special' ? (
+                                {src === 'special' && (
                                     <textarea
                                         aria-label={t.imageUrlsLabel}
                                         placeholder={t.imageUrlsLabel}
                                         value={images.join('\n')}
+                                        disabled={uploading || status === 'running'}
                                         onChange={(e) => setImages(e.target.value.split('\n').slice(0, imgCount))}
                                         rows={imgCount > 1 ? 3 : 1}
-                                        className="w-full rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
-                                    />
-                                ) : (
-                                    <input
-                                        type="file"
-                                        accept="image/*"
-                                        multiple={imgCount > 1}
-                                        onChange={(e) => onUpload(e.target.files, imgCount > 1)}
-                                        className="text-xs"
+                                        className="w-full rounded border border-brand-border bg-paper px-2 py-1.5 text-sm mb-2"
                                     />
                                 )}
-                                {src !== 'special' && images.length > 0 && (
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple={imgCount > 1}
+                                    disabled={uploading || status === 'running'}
+                                    onChange={(e) => {
+                                        void onUpload(e.target.files, imgCount > 1);
+                                        e.currentTarget.value = '';
+                                    }}
+                                    className="text-xs"
+                                />
+                                {images.length > 0 && (
                                     <div className="flex flex-wrap gap-2 mt-2">
                                         {images.map((u, i) => (
                                             // eslint-disable-next-line @next/next/no-img-element
@@ -639,16 +689,19 @@ export function SeedanceTool() {
                         {mode === 'audio' && (
                             <div className="mt-3">
                                 <label className="block text-xs text-muted-ink mb-1">{t.audioLabel}</label>
-                                {src !== 'special' && (
-                                    <input
-                                        type="file"
-                                        accept="audio/*"
-                                        onChange={(e) => onAudio(e.target.files)}
-                                        className="text-xs block mb-1"
-                                    />
-                                )}
                                 <input
-                                    value={audio.startsWith('data:') ? t.audioUploaded : audio}
+                                    type="file"
+                                    accept="audio/*"
+                                    disabled={uploading || status === 'running'}
+                                    onChange={(e) => {
+                                        void onAudio(e.target.files);
+                                        e.currentTarget.value = '';
+                                    }}
+                                    className="text-xs block mb-1"
+                                />
+                                <input
+                                    value={audio}
+                                    disabled={uploading || status === 'running'}
                                     onChange={(e) => setAudio(e.target.value)}
                                     placeholder={t.audioPlaceholder}
                                     className="w-full rounded border border-brand-border bg-paper px-2 py-1.5 text-sm"
@@ -672,7 +725,7 @@ export function SeedanceTool() {
                         />
                         <button
                             onClick={generate}
-                            disabled={status === 'running' || loadingModels || !key.trim() || !model}
+                            disabled={status === 'running' || loadingModels || uploading || !key.trim() || !model}
                             className="mt-3 rounded bg-brand-accent px-5 py-2 text-sm font-medium text-white disabled:opacity-50"
                         >
                             {status === 'running' ? m.shared.generating : t.generate}

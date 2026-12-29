@@ -228,11 +228,17 @@ class SharedStorageTests(unittest.TestCase):
         self.assertNotIn(source, entries)
         self.assertEqual(entries[change['path']]['size'], 5)
 
-    def test_sign_media_requires_current_workspace_owned_image(self):
+    def test_sign_media_requires_current_workspace_owned_media(self):
         import_workspace(self.store, self.key)
         sha = digest(b'image')
         signed = self.store.sign_media(self.key, 'workspaces/中文项目/frame.png', sha)
         self.assertIn('expires=900', signed['url'])
+        audio_sha = digest(b'audio')
+        audio = {'path': 'workspaces/中文项目/reference.wav', 'kind': 'media', 'size': 5, 'sha256': audio_sha,
+                 'mtime_ms': 123}
+        self.store.commit(self.key, 1, [audio], [])
+        signed_audio = self.store.sign_media(self.key, audio['path'], audio_sha)
+        self.assertIn('expires=900', signed_audio['url'])
         with self.assertRaisesRegex(StorageError, 'unknown_media'):
             self.store.sign_media(self.key, 'workspaces/中文项目/frame.png', digest(b'foreign'))
         with self.assertRaisesRegex(StorageError, 'invalid_media_reference'):

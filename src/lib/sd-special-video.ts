@@ -118,6 +118,14 @@ export function isSdSpecialPublicModel(id: string): id is SdSpecialModel {
     return Object.hasOwn(SD_SPECIAL_MODELS, id);
 }
 
+/**
+ * Reference-audio support is an explicit integration capability. Keep this
+ * helper beside the public model map so every caller uses the same allowlist.
+ */
+export function supportsSdSpecialReferenceAudio(id: string): boolean {
+    return id === 'sd-2-vip' || id === 'sd-2.5-flash';
+}
+
 function expandedModelsEnabled(): boolean {
     return process.env.PORTAL_SD_EXPANDED_MODELS_ENABLED === 'true';
 }

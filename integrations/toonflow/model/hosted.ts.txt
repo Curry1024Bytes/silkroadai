@@ -73,8 +73,9 @@ export async function refreshHostedCatalog(fresh = false) {
       cache.items = [...new Map(choices.map(item => [item.id, item])).values()];
       cache.expiresAt = Date.now() + 60000;
     } catch {
-      // A failed refresh never invents availability for models absent from the catalog.
-      cache.items = [];
+      // A transient refresh failure must not make an already loaded picker empty.
+      // Keep the last successful snapshot and expose the failure separately so the
+      // UI can retry without losing the user's current model selection.
       cache.failure ??= 503;
       cache.expiresAt = Date.now() + 300;
     }

@@ -242,11 +242,11 @@ def apply(root):
     ...(hostedEnabled() && shared ? {
       signWorkspaceMedia: async (path: string, data: string) => {
         if (typeof path !== "string" || !path || typeof data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-          invalid("画布参考图片无效");
+          invalid("工作区参考素材无效");
         }
         const bytes = Buffer.from(data, "base64");
         if (!bytes.length || bytes.length > 100 * 1024 * 1024 || bytes.toString("base64") !== data) {
-          invalid("画布参考图片无效或超过 100 MiB");
+          invalid("工作区参考素材无效或超过 100 MiB");
         }
         return signWorkspaceMedia(cwd, path, createHash("sha256").update(bytes).digest("hex"));
       },

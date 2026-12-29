@@ -26,7 +26,13 @@ const statuses = {
     SUCCESS: 'completed',
     FAILURE: 'failed',
 } as const;
-const mediaOrigins = new Set(['https://oss.aigasapi.com', 'https://v26-octo-download.jianying.com']);
+const mediaOrigins = new Set([
+    'https://oss.aigasapi.com',
+    'https://v26-dreamina-de.jianying.com',
+    'https://v3-dreamina-de.jianying.com',
+    'https://video.sdkkwsys1122.live',
+    'https://v26-octo-download.jianying.com',
+]);
 const fileHeaders = ['accept-ranges', 'content-range', 'content-type', 'etag', 'last-modified'];
 const privateHeaders = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 let reader: Pool | undefined;

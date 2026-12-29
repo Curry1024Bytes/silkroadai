@@ -314,6 +314,40 @@ describe('LLmRoute Toonflow provider', () => {
         );
     });
 
+    it('signs a canvas audio reference through the current workspace bridge', async () => {
+        const context = mockContext();
+        const path = 'workspaces/story/reference.wav';
+        const base64 = 'AQID';
+        const url = 'https://objects.example.test/private/reference.wav?signature=short-lived';
+        context.signWorkspaceMedia.mockResolvedValueOnce(url);
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            model: 'sd-2.5-flash',
+            audios: [{ type: 'base64', mimeType: 'audio/wav', data: base64, name: path }],
+        });
+
+        expect(context.signWorkspaceMedia).toHaveBeenCalledWith(path, base64);
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({
+                body: JSON.stringify({
+                    model: 'sd-2.5-flash',
+                    prompt: videoRequest.prompt,
+                    duration: 4,
+                    resolution: '480p',
+                    aspect_ratio: '16:9',
+                    references: [{ type: 'audio', role: 'reference', url }],
+                }),
+            }),
+        );
+    });
+
     it('maps the sole image reference when Toonflow omits referenceOrder for the custom provider', async () => {
         const context = mockContext();
         const path = 'workspaces/story/frame.png';
@@ -378,10 +412,13 @@ describe('LLmRoute Toonflow provider', () => {
         await expect(
             provider.generateVideo.call(context, {
                 ...videoRequest,
-                audios: [{ type: 'base64', mimeType: 'audio/wav', data: 'AQID' }],
+                audios: [
+                    { type: 'base64', mimeType: 'audio/wav', data: 'AQID', name: 'workspaces/story/reference.wav' },
+                    { type: 'base64', mimeType: 'audio/wav', data: 'AQID', name: 'workspaces/story/reference-2.wav' },
+                ],
                 referenceOrder: [{ type: 'audio', index: 0 }],
             }),
-        ).rejects.toThrow('参考音频');
+        ).rejects.toThrow('只支持一条参考音频');
 
         const conflict = {
             ...videoRequest,
@@ -423,5 +460,49 @@ describe('LLmRoute Toonflow provider', () => {
         ).rejects.toThrow('HTTPS');
         expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
         expect(context.tool.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['localhost', 'https://localhost/frame.png'],
+        ['a localhost subdomain', 'https://media.localhost/frame.png'],
+        ['a private IPv4 loopback address', 'https://127.0.0.1/frame.png'],
+        ['a private IPv4 RFC1918 address', 'https://192.168.1.10/frame.png'],
+        ['an IPv4-mapped private IPv6 address', 'https://[::ffff:127.0.0.1]/frame.png'],
+        ['an IPv6 loopback address', 'https://[::1]/frame.png'],
+        ['an IPv6 unique-local address', 'https://[fd00::1]/frame.png'],
+        ['an IPv6 link-local address', 'https://[fe80::1]/frame.png'],
+        ['an internal hostname', 'https://assets.internal/frame.png'],
+    ] as const)('rejects %s reference URLs before generation', async (_label, url) => {
+        const context = mockContext();
+
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                other: { referenceImageUrl: url },
+            }),
+        ).rejects.toThrow('可公开读取的 HTTPS URL');
+        expect(context.signWorkspaceMedia).not.toHaveBeenCalled();
+        expect(context.tool.fetch).not.toHaveBeenCalled();
+    });
+
+    it('accepts a normal public HTTPS reference URL', async () => {
+        const context = mockContext();
+        const url = 'https://cdn.example.com/frame.png';
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+
+        await expect(
+            provider.generateVideo.call(context, {
+                ...videoRequest,
+                other: { referenceImageUrl: url },
+            }),
+        ).resolves.toEqual([{ type: 'binary', mediaType: 'video', mimeType: 'video/mp4', data: expect.any(Uint8Array) }]);
+        expect(context.tool.fetch).toHaveBeenNthCalledWith(
+            1,
+            base + '/videos',
+            expect.objectContaining({ body: expect.stringContaining(url) }),
+        );
     });
 });

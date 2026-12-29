@@ -4,8 +4,8 @@
  * 根因是 state/竞态(见 generate 改为实时重建),这里锁住 buildBody 对 cn 档各玩法的字段映射。
  */
 import { describe, expect, it } from 'vitest';
-import { buildBody } from '../seedance-tool';
-import { resolveSdSpecialVideoRequest } from '@/lib/sd-special-video';
+import { buildBody, modesForModel } from '../seedance-tool';
+import { resolveSdSpecialVideoRequest, SD_SPECIAL_MODELS } from '@/lib/sd-special-video';
 
 const IMG = 'data:image/png;base64,aGVsbG8=';
 
@@ -115,6 +115,21 @@ describe('buildBody · 官转 Seedance', () => {
 });
 
 describe('buildBody · SD 特惠', () => {
+    it('不显示后端不接受的多图参考玩法', () => {
+        const models = Object.keys(SD_SPECIAL_MODELS);
+        for (const model of models) {
+            expect(modesForModel(model, models), model).not.toContain('multi');
+        }
+    });
+
+    it('只向已确认支持参考音频的 SD 型号显示音频玩法', () => {
+        const models = ['sd-2-mini', 'sd-2-vip', 'sd-2.5', 'sd-2.5-flash'];
+        expect(modesForModel('sd-2-mini', models)).not.toContain('audio');
+        expect(modesForModel('sd-2.5', models)).not.toContain('audio');
+        expect(modesForModel('sd-2-vip', models)).toContain('audio');
+        expect(modesForModel('sd-2.5-flash', models)).toContain('audio');
+    });
+
     it('保留对客模型名与显式分辨率，并通过公开路由的参考素材解析', () => {
         const model = 'sd-2.5';
         const b = buildBody(

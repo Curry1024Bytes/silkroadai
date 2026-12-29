@@ -101,10 +101,10 @@ async function exerciseCanvas() {
     assert.match(state.result!.message, expected);
     return state;
   }
-  const refused = await run(/未提交到模型.*参考图校验失败/);
+  const refused = await run(/未提交到模型.*参考素材校验失败/);
   assert.equal(refused.providerData, undefined);
   signStatus = 503;
-  await run(/未提交到模型.*参考图暂时无法读取/);
+  await run(/未提交到模型.*参考素材暂时无法读取/);
   assert.equal(checkpoint, undefined);
   assert.equal(submissions.length, 0);
   assert.equal(signRequests, 2);

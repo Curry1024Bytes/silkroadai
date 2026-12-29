@@ -1,12 +1,18 @@
     async generateAudio(this: ProviderContext, request: { model: string; text: string; other?: Record<string, unknown>; images?: MediaInput[]; audios?: MediaInput[] }) {
-        if (request.images?.length || request.audios?.length) throw new Error('请在模型设置中填写参考音频的 HTTPS 地址。');
+        if (request.images?.length) throw new Error('当前音频节点暂不支持图片参考输入。');
+        if ((request.audios?.length ?? 0) > 1) throw new Error('当前音频节点只支持一条参考音频。');
         const raw = request.other?.referenceAudioUrl;
         if (raw != null && typeof raw !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
+        if (request.audios?.length && raw?.trim())
+            throw new Error('请只选择一条工作区参考音频，或填写参考音频 HTTPS 地址，不能同时使用两种方式。');
+        const workspaceAudio = request.audios?.[0] ? await workspaceAudioUrl(this, request.audios[0]) : undefined;
         const url = raw?.trim() ? publicHttpsUrl(raw.trim()) : undefined;
         const task = await submit(this, 'audio', keyFor(), '/audio/generations', {
             model: request.model,
             prompt: request.text,
-            ...(url ? { references: [{ type: 'audio', role: 'reference', url }] } : {}),
+            ...(workspaceAudio || url
+                ? { references: [{ type: 'audio', role: 'reference', url: workspaceAudio ?? url! }] }
+                : {}),
         });
         return waitForTask(this, task, keyFor());
     },

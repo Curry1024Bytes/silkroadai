@@ -217,7 +217,7 @@ export async function signWorkspaceMedia(cwd: string | undefined, name: string, 
   const path = relative(space.root, file).split(sep).join("/");
   const response = await storage(space.key, "sign", { path, sha256 }).catch(cause => {
     const status = sharedErrorStatus(cause);
-    const message = status >= 500 ? "参考图暂时无法读取，请稍后再试。" : "参考图校验失败，请确认图片已保存后重新选择。";
+    const message = status >= 500 ? "参考素材暂时无法读取，请稍后再试。" : "参考素材校验失败，请确认文件已保存后重新选择。";
     throw Object.assign(new Error(message), { status });
   });
   const result = await response.json() as { url?: unknown };

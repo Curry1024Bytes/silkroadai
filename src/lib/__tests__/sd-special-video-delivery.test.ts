@@ -34,6 +34,11 @@ const task = {
     finish_time: 20,
     media_url: 'https://oss.aigasapi.com/path/clip.mp4?signature=test',
 };
+const aigasSources = [
+    'https://video.sdkkwsys1122.live/path/clip.mp4?signature=test',
+    'https://v26-dreamina-de.jianying.com/path/clip.mp4?signature=test',
+    'https://v3-dreamina-de.jianying.com/path/clip.mp4?signature=test',
+];
 const nativeToken = {
     id: 15,
     user_id: 21,
@@ -153,6 +158,18 @@ describe('SD特惠 exhausted-Key reads', () => {
         expect(String(url)).toBe(task.media_url);
         expect(options).toMatchObject({ method: 'GET', redirect: 'error', cache: 'no-store' });
         expect([...options.headers]).toEqual([['range', 'bytes=0-1023']]);
+    });
+
+    it.each(aigasSources)('streams completed media from the production AIGAS source %s', async (mediaUrl) => {
+        query.mockResolvedValue({ rows: [{ ...task, media_url: mediaUrl }] });
+        fetchMedia.mockResolvedValue(new Response('video bytes', { headers: { 'content-type': 'video/mp4' } }));
+
+        const route = `${path}/content`;
+        const result = await deliverExhaustedSdVideo(request(route), route);
+
+        expect(result?.status).toBe(200);
+        expect(await result!.text()).toBe('video bytes');
+        expect(String(fetchMedia.mock.calls.at(-1)?.[0])).toBe(mediaUrl);
     });
 
     it.each([

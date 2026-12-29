@@ -40,6 +40,89 @@ function fields(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+function ipv4Octets(hostname: string): [number, number, number, number] | undefined {
+    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return undefined;
+    const octets = hostname.split('.').map(Number);
+    if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return undefined;
+    return octets as [number, number, number, number];
+}
+
+function disallowedIpv4(hostname: string): boolean {
+    const octets = ipv4Octets(hostname);
+    if (!octets) return false;
+    const [a, b] = octets;
+    return (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 0) ||
+        (a === 192 && b === 168) ||
+        (a === 198 && b >= 18 && b <= 19) ||
+        (a === 198 && b === 51 && octets[2] === 100) ||
+        (a === 203 && b === 0 && octets[2] === 113) ||
+        a >= 224
+    );
+}
+
+function ipv6Bytes(hostname: string): number[] | undefined {
+    let value = hostname;
+    if (value.includes('.')) {
+        const separator = value.lastIndexOf(':');
+        if (separator < 0) return undefined;
+        const octets = ipv4Octets(value.slice(separator + 1));
+        if (!octets) return undefined;
+        const [a, b, c, d] = octets;
+        value = `${value.slice(0, separator)}:${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    }
+    const halves = value.split('::');
+    if (halves.length > 2) return undefined;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const groups = [...left, ...right];
+    if (groups.some((group) => !/^[0-9a-f]{1,4}$/i.test(group))) return undefined;
+    if (halves.length === 1 && groups.length !== 8) return undefined;
+    if (halves.length === 2 && groups.length >= 8) return undefined;
+    const expanded = [...left, ...Array(8 - groups.length).fill('0'), ...right];
+    const bytes: number[] = [];
+    for (const group of expanded) {
+        const value = Number.parseInt(group, 16);
+        bytes.push(value >> 8, value & 0xff);
+    }
+    return bytes;
+}
+
+function disallowedIpv6(hostname: string): boolean {
+    if (!hostname.includes(':')) return false;
+    const bytes = ipv6Bytes(hostname);
+    if (!bytes) return true;
+    const allZero = bytes.every((byte) => byte === 0);
+    const loopback = allZero ? false : bytes.slice(0, 15).every((byte) => byte === 0) && bytes[15] === 1;
+    const mappedIpv4 = bytes.slice(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff;
+    const compatibleIpv4 = bytes.slice(0, 12).every((byte) => byte === 0);
+    const embeddedIpv4 = mappedIpv4 || compatibleIpv4;
+    const embedded = bytes
+        .slice(12)
+        .reduce((value, byte) => value * 256 + byte, 0)
+        .toString(16)
+        .padStart(8, '0')
+        .match(/.{2}/g)!
+        .map((value) => Number.parseInt(value, 16));
+    const embeddedPrivate = embeddedIpv4 && disallowedIpv4(embedded.join('.'));
+    return (
+        allZero ||
+        loopback ||
+        embeddedPrivate ||
+        (bytes[0] & 0xfe) === 0xfc || // unique-local fc00::/7
+        (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) || // link-local fe80::/10
+        bytes[0] === 0xff || // multicast ff00::/8
+        (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0xc0) || // deprecated site-local fec0::/10
+        (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) // documentation 2001:db8::/32
+    );
+}
+
 function publicHttpsUrl(raw: string): string {
     let url: URL;
     try {
@@ -48,6 +131,20 @@ function publicHttpsUrl(raw: string): string {
         throw new Error('素材地址须为可公开读取的 HTTPS URL。');
     }
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+        throw new Error('素材地址须为可公开读取的 HTTPS URL。');
+    }
+    const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+    if (
+        !hostname ||
+        hostname === 'localhost' ||
+        hostname.endsWith('.localhost') ||
+        hostname === 'local' ||
+        hostname.endsWith('.local') ||
+        hostname === 'internal' ||
+        hostname.endsWith('.internal') ||
+        disallowedIpv4(hostname) ||
+        disallowedIpv6(hostname)
+    ) {
         throw new Error('素材地址须为可公开读取的 HTTPS URL。');
     }
     return url.href;
@@ -201,19 +298,40 @@ function inputImageUrl(input: MediaInput): string {
     return `data:${input.mimeType};base64,${encoded}`;
 }
 
-async function workspaceImageUrl(context: ProviderContext, input: MediaInput): Promise<string> {
+async function workspaceMediaUrl(
+    context: ProviderContext,
+    input: MediaInput,
+    mediaType: 'image' | 'audio',
+): Promise<string> {
     if (input.type !== 'base64' || typeof input.name !== 'string' || !input.name.trim()) {
-        throw new Error('画布参考图必须来自当前工作区中的图片文件。');
+        throw new Error(
+            mediaType === 'image'
+                ? '画布参考图必须来自当前工作区中的图片文件。'
+                : '参考音频必须来自当前工作区中的音频文件。',
+        );
+    }
+    if (!new RegExp(`^${mediaType}/[a-z0-9.+-]+$`, 'i').test(input.mimeType)) {
+        throw new Error(mediaType === 'image' ? '画布参考图必须是图片文件。' : '参考音频必须是音频文件。');
     }
     if (
         !/^[A-Za-z0-9+/]+={0,2}$/.test(input.data) ||
         input.data.length % 4 === 1 ||
         input.data.length > Math.ceil(maxAssetBytes / 3) * 4
     ) {
-        throw new Error('画布参考图片的内容无效或超过 100 MiB。');
+        throw new Error(
+            mediaType === 'image' ? '画布参考图片的内容无效或超过 100 MiB。' : '参考音频的内容无效或超过 100 MiB。',
+        );
     }
-    if (!context.signWorkspaceMedia) throw new Error('当前工作区暂不能安全读取画布参考图，请重新进入工作台。');
+    if (!context.signWorkspaceMedia) throw new Error('当前工作区暂不能安全读取参考素材，请重新进入工作台。');
     return publicHttpsUrl(await context.signWorkspaceMedia(input.name, input.data));
+}
+
+async function workspaceImageUrl(context: ProviderContext, input: MediaInput): Promise<string> {
+    return workspaceMediaUrl(context, input, 'image');
+}
+
+async function workspaceAudioUrl(context: ProviderContext, input: MediaInput): Promise<string> {
+    return workspaceMediaUrl(context, input, 'audio');
 }
 
 function imageAssets(result: unknown) {
@@ -386,7 +504,7 @@ export default {
         if ((request.images?.length ?? 0) > 1) throw new Error('当前视频节点只支持一张参考图。');
         if (request.firstFrame || request.lastFrame) throw new Error('当前视频节点暂不支持首帧或尾帧输入。');
         if (request.videos?.length) throw new Error('当前视频节点暂不支持参考视频输入。');
-        if (request.audios?.length) throw new Error('当前视频节点暂不支持参考音频输入。');
+        if ((request.audios?.length ?? 0) > 1) throw new Error('当前视频节点只支持一条参考音频。');
         const prompt = singleImagePrompt(request.prompt, request.images?.length ?? 0, request.referenceOrder);
         const input = request.other?.referenceImageUrl;
         if (input != null && typeof input !== 'string') throw new Error('参考图地址须为 HTTPS URL。');
@@ -396,10 +514,15 @@ export default {
         const reference = request.images?.[0] ? await workspaceImageUrl(this, request.images[0]) : manualReference;
         const audioInput = request.other?.referenceAudioUrl;
         if (audioInput != null && typeof audioInput !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
+        if (request.audios?.length && audioInput?.trim())
+            throw new Error('请只选择一条工作区参考音频，或填写参考音频 HTTPS 地址，不能同时使用两种方式。');
+        const workspaceAudio = request.audios?.[0] ? await workspaceAudioUrl(this, request.audios[0]) : undefined;
         const referenceAudio = audioInput?.trim() ? publicHttpsUrl(audioInput.trim()) : undefined;
         const references = [
             ...(reference ? [{ type: 'image' as const, role: 'reference' as const, url: reference }] : []),
-            ...(referenceAudio ? [{ type: 'audio' as const, role: 'reference' as const, url: referenceAudio }] : []),
+            ...(workspaceAudio || referenceAudio
+                ? [{ type: 'audio' as const, role: 'reference' as const, url: workspaceAudio ?? referenceAudio! }]
+                : []),
         ];
         const resolution = request.resolution ?? (reference ? '720p' : '480p');
         if (

@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { isSdSpecialPublicModel, sdSpecialPublicModelForSku, sdSpecialSpecs } from '@/lib/sd-special-video';
+import {
+    isSdSpecialPublicModel,
+    sdSpecialPublicModelForSku,
+    sdSpecialSpecs,
+    supportsSdSpecialReferenceAudio,
+} from '@/lib/sd-special-video';
 import { categorizeByType, HIDDEN_MODELS } from '@/lib/models/categorize';
 
 export const resolutions = ['480p', '720p', '1080p', '4k'] as const;
@@ -141,7 +146,7 @@ export function builtinProfile(id: string): StudioProfile | null {
             ...base,
             // These two public model IDs have successful production tasks with
             // reference audio in the SD video acceptance record.
-            referenceAudio: id === 'sd-2-vip' || id === 'sd-2.5-flash',
+            referenceAudio: supportsSdSpecialReferenceAudio(id),
             // sd-2.5-flash has a directly verified playable audio track. This
             // is fixed-output audio, so the Toonflow switch must not be exposed.
             ...(id === 'sd-2.5-flash' ? { audio: true } : {}),
