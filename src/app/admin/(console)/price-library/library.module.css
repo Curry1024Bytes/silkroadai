@@ -288,3 +288,112 @@
     color: var(--accent);
     font-weight: 600;
 }
+.publishDialog {
+    width: min(760px, calc(100vw - 28px));
+    max-width: none;
+    max-height: min(86vh, 900px);
+    overflow: auto;
+    margin: auto;
+    padding: clamp(18px, 3vw, 28px);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--sheet);
+    color: var(--ink);
+    box-shadow: 0 24px 90px #07152b40;
+}
+.publishDialog::backdrop {
+    background: #101b2bcc;
+    backdrop-filter: blur(2px);
+}
+.publishDialog h2 {
+    margin: 0;
+}
+.publishDialog p {
+    margin: 0;
+}
+.publishSummary,
+.publishWarning {
+    display: grid;
+    gap: 6px;
+    padding: 13px 15px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--wash);
+}
+.publishSummary strong {
+    color: var(--ink);
+}
+.publishSummary span {
+    color: var(--muted);
+    font-size: 13px;
+}
+.publishRates {
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+}
+.publishRateHeader,
+.publishRate {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(130px, 0.9fr) minmax(150px, 1fr);
+    align-items: start;
+    gap: 12px;
+    padding: 10px 13px;
+    font-size: 13px;
+}
+.publishRateHeader {
+    background: var(--wash);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+.publishRate + .publishRate {
+    border-top: 1px solid var(--line);
+}
+.publishRate strong,
+.publishRate span {
+    min-width: 0;
+}
+.publishRate strong small {
+    display: inline;
+}
+.publishRate .attention {
+    color: var(--amber);
+}
+.publishWarning {
+    border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+    background: color-mix(in srgb, var(--amber) 8%, var(--sheet));
+}
+.publishWarning strong {
+    color: var(--amber);
+}
+.publishWarning label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--ink);
+    cursor: pointer;
+}
+.publishWarning input {
+    flex: 0 0 auto;
+    margin-top: 4px;
+}
+.publishActions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 9px;
+    padding-top: 4px;
+}
+@media (max-width: 560px) {
+    .publishRateHeader {
+        display: none;
+    }
+    .publishRate {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 5px;
+    }
+    .publishActions button {
+        flex: 1 1 auto;
+    }
+}

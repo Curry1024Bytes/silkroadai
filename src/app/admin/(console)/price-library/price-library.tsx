@@ -1,6 +1,6 @@
 'use client';
 import { PLATFORM_MONEY } from '@/lib/format/platform-money';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { ArrowRight, Check, History, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
 import type { Command, Edition, Overview, ReviewRow } from '@/lib/price-library/schema';
@@ -385,6 +385,158 @@ function Batch({
         </section>
     );
 }
+function PublishConfirmation({
+    row,
+    rates,
+    currency,
+    en,
+    onCancel,
+    onConfirm,
+}: {
+    row: ReviewRow;
+    rates: Rates;
+    currency: 'USD' | 'CNY';
+    en: boolean;
+    onCancel: () => void;
+    onConfirm: () => void;
+}) {
+    const t = (zh: string, us: string) => (en ? us : zh);
+    const dialog = useRef<HTMLDialogElement>(null);
+    const [acknowledged, setAcknowledged] = useState(false);
+    const current = row.current?.active ? row.current.content : null;
+    const entries = row.specs.flatMap((spec) => {
+        const value = rates[spec.key];
+        if (value == null) return [];
+        const source = origin(spec.key, value, currency, row.candidate);
+        const conflict =
+            row.candidate.base[spec.key] != null &&
+            row.candidate.dev[spec.key] != null &&
+            row.candidate.base[spec.key] !== row.candidate.dev[spec.key];
+        return [{ spec, value, source, conflict }];
+    });
+    const flagged = entries.filter((entry) => entry.source === 'estimate' || entry.conflict);
+    const manualReviewRequired = flagged.length > 0 || row.candidate.unsupported || row.status === 'missing';
+
+    useEffect(() => {
+        const element = dialog.current;
+        element?.showModal();
+        return () => {
+            if (element?.open) element.close();
+        };
+    }, []);
+
+    return (
+        <dialog
+            ref={dialog}
+            className={styles.publishDialog}
+            aria-labelledby="price-publish-title"
+            aria-describedby="price-publish-description"
+            onCancel={(event) => {
+                event.preventDefault();
+                onCancel();
+            }}
+        >
+            <h2 id="price-publish-title">
+                {t(`确认发布「${row.slug}」参考价？`, `Publish reference prices for “${row.slug}”?`)}
+            </h2>
+            <p id="price-publish-description">
+                {t(
+                    '发布后，主站和代理站的模型广场都会使用这版官方参考价。它不会修改分组倍率或实际扣费。',
+                    'This reference edition will be shared by the main and agent plazas. It does not change group multipliers or actual billing.',
+                )}
+            </p>
+            <div className={styles.publishSummary}>
+                <strong>
+                    {t('将展示', 'Will show')} {entries.length} / {row.specs.length} {t('项价格', 'prices')}
+                </strong>
+                {row.specs.length - entries.length > 0 && (
+                    <span>
+                        {t(
+                            `另外 ${row.specs.length - entries.length} 项留空，发布后会在模型广场隐藏。`,
+                            `${row.specs.length - entries.length} blank items will be hidden from the plaza.`,
+                        )}
+                    </span>
+                )}
+                <span>
+                    {t(
+                        '当前选择的分组只用于预览售价；这次发布覆盖该模型的所有分组。',
+                        'The selected group is preview-only; this publishes the reference for all groups.',
+                    )}
+                </span>
+            </div>
+            <div className={styles.publishRates}>
+                <div className={styles.publishRateHeader}>
+                    <span>{t('计费项', 'Item')}</span>
+                    <span>{t('当前 → 发布后', 'Current → New')}</span>
+                    <span>{t('来源', 'Source')}</span>
+                </div>
+                {entries.map(({ spec, value, source, conflict }) => {
+                    const previous = current?.rates[spec.key];
+                    const risky = source === 'estimate' || conflict;
+                    return (
+                        <div className={styles.publishRate} key={spec.key}>
+                            <strong>
+                                {cellName(spec, en)} <small>/ {unitName(spec.unit, en)}</small>
+                            </strong>
+                            <span>
+                                {previous == null ? t('未发布', 'Not published') : money(previous)}
+                                {' → '}
+                                {money(value)}
+                            </span>
+                            <span className={risky ? styles.attention : undefined}>
+                                {sourceName(source, en)}
+                                {source === 'estimate' && (
+                                    <small>{t('这是推算值，请核实', 'Estimated — verify this value')}</small>
+                                )}
+                                {conflict && <small>{t('两个来源价格不一致', 'Sources disagree')}</small>}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
+            {manualReviewRequired && (
+                <div className={styles.publishWarning} role="alert">
+                    <strong>{t('发布前请先核对', 'Review before publishing')}</strong>
+                    <p>
+                        {flagged.length
+                            ? t(
+                                  '上方标记的推算价或来源冲突项需要对照厂商价目表确认。',
+                                  'Verify estimated or conflicting prices against the provider’s price list.',
+                              )
+                            : t(
+                                  '部分价格没有可直接匹配的来源，或计费规则无法识别。请确认手动填写的金额正确。',
+                                  'Some prices have no direct source match or use an unsupported billing rule. Verify the entered amounts.',
+                              )}
+                    </p>
+                    <label>
+                        <input
+                            type="checkbox"
+                            checked={acknowledged}
+                            onChange={(event) => setAcknowledged(event.target.checked)}
+                        />
+                        {t(
+                            '我已核对这些价格，确认继续发布。',
+                            'I have reviewed these prices and want to publish them.',
+                        )}
+                    </label>
+                </div>
+            )}
+            <div className={styles.publishActions}>
+                <button type="button" onClick={onCancel}>
+                    {t('返回检查', 'Go back and review')}
+                </button>
+                <button
+                    type="button"
+                    className={styles.primary}
+                    disabled={manualReviewRequired && !acknowledged}
+                    onClick={onConfirm}
+                >
+                    {t('确认发布参考价', 'Publish reference prices')}
+                </button>
+            </div>
+        </dialog>
+    );
+}
 function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save: Save; en: boolean }) {
     const t = (zh: string, us: string) => (en ? us : zh);
     const { slug, candidate, current, specs, groups, existing } = row;
@@ -393,6 +545,7 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
     const [view, setView] = useState<'review' | 'preview' | 'history'>('review');
     const [index, setIndex] = useState(0);
     const currency = PLATFORM_MONEY.currency;
+    const [confirmingPublish, setConfirmingPublish] = useState(false);
     const [values, setValues] = useState<Rates>(() => old?.rates ?? suggested(row));
     const group = groups[index];
     const rates = Object.fromEntries(specs.flatMap(({ key }) => (values[key] != null ? [[key, values[key]]] : [])));
@@ -400,19 +553,7 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
     const changed = old
         ? Object.keys({ ...rates, ...old.rates }).filter((k) => old.rates[k] !== rates[k]).length
         : null;
-    const publish = () => {
-        const n = Object.keys(rates).length;
-        const missing = specs.length - n;
-        if (
-            confirm(
-                t(
-                    `确认发布 ${slug} 的 ${n} 项 $ 参考价？本次会替换整版，留空的 ${missing} 项将隐藏。`,
-                    `Publish ${n} $ rates for ${slug}? This replaces the edition and hides ${missing} blank items.`,
-                ),
-            )
-        )
-            save({ action: 'publish', version, slug, rates, currency, confirmed: true });
-    };
+    const publish = () => setConfirmingPublish(true);
     return (
         <section>
             <div className={styles.bar}>
@@ -639,6 +780,19 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                         </div>
                     )}
                 </>
+            )}
+            {confirmingPublish && (
+                <PublishConfirmation
+                    row={row}
+                    rates={rates}
+                    currency={currency}
+                    en={en}
+                    onCancel={() => setConfirmingPublish(false)}
+                    onConfirm={() => {
+                        setConfirmingPublish(false);
+                        save({ action: 'publish', version, slug, rates, currency, confirmed: true });
+                    }}
+                />
             )}
         </section>
     );
