@@ -147,7 +147,10 @@ function publicHttpsUrl(raw: string): string {
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
         throw new Error('素材地址须为可公开读取的 HTTPS URL。');
     }
-    const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+    const hostname = url.hostname
+        .replace(/^\[|\]$/g, '')
+        .toLowerCase()
+        .replace(/\.+$/, '');
     if (
         !hostname ||
         hostname === 'localhost' ||

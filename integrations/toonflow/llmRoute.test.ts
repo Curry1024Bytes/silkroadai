@@ -177,14 +177,12 @@ describe('LLmRoute Toonflow provider', () => {
 
     it('rejects video content redirects outside the production media origins', async () => {
         const context = mockContext();
-        context.tool.fetch
-            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
-            .mockResolvedValueOnce(
-                new Response(null, {
-                    status: 302,
-                    headers: { Location: 'https://attacker.example/video.mp4?signature=example' },
-                }),
-            );
+        context.tool.fetch.mockResolvedValueOnce(Response.json({ status: 'completed' })).mockResolvedValueOnce(
+            new Response(null, {
+                status: 302,
+                headers: { Location: 'https://attacker.example/video.mp4?signature=example' },
+            }),
+        );
 
         await expect(provider.resumeTask.call(context, videoTask)).rejects.toThrow('已接入的媒体服务');
         expect(context.tool.fetch).toHaveBeenCalledTimes(2);
@@ -513,7 +511,9 @@ describe('LLmRoute Toonflow provider', () => {
                 ...videoRequest,
                 other: { referenceImageUrl: url },
             }),
-        ).resolves.toEqual([{ type: 'binary', mediaType: 'video', mimeType: 'video/mp4', data: expect.any(Uint8Array) }]);
+        ).resolves.toEqual([
+            { type: 'binary', mediaType: 'video', mimeType: 'video/mp4', data: expect.any(Uint8Array) },
+        ]);
         expect(context.tool.fetch).toHaveBeenNthCalledWith(
             1,
             base + '/videos',
