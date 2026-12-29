@@ -13,9 +13,6 @@ vi.mock('@/lib/auth/session', () => ({
 vi.mock('@/lib/billing/customer-balance', () => ({
     getCustomerBalance: (...args: unknown[]) => mockGetCustomerBalance(...args),
 }));
-vi.mock('@/lib/newapi/quota-units', () => ({
-    REAL_USD_TO_CNY: 7.2,
-}));
 vi.mock('@/lib/db', () => ({
     prisma: {
         tenant: { findUnique: (...args: unknown[]) => mockFindTenant(...args) },
@@ -32,7 +29,7 @@ beforeEach(() => {
 });
 
 describe('GET /api/portal/balance/quota', () => {
-    it('uses the real USD/CNY rate for USD display fields', async () => {
+    it('returns identical platform amounts in display and compatibility fields', async () => {
         mockGetCurrentUser.mockResolvedValue({ id: 'portal-user-1' });
         mockGetCustomerBalance.mockResolvedValue({
             balanceCny: 72,
@@ -47,8 +44,8 @@ describe('GET /api/portal/balance/quota', () => {
         await expect(response.json()).resolves.toMatchObject({
             remain_cny: 72,
             used_cny: 14.4,
-            remain_usd: 10,
-            used_usd: 2,
+            remain_usd: 72,
+            used_usd: 14.4,
             remain_quota: 36_000_000,
             used_quota: 7_200_000,
         });

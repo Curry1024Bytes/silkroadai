@@ -75,7 +75,7 @@ export async function PortalBalance({
                     <div className="mt-4">
                         {balance ? (
                             <p className="m-0 font-display text-[38px] font-semibold leading-none text-portal-ink tabular-nums">
-                                <CompactValue value={balance} prefix="¥" />
+                                <CompactValue value={balance} prefix="$" />
                             </p>
                         ) : (
                             <p className="m-0 text-base font-medium text-portal-subtle">{m.cards.noData}</p>
@@ -92,7 +92,7 @@ export async function PortalBalance({
                 <div>
                     <p className="m-0 text-xs text-portal-subtle">{operating ? m.cards.reserved : m.cards.spent}</p>
                     <p className="m-0 mt-1 font-display text-lg font-semibold text-portal-ink tabular-nums">
-                        {detail ? <CompactValue value={detail} prefix="¥" /> : m.cards.noData}
+                        {detail ? <CompactValue value={detail} prefix="$" /> : m.cards.noData}
                     </p>
                     {detail?.compact && <p className="mt-1 text-xs text-portal-subtle">{detail.exact}</p>}
                 </div>
@@ -128,7 +128,7 @@ export async function PortalUsageStats({
             <MetricCell
                 icon={Coins}
                 label={m.cards.periodSpend}
-                value={spend ? <CompactValue value={spend} prefix="¥" /> : NO_DATA}
+                value={spend ? <CompactValue value={spend} prefix="$" /> : NO_DATA}
                 detail={
                     agg ? (
                         <>
@@ -263,7 +263,7 @@ export async function PortalUsageBody({
                                                         {model.model}
                                                     </p>
                                                     <span className="shrink-0 text-xs font-semibold text-portal-ink tabular-nums">
-                                                        ¥{quotaToCny(model.quota).toFixed(2)}
+                                                        ${quotaToCny(model.quota).toFixed(2)}
                                                     </span>
                                                 </div>
                                                 <div className="mt-2 flex items-center gap-3">

@@ -134,8 +134,9 @@ describe('initial reference price eligibility', () => {
 
 describe('automatic publication transaction', () => {
     it('saves the opt-in without publishing, and checks only when the switch is disabled', async () => {
-        await execute({ action: 'settings', version: 7, automatic: true, autoPublish: true, usdCny: null }, 'operator');
-        expect(db.update.mock.calls[0][0].data).toMatchObject({ auto_publish: true, automatic: true, usd_cny: null });
+        await execute({ action: 'settings', version: 7, automatic: true, autoPublish: true }, 'operator');
+        expect(db.update.mock.calls[0][0].data).toMatchObject({ auto_publish: true, automatic: true });
+        expect(db.update.mock.calls[0][0].data).not.toHaveProperty('usd_cny');
         expect(db.fetch).not.toHaveBeenCalled();
         db.feed.mockResolvedValue({ ...state, auto_publish: false });
         await expect(refresh()).resolves.toEqual({ published: 0, failed: false });

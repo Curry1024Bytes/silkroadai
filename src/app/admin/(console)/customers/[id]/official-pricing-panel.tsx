@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { useCallback, useEffect, useState } from 'react';
 import type { Locale } from '@/lib/locale';
 import type {
@@ -67,16 +68,12 @@ export function officialPricingSaveRequest(preview: OfficialPricingPreview, conf
 }
 
 interface ReferenceDraft {
-    currency: 'CNY' | 'USD';
-    fx: string;
     source: string;
     prices: Record<string, string>;
 }
 
 export function officialReferenceRequest(model: OfficialModelContext, version: string, draft: ReferenceDraft) {
     if (!draft.source.trim()) throw new Error('请填写官方基准价的来源。');
-    const fx = draft.currency === 'CNY' ? 1 : parseOfficialMultiplier(draft.fx);
-    if (fx === null) throw new Error('请填写每 1 美元折合的人民币金额。');
     const cells = model.cells.map((cell) => {
         const text = (draft.prices[cell.key] ?? '').trim();
         const price = Number(text);
@@ -89,8 +86,8 @@ export function officialReferenceRequest(model: OfficialModelContext, version: s
         action: 'reference' as const,
         tier_key: model.tier_key,
         model_id: model.model_id,
-        currency: draft.currency,
-        fx,
+        currency: PLATFORM_MONEY.currency,
+        fx: PLATFORM_MONEY.rate,
         source_note: draft.source.trim(),
         cells,
         expected_version: version,
@@ -110,7 +107,7 @@ async function api<T>(url: string, body?: Record<string, unknown>, signal?: Abor
     return data;
 }
 
-const amount = (value: number | null) => (value === null ? '—' : `¥${formatTieredPrice(value)}`);
+const amount = (value: number | null) => (value === null ? '—' : `$${formatTieredPrice(value)}`);
 const ratio = (value: number) => formatTieredPrice(value);
 
 export function OfficialReferenceEditor({
@@ -130,7 +127,7 @@ export function OfficialReferenceEditor({
 }) {
     const en = locale === 'en';
     const muted = isDark ? 'text-slate-400' : 'text-slate-500';
-    const [draft, setDraft] = useState<ReferenceDraft>({ currency: 'CNY', fx: '1', source: '', prices: {} });
+    const [draft, setDraft] = useState<ReferenceDraft>({ source: '', prices: {} });
     return (
         <div
             className={`space-y-3 rounded-lg border p-3 ${isDark ? 'border-amber-700 bg-amber-950/20' : 'border-amber-200 bg-amber-50/50'}`}
@@ -143,45 +140,15 @@ export function OfficialReferenceEditor({
                     ? 'Enter the official list prices for every specification. Public sale prices are not filled in as official prices. This reference will be used to calculate customer prices.'
                     : '请按官方价目表填写全部计费规格。公开售价不会自动当成官方价填入；此基准用于计算客户的官方价专属倍率。'}
             </p>
-            <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs">
-                    <span>{en ? 'Official currency' : '官方标价币种'}</span>
-                    <select
-                        className={`${inputCls(isDark, 'w-full')} h-9`}
-                        disabled={busy}
-                        value={draft.currency}
-                        onChange={(event) =>
-                            setDraft((previous) => ({
-                                ...previous,
-                                currency: event.target.value as 'CNY' | 'USD',
-                                fx: event.target.value === 'CNY' ? '1' : '',
-                            }))
-                        }
-                    >
-                        <option value="CNY">{en ? 'CNY' : '人民币 CNY'}</option>
-                        <option value="USD">{en ? 'USD' : '美元 USD'}</option>
-                    </select>
-                </label>
-                {draft.currency === 'USD' && (
-                    <label className="space-y-1 text-xs">
-                        <span>{en ? 'CNY for 1 USD' : '每 1 美元折合人民币（元）'}</span>
-                        <input
-                            className={`${inputCls(isDark, 'w-full')} h-9`}
-                            inputMode="decimal"
-                            disabled={busy}
-                            value={draft.fx}
-                            placeholder={en ? 'Enter the confirmed exchange rate' : '填写已确认的换算汇率'}
-                            onChange={(event) => setDraft((previous) => ({ ...previous, fx: event.target.value }))}
-                        />
-                    </label>
-                )}
-            </div>
+            <p className={`m-0 text-xs ${muted}`}>
+                {en ? 'Enter $ amounts directly. One unit equals $1.' : '直接填写 $ 单价，按 1:1 计入平台额度。'}
+            </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {model.cells.map((cell) => (
                     <label key={cell.key} className="space-y-1 text-xs">
                         <span className="block">{cell.label}</span>
                         <span className={`block ${muted}`}>
-                            {draft.currency === 'USD' ? (en ? 'USD' : '美元') : en ? 'CNY' : '元'}
+                            {PLATFORM_MONEY.symbol}
                             {cell.unit === 'million_tokens'
                                 ? en
                                     ? ' / 1M tokens'
@@ -277,8 +244,8 @@ export function OfficialPricingPreviewTable({
             <table className="w-full min-w-[56rem] text-left text-xs">
                 <caption className={`pb-2 text-left ${muted}`}>
                     {en
-                        ? 'Prices are CNY per million tokens or per call, as specified in each row. Margin uses this model’s purchasing cost.'
-                        : '金额按各行注明的「元／百万 token」或「元／次」显示。毛利按各模型的采购成本分别计算。'}
+                        ? 'Prices use $ per million tokens, second or call as shown. Margin uses this model’s purchasing cost.'
+                        : '金额统一用 $ 表示，按各行注明的百万 token、秒或次计费。毛利按各模型的采购成本分别计算。'}
                     {includesOtherModels && (
                         <span className="mt-1 block">
                             {en
@@ -316,15 +283,15 @@ export function OfficialPricingPreviewTable({
                                 <div className={muted}>
                                     {cell.unit === 'million_tokens'
                                         ? en
-                                            ? 'CNY / 1M tokens'
-                                            : '元／百万 token'
+                                            ? '$ / 1M tokens'
+                                            : '$／百万 token'
                                         : cell.unit === 'second'
                                           ? en
-                                              ? 'CNY / second'
-                                              : '元／秒'
+                                              ? '$ / second'
+                                              : '$／秒'
                                           : en
-                                            ? 'CNY / call'
-                                            : '元／次'}
+                                            ? '$ / call'
+                                            : '$／次'}
                                 </div>
                                 {cell.official_multiplier !== null && (
                                     <div className="mt-1 font-medium text-indigo-600">

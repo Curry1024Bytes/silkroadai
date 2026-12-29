@@ -11,10 +11,10 @@ export const landingMessages = defineMessages(
     {
         meta: {
             title: `${BRAND_NAME} · 一个 Key,接入 200+ AI 模型 | ChatGPT、Claude、Gemini 国内中转`,
-            description: '国内开发者的 AI API 聚合网关。海外大模型直连,人民币付费,价格透明,5 分钟接入。',
+            description: '国内开发者的 AI API 聚合网关。海外大模型直连,平台 $ 计价,价格透明,5 分钟接入。',
             keywords: ['ChatGPT API', 'Claude API', 'Gemini API', 'AI API 中转', '国内调用 OpenAI', 'AI 网关'],
             ogTitle: `${BRAND_NAME} · 一个 Key,接入 200+ AI 模型`,
-            ogDescription: '国内直连 ChatGPT/Claude/Gemini · 人民币付费 · 价格透明',
+            ogDescription: '国内直连 ChatGPT/Claude/Gemini · 平台 $ 计价 · 价格透明',
         },
         header: {
             tools: '工具',
@@ -24,7 +24,7 @@ export const landingMessages = defineMessages(
         },
         hero: {
             title: '一个 Key,接入 200+ AI 模型',
-            subtitle: '国内开发者直连 ChatGPT、Claude、Gemini 等海外大模型 · 人民币付费 · 价格透明 · 5 分钟接入',
+            subtitle: '国内开发者直连 ChatGPT、Claude、Gemini 等海外大模型 · 平台 $ 计价 · 价格透明 · 5 分钟接入',
             ctaStart: '立即开始 →',
             ctaModels: '查看模型清单',
             compat: '完全 OpenAI 兼容,任何 SDK 一行替换 base URL。',
@@ -51,10 +51,10 @@ export const landingMessages = defineMessages(
                 line3b: '。',
             },
             pricing: {
-                title: '定价透明 · 人民币付费',
+                title: '定价透明 · 平台 $ 计价',
                 line1a: '海外模型 = 上游官方原生满血 API · 直连',
                 line1b: ' ChatGPT / Claude / Gemini',
-                line2: '1 美金 = 100 万积分 · 固定汇率 ¥7',
+                line2: '充值 1:1 到账 · 统一按 $ 计价',
                 line3a: '余额永不失效,可申请退款',
                 line3b: '。',
             },
@@ -80,11 +80,11 @@ export const landingMessages = defineMessages(
             },
             codex: {
                 title: 'OpenAI Codex 接入',
-                desc: `Codex CLI / IDE 插件 / 桌面版接入 ${BRAND_NAME},一份配置直连 ChatGPT,人民币计费。`,
+                desc: `Codex CLI / IDE 插件 / 桌面版接入 ${BRAND_NAME},一份配置直连 ChatGPT,按 $ 计费。`,
             },
             claudeCode: {
                 title: 'Claude Code 接入',
-                desc: `Claude Code 桌面 / CLI 接入 ${BRAND_NAME},配好 Base URL + Key 即用 Claude,人民币计费。`,
+                desc: `Claude Code 桌面 / CLI 接入 ${BRAND_NAME},配好 Base URL + Key 即用 Claude,按 $ 计费。`,
             },
         },
         howItWorks: {
@@ -96,7 +96,7 @@ export const landingMessages = defineMessages(
             },
             step2: {
                 title: '充值开通',
-                bodyA: '支付宝 / 微信 ¥10 起,',
+                bodyA: '支付宝 / 微信 $10 起,',
                 bodyStrong: '首充独享 +20% 积分',
             },
             step3: {
@@ -108,13 +108,13 @@ export const landingMessages = defineMessages(
         },
         pricing: {
             title: '价格预览',
-            subtitle: '¥ 用 $1 官方等价额度 · 海外模型骨折价',
+            subtitle: '每 $1 官方额度对应的平台价格',
             cheapPoolTitle: '海外模型 · 号池低价(默认渠道)',
             enterpriseTitle: '企业 / 合规渠道 · 官方授权',
             enterpriseDesc: '走云厂商官方原生接口,可签订商务合同 · 适合金融 / 政企 / 出海合规要求场景',
             perDollar: '/ $1',
-            /** Cheap-pool badge: "官方仅 2.9%" */
-            officialOnly: (pct: string) => `官方仅 ${pct}`,
+            /** Price relative to list; a tier may also cost more than list. */
+            relativePrice: (pct: string) => `官方价的 ${pct}`,
             /** Enterprise big label: "3.8 折" (= 38% of list) */
             discount: (zhe: string) => `${zhe} 折`,
             providerVertex: 'Vertex AI / t3 池',
@@ -139,10 +139,11 @@ export const landingMessages = defineMessages(
         meta: {
             title: `${BRAND_NAME} · One key, 200+ AI models | ChatGPT, Claude, Gemini gateway`,
             description:
-                'AI API gateway for developers in China. Direct access to overseas frontier models, pay in CNY, transparent pricing, integrate in 5 minutes.',
+                'AI API gateway for developers in China. Direct access to overseas frontier models, prices in platform $, transparent pricing, integrate in 5 minutes.',
             keywords: ['ChatGPT API', 'Claude API', 'Gemini API', 'AI API gateway', 'OpenAI from China', 'LLM gateway'],
             ogTitle: `${BRAND_NAME} · One key, 200+ AI models`,
-            ogDescription: 'ChatGPT / Claude / Gemini, accessible from China · Pay in CNY · Transparent pricing',
+            ogDescription:
+                'ChatGPT / Claude / Gemini, accessible from China · Prices in platform $ · Transparent pricing',
         },
         header: {
             tools: 'Tools',
@@ -153,7 +154,7 @@ export const landingMessages = defineMessages(
         hero: {
             title: 'One key, 200+ AI models',
             subtitle:
-                'Direct access to ChatGPT, Claude, Gemini and other frontier models from China · Pay in CNY · Transparent pricing · Integrate in 5 minutes',
+                'Direct access to ChatGPT, Claude, Gemini and other frontier models from China · Prices in platform $ · Transparent pricing · Integrate in 5 minutes',
             ctaStart: 'Get started →',
             ctaModels: 'Browse models',
             compat: 'Fully OpenAI-compatible — swap one base URL in any SDK.',
@@ -180,10 +181,10 @@ export const landingMessages = defineMessages(
                 line3b: '.',
             },
             pricing: {
-                title: 'Transparent pricing · Pay in CNY',
+                title: 'Transparent pricing · Prices in platform $',
                 line1a: 'Overseas models = the official, full-strength upstream API · direct to',
                 line1b: ' ChatGPT / Claude / Gemini',
-                line2: '$1 = 1,000,000 credits · fixed rate ¥7',
+                line2: '1:1 top-ups · Prices in platform $',
                 line3a: 'Balance never expires, refunds available on request',
                 line3b: '.',
             },
@@ -209,11 +210,11 @@ export const landingMessages = defineMessages(
             },
             codex: {
                 title: 'OpenAI Codex setup',
-                desc: `Connect Codex CLI / IDE plugins / desktop app to ${BRAND_NAME} — one config file, direct ChatGPT access, billed in CNY.`,
+                desc: `Connect Codex CLI / IDE plugins / desktop app to ${BRAND_NAME} — one config file, direct ChatGPT access, billed in platform $.`,
             },
             claudeCode: {
                 title: 'Claude Code setup',
-                desc: `Connect Claude Code desktop / CLI to ${BRAND_NAME} — set the base URL + key and start using Claude, billed in CNY.`,
+                desc: `Connect Claude Code desktop / CLI to ${BRAND_NAME} — set the base URL + key and start using Claude, billed in platform $.`,
             },
         },
         howItWorks: {
@@ -225,7 +226,7 @@ export const landingMessages = defineMessages(
             },
             step2: {
                 title: 'Top up',
-                bodyA: 'Alipay / WeChat Pay from ¥10, ',
+                bodyA: 'Alipay / WeChat Pay from $10, ',
                 bodyStrong: '+20% bonus credits on your first top-up',
             },
             step3: {
@@ -237,13 +238,13 @@ export const landingMessages = defineMessages(
         },
         pricing: {
             title: 'Pricing preview',
-            subtitle: 'Pay in ¥ for $1 of official credit · rock-bottom prices on overseas models',
+            subtitle: 'Platform price per $1 of list value',
             cheapPoolTitle: 'Overseas models · Low-cost pool (default)',
             enterpriseTitle: 'Enterprise / compliance tier · Officially authorized',
             enterpriseDesc:
                 'Native cloud-vendor APIs with a signed commercial contract · for finance, government and overseas compliance requirements',
             perDollar: '/ $1',
-            officialOnly: (pct: string) => `Only ${pct} of list`,
+            relativePrice: (pct: string) => `${pct} of list`,
             discount: (zhe: string) => `${Math.round(Number(zhe) * 10)}% of list`,
             providerVertex: 'Vertex AI / t3 pool',
             fullPricing: 'Full per-model pricing →',

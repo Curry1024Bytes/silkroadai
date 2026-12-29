@@ -102,7 +102,7 @@ const WEEKDAYS = [
 ] as const;
 
 const fmtTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-const fmtCny = (n: number) => `¥${n.toFixed(2)}`;
+const fmtCny = (n: number) => `$${n.toFixed(2)}`;
 const KIND_LABEL: Record<string, string> = { recharge: '充值', charge: '消费', adjustment: '调整', migration: '迁移' };
 const REGION_LABEL: Record<string, string> = { cn: '国内版', global: '海外版', promax: '海外版proMax', volc: '火山' };
 const RULE_STATUS_LABEL: Record<GlobalDiscount['current_status']['status'], string> = {
@@ -193,12 +193,12 @@ export function AdminPanel() {
         }
     }
     async function onCredit(userId: string) {
-        const amt = window.prompt('入账金额 ¥(负数=冲正):');
+        const amt = window.prompt('入账金额 $(负数=冲正):');
         if (!amt) return;
         const note = window.prompt('备注(打款流水号/原因,必填):');
         if (!note) return;
         const r = await post('/api/admin/enterprise/credit', { user_id: userId, amount_cny: Number(amt), note });
-        flash(r.ok ? `入账成功,余额 ¥${r.j.balance_after}` : `失败(${r.status}):${JSON.stringify(r.j).slice(0, 120)}`);
+        flash(r.ok ? `入账成功,余额 $${r.j.balance_after}` : `失败(${r.status}):${JSON.stringify(r.j).slice(0, 120)}`);
         await refresh();
     }
     async function onSetPassword(userId: string) {
@@ -466,7 +466,7 @@ export function AdminPanel() {
                         type="number"
                         min="0"
                         step="0.01"
-                        placeholder="首笔入账 ¥(可空)"
+                        placeholder="首笔入账 $(可空)"
                         className="rounded-md border border-gray-300 px-3 py-2 text-sm"
                     />
                     <input
@@ -1100,8 +1100,8 @@ export function AdminPanel() {
                                             <td className="py-1 pr-3">{KIND_LABEL[l.kind] ?? l.kind}</td>
                                             <td className={`py-1 pr-3 ${l.amount_cny < 0 ? '' : 'text-green-700'}`}>
                                                 {l.amount_cny < 0
-                                                    ? `¥${l.amount_cny.toFixed(4)}`
-                                                    : `+¥${l.amount_cny.toFixed(2)}`}
+                                                    ? `$${l.amount_cny.toFixed(4)}`
+                                                    : `+$${l.amount_cny.toFixed(2)}`}
                                             </td>
                                             <td className="py-1 pr-3 text-gray-500">余 {fmtCny(l.balance_after)}</td>
                                             <td className="py-1 text-gray-400">{l.note ?? ''}</td>
@@ -1137,7 +1137,7 @@ export function AdminPanel() {
                                                 {t.tokens != null ? t.tokens.toLocaleString('en-US') : '—'}
                                             </td>
                                             <td className="py-1">
-                                                {t.billed && t.cost_cny != null ? `¥${t.cost_cny.toFixed(4)}` : '—'}
+                                                {t.billed && t.cost_cny != null ? `$${t.cost_cny.toFixed(4)}` : '—'}
                                             </td>
                                         </tr>
                                     ))}

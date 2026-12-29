@@ -16,7 +16,7 @@ describe('<ModelSelector /> closed state', () => {
         // Closed dropdown shows ¥ in the trigger button. React 19 SSR
         // inserts <!-- --> between literal + interpolated text, so we
         // tolerate the comments inside the regex.
-        expect(html).toMatch(/¥(?:<!-- -->)?0\.02(?:<!-- -->)?\/张/);
+        expect(html).toMatch(/\$(?:<!-- -->)?0\.0429(?:<!-- -->)?\/张/);
     });
 
     it('toggle button has aria-haspopup + aria-expanded=false initially', () => {

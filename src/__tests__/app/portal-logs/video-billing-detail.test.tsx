@@ -53,11 +53,11 @@ describe('unified video billing detail', () => {
             '计费依据',
             '实际消费',
             '补扣金额',
-            '¥2.935548',
-            '¥0.998676',
-            '¥1.936872',
+            '$2.935548',
+            '$0.998676',
+            '$1.936872',
             '58,245',
-            '¥50.4',
+            '$50.4',
             '1,000,000',
             'task_example123',
             '5m 11s',
@@ -100,16 +100,16 @@ describe('unified video billing detail', () => {
             },
         };
         const html = render(callRow);
-        for (const value of ['按次计费', '计费次数', '¥1.2 / 次', '1 次 × ¥1.2 = ¥1.20']) expect(html).toContain(value);
+        for (const value of ['按次计费', '计费次数', '$1.2 / 次', '1 次 × $1.2 = $1.20']) expect(html).toContain(value);
         expect(html).not.toMatch(/按秒|计费时长|tokens|1,000,000/i);
         const english = render(callRow, true);
         expect(english).toContain('Per-request billing');
-        expect(english).toContain('1 request × ¥1.2 = ¥1.20');
+        expect(english).toContain('1 request × $1.2 = $1.20');
         expect(english).not.toMatch(/[\u4e00-\u9fff]/);
     });
     it('SD特惠展示秒数公式,未记录的参考状态明确标注,不伪造 tokens 或生成耗时', () => {
         const html = render(secondsRow);
-        for (const value of ['按秒计费', '计费时长', '4 秒', '¥0.3 / 秒', '4 秒 × ¥0.3 = ¥1.20', '未记录']) {
+        for (const value of ['按秒计费', '计费时长', '4 秒', '$0.3 / 秒', '4 秒 × $0.3 = $1.20', '未记录']) {
             expect(html).toContain(value);
         }
         expect(html).not.toMatch(/1,000,000|计费 tokens|提交时预估|生成耗时|有参考视频|预扣金额/);
@@ -137,8 +137,8 @@ describe('unified video billing detail', () => {
             video: { ...row.video!, phase: 'settle_refund', preConsumedCny: 3.435548 },
         });
         expect(html).toContain('退还金额');
-        expect(html).toContain('¥2.935548');
-        expect(html).toContain('¥0.50');
+        expect(html).toContain('$2.935548');
+        expect(html).toContain('$0.50');
         expect(html).not.toContain('补扣金额');
     });
 

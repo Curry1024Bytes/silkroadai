@@ -3,35 +3,35 @@ import { formatCny, formatCnyAmount, formatSignedCny, formatUsd, formatCount, fo
 
 describe('formatCny', () => {
     it('keeps small amounts exact with thousands separators', () => {
-        expect(formatCny(7.2)).toEqual({ display: '7.20', unit: '', exact: '¥7.20', compact: false });
-        expect(formatCny(1284.5)).toEqual({ display: '1,284.50', unit: '', exact: '¥1,284.50', compact: false });
+        expect(formatCny(7.2)).toEqual({ display: '7.20', unit: '', exact: '$7.20', compact: false });
+        expect(formatCny(1284.5)).toEqual({ display: '1,284.50', unit: '', exact: '$1,284.50', compact: false });
         expect(formatCny(99_999.99)).toEqual({
             display: '99,999.99',
             unit: '',
-            exact: '¥99,999.99',
+            exact: '$99,999.99',
             compact: false,
         });
     });
 
     it('switches to 万 at 100,000 and keeps the exact value', () => {
-        expect(formatCny(100_000)).toEqual({ display: '10.00', unit: '万', exact: '¥100,000.00', compact: true });
+        expect(formatCny(100_000)).toEqual({ display: '10.00', unit: '万', exact: '$100,000.00', compact: true });
         expect(formatCny(290_262.82)).toEqual({
             display: '29.03',
             unit: '万',
-            exact: '¥290,262.82',
+            exact: '$290,262.82',
             compact: true,
         });
         expect(formatCny(1_215_773.1)).toEqual({
             display: '121.58',
             unit: '万',
-            exact: '¥1,215,773.10',
+            exact: '$1,215,773.10',
             compact: true,
         });
     });
 
     it('handles zero, negative and non-finite input', () => {
         expect(formatCny(0).display).toBe('0.00');
-        expect(formatCny(-150_000)).toEqual({ display: '-15.00', unit: '万', exact: '¥-150,000.00', compact: true });
+        expect(formatCny(-150_000)).toEqual({ display: '-15.00', unit: '万', exact: '$-150,000.00', compact: true });
         expect(formatCny(Number.NaN).display).toBe('0.00');
     });
 });
@@ -56,18 +56,18 @@ describe('formatCnyAmount', () => {
         expect(formatCnyAmount(3.50658, { perCall: true })).toBe('3.50658');
         expect(formatCnyAmount(3.4776, { perCall: true })).toBe('3.4776');
         expect(formatCnyAmount(2, { perCall: true })).toBe('2.00');
-        expect(formatSignedCny(-3.50658, { perCall: true })).toBe('-¥3.50658');
+        expect(formatSignedCny(-3.50658, { perCall: true })).toBe('-$3.50658');
     });
 });
 
 describe('formatSignedCny', () => {
     it('puts the minus sign before ¥ and never prints a signed zero', () => {
-        expect(formatSignedCny(0.2)).toBe('¥0.20');
-        expect(formatSignedCny(-2)).toBe('-¥2.00');
-        expect(formatSignedCny(-0.0498, { preciseSmall: true })).toBe('-¥0.0498');
-        expect(formatSignedCny(-1234.5)).toBe('-¥1,234.50');
-        expect(formatSignedCny(-0)).toBe('¥0.00');
-        expect(formatSignedCny(0)).toBe('¥0.00');
+        expect(formatSignedCny(0.2)).toBe('$0.20');
+        expect(formatSignedCny(-2)).toBe('-$2.00');
+        expect(formatSignedCny(-0.0498, { preciseSmall: true })).toBe('-$0.0498');
+        expect(formatSignedCny(-1234.5)).toBe('-$1,234.50');
+        expect(formatSignedCny(-0)).toBe('$0.00');
+        expect(formatSignedCny(0)).toBe('$0.00');
     });
 });
 
@@ -126,13 +126,13 @@ describe('English locale (K / M / B instead of 万)', () => {
         expect(formatCny(290_262.82, 'en')).toEqual({
             display: '290.26',
             unit: 'K',
-            exact: '¥290,262.82',
+            exact: '$290,262.82',
             compact: true,
         });
         expect(formatCny(1_215_773.1, 'en')).toEqual({
             display: '1.22',
             unit: 'M',
-            exact: '¥1,215,773.10',
+            exact: '$1,215,773.10',
             compact: true,
         });
     });

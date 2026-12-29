@@ -33,7 +33,7 @@ export const keysMessages = defineMessages(
             quotaCap: '额度上限',
             unlimited: '无限额度',
             quotaPlaceholder: '例如 100',
-            quotaAria: '额度上限(元)',
+            quotaAria: '额度上限($)',
             quotaHint: '这把 key 一共还能花多少,独立于账户余额;用完即拒绝调用,充值不会自动补。',
             expiry: '到期时间',
             customExpiryAria: '自定义到期时间',
@@ -171,7 +171,7 @@ export const keysMessages = defineMessages(
             quotaCap: 'Spending cap',
             unlimited: 'Unlimited',
             quotaPlaceholder: 'e.g. 100',
-            quotaAria: 'Spending cap (CNY)',
+            quotaAria: 'Spending cap ($)',
             quotaHint:
                 'How much this key may spend in total, independent of your account balance; requests are rejected once it is used up and top-ups do not refill it.',
             expiry: 'Expires',

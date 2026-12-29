@@ -2,7 +2,7 @@
  * GET /api/portal/balance/quota — current user's balance/spend snapshot.
  *
  * P4c-3.5: dispatches by billing_mode via `getCustomerBalance` — portal
- * customers read the portal ¥ ledger (Account.balance_cny), newapi
+ * customers read the portal $ ledger (Account.balance_cny), newapi
  * customers read new-api quota (getQuotaWithCache, unchanged). Used by
  * /image's CostPreview to gate the generate button when balance < cost
  * (reads remain_cny).
@@ -23,7 +23,6 @@ import 'server-only';
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth/session';
 import { getCustomerBalance } from '@/lib/billing/customer-balance';
-import { REAL_USD_TO_CNY } from '@/lib/newapi/quota-units';
 import { getOwnedPartnerOperatingBalance, getPartnerOperatingSpend } from '@/lib/partner/operating-activity';
 
 export const runtime = 'nodejs';
@@ -48,11 +47,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
                 : await getCustomerBalance(user.id);
         return NextResponse.json(
             {
-                // ¥ 统一口径(portal=Account.balance_cny;newapi=quotaToCny)。USD = ¥ / FX。
+                // Legacy *_cny aliases and platform $ amounts represent the same ledger units.
                 remain_cny: bal.balanceCny,
                 used_cny: bal.spentCny,
-                remain_usd: bal.balanceCny / REAL_USD_TO_CNY,
-                used_usd: bal.spentCny / REAL_USD_TO_CNY,
+                remain_usd: bal.balanceCny,
+                used_usd: bal.spentCny,
                 // raw quota 仅 newapi 有意义;portal 的 new-api quota 是哑门开关,不暴露(0)。
                 remain_quota: bal.quota?.remain ?? 0,
                 used_quota: bal.quota?.used ?? 0,

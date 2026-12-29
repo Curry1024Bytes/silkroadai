@@ -126,7 +126,7 @@ const priceLines = (price: PriceValues | null): string[] => {
                     value === null
                         ? []
                         : [
-                              `${({ input: '输入', output: '输出', cache_read: '缓存读取', cache_write: '缓存写入', cache_write_1h: '缓存写入 1 小时', cache_write_12h: '缓存写入 12 小时', audio_input: '音频输入' } as Record<string, string>)[key]} ¥${value} / 百万 token`,
+                              `${({ input: '输入', output: '输出', cache_read: '缓存读取', cache_write: '缓存写入', cache_write_1h: '缓存写入 1 小时', cache_write_12h: '缓存写入 12 小时', audio_input: '音频输入' } as Record<string, string>)[key]} $${value} / 百万 token`,
                           ],
                 ),
             ]),
@@ -137,10 +137,10 @@ const priceLines = (price: PriceValues | null): string[] => {
     return !price
         ? ['未设置目录价格']
         : price.per_image_cny !== null
-          ? [`¥${price.per_image_cny} / 张`]
+          ? [`$${price.per_image_cny} / 张`]
           : [
-                `输入 ¥${price.input_cny_per_1m ?? '未设置'} / 百万 token`,
-                `输出 ¥${price.output_cny_per_1m ?? '未设置'} / 百万 token`,
+                `输入 $${price.input_cny_per_1m ?? '未设置'} / 百万 token`,
+                `输出 $${price.output_cny_per_1m ?? '未设置'} / 百万 token`,
             ];
 };
 const valueOf = (price: PriceValues): PriceValues => ({

@@ -2,7 +2,7 @@
  * GET /v1/usage — 逐请求用量 + 实际扣费端点(sk- 鉴权机读版)测试。
  *
  * Mock: Prisma and queryLogs. quota-units / log-display 是纯函数,
- * 跑真逻辑(金额断言用真 quotaToCny/quotaToRealUsd 算期望值,不写死汇率)。
+ * 跑真逻辑(金额断言用真 quotaToCny 算期望值,不写死汇率)。
  * 断言:鉴权 401、未开通 503、参数 400、行映射(¥/$、duration_ms、billing 口径、脱敏)、
  * IDOR 过滤、key_only、type 映射、request_id 单查命中/未命中 404、上游故障 503、has_more。
  */
@@ -24,7 +24,7 @@ vi.mock('@/lib/newapi/client', () => ({
 }));
 
 import { handleUsageQuery } from '../[...path]/usage';
-import { quotaToCny, quotaToRealUsd } from '@/lib/newapi/quota-units';
+import { quotaToCny } from '@/lib/newapi/quota-units';
 
 const req = (qs = '', auth: string | null = 'Bearer sk-abc') =>
     new NextRequest(`https://ai.silkroadai.io/v1/usage${qs}`, {
@@ -221,7 +221,7 @@ describe('GET /v1/usage — 行映射', () => {
         expect(row.billing).toBe('per_token'); // model_price=-1 → 按 token
         expect(row.quota).toBe(123456);
         expect(row.cost_cny).toBe(Number(quotaToCny(123456).toFixed(6)));
-        expect(row.cost_usd).toBe(Number(quotaToRealUsd(123456).toFixed(6)));
+        expect(row.cost_usd).toBe(row.cost_cny);
     });
 
     it('按张计费生图(model_price≥0)→ billing=per_call', async () => {

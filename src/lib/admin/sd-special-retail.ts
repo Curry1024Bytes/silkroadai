@@ -147,7 +147,7 @@ async function readState(
             enabledRoutes.some(({ id, taskPluginKey }) => id !== channel.id && taskPluginKey === plugin)
         )
             return unready('此规格与其他计费渠道或分组共用基础秒价。');
-        if (groupRatio === null || !canConvert) return unready('无法确认 SD 特惠分组倍率或人民币换算。');
+        if (groupRatio === null || !canConvert) return unready('无法确认 SD 特惠分组倍率或额度换算。');
         const variant = verifiedSecondsVariant(config, plugin);
         if (!variant) return unready('运行中的 AIGAS 任务插件尚未声明此规格的秒数计费。');
         try {
@@ -159,7 +159,7 @@ async function readState(
                 row.coefficient = aigasSecondPrice(expressions[plugin]);
                 row.price_cny_per_second = priceFor(row.coefficient, groupRatio);
                 if (!Number.isFinite(row.price_cny_per_second) || row.price_cny_per_second <= 0)
-                    return unready('此规格的秒价超出人民币换算范围。');
+                    return unready('此规格的秒价超出额度换算范围。');
             }
         } catch {
             return unready('此规格的计费规则无法识别为固定秒价。');

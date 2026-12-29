@@ -29,11 +29,11 @@ const messages = defineMessages(
         manualLimit: '手动模拟已达上限，重置演示后可继续。',
         suspended: '此租户已暂停，恢复租户后才能开启或修改演示。',
         customers: '虚拟客户数',
-        initialBalance: '初始运营余额（元）',
+        initialBalance: '初始运营余额（$）',
         historyDays: '历史天数',
         durationDays: '有效期（天）',
-        dailyMin: '每日消费目标下限（元）',
-        dailyMax: '每日消费目标上限（元）',
+        dailyMin: '每日消费目标下限（$）',
+        dailyMax: '每日消费目标上限（$）',
         intervalMin: '最短调用间隔（秒）',
         intervalMax: '最长调用间隔（秒）',
         models: '模拟模型',
@@ -76,11 +76,11 @@ const messages = defineMessages(
         manualLimit: 'Manual call limit reached. Reset the demo to continue.',
         suspended: 'Reactivate this tenant to start or edit the demo.',
         customers: 'Simulated customers',
-        initialBalance: 'Opening balance (CNY)',
+        initialBalance: 'Opening balance ($)',
         historyDays: 'Days of history',
         durationDays: 'Duration (days)',
-        dailyMin: 'Minimum daily target (CNY)',
-        dailyMax: 'Maximum daily target (CNY)',
+        dailyMin: 'Minimum daily target ($)',
+        dailyMax: 'Maximum daily target ($)',
         intervalMin: 'Shortest interval (seconds)',
         intervalMax: 'Longest interval (seconds)',
         models: 'Model types',
@@ -194,7 +194,7 @@ function inputClass(isDark: boolean) {
 }
 
 function money(fen: number) {
-    return '¥' + (fen / 100).toFixed(2);
+    return '$' + (fen / 100).toFixed(2);
 }
 
 export function ManualDemoForm({

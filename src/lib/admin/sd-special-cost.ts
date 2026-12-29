@@ -83,7 +83,7 @@ export async function saveSdSpecialCost(
     const spec = specs.get(input.sku);
     if (!spec) throw new PricingPublishError('sd_special_sku_not_found', 'SD 特惠规格不存在。', 404);
     if (!Number.isFinite(input.purchase) || input.purchase <= 0)
-        throw new PricingPublishError('sd_special_cost_invalid', '采购价必须是大于零的每秒人民币金额。', 400);
+        throw new PricingPublishError('sd_special_cost_invalid', '采购价必须是大于零的每秒价格。', 400);
 
     const config: PricingCostConfig = {
         version: 1,

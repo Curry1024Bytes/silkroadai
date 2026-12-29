@@ -64,7 +64,7 @@ async function api<T>(body?: Record<string, unknown>, endpoint = '/api/admin/pri
 
 function money(value: number | null | undefined): string {
     if (value === null || value === undefined) return '—';
-    return `¥${Number(value.toFixed(4))}`;
+    return `$${Number(value.toFixed(4))}`;
 }
 
 function amountsLabel(amounts: CatalogAmounts | null, en: boolean): string {
@@ -425,20 +425,20 @@ function PurchaseRateEditor({
                 <BillingGroupLabel name={tier.newapi_group} description={tier.display_name} />
                 <p className={`mt-1 text-xs ${muted}`}>
                     {en
-                        ? '¥ we pay the upstream per official $1. Used for margins only; never changes billing.'
-                        : '上游每 1 美元官方价我们付多少元。只用于算利润和核对上游，不影响扣费。多个上游填最贵的。'}
+                        ? 'Amount paid to the supplier per $1 of list value. Used for margins only; never changes billing.'
+                        : '每 $1 官方价对应的采购金额。只用于算利润和核对上游，不影响扣费。多个上游填最贵的。'}
                 </p>
             </div>
             <div className="flex flex-wrap items-end gap-3">
                 <Field
-                    label={en ? 'Buy rate (¥/$1)' : '进货率(¥/$1)'}
+                    label={en ? 'Buy rate per $1' : '进货率（每 $1 官方价）'}
                     value={rate}
                     onChange={setRate}
                     isDark={isDark}
                 />
                 <span className={`pb-1 text-xs ${muted}`}>{en ? 'or from a quote:' : '或按上游报价换算:'}</span>
                 <Field
-                    label={en ? 'Credits per ¥1 recharge' : '充值 ¥1 得额度'}
+                    label={en ? 'Credits per $1 recharge' : '充值 $1 得额度'}
                     value={credits}
                     onChange={setCredits}
                     isDark={isDark}
@@ -543,8 +543,8 @@ function TiersPanel({ view, en, isDark, onSaved, onError, onReload }: PanelProps
         <div>
             <p className={`mb-3 text-xs ${muted}`}>
                 {en
-                    ? 'Buy rate = ¥ we pay per official $1; sell rate = ¥ the tier charges per official $1 (new-api group ratio). Profit multiple = sell ÷ buy.'
-                    : '进货率 = 上游每 1 美元官方价我们付多少元(只记账，不影响扣费);售价率 = 该档每 1 美元官方价收客户多少元(即 new-api 分组倍率，改了立刻生效)。利润倍数 = 售价率 ÷ 进货率。'}
+                    ? 'Buy rate = amount we pay per official $1; sell rate = amount the tier charges per official $1 (new-api group ratio). Profit multiple = sell ÷ buy.'
+                    : '进货率 = 每 $1 官方价对应的采购金额(只记账，不影响扣费);售价率 = 该档每 $1 官方价对应的客户价格(即 new-api 分组倍率，改了立刻生效)。利润倍数 = 售价率 ÷ 进货率。'}
             </p>
             <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -829,7 +829,7 @@ function ModelsPanel({
                 <p className={`mb-2 text-xs ${muted}`}>
                     {en
                         ? 'Base price in official $ (per 1M tokens, or per call). One price per upstream model, shared by every tier.'
-                        : '基础价按官方美元填写(每百万 token 或每次)。每个上游模型只有一个基础价，所有档次共用。'}
+                        : '按官方价填写基础价（$）(每百万 token 或每次)。每个上游模型只有一个基础价，所有档次共用。'}
                 </p>
                 <ul className="max-h-[32rem] space-y-1 overflow-y-auto text-sm">
                     {models.map((model) => (
@@ -1152,8 +1152,8 @@ function ModelEditor({
                                 key={resolution}
                                 label={
                                     en
-                                        ? `${resolution} ${retailInput ? 'retail CNY/request' : 'base $/request'}`
-                                        : `${resolution} ${retailInput ? '主站售价(元/次)' : '基础价($/次)'}`
+                                        ? `${resolution} ${retailInput ? 'retail $/request' : 'base $/request'}`
+                                        : `${resolution} ${retailInput ? '主站售价($/次)' : '基础价($/次)'}`
                                 }
                                 value={draft.imagePrices[resolution]}
                                 onChange={(value) =>
@@ -1165,8 +1165,8 @@ function ModelEditor({
                     </div>
                     <p className={`text-xs ${muted}`}>
                         {en
-                            ? 'Effective price is base price × group ratio × currency conversion. An explicit supported size is required.'
-                            : '实付价 = 基础价 × 分组倍率 × 币种换算。调用时需明确指定支持的尺寸。'}
+                            ? 'Effective price is base price × group ratio. An explicit supported size is required.'
+                            : '实付价 = 基础价 × 分组倍率。调用时需明确指定支持的尺寸。'}
                     </p>
                 </div>
             )}
@@ -1539,7 +1539,7 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
                     <tr>
                         <th className="py-1 text-left">{en ? 'Resolution' : '分辨率'}</th>
                         <th className="py-1 text-left">{en ? 'Reference video' : '参考视频'}</th>
-                        <th className="py-1 text-right">{en ? 'Official ¥/1M' : '官方价 ¥/百万'}</th>
+                        <th className="py-1 text-right">{en ? 'Official $/1M' : '官方价 $/百万'}</th>
                         <th className="py-1 text-right">{en ? 'Cost' : '成本'}</th>
                         <th className="py-1 text-right">{en ? 'Coefficient' : '计费系数'}</th>
                         <th className="py-1 text-right">{en ? 'Customer pays' : '客户实付'}</th>
@@ -1599,8 +1599,8 @@ function VideoQuoteEditor({ model, view, en, isDark, onSaved, onError }: PanelPr
 
             <p className={`text-xs ${muted}`}>
                 {en
-                    ? 'Official prices are ¥ per 1M upstream tokens. Coefficient = official × sell discount ÷ (fx × tier ratio), rounded up to two decimals, so the customer price is never below target.'
-                    : '官方价按「元 / 百万上游 token」填写。计费系数 = 官方价 × 售卖折扣 ÷ (换算比例 × 档次倍率)，两位小数向上取整，客户实付不会低于目标价。'}
+                    ? 'Official prices are $ per 1M upstream tokens. Coefficient = official × sell discount ÷ (quota scale × tier ratio), rounded up to two decimals, so the customer price is never below target.'
+                    : '官方价按「$ / 百万上游 token」填写。计费系数 = 官方价 × 售卖折扣 ÷ (额度系数 × 档次倍率)，两位小数向上取整，客户实付不会低于目标价。'}
             </p>
             {ratio === null && (
                 <p className="text-xs text-red-500">
@@ -1950,7 +1950,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
             recorded?.user_group_ratio
                 ? en
                     ? `This customer has a custom ratio ${recorded.user_group_ratio}; the tier sell rate is ${tier.ratio}.`
-                    : `这位客户有专属倍率 ${recorded.user_group_ratio}(档次售价率 ${tier.ratio}),按专属倍率应扣 ¥${Number(((estimate!.customer_cny * recordedRatio) / tier.ratio).toFixed(6))}。`
+                    : `这位客户有专属倍率 ${recorded.user_group_ratio}(档次售价率 ${tier.ratio}),按专属倍率应扣 $${Number(((estimate!.customer_cny * recordedRatio) / tier.ratio).toFixed(6))}。`
                 : en
                   ? `new-api billed with ratio ${recordedRatio} at the time; the sell rate is now ${tier.ratio}.`
                   : `这条日志当时按倍率 ${recordedRatio} 扣费，当前售价率是 ${tier.ratio}(可能是之后改过价)。`,
@@ -2147,13 +2147,13 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
             )}
             <div className="flex flex-wrap items-end gap-3">
                 <Field
-                    label={en ? 'Customer charged ¥ (new-api)' : '客户实扣 ¥(new-api)'}
+                    label={en ? 'Customer charged $ (new-api)' : '客户实扣 $(new-api)'}
                     value={customerActual}
                     onChange={setCustomerActual}
                     isDark={isDark}
                 />
                 <Field
-                    label={en ? 'Upstream charged ¥' : '上游实扣 ¥'}
+                    label={en ? 'Upstream charged $' : '上游实扣 $'}
                     value={upstreamActual}
                     onChange={setUpstreamActual}
                     isDark={isDark}
@@ -2211,14 +2211,14 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                                     </span>
                                 </p>
                                 <p>
-                                    {en ? 'Should charge' : '应扣'} ¥{Number(estimate.customer_cny.toFixed(6))}
+                                    {en ? 'Should charge' : '应扣'} ${Number(estimate.customer_cny.toFixed(6))}
                                     <span className={`ml-1 text-xs ${muted}`}>
                                         ({estimate.quota.toLocaleString('en-US')} quota)
                                     </span>
                                 </p>
                                 {customerOk !== null && (
                                     <p>
-                                        {en ? 'Charged' : '实扣'} ¥{customerTyped}
+                                        {en ? 'Charged' : '实扣'} ${customerTyped}
                                         {fromLog && (
                                             <span className={`ml-1 text-xs ${muted}`}>
                                                 ({lookup!.log.quota.toLocaleString('en-US')} quota)
@@ -2243,7 +2243,7 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                                             ? en
                                                 ? 'Enter the upstream charge to calculate profit.'
                                                 : '填入上游实扣可计算毛利。'
-                                            : `${en ? 'Gross profit' : '毛利'} ¥${Number((estimate.customer_cny - upstreamTyped).toFixed(6))}`}
+                                            : `${en ? 'Gross profit' : '毛利'} $${Number((estimate.customer_cny - upstreamTyped).toFixed(6))}`}
                                     </p>
                                 ) : estimate.upstream_cny === null ? (
                                     <p className="text-amber-600">
@@ -2254,15 +2254,15 @@ function BillCheckPanel({ view, en, isDark, onError }: PanelProps) {
                                 ) : (
                                     <>
                                         <p>
-                                            {en ? 'Should cost' : '应付'} ¥{Number(estimate.upstream_cny.toFixed(6))}
+                                            {en ? 'Should cost' : '应付'} ${Number(estimate.upstream_cny.toFixed(6))}
                                             <span className={`ml-1 text-xs ${muted}`}>
-                                                {en ? 'profit' : '毛利'} ¥
+                                                {en ? 'profit' : '毛利'} $
                                                 {Number((estimate.customer_cny - estimate.upstream_cny).toFixed(6))}
                                             </span>
                                         </p>
                                         {upstreamOk !== null && (
                                             <p>
-                                                {en ? 'Charged' : '实扣'} ¥{upstreamTyped}{' '}
+                                                {en ? 'Charged' : '实扣'} ${upstreamTyped}{' '}
                                                 <Verdict ok={upstreamOk} en={en} />
                                                 {!upstreamOk && (
                                                     <span className={`ml-1 text-xs ${muted}`}>

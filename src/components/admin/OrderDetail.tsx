@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { useEffect } from 'react';
 import { getPaymentDisplayInfo, formatCreatedAt, formatStatus } from '@/lib/pay-utils';
 import type { Locale } from '@/lib/locale';
@@ -55,7 +56,7 @@ interface OrderDetailProps {
 }
 
 export default function OrderDetail({ order, onClose, dark, locale = 'zh' }: OrderDetailProps) {
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const text =
         locale === 'en'
             ? {

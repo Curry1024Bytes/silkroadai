@@ -23,8 +23,8 @@ const assert = require('node:assert/strict');
             modality: 'text',
             reasoningLevels: [],
         });
-        const standard = model('standard', '标准组', '¥2 / 百万输入 token');
-        const premium = model('premium', '专业组', '¥6 / 百万输入 token');
+        const standard = model('standard', '标准组', '$2 / 百万输入 token');
+        const premium = model('premium', '专业组', '$6 / 百万输入 token');
         let textModels = [standard, premium];
         let accountRequests = 0;
         let accountStatus = 200;
@@ -112,7 +112,7 @@ const assert = require('node:assert/strict');
         await choose(fields.first(), premium.groupName);
         await choose(fields.nth(1), premium.label);
         await picker.getByText(premium.priceLabel, { exact: true }).waitFor();
-        textModels = [standard, { ...premium, priceLabel: '¥7 / 百万输入 token' }];
+        textModels = [standard, { ...premium, priceLabel: '$7 / 百万输入 token' }];
         await page.reload();
         await trigger.getByText(premium.label, { exact: true }).waitFor();
         assert.equal(await trigger.getAttribute('title'), `${premium.groupName} · ${premium.label}`);
@@ -137,7 +137,7 @@ const assert = require('node:assert/strict');
         await page.getByRole('button', { name: '账号与余额', exact: true }).click();
         await page.getByText('账号与余额', { exact: true }).last().click();
         await page.getByText('test@example.test', { exact: true }).waitFor();
-        assert.equal(await page.getByText('¥123.4567', { exact: true }).count(), 2);
+        assert.equal(await page.getByText('$123.4567', { exact: true }).count(), 2);
         assert.equal(
             await page.getByRole('link', { name: '充值', exact: true }).getAttribute('href'),
             account().links.recharge,

@@ -140,7 +140,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
         throw new OrderError('OFFLINE_ACTIVATION_MANUAL', '线下开通请联系微信客服', 400);
     }
     if (activation && input.amount !== PARTNER_ACTIVATION_AMOUNT) {
-        throw new OrderError('INVALID_ACTIVATION_ORDER', '代理开通款必须为 ¥2,000', 400);
+        throw new OrderError('INVALID_ACTIVATION_ORDER', '代理开通款必须为 $2,000', 400);
     }
 
     // ── 订阅订单前置校验 ──
@@ -365,7 +365,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     if (activation) {
         const methodLimit = await getMethodSingleLimit(input.paymentType);
         if (methodLimit > 0 && payAmountNum > methodLimit) {
-            throw new OrderError('PAYMENT_LIMIT', '此方式的单笔限额低于 ¥2,000，请更换方式或联系微信客服', 400);
+            throw new OrderError('PAYMENT_LIMIT', '此方式的单笔限额低于 $2,000，请更换方式或联系微信客服', 400);
         }
     }
 
@@ -453,8 +453,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
                     'DAILY_LIMIT_EXCEEDED',
                     message(
                         locale,
-                        `今日累计充值已达上限，剩余可充值 ${remaining.toFixed(2)} 元`,
-                        `Daily recharge limit reached. Remaining amount: ${remaining.toFixed(2)} CNY`,
+                        `今日累计充值已达上限，剩余可充值 $${remaining.toFixed(2)}`,
+                        `Daily recharge limit reached. Remaining amount: $${remaining.toFixed(2)}`,
                     ),
                     429,
                 );
@@ -480,8 +480,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
                     remaining > 0
                         ? message(
                               locale,
-                              `${input.paymentType} 今日剩余额度 ${remaining.toFixed(2)} 元，请减少充值金额或使用其他支付方式`,
-                              `${input.paymentType} remaining daily quota: ${remaining.toFixed(2)} CNY. Reduce the amount or use another payment method`,
+                              `${input.paymentType} 今日剩余额度 $${remaining.toFixed(2)}，请减少充值金额或使用其他支付方式`,
+                              `${input.paymentType} remaining daily quota: $${remaining.toFixed(2)}. Reduce the amount or use another payment method`,
                           )
                         : message(
                               locale,
@@ -607,7 +607,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             if (prefix || suffix) {
                 paymentSubject = `${prefix || ''} ${payAmountStr} ${suffix || ''}`.trim();
             } else {
-                paymentSubject = `Sub2API ${payAmountStr} CNY`;
+                paymentSubject = `LLmRoute 充值 ${payAmountStr}`;
             }
         }
 
@@ -1427,7 +1427,7 @@ export async function executeRecharge(orderId: string): Promise<void> {
                     ref: orderId, // (recharge, ref=order.id) 幂等:重复回调不双充
                     note:
                         bonusCny > 0
-                            ? `recharge order:${orderId} (首充 bonus +¥${bonusCny})`
+                            ? `recharge order:${orderId} (首充 bonus +$${bonusCny})`
                             : `recharge order:${orderId}`,
                 });
                 portalBalanceAfterCny = Number(led.balance_after);

@@ -188,8 +188,8 @@ it('renders only mapped prices, counts drafts separately and keeps real billing 
     expect(html.match(/<tbody/g)).toHaveLength(3);
     expect(html.match(/>Video<\/div>/g)).toHaveLength(2);
     expect(html.match(/>image<\/div>/g)).toHaveLength(1);
-    expect(html).toContain('¥0.864');
-    expect(html).toContain('¥0.96');
+    expect(html).toContain('$0.864');
+    expect(html).toContain('$0.96');
     expect(html).toContain('按秒');
     expect(html).toContain('待定价');
     expect(html).toMatch(/待处理<span[^>]*>0</);

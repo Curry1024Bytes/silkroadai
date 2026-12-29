@@ -66,12 +66,12 @@ export default function ChannelCard({ channel, onTopUp, isDark, locale }: Channe
                         {pickLocaleText(
                             locale,
                             <>
-                                1元可用约<span className={['font-medium', accentCls].join(' ')}>{usableQuota}</span>
-                                美元额度
+                                $1 可用约 <span className={['font-medium', accentCls].join(' ')}>${usableQuota}</span>
+                                官方额度
                             </>,
                             <>
-                                1 CNY ≈ <span className={['font-medium', accentCls].join(' ')}>{usableQuota}</span> USD
-                                quota
+                                $1 ≈ <span className={['font-medium', accentCls].join(' ')}>${usableQuota}</span> of
+                                list value
                             </>,
                         )}
                     </p>

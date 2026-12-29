@@ -118,8 +118,8 @@ async function save(name: string) {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/pricing/classified');
     return JSON.parse(fetchMock.mock.calls[0][1].body);
 }
-const retailLabel = (name: string) => `${name} 整模型 主站售价 (元/秒)`;
-const purchaseLabel = (name: string) => `${name} 整模型 采购价 (元/秒)`;
+const retailLabel = (name: string) => `${name} 整模型 主站售价 ($/秒)`;
+const purchaseLabel = (name: string) => `${name} 整模型 采购价 ($/秒)`;
 
 describe('classified platform pricing', () => {
     it('filters pricing groups by the same model categories as the model plaza', () => {
@@ -148,7 +148,7 @@ describe('classified platform pricing', () => {
             }),
         ];
         const tree = chooseCategory('call');
-        change(tree, 'Seed Audio 1.5 整模型 主站售价 (元/次)', '2.5');
+        change(tree, 'Seed Audio 1.5 整模型 主站售价 ($/次)', '2.5');
         expect((await save('Seed Audio')).edits).toEqual([
             { id: 'Seed Audio 1.5', expected_state: 'row-version', retail: 2.5 },
         ]);
@@ -181,10 +181,10 @@ describe('classified platform pricing', () => {
             false,
         );
         change(selected, 'GPT 采购加价', '15');
-        change(selected, 'Flare 1K 采购价 (元/次)', '0.028');
-        change(selected, 'Flare 2K 采购价 (元/次)', '0.03');
-        change(selected, 'Flare 4K 采购价 (元/次)', '0.04');
-        expect(input(render(), 'Flare 1K 主站售价 (元/次)').placeholder).toBe('0.0322');
+        change(selected, 'Flare 1K 采购价 ($/次)', '0.028');
+        change(selected, 'Flare 2K 采购价 ($/次)', '0.03');
+        change(selected, 'Flare 4K 采购价 ($/次)', '0.04');
+        expect(input(render(), 'Flare 1K 主站售价 ($/次)').placeholder).toBe('0.0322');
         expect((await save('GPT')).edits).toEqual([
             { id: 'Flare-', expected_state: 'row-version', convert_to_image: true },
             { id: 'Flare-1K', expected_state: 'row-version', purchase: 0.028 },
@@ -334,15 +334,15 @@ describe('classified platform pricing', () => {
             retail_source: 'model',
         });
         fixture.view.groups = [group('SD', [whole, low, high], { category: 'video_token', markup_percent: 15 })];
-        const wholeLabel = 'Video 整模型 主站售价 (元/百万 Token)';
-        const lowLabel = 'Video 480p 主站售价 (元/百万 Token)';
-        const highLabel = 'Video 720p 主站售价 (元/百万 Token)';
+        const wholeLabel = 'Video 整模型 主站售价 ($/百万 Token)';
+        const lowLabel = 'Video 480p 主站售价 ($/百万 Token)';
+        const highLabel = 'Video 720p 主站售价 ($/百万 Token)';
         const tree = chooseCategory('video_token');
         expect(input(tree, wholeLabel).value).toBe('30');
         expect(input(tree, lowLabel).value).toBe('40');
         expect(input(tree, highLabel).placeholder).toBe('30');
         expect(
-            controls(tree, 'input').some((props) => props['aria-label'] === 'Video 整模型 采购价 (元/百万 Token)'),
+            controls(tree, 'input').some((props) => props['aria-label'] === 'Video 整模型 采购价 ($/百万 Token)'),
         ).toBe(false);
         change(tree, wholeLabel, '50');
         expect(input(render(), lowLabel).value).toBe('40');
@@ -423,9 +423,9 @@ describe('classified platform pricing', () => {
             }),
             group('Calls', [row('Request', { unit: 'call' })], { category: 'call' }),
         ];
-        expect(input(chooseCategory('call'), 'Image 整模型 采购价 (元/次)')).toBeDefined();
-        expect(input(chooseCategory('video_token'), 'Movie 480p 主站售价 (元/百万 Token)')).toBeDefined();
-        expect(input(chooseCategory('call'), 'Request 整模型 主站售价 (元/次)')).toBeDefined();
+        expect(input(chooseCategory('call'), 'Image 整模型 采购价 ($/次)')).toBeDefined();
+        expect(input(chooseCategory('video_token'), 'Movie 480p 主站售价 ($/百万 Token)')).toBeDefined();
+        expect(input(chooseCategory('call'), 'Request 整模型 主站售价 ($/次)')).toBeDefined();
     });
     it('counts actual media models even when the server supplies an empty text-model list', () => {
         fixture.view.groups = [group('Wan 3.0', [row('Wan480'), row('Wan720')], { models: [] })];

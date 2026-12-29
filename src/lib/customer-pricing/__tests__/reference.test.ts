@@ -88,7 +88,7 @@ const input = () =>
         action: 'reference',
         tier_key: 'gpt',
         model_id: MODEL,
-        currency: 'CNY',
+        currency: 'USD',
         fx: 1,
         source_note: '官方价目表，2026-11-19 核对',
         expected_version: 'v1',
@@ -108,8 +108,8 @@ beforeEach(() => {
 });
 
 describe('explicit official reference confirmation', () => {
-    it('preserves original currency, source and confirmation actor while storing CNY prices', async () => {
-        await saveOfficialReference('customer-a', 'admin-a', { ...input(), currency: 'USD', fx: 7.2 });
+    it('keeps source and actor, storing platform prices without a second conversion', async () => {
+        await saveOfficialReference('customer-a', 'admin-a', input());
         expect(m.lock).toHaveBeenCalledWith(tx);
         expect(m.context).toHaveBeenCalledWith('customer-a', tx);
         expect(m.upsert).toHaveBeenCalledWith(
@@ -121,12 +121,12 @@ describe('explicit official reference confirmation', () => {
                     tier_key: 'gpt',
                     shape: 'confirmed-runtime-shape',
                     source_currency: 'USD',
-                    source_fx: 7.2,
+                    source_fx: 1,
                     confirmed_by: 'admin-a',
                     source_note: '官方价目表，2026-11-19 核对',
                     cells: [
-                        { key: 'input', official_cny: 14.4 },
-                        { key: 'output', official_cny: 72 },
+                        { key: 'input', official_cny: 2 },
+                        { key: 'output', official_cny: 10 },
                     ],
                 }),
                 update: expect.objectContaining({ revision: { increment: 1 } }),
@@ -134,8 +134,12 @@ describe('explicit official reference confirmation', () => {
         );
     });
 
-    it('rejects applying a foreign-exchange multiplier to a CNY reference', async () => {
-        await expect(saveOfficialReference('customer-a', 'admin-a', { ...input(), fx: 7.2 })).rejects.toMatchObject({
+    it('rejects applying a foreign-exchange multiplier to a platform reference', async () => {
+        await expect(
+            saveOfficialReference('customer-a', 'admin-a', { ...input(), fx: 7.2 } as unknown as ReturnType<
+                typeof input
+            >),
+        ).rejects.toMatchObject({
             code: 'reference_fx',
         });
         expect(m.transaction).not.toHaveBeenCalled();
@@ -144,6 +148,8 @@ describe('explicit official reference confirmation', () => {
 
     it.each([
         { currency: 'EUR' },
+        { currency: 'CNY' },
+        { fx: 7.2 },
         { fx: 0 },
         { fx: -1 },
         { source_note: '' },

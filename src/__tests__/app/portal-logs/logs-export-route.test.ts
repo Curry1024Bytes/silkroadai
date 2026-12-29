@@ -223,7 +223,7 @@ describe('GET /api/portal/logs/export', () => {
         expect(lines[0]).toContain('时间(北京)');
         expect(lines[0]).toContain('缓存读 Tokens');
         expect(lines[0]).toContain('缓存写 Tokens');
-        expect(lines[0]).toContain('消耗(元)');
+        expect(lines[0]).toContain('消耗($)');
         expect(lines).toHaveLength(3); // 表头 + 2 行
         expect(lines[1]).toContain('gpt-5.5'); // created_at 100 > 90 → 靠前
         expect(lines[1]).toContain('成功');
@@ -273,9 +273,9 @@ describe('GET /api/portal/logs/export', () => {
             .split('\r\n');
         expect(lines).toHaveLength(5); // 表头 + 4 行(id=5 并进了 id=3)
         expect(lines[1]).toContain(',-3.000000,失败退款,');
-        expect(lines[1]).toContain('已自动退还预扣的 ¥3.00');
+        expect(lines[1]).toContain('已自动退还预扣的 $3.00');
         expect(lines[2]).toContain(',-0.050000,结算退款,');
-        expect(lines[2]).toContain('预扣 ¥1.00，实际 ¥0.95');
+        expect(lines[2]).toContain('预扣 $1.00，实际 $0.95');
         expect(lines[3]).toContain(',0.000000,失败,');
         expect(lines[3]).toContain('视频任务未生成成功');
         expect(lines[4]).toContain(',1.000000,成功,');

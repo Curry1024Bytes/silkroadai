@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
 
     const account = await prisma.account.findUnique({ where: { user_id: user.id }, select: { id: true } });
     if (!account) {
-        return new NextResponse(toCsv(['时间(北京)', '类型', '金额(¥)', '余额快照(¥)', '备注'], []), {
+        return new NextResponse(toCsv(['时间(北京)', '类型', '金额($)', '余额快照($)', '备注'], []), {
             headers: { 'Content-Type': 'text/csv; charset=utf-8' },
         });
     }
@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
         e.note ?? '',
         e.ref ?? '',
     ]);
-    const csv = toCsv(['时间(北京)', '类型', '金额(¥)', '余额快照(¥)', '备注', '关联任务ID'], rows);
+    const csv = toCsv(['时间(北京)', '类型', '金额($)', '余额快照($)', '备注', '关联任务ID'], rows);
     const stamp = bjTimeStr(new Date()).slice(0, 10);
     return new NextResponse(csv, {
         headers: {

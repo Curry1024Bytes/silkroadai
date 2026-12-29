@@ -11,14 +11,14 @@ export const pricingMessages = defineMessages(
     {
         meta: {
             title: `模型价格 — ${BRAND_NAME}`,
-            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,其他模型按次或按秒等方式计费,全部人民币标价,按档次(号池 / 官方稳定 / 专属)分列。`,
+            description: `${BRAND_NAME} 模型价格总表:Claude / GPT / Gemini 等按百万 token 计费,其他模型按次或按秒等方式计费,统一按 $ 标价,按档次(号池 / 官方稳定 / 专属)分列。`,
         },
         back: '返回',
         title: '模型价格',
         /** Parts of one sentence around two <strong> and two links; spaces live inside the parts. */
         intro: {
-            a: '价格均以人民币标示。Token 计费单位为 ',
-            perToken: '¥ / 百万 token',
+            a: '价格均以平台 $ 标示。Token 计费单位为 ',
+            perToken: '$ / 百万 token',
             b: '（输入、输出分列）。其他模型按 ',
             perImage: '次或秒',
             c: ' 计费，具体以各模型报价为准。同一模型的不同「档次」对应不同上游线路(号池 / 官方稳定 / 专属等),在 ',
@@ -52,9 +52,9 @@ export const pricingMessages = defineMessages(
         table: {
             model: '模型',
             tier: '档次',
-            input: '输入 ¥/1M',
-            output: '输出 ¥/1M',
-            image: '固定单价 ¥',
+            input: '输入 $/1M',
+            output: '输出 $/1M',
+            image: '固定单价 $',
             multiplier: '倍率 / 计费方式',
             specialBadge: '专属价',
         },
@@ -65,8 +65,8 @@ export const pricingMessages = defineMessages(
             tiered: '阶梯计费 · 此行显示首档',
         },
         tiered: {
-            introUniform: '所有输入长度均使用以下单价。单位：元／百万 token。',
-            introTiered: '按完整输入长度选择一档，整次请求按该档计费；不是分段累进。以下均为 ¥ / 百万 token。',
+            introUniform: '所有输入长度均使用以下单价。单位：$／百万 token。',
+            introTiered: '按完整输入长度选择一档，整次请求按该档计费；不是分段累进。以下均为 $ / 百万 token。',
             aria: (tierLabel: string, uniform: boolean) => `${tierLabel}${uniform ? '统一单价' : '完整阶梯价格'}`,
             condition: '适用条件',
             input: '输入',
@@ -82,13 +82,13 @@ export const pricingMessages = defineMessages(
     {
         meta: {
             title: `Model Pricing — ${BRAND_NAME}`,
-            description: `${BRAND_NAME} price sheet: Claude / GPT / Gemini and more billed per million tokens, other models priced per request, image or second, all prices in CNY, listed per tier (pool / official stable / custom).`,
+            description: `${BRAND_NAME} price sheet: Claude / GPT / Gemini and more billed per million tokens, other models priced per request, image or second, all prices in $, listed per tier (pool / official stable / custom).`,
         },
         back: 'Back',
         title: 'Model pricing',
         intro: {
-            a: 'All prices are in CNY. Token rates are shown in ',
-            perToken: '¥ per 1M tokens',
+            a: 'All prices are in $. Token rates are shown in ',
+            perToken: '$ per 1M tokens',
             b: ' (input and output separately). Other rates are listed ',
             perImage: 'per request, image or second',
             c: '. Different tiers of the same model map to different upstream routes (pool / official stable / custom); pick one when creating an API key under ',
@@ -121,9 +121,9 @@ export const pricingMessages = defineMessages(
         table: {
             model: 'Model',
             tier: 'Tier',
-            input: 'Input ¥/1M',
-            output: 'Output ¥/1M',
-            image: 'Fixed rate ¥',
+            input: 'Input $/1M',
+            output: 'Output $/1M',
+            image: 'Fixed rate $',
             multiplier: 'Multiplier / billing',
             specialBadge: 'Custom rate',
         },
@@ -133,9 +133,9 @@ export const pricingMessages = defineMessages(
             tiered: 'Tiered pricing · this row shows the first tier',
         },
         tiered: {
-            introUniform: 'These rates apply at every input length. Unit: ¥ per 1M tokens.',
+            introUniform: 'These rates apply at every input length. Unit: $ per 1M tokens.',
             introTiered:
-                'One tier is chosen by the full input length and the whole request is billed at that tier; it is not progressive. All prices in ¥ per 1M tokens.',
+                'One tier is chosen by the full input length and the whole request is billed at that tier; it is not progressive. All prices in $ per 1M tokens.',
             aria: (tierLabel: string, uniform: boolean) =>
                 `${tierLabel} ${uniform ? 'uniform rates' : 'full tiered pricing'}`,
             condition: 'Condition',

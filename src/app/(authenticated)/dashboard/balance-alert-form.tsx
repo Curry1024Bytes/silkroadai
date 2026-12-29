@@ -127,7 +127,7 @@ export function BalanceAlertForm({ initialThreshold, operating = false }: Props)
                         </span>
                     )}
                     {status === 'saved' && persisted > 0 && (
-                        <span className="text-xs text-status-success-text">已保存 ✓ 当前阈值 ¥{persisted}</span>
+                        <span className="text-xs text-status-success-text">已保存 ✓ 当前阈值 ${persisted}</span>
                     )}
                     {status === 'error' && errMsg && <span className="text-xs text-status-error-text">{errMsg}</span>}
                     {status === 'idle' && !validRange && dirty && (

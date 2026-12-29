@@ -20,7 +20,7 @@ import type { ProfitOverview, ProfitTransaction } from '@/lib/billing/profit-ove
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
 const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
-const fmt = (value: string | null) => (value === null ? '—' : '¥' + money.format(Number(value)));
+const fmt = (value: string | null) => (value === null ? '—' : '$' + money.format(Number(value)));
 
 function period(days: number) {
     const now = Date.now();
@@ -34,7 +34,7 @@ const example = {
             reference_kind: 'task',
             reference_id: 'example-task-id',
             amount: '1.234567',
-            currency: 'CNY',
+            currency: 'USD',
             cny_per_unit: '1',
             status: 'verified',
             evidence: '供应商账单编号',
@@ -112,7 +112,8 @@ function CostImport({ panel, button, onSaved }: { panel: string; button: string;
             <summary className="cursor-pointer font-medium">导入上游账单</summary>
             <form className="mt-3 space-y-3" onSubmit={submit}>
                 <p className="text-sm">
-                    用渠道编号和任务 ID 或请求 ID 匹配。每条填写该笔最终净采购金额、采购币种、人民币换算比例和账单凭据。
+                    用渠道编号和任务 ID 或请求 ID 匹配。每条填写最终净采购金额（平台 $）和账单凭据。按模板填写
+                    USD，比例为 1。
                 </p>
                 <div className="flex flex-wrap items-end gap-3">
                     <button type="button" className={button} onClick={invoiceTemplate}>
@@ -282,9 +283,9 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
                 <LineChart data={data} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
                     <CartesianGrid stroke={grid} strokeDasharray="3 3" />
                     <XAxis dataKey="date" tick={{ fill: axis, fontSize: 12 }} tickLine={false} interval={interval} />
-                    <YAxis tickFormatter={(value: number) => '¥' + value.toLocaleString()} tick={{ fill: axis }} />
+                    <YAxis tickFormatter={(value: number) => '$' + value.toLocaleString()} tick={{ fill: axis }} />
                     <Tooltip
-                        formatter={(value, name) => ['¥' + Number(value ?? 0).toFixed(4), String(name)]}
+                        formatter={(value, name) => ['$' + Number(value ?? 0).toFixed(4), String(name)]}
                         labelFormatter={(label) => '北京时间 ' + label}
                     />
                     <Line
@@ -319,9 +320,9 @@ function ProfitChart({ data, theme }: { data: ProfitOverview['daily']; theme: bo
                 <BarChart data={data} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
                     <CartesianGrid stroke={grid} strokeDasharray="3 3" />
                     <XAxis dataKey="date" tick={{ fill: axis, fontSize: 12 }} tickLine={false} interval={interval} />
-                    <YAxis tickFormatter={(value: number) => '¥' + value.toLocaleString()} tick={{ fill: axis }} />
+                    <YAxis tickFormatter={(value: number) => '$' + value.toLocaleString()} tick={{ fill: axis }} />
                     <Tooltip
-                        formatter={(value, name) => ['¥' + Number(value ?? 0).toFixed(4), String(name)]}
+                        formatter={(value, name) => ['$' + Number(value ?? 0).toFixed(4), String(name)]}
                         labelFormatter={(label) => '北京时间 ' + label}
                     />
                     <Legend />
@@ -828,7 +829,7 @@ function Dashboard() {
                                         <p
                                             className={
                                                 'mt-2 text-2xl font-semibold tabular-nums ' +
-                                                (label.includes('毛利') && Number(value.replace(/[¥,]/g, '')) < 0
+                                                (label.includes('毛利') && Number(value.replace(/[$,]/g, '')) < 0
                                                     ? 'text-red-600 dark:text-red-300'
                                                     : '')
                                             }

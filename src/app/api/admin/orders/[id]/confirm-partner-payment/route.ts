@@ -18,7 +18,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const data = confirmationSchema.safeParse(await request.json().catch(() => null));
     if (!data.success) {
-        return NextResponse.json({ error: '请核对收到 ¥2,000 并填写收款凭证编号' }, { status: 400 });
+        return NextResponse.json({ error: '请核对收到 $2,000 并填写收款凭证编号' }, { status: 400 });
     }
     try {
         const { id } = await params;

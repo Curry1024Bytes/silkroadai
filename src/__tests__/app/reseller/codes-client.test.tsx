@@ -42,7 +42,7 @@ describe('<CodesClient />', () => {
         expect(html).toContain('FRANK-DEFAULT');
         expect(html).toContain('默认');
         expect(html).toContain('5 位客户');
-        expect(html).toContain('¥250.00');
+        expect(html).toContain('$250.00');
     });
 
     it('inactive row shows 已停用 chip + opacity-60 class', () => {
@@ -89,7 +89,7 @@ describe('<CodesClient /> (en)', () => {
         expect(html).toContain('Refer &amp; earn');
         expect(html).toContain('Invite codes');
         expect(html).toContain('Disabled');
-        expect(html).toContain('5 customers · total GMV ¥250.00');
+        expect(html).toContain('5 customers · total GMV $250.00');
         expect(html).toContain('+ New invite code (0/10)');
         expect(html).not.toContain('已停用');
         expect(html).not.toContain('位客户');

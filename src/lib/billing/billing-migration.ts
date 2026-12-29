@@ -110,7 +110,7 @@ export async function migrateUserToPortal(userId: string, createdBy?: string | n
                 kind: 'migration',
                 amount_cny: amountCny,
                 ref,
-                note: `migrate-in newapi→portal (backup raw quota=${backupQuota}, ¥${amountCny.toFixed(4)})`,
+                note: `migrate-in newapi→portal (backup raw quota=${backupQuota}, $${amountCny.toFixed(4)})`,
                 createdBy: createdBy ?? null,
                 tenantId: user.tenant_id,
             });
@@ -197,7 +197,7 @@ export async function rollbackUserToNewapi(userId: string, createdBy?: string | 
                     kind: 'migration',
                     amount_cny: -balanceY, // 把 Account 归 0
                     ref,
-                    note: `migrate-out portal→newapi (returned ¥${balanceY.toFixed(4)} = ${backupQuota} quota to new-api)`,
+                    note: `migrate-out portal→newapi (returned $${balanceY.toFixed(4)} = ${backupQuota} quota to new-api)`,
                     createdBy: createdBy ?? null,
                     tenantId: user.tenant_id,
                 });

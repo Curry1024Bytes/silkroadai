@@ -95,7 +95,7 @@ function getTexts(locale: Locale) {
           };
 }
 
-const fmtCny = (n: number): string => `¥${n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
+const fmtCny = (n: number): string => `$${n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
 // gotcha #20: server TZ is UTC in the container — pin Asia/Shanghai explicitly.
 const fmtDate = (iso: string): string =>
     new Date(iso).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });

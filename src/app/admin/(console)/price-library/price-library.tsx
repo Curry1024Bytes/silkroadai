@@ -1,4 +1,5 @@
 'use client';
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { useState } from 'react';
 import useSWR from 'swr';
 import { ArrowRight, Check, History, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
@@ -22,8 +23,8 @@ async function request<T>(url: string, cmd?: Command): Promise<T> {
 }
 const date = (value: string | null) =>
     value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) : '—';
-const money = (v: number | undefined, c = 'USD') =>
-    v == null ? '—' : `${c === 'USD' ? '$' : '¥'}${v.toLocaleString('en-US', { maximumFractionDigits: 10 })}`;
+const money = (v: number | undefined) =>
+    v == null ? '—' : `${PLATFORM_MONEY.symbol}${v.toLocaleString('en-US', { maximumFractionDigits: 10 })}`;
 function editionLabel(e: Edition, en: boolean) {
     if (!e.active) return en ? 'Withdrawn' : '已撤回';
     if (e.action.startsWith('restore:')) return `${en ? 'Restored from' : '恢复自'} v${e.action.split(':')[1]}`;
@@ -152,7 +153,7 @@ export function PriceLibrary({ locale }: { locale: string }) {
                 <span>
                     {t('上次成功同步', 'Last successful sync')} {date(data.fetchedAt)} UTC+8
                 </span>
-                <span>{data.usdCny ? `$1 ≈ ¥${data.usdCny}` : t('展示汇率未设置', 'No display FX rate')}</span>
+                <span>{t('价格单位：$', 'Prices in $')}</span>
             </div>
             {data.error && (
                 <div className={styles.warn}>
@@ -222,7 +223,6 @@ export function PriceLibrary({ locale }: { locale: string }) {
     );
 }
 function Settings({ data, save, en, close }: { data: Overview; save: Save; en: boolean; close: () => void }) {
-    const [fx, setFx] = useState(data.usdCny?.toString() ?? '');
     const [automatic, setAutomatic] = useState(data.automatic);
     const [autoPublish, setAutoPublish] = useState(data.autoPublish);
     const eligible = data.rows.filter((r) => Object.keys(r.autoRates).length);
@@ -247,7 +247,6 @@ function Settings({ data, save, en, close }: { data: Overview; save: Save; en: b
                     save({
                         action: 'settings',
                         version: data.version,
-                        usdCny: fx === '' ? null : Number(fx),
                         automatic,
                         autoPublish,
                     });
@@ -255,27 +254,10 @@ function Settings({ data, save, en, close }: { data: Overview; save: Save; en: b
             >
                 <div className={styles.actions}>
                     <label>
-                        USD → CNY{' '}
-                        <input
-                            type="number"
-                            step="0.00000001"
-                            min="0.00000001"
-                            max="1000"
-                            value={fx}
-                            placeholder="—"
-                            onChange={(e) => setFx(e.target.value)}
-                        />
-                    </label>
-                    <label>
                         <input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} />{' '}
                         {en ? 'Check daily' : '每日自动检查'}
                     </label>
                 </div>
-                <p>
-                    {en
-                        ? 'Leave blank to hide USD conversions and savings. This rate is independent of billing.'
-                        : '汇率只用于展示。留空仍显示美元参考价，但不显示人民币折算和节省比例。'}
-                </p>
                 <div className={styles.policy}>
                     <label>
                         <input
@@ -410,23 +392,22 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
     const { metadata, base, dev } = candidate;
     const [view, setView] = useState<'review' | 'preview' | 'history'>('review');
     const [index, setIndex] = useState(0);
-    const [currency, setCurrency] = useState<'USD' | 'CNY'>(old?.currency ?? 'USD');
+    const currency = PLATFORM_MONEY.currency;
     const [values, setValues] = useState<Rates>(() => old?.rates ?? suggested(row));
     const group = groups[index];
     const rates = Object.fromEntries(specs.flatMap(({ key }) => (values[key] != null ? [[key, values[key]]] : [])));
     const version = data.version;
-    const changed =
-        old && old.currency === currency
-            ? Object.keys({ ...rates, ...old.rates }).filter((k) => old.rates[k] !== rates[k]).length
-            : null;
+    const changed = old
+        ? Object.keys({ ...rates, ...old.rates }).filter((k) => old.rates[k] !== rates[k]).length
+        : null;
     const publish = () => {
         const n = Object.keys(rates).length;
         const missing = specs.length - n;
         if (
             confirm(
                 t(
-                    `确认发布 ${slug} 的 ${n} 项 ${currency} 参考价？本次会替换整版，留空的 ${missing} 项将隐藏。`,
-                    `Publish ${n} ${currency} rates for ${slug}? This replaces the edition and hides ${missing} blank items.`,
+                    `确认发布 ${slug} 的 ${n} 项 $ 参考价？本次会替换整版，留空的 ${missing} 项将隐藏。`,
+                    `Publish ${n} $ rates for ${slug}? This replaces the edition and hides ${missing} blank items.`,
                 ),
             )
         )
@@ -473,24 +454,8 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                         </label>
                         {!existing && view === 'review' && (
                             <div className={styles.actions}>
-                                <label>
-                                    {t('发布币种', 'Currency')}{' '}
-                                    <select
-                                        value={currency}
-                                        onChange={(e) => {
-                                            const c = e.target.value === 'USD' ? 'USD' : 'CNY';
-                                            setCurrency(c);
-                                            setValues(
-                                                old?.currency === c ? old.rates : c === 'USD' ? suggested(row) : {},
-                                            );
-                                        }}
-                                    >
-                                        <option>USD</option>
-                                        <option>CNY</option>
-                                    </select>
-                                </label>
                                 <button
-                                    disabled={currency !== 'USD' || !Object.keys(suggested(row)).length}
+                                    disabled={!Object.keys(suggested(row)).length}
                                     onClick={() => setValues({ ...values, ...suggested(row) })}
                                 >
                                     {t('填入无冲突项', 'Apply non-conflicting')}
@@ -564,23 +529,17 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                                         </strong>
                                         <span data-label="BaseLLM" className={est || conflict ? styles.attention : ''}>
                                             {money(a)}
-                                            <SourceChange
-                                                price={a}
-                                                previous={old?.currency === 'USD' ? prev : undefined}
-                                            />
+                                            <SourceChange price={a} previous={prev} />
                                             {est && <small>{t('推算，须核对', 'Estimated')}</small>}
                                             {conflict && <small>{t('冲突', 'Conflict')}</small>}
                                         </span>
                                         <span data-label="models.dev">
                                             {money(b)}
-                                            <SourceChange
-                                                price={b}
-                                                previous={old?.currency === 'USD' ? prev : undefined}
-                                            />
+                                            <SourceChange price={b} previous={prev} />
                                         </span>
-                                        <span data-label={t('售价', 'Sale')}>{money(sale, 'CNY')}</span>
+                                        <span data-label={t('售价', 'Sale')}>{money(sale)}</span>
                                         <span data-label={t('当前', 'Live')}>
-                                            {money(prev, old?.currency)}
+                                            {money(prev)}
                                             {prev != null && old && <small>{sourceName(old.sources[k], en)}</small>}
                                         </span>
                                         <span data-label={t('拟发布', 'Proposed')}>
@@ -589,9 +548,9 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                                                 min="0"
                                                 max="1000000000"
                                                 step="any"
-                                                aria-label={`${cellName(c, en)} / ${unitName(c.unit, en)} (${currency})`}
+                                                aria-label={`${cellName(c, en)} / ${unitName(c.unit, en)} ($)`}
                                                 value={v ?? ''}
-                                                placeholder={currency}
+                                                placeholder={PLATFORM_MONEY.symbol}
                                                 onChange={(e) => {
                                                     const next = { ...values };
                                                     if (e.target.value === '') delete next[k];
@@ -602,8 +561,7 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                                             {v != null && (
                                                 <small>
                                                     {sourceName(origin(k, v, currency, candidate), en)}{' '}
-                                                    {old?.currency === currency &&
-                                                        prev != null &&
+                                                    {prev != null &&
                                                         prev !== v &&
                                                         `(${v > prev ? '+' : ''}${+(v - prev).toFixed(9)})`}
                                                 </small>
@@ -616,12 +574,9 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                     ) : (
                         <div className={styles.matrix}>
                             {group.cells.map((c) => {
-                                const ref = existing
-                                    ? { rates: group.local ?? {}, currency: 'CNY' as const }
-                                    : { rates, currency };
                                 const comparison = compareCell(c, {
-                                    ...ref,
-                                    usdCny: data.usdCny,
+                                    currency,
+                                    rates: existing ? (group.local ?? {}) : rates,
                                     sources: {},
                                     reviewedAt: '',
                                 });
@@ -631,13 +586,10 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                                             {cellName(c, en)} <small>/ {unitName(c.unit, en)}</small>
                                         </strong>
                                         <span>
-                                            {t('参考', 'Reference')} {money(comparison?.rate, ref.currency)}{' '}
-                                            {comparison?.cny != null &&
-                                                ref.currency === 'USD' &&
-                                                `≈ ${money(comparison.cny, 'CNY')}`}
+                                            {t('参考', 'Reference')} {money(comparison?.rate)}
                                         </span>
                                         <span>
-                                            {t('售价', 'Sale')} {money(c.sale, 'CNY')}
+                                            {t('售价', 'Sale')} {money(c.sale)}
                                         </span>
                                         <b>{comparison?.saving != null ? savingsLabel(comparison.saving, en) : '—'}</b>
                                     </div>
@@ -755,8 +707,8 @@ function Revisions({ row, version, save, en }: { row: ReviewRow; version: number
                                 const c = row.specs.find((s) => s.key === k);
                                 return (
                                     <div key={k}>
-                                        {c ? `${cellName(c, en)} / ${unitName(c.unit, en)}` : k} ·{' '}
-                                        {money(v, e.content.currency)} · {sourceName(e.content.sources[k], en)}
+                                        {c ? `${cellName(c, en)} / ${unitName(c.unit, en)}` : k} · {money(v)} ·{' '}
+                                        {sourceName(e.content.sources[k], en)}
                                     </div>
                                 );
                             })}

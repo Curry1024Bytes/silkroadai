@@ -21,14 +21,7 @@ import { quotaToCny, type NewApiUsageLog } from '@/lib/newapi/client';
 import { queryLogsCached } from '@/lib/newapi/logs-cache';
 import { QUOTA_PER_USD, USD_TO_CNY_RATE } from '@/lib/newapi/quota-units';
 import { enrichSdSpecialVideoLogs } from '@/lib/sd-special-video-log-metadata';
-import {
-    formatCny,
-    formatSignedCny,
-    formatCount,
-    formatTokens,
-    formatUsd,
-    type CompactNumber,
-} from '@/lib/format/number';
+import { formatCny, formatSignedCny, formatCount, formatTokens, type CompactNumber } from '@/lib/format/number';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { FormError } from '@/components/ui/FormError';
 import { ModelConsumptionChartLazy } from './model-consumption-chart-lazy';
@@ -279,15 +272,10 @@ export async function BalanceStatCards({ data }: { data: Promise<BalanceData> })
                 {bal
                     ? (() => {
                           const v = formatCny(bal.balanceCny);
-                          // 副行只放一个上下文:压缩时先给精确 ¥,再给 USD 换算;raw quota 是
-                          // new-api 内部单位,客户不理解,不再展示(admin 后台仍有)。
                           return (
                               <>
-                                  <StatNumber value={v} prefix="¥" />
-                                  <p className={SUB}>
-                                      {v.compact && <>{v.exact} · </>}≈ {formatUsd(bal.balanceCny / USD_TO_CNY_RATE)}{' '}
-                                      USD
-                                  </p>
+                                  <StatNumber value={v} prefix="$" />
+                                  {v.compact && <p className={SUB}>{v.exact}</p>}
                               </>
                           );
                       })()
@@ -299,7 +287,7 @@ export async function BalanceStatCards({ data }: { data: Promise<BalanceData> })
                           const v = formatCny(bal.spentCny);
                           return (
                               <>
-                                  <StatNumber value={v} prefix="¥" />
+                                  <StatNumber value={v} prefix="$" />
                                   <p className={SUB}>{v.compact && <>{v.exact} · </>}累计</p>
                               </>
                           );
@@ -354,7 +342,7 @@ export async function UsageStatCards({ data, periodLabel }: { data: Promise<Usag
                           const v = formatCny(quotaToCny(agg.totalUsedQuota));
                           return (
                               <>
-                                  <StatNumber value={v} prefix="¥" />
+                                  <StatNumber value={v} prefix="$" />
                                   <p className={SUB}>
                                       {v.compact && <>{v.exact} · </>}
                                       {periodLabel}
@@ -411,7 +399,7 @@ export async function UsageBody({ data, periodLabel }: { data: Promise<UsageData
                                         {m.model}
                                     </p>
                                     <p className="m-0 mb-2 text-xs text-muted-ink tabular-nums">
-                                        {m.calls.toLocaleString('en-US')} 次 · ¥{quotaToCny(m.quota).toFixed(2)} ·{' '}
+                                        {m.calls.toLocaleString('en-US')} 次 · ${quotaToCny(m.quota).toFixed(2)} ·{' '}
                                         {pct.toFixed(1)}%
                                     </p>
                                     <div className="h-1.5 overflow-hidden rounded-sm bg-paper-muted">

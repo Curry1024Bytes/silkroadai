@@ -41,7 +41,7 @@ describe('<CustomersClient />', () => {
         expect(html).toContain('#001');
         expect(html).toContain('abc***@gmail.com');
         expect(html).toContain('FRANK-WX-2026');
-        expect(html).toContain('¥12.50');
+        expect(html).toContain('$12.50');
     });
 
     it('shows "归因中" chip when attribution active + 归因已结束 when expired', () => {

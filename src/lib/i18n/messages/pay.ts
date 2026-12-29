@@ -30,7 +30,8 @@ export const payMessages = defineMessages(
             noRedirect: '未收到支付跳转地址,请联系管理员',
             networkError: '网络错误,请稍后重试',
             noProviders: '当前没有可用的支付方式,请联系管理员配置 ENABLED_PAYMENT_TYPES。',
-            amountLegend: '选择金额(CNY)',
+            creditNote: '$ 表示平台额度，充值本金按 1:1 到账。实际扣款币种以支付渠道为准。',
+            amountLegend: '选择金额($)',
             customAmount: '自定义金额:',
             methodLegend: '支付方式',
             submit: '前往支付',
@@ -115,7 +116,9 @@ export const payMessages = defineMessages(
             networkError: 'Network error, please try again later',
             noProviders:
                 'No payment method is available right now. Ask the administrator to configure ENABLED_PAYMENT_TYPES.',
-            amountLegend: 'Choose an amount (CNY)',
+            creditNote:
+                '$ denotes platform credits. Top-ups are credited 1:1 before fees. Your payment provider specifies the settlement currency.',
+            amountLegend: 'Choose an amount ($)',
             customAmount: 'Custom amount:',
             methodLegend: 'Payment method',
             submit: 'Continue to payment',

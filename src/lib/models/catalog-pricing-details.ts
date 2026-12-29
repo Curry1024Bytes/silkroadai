@@ -406,21 +406,21 @@ function timeTokenLines(details: TimeTokenPricingDetails, en: boolean, now: numb
     const unit = en ? 'million tokens' : '百万 token';
     const rates = (r: TimeTokenPricingDetails['window']['rates']) =>
         [
-            `${en ? 'Input' : '输入'} ¥${formatTieredPrice(r.input)}`,
-            ...(r.cache_read === null ? [] : [`${en ? 'Cache read' : '缓存读取'} ¥${formatTieredPrice(r.cache_read)}`]),
+            `${en ? 'Input' : '输入'} $${formatTieredPrice(r.input)}`,
+            ...(r.cache_read === null ? [] : [`${en ? 'Cache read' : '缓存读取'} $${formatTieredPrice(r.cache_read)}`]),
             ...(r.cache_write === null
                 ? []
-                : [`${en ? 'Cache write' : '缓存写入'} ¥${formatTieredPrice(r.cache_write)}`]),
+                : [`${en ? 'Cache write' : '缓存写入'} $${formatTieredPrice(r.cache_write)}`]),
             ...(r.cache_write_1h === null
                 ? []
-                : [`${en ? 'Cache write / 1 hour' : '缓存写入 1 小时'} ¥${formatTieredPrice(r.cache_write_1h)}`]),
+                : [`${en ? 'Cache write / 1 hour' : '缓存写入 1 小时'} $${formatTieredPrice(r.cache_write_1h)}`]),
             ...(r.cache_write_12h == null
                 ? []
-                : [`${en ? 'Cache write / 12 hours' : '缓存写入 12 小时'} ¥${formatTieredPrice(r.cache_write_12h)}`]),
+                : [`${en ? 'Cache write / 12 hours' : '缓存写入 12 小时'} $${formatTieredPrice(r.cache_write_12h)}`]),
             ...(r.audio_input == null
                 ? []
-                : [`${en ? 'Audio input' : '音频输入'} ¥${formatTieredPrice(r.audio_input)}`]),
-            `${en ? 'Output' : '输出'} ¥${formatTieredPrice(r.output)}`,
+                : [`${en ? 'Audio input' : '音频输入'} $${formatTieredPrice(r.audio_input)}`]),
+            `${en ? 'Output' : '输出'} $${formatTieredPrice(r.output)}`,
         ].join(en ? ', ' : '，');
     const schedule = details.schedule.length
         ? timeTokenScheduleLabel(details.schedule, en)
@@ -452,7 +452,7 @@ export function catalogDetailLines(
         return [
             ...details.cells.map(
                 (cell) =>
-                    `${cell.resolution} · ${videoTokenInputLabel(cell.video_input, en)} ¥${formatTieredPrice(cell.price)} / ${en ? 'million tokens' : '百万 token'}`,
+                    `${cell.resolution} · ${videoTokenInputLabel(cell.video_input, en)} $${formatTieredPrice(cell.price)} / ${en ? 'million tokens' : '百万 token'}`,
             ),
             ...(details.scheduled_discount ? catalogScheduledDiscountLines(details.scheduled_discount, en) : []),
         ];
@@ -469,14 +469,14 @@ export function catalogDetailLines(
                 value === null
                     ? []
                     : [
-                          `${labels[key as keyof typeof labels]} ¥${formatTieredPrice(value)} / ${en ? 'million tokens' : '百万 token'}`,
+                          `${labels[key as keyof typeof labels]} $${formatTieredPrice(value)} / ${en ? 'million tokens' : '百万 token'}`,
                       ],
             ),
             ...(details.scheduled_discount ? catalogScheduledDiscountLines(details.scheduled_discount, en) : []),
         ];
     }
     const unit = details.unit === 'cny_per_second' ? (en ? 'second' : '秒') : en ? 'request' : '次';
-    const price = (value: number) => `¥${formatTieredPrice(value)} / ${unit}`;
+    const price = (value: number) => `$${formatTieredPrice(value)} / ${unit}`;
     const lines = [
         ...(details.default_price === null ? [] : [`${en ? 'Default' : '默认'}：${price(details.default_price)}`]),
         ...Object.entries(details.resolution_prices).map(([key, value]) => {

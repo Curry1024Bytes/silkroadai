@@ -35,16 +35,16 @@ function validPrice(value: string, original?: number | null, max = 1_000_000): n
 
 function localizedUnit(unit: ClassifiedPriceRow['unit'], en: boolean) {
     const labels = {
-        million_tokens: en ? '¥/1M tokens' : '元/百万 Token',
-        second: en ? '¥/sec' : '元/秒',
-        image: en ? '¥/request' : '元/次',
-        call: en ? '¥/request' : '元/次',
+        million_tokens: en ? '$/1M tokens' : '$/百万 Token',
+        second: en ? '$/sec' : '$/秒',
+        image: en ? '$/request' : '$/次',
+        call: en ? '$/request' : '$/次',
     };
     return labels[unit];
 }
 
 function money(value: number | null) {
-    return value === null ? '—' : `¥${pricingNumberInput(value)}`;
+    return value === null ? '—' : `$${pricingNumberInput(value)}`;
 }
 
 function priceRange(values: Array<number | null>) {
@@ -776,9 +776,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                         </span>
                                         <span className="font-mono">
                                             {priceRange(purchase)}{' '}
-                                            {unit
-                                                ? localizedUnit(unit, en).replace(/^¥\//, '/').replace(/^元\//, '/')
-                                                : ''}
+                                            {unit ? localizedUnit(unit, en).replace(/^\$\//, '/') : ''}
                                         </span>
                                     </div>
                                     <label className="flex flex-col gap-1">
@@ -837,9 +835,7 @@ export default function ClassifiedPricing({ isDark, en, initialCategory }: Props
                                         </span>
                                         <span className="font-mono">
                                             {priceRange(retail)}{' '}
-                                            {unit
-                                                ? localizedUnit(unit, en).replace(/^¥\//, '/').replace(/^元\//, '/')
-                                                : ''}
+                                            {unit ? localizedUnit(unit, en).replace(/^\$\//, '/') : ''}
                                         </span>
                                     </div>
                                 </div>

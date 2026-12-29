@@ -278,7 +278,7 @@ export function Pricing({ initialData, embedded = false }: { initialData?: Prici
                   {t('Model Square')}
                 </h1>
                 <p className='text-muted-foreground m-0 mt-1.5 text-xs leading-5'>
-                  {t('Prices in CNY')} <span className='mx-1 text-border'>·</span>
+                  {t('Prices in $')} <span className='mx-1 text-border'>·</span>
                   <span className='font-mono [overflow-wrap:anywhere]'>{server_address}</span>
                 </p>
               </div>

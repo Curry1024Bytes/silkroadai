@@ -17,12 +17,15 @@ import { LoginForm } from '@/app/login/login-form';
 import { FirstRechargeBonusBanner } from '@/app/pay/first-recharge-bonus-banner';
 
 describe('<PayForm /> initial render (W4-1 D2)', () => {
-    it('renders 5 default tier buttons (¥10 / ¥30 / ¥100 / ¥300 / ¥1000)', () => {
+    it('renders 5 default tier buttons in platform $', () => {
         const html = renderToString(<PayForm enabledPaymentTypes={['alipay', 'wxpay']} />);
         // React 19 SSR inserts <!-- --> between adjacent text nodes
-        // (¥ literal + interpolated number), so match the digit literal alone.
+        // ($ literal + interpolated number).
+        expect(html).toContain('充值本金按 1:1 到账');
+        expect(html).toContain('实际扣款币种以支付渠道为准');
+        expect(html).not.toMatch(/人民币|CNY|¥|汇率/);
         for (const tier of [10, 30, 100, 300, 1000]) {
-            expect(html).toMatch(new RegExp(`>\\s*¥(<!-- -->)?${tier}\\s*<`));
+            expect(html).toMatch(new RegExp(`>\\s*\\$(<!-- -->)?${tier}\\s*<`));
         }
     });
 

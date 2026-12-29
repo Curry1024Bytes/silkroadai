@@ -108,8 +108,8 @@ describe('tier-specific model prices', () => {
         expect(html).toContain('id="model-tier-filter"');
         expect(html).toContain('全部分组');
         expect(html).toContain('企业级价格摘要');
-        expect(html).toContain('¥0.8');
-        expect(html).not.toContain('¥0.6');
+        expect(html).toContain('$0.8');
+        expect(html).not.toContain('$0.6');
         expect(html).toContain('2 个可用分组');
         const detail = renderToString(
             <ModelPriceDialog
@@ -121,8 +121,8 @@ describe('tier-specific model prices', () => {
         );
         expect(detail).toContain('企业级价格');
         expect(detail).toContain('优惠档价格');
-        expect(detail).toContain('¥0.8');
-        expect(detail).toContain('¥0.6');
+        expect(detail).toContain('$0.8');
+        expect(detail).toContain('$0.6');
         const filteredDetail = renderToString(
             <ModelPriceDialog
                 entry={classifyModels(['gpt-5.5']).entries[0]}
@@ -132,16 +132,16 @@ describe('tier-specific model prices', () => {
             />,
         );
         expect(filteredDetail).not.toContain('优惠档');
-        expect(filteredDetail).not.toContain('¥0.6');
+        expect(filteredDetail).not.toContain('$0.6');
     });
 
     it('does not turn missing prices into zero and keeps legitimate zero prices', () => {
         const missing = renderToString(<ModelTierPrices price={null} type="chat" />);
         expect(missing).toContain('未定价');
-        expect(missing).not.toContain('¥0');
+        expect(missing).not.toContain('$0');
         expect(
             renderToString(<ModelTierPrices price={{ ...enterprise, input_cny_per_1m: 0 }} type="chat" />),
-        ).toContain('¥0');
+        ).toContain('$0');
         expect(
             renderToString(
                 <ModelTierPrices
@@ -173,7 +173,7 @@ describe('tier-specific model prices', () => {
             },
         };
         const html = renderToString(<ModelTierPrices price={price} type="chat" />);
-        for (const amount of ['¥0.64', '¥3.2', '¥0.064', '¥0.8']) expect(html).toContain(amount);
+        for (const amount of ['$0.64', '$3.2', '$0.064', '$0.8']) expect(html).toContain(amount);
         expect(html).toContain('缓存读取');
         expect(html).toContain('缓存写入');
         expect(html).not.toContain('272');

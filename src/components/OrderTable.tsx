@@ -197,7 +197,7 @@ export default function OrderTable({
                                     ].join(' ')}
                                 >
                                     <div className="font-medium">#{order.id.slice(0, 12)}</div>
-                                    <div className="font-semibold">¥{order.amount.toFixed(2)}</div>
+                                    <div className="font-semibold">${order.amount.toFixed(2)}</div>
                                     <div>{getPaymentDisplayInfo(order.paymentType, locale).channel}</div>
                                     <div>
                                         <span
@@ -220,7 +220,7 @@ export default function OrderTable({
                                                     {order.status === 'PARTIALLY_REFUNDED'
                                                         ? text.partialRefunded
                                                         : text.requested}
-                                                    : ¥{order.refundAmount.toFixed(2)}
+                                                    : ${order.refundAmount.toFixed(2)}
                                                 </div>
                                             )}
                                     </div>
@@ -288,13 +288,13 @@ export default function OrderTable({
                                     <div className={isDark ? 'text-slate-400' : 'text-gray-500'}>
                                         {text.orderAmount}
                                     </div>
-                                    <div className="mt-1 font-semibold">¥{refundOrder.amount.toFixed(2)}</div>
+                                    <div className="mt-1 font-semibold">${refundOrder.amount.toFixed(2)}</div>
                                 </div>
                                 <div className={['rounded-lg p-3', isDark ? 'bg-slate-800' : 'bg-gray-50'].join(' ')}>
                                     <div className={isDark ? 'text-slate-400' : 'text-gray-500'}>
                                         {text.currentBalance}
                                     </div>
-                                    <div className="mt-1 font-semibold">¥{userBalance.toFixed(2)}</div>
+                                    <div className="mt-1 font-semibold">${userBalance.toFixed(2)}</div>
                                 </div>
                             </div>
 

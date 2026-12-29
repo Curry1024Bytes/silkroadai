@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import type { Locale } from '@/lib/locale';
 
 interface Summary {
@@ -18,7 +19,7 @@ interface DashboardStatsProps {
 }
 
 export default function DashboardStats({ summary, dark, locale = 'zh' }: DashboardStatsProps) {
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const cards = [
         {
             label: locale === 'en' ? 'Today Recharge' : '今日充值',

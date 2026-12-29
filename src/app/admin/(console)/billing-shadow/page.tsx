@@ -73,8 +73,8 @@ export function getTexts(locale: Locale) {
               p7d: 'Last 7d',
               p30d: 'Last 30d',
               pall: 'All',
-              retail: 'Retail total (¥)',
-              cost: 'Cost total (¥)',
+              retail: 'Retail total ($)',
+              cost: 'Cost total ($)',
               margin: 'Margin',
               coverage: 'Cost coverage',
               calls: 'calls',
@@ -86,9 +86,9 @@ export function getTexts(locale: Locale) {
               colModel: 'Model',
               colTier: 'Tier',
               colCalls: 'Calls',
-              colRetail: 'Retail ¥',
-              colCost: 'Cost ¥',
-              colMargin: 'Margin ¥',
+              colRetail: 'Retail $',
+              colCost: 'Cost $',
+              colMargin: 'Margin $',
               colMarginRate: 'Margin%',
               colCoverage: 'Cost cov.',
               colCustomer: 'Customer',
@@ -113,8 +113,8 @@ export function getTexts(locale: Locale) {
               p7d: '近 7 天',
               p30d: '近 30 天',
               pall: '全部',
-              retail: '零售总额(¥)',
-              cost: '成本总额(¥)',
+              retail: '零售总额($)',
+              cost: '成本总额($)',
               margin: '毛利',
               coverage: '成本覆盖率',
               calls: '调用',
@@ -126,9 +126,9 @@ export function getTexts(locale: Locale) {
               colModel: '模型',
               colTier: '档次',
               colCalls: '调用',
-              colRetail: '零售 ¥',
-              colCost: '成本 ¥',
-              colMargin: '毛利 ¥',
+              colRetail: '零售 $',
+              colCost: '成本 $',
+              colMargin: '毛利 $',
               colMarginRate: '毛利率',
               colCoverage: '成本覆盖',
               colCustomer: '客户',
@@ -140,7 +140,7 @@ export function getTexts(locale: Locale) {
 
 type Texts = ReturnType<typeof getTexts>;
 
-const fmt = (n: number): string => `¥${n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })}`;
+const fmt = (n: number): string => `$${n.toLocaleString('zh-CN', { maximumFractionDigits: 4 })}`;
 const fmtPct = (r: number | null): string => (r === null ? '—' : `${(r * 100).toFixed(1)}%`);
 
 /**

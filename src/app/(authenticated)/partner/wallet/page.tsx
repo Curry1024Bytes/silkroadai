@@ -110,7 +110,7 @@ export default async function PartnerWalletPage({
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <h2 className="text-sm font-medium text-portal-ink">{m.wallet.personalBalanceTransfer}</h2>
                         <p className="text-sm font-semibold tabular-nums text-portal-ink">
-                            ¥
+                            $
                             {balanceTransfer.amount_cny.toFixed(
                                 Math.max(2, balanceTransfer.amount_cny.decimalPlaces()),
                             )}
@@ -160,7 +160,7 @@ export default async function PartnerWalletPage({
                                         <td className="min-w-28 break-all px-3 py-2">{row.user_label}</td>
                                         <td className="min-w-28 break-all px-3 py-2">{row.model}</td>
                                         <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                                            ¥{row.reserved_cny.toString()}
+                                            ${row.reserved_cny.toString()}
                                         </td>
                                         <td className="min-w-40 break-all px-3 py-2 font-mono text-xs">{row.id}</td>
                                         <td className="min-w-40 break-all px-3 py-2 font-mono text-xs">
@@ -218,7 +218,7 @@ export default async function PartnerWalletPage({
                                         {row.orderType === 'partner_activation' ? m.wallet.activation : m.wallet.topup}
                                     </td>
                                     <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                                        ¥{row.amount.toString()}
+                                        ${row.amount.toString()}
                                     </td>
                                     <td className="whitespace-nowrap px-3 py-2 text-xs text-portal-muted">
                                         {showDate(row.completedAt ?? row.paidAt)}
@@ -274,7 +274,7 @@ export default async function PartnerWalletPage({
                             <tbody>
                                 {withdrawals.map((row) => (
                                     <tr key={row.id} className="border-b border-portal-line/50 last:border-0">
-                                        <td className="px-3 py-2 tabular-nums">¥{row.amount_cny.toString()}</td>
+                                        <td className="px-3 py-2 tabular-nums">${row.amount_cny.toString()}</td>
                                         <td className="px-3 py-2">
                                             {m.wallet.status[row.status as keyof typeof m.wallet.status] ?? row.status}
                                         </td>

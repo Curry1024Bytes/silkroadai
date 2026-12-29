@@ -20,7 +20,7 @@
  *   - 402 balance shortfall → BalanceShortfallModal w/ /pay CTA
  *   - 400 content_filter   → ContentFilterModal (NO refund language —
  *                             backend confirms quota_charged=false)
- *   - cost > ¥5            → LargeCostConfirmModal gate before submit
+ *   - cost > $5            → LargeCostConfirmModal gate before submit
  *   - inline analytics     → POST /api/portal/analytics on key actions
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -38,6 +38,7 @@ import { RateLimitToast } from '@/components/image/RateLimitToast';
 import { BalanceShortfallModal } from '@/components/image/BalanceShortfallModal';
 import { ContentFilterModal } from '@/components/image/ContentFilterModal';
 import { LargeCostConfirmModal } from '@/components/image/LargeCostConfirmModal';
+import { estimateImageCost } from '@/lib/image-gen/models';
 import { DEFAULT_IMAGE_MODEL_ID, IMAGE_MODEL_OPTIONS, PROMPT_MAX_CHARS } from '@/data/image-models';
 import type { ImageGenerationItem } from '@/components/image/types';
 import { useMessages } from '@/lib/i18n/client';
@@ -50,10 +51,7 @@ interface Props {
     initialLatest: ImageGenerationItem | null;
 }
 
-/** Cost threshold (CNY) above which we gate generate with a confirm
- *  modal. ¥5 ≈ ~12 Nano Banana / 12 GPT image-2 / 1 Nano Banana Pro
- *  generation; bumps the friction floor to "you must mean to spend
- *  this much". Tune by adjusting this constant. */
+/** Confirm large estimated charges before generation (platform $). */
 const LARGE_COST_THRESHOLD_CNY = 5;
 
 /** Fire-and-forget client analytics record. Failures are swallowed —
@@ -95,8 +93,7 @@ export function ImageStudio({ initialLatest }: Props) {
     const { data: quota } = useQuotaSnapshot();
     const model = IMAGE_MODEL_OPTIONS.find((m) => m.id === modelId) ?? IMAGE_MODEL_OPTIONS[0];
 
-    const costUsd = model.pricePerImageUsd * count;
-    const costCny = Math.round(costUsd * 7 * 100) / 100;
+    const costCny = estimateImageCost(model.pricePerImageUsd, count);
     const remainCny = quota?.remain_cny;
     const balanceShortfall = typeof remainCny === 'number' && remainCny < costCny;
 

@@ -136,7 +136,7 @@ export default async function PayQrPage({
             : null;
     const ownActivation = activationUser?.id === order.user_id && activationUser?.status === 'active';
     const typeLabel = m.providers[order.paymentType] ?? order.paymentType;
-    const amountDisplay = `¥${Number(order.amount).toFixed(2)}`;
+    const amountDisplay = `$${Number(order.amount).toFixed(2)}`;
 
     return (
         <main style={containerStyle}>

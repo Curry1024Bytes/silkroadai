@@ -10,6 +10,7 @@
  * Threshold + "are you sure" copy lifted from the brief; threshold
  * lives in the studio orchestrator as a const so a future PR can tune.
  */
+import { formatSignedCny } from '@/lib/format/number';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { useMessages } from '@/lib/i18n/client';
@@ -46,11 +47,11 @@ export function LargeCostConfirmModal({ open, onCancel, onConfirm, costCny, rema
         >
             <p className="m-0">
                 {m.willSpend}
-                <strong className="text-navy">¥{costCny.toFixed(2)}</strong>
+                <strong className="text-navy">{formatSignedCny(costCny, { perCall: true })}</strong>
                 {typeof remainCny === 'number' ? (
                     <>
                         {m.balanceOpen}
-                        <span className="text-muted-ink">¥{remainCny.toFixed(2)}</span>
+                        <span className="text-muted-ink">{formatSignedCny(remainCny, { perCall: true })}</span>
                         {m.balanceClose}
                     </>
                 ) : null}

@@ -4341,7 +4341,7 @@ describe('yuanshudian provider(元数点 API,Adobe Firefly 原生 C2PA,openAllTi
     it.each([
         ['1024² low(196,亏)', { size: '1024x1024', quality: 'low' }],
         ['1024² medium(1,756,亏)', { size: '1024x1024', quality: 'medium' }],
-        ['1024² high(7,024,亏 —— 成本 ¥0.504 > 售价 ¥0.274)', { size: '1024x1024', quality: 'high' }],
+        ['1024² high(7,024,亏 —— 成本 $0.504 > 售价 $0.274)', { size: '1024x1024', quality: 'high' }],
         ['1536×1024 high(5,488,亏)', { size: '1536x1024', quality: 'high' }],
         ['size=auto(gateMinCt 线会拒,全量线必须接)', { size: 'auto' }],
         ['2048² high(14,272,赚)', { size: '2048x2048', quality: 'high' }],

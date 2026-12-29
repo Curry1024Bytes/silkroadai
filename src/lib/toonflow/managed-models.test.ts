@@ -143,7 +143,7 @@ describe('managed Studio model relay', () => {
         const result = await call('models');
         const data = (await result.json()).data;
         expect(data.map((item: { id: string }) => item.id)).toEqual(['gpt-6.1-sol', 'gpt-image-2-1k', 'sd-2-mini']);
-        expect(data[1].price_label).toBe('¥1.25/张');
+        expect(data[1].price_label).toBe('$1.25/张');
         expect(loadPrices).toHaveBeenCalledTimes(1);
         expect(getOrCreateSystemToken).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
@@ -177,8 +177,8 @@ describe('managed Studio model relay', () => {
         });
         const { data } = await (await call('models')).json();
         expect(data).toHaveLength(2);
-        expect(data[0]).toMatchObject({ id, group_name: '特惠', price_label: expect.stringContaining('¥1/') });
-        expect(data[1]).toMatchObject({ id, group_name: '官方', price_label: expect.stringContaining('¥8/') });
+        expect(data[0]).toMatchObject({ id, group_name: '特惠', price_label: expect.stringContaining('$1/') });
+        expect(data[1]).toMatchObject({ id, group_name: '官方', price_label: expect.stringContaining('$8/') });
         expect(data[1].selection_id).not.toEqual(data[0].selection_id);
         expect((await call('chat/completions', { model: id })).status).toBe(409);
         const request = { model: data[1].selection_id, messages: [], stream: true };
@@ -211,7 +211,7 @@ describe('managed Studio model relay', () => {
         });
         const { data } = await (await callWorkspace('models')).json();
         expect(data).toHaveLength(2);
-        expect(data[1].price_label).toBe('¥3/张');
+        expect(data[1].price_label).toBe('$3/张');
         const body = {
             model: data[1].selection_id,
             prompt: 'demo',
@@ -532,9 +532,9 @@ describe('managed Studio model relay', () => {
             'gpt-image-2-1k',
         ]);
         for (const model of data) expect(model.modality).toBe('image');
-        expect(data[1].price_label).toContain('文本输入 ¥5 / 百万 token');
-        expect(data[1].price_label).toContain('输出 ¥30 / 百万 token');
-        expect(data[1].price_label).toContain('图片输入 ¥8 / 百万 token');
+        expect(data[1].price_label).toContain('文本输入 $5 / 百万 token');
+        expect(data[1].price_label).toContain('输出 $30 / 百万 token');
+        expect(data[1].price_label).toContain('图片输入 $8 / 百万 token');
     });
     it('submits the selected priced image model and reference image once with the original group key', async () => {
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map([['gpt-image-2.5-flare', { group: 'image' }]]));

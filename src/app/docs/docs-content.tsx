@@ -127,7 +127,7 @@ const AGENTS: AgentSection[] = [
     {
         id: 'api-models-catalog',
         label: '模型目录 · 程序化价格发现',
-        blurb: 'GET /v1/models 返回你 key 可用的模型 + silkroadai 元数据(显示名 / 厂商 / 类型 / 按档次 ¥ 价格)— 比价、选型、工具链集成。',
+        blurb: 'GET /v1/models 返回你 key 可用的模型 + silkroadai 元数据(显示名 / 厂商 / 类型 / 按档次 $ 价格)— 比价、选型、工具链集成。',
     },
     {
         id: 'api-key-inspect',
@@ -137,7 +137,7 @@ const AGENTS: AgentSection[] = [
     {
         id: 'api-usage',
         label: '用量与扣费查询 · 逐请求对账',
-        blurb: '响应里拿 token usage + request_id,GET /v1/usage 查每次调用实际扣了多少 ¥ — 单条对账 / 按时间段批量拉,程序化账单核对。',
+        blurb: '响应里拿 token usage + request_id,GET /v1/usage 查每次调用实际扣了多少 $ — 单条对账 / 按时间段批量拉,程序化账单核对。',
     },
     {
         id: 'api-batch',
@@ -147,7 +147,7 @@ const AGENTS: AgentSection[] = [
     {
         id: 'seedream-image',
         label: 'Seedream 5.0 Pro 生图 · 图层拆分',
-        blurb: '字节 Seedream 5.0 Pro — 文生 / 图生(≤10 参考图)/ 图层拆分(底图 + 透明 PNG 图层带坐标)/ 透明背景;OpenAI Images 兼容,按次计费 ¥0.17 起,需「seedream 5 pro」档 key。',
+        blurb: '字节 Seedream 5.0 Pro — 文生 / 图生(≤10 参考图)/ 图层拆分(底图 + 透明 PNG 图层带坐标)/ 透明背景;OpenAI Images 兼容,按次计费 $0.17 起,需「seedream 5 pro」档 key。',
     },
     {
         id: 'ark-native-video',
@@ -1134,7 +1134,7 @@ console.log(completion.choices[0].message.content);`}
                                         gemini-2.5-flash-image
                                     </td>
                                     <td className="px-4 py-3 text-ink align-top">~1024×1024(1K)</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.10 / 张</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.10 / 张</td>
                                     <td className="px-4 py-3 text-ink">入门,经济</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
@@ -1142,7 +1142,7 @@ console.log(completion.choices[0].message.content);`}
                                         gemini-3.1-flash-image-preview
                                     </td>
                                     <td className="px-4 py-3 text-navy align-top font-medium">2048×2048(2K)</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.20 / 张</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.20 / 张</td>
                                     <td className="px-4 py-3 text-ink">高速 + 高清</td>
                                 </tr>
                                 <tr>
@@ -1150,7 +1150,7 @@ console.log(completion.choices[0].message.content);`}
                                         gemini-3-pro-image-preview
                                     </td>
                                     <td className="px-4 py-3 text-navy align-top font-medium">4096×4096(4K)</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.50 / 张</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.50 / 张</td>
                                     <td className="px-4 py-3 text-ink">旗舰,最高画质</td>
                                 </tr>
                                 <tr>
@@ -1158,7 +1158,7 @@ console.log(completion.choices[0].message.content);`}
                                         gemini-3-pro-image-preview-2k
                                     </td>
                                     <td className="px-4 py-3 text-navy align-top font-medium">2048×2048(2K)</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.30 / 张</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.30 / 张</td>
                                     <td className="px-4 py-3 text-ink">旗舰画质 · 省钱 2K(比 4K 省 40%)</td>
                                 </tr>
                             </tbody>
@@ -1245,7 +1245,7 @@ curl ${OPENAI_BASE}/chat/completions \\
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             gemini-3-pro-image-preview-2k
                         </code>
-                        —— 锁定 2K 分辨率、<strong className="text-navy">¥0.30 / 张</strong>(比 4K 原型号省 40%),画质与
+                        —— 锁定 2K 分辨率、<strong className="text-navy">$0.30 / 张</strong>(比 4K 原型号省 40%),画质与
                         pro 旗舰同源。用法不变,把请求里的{' '}
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             model
@@ -1345,15 +1345,15 @@ for part in resp.candidates[0].content.parts:
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             gemini-3-pro-image-preview-2k
                         </code>{' '}
-                        = 2K ¥0.30,
+                        = 2K $0.30,
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             gemini-3-pro-image-preview
                         </code>{' '}
-                        = 4K ¥0.50。给 4K 的原型号传{' '}
+                        = 4K $0.50。给 4K 的原型号传{' '}
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             {`imageSize:"2K"`}
                         </code>{' '}
-                        出的是 2K 图,但仍<strong className="text-navy">按 4K 价 ¥0.50 计费</strong> —— 要省钱拿
+                        出的是 2K 图,但仍<strong className="text-navy">按 4K 价 $0.50 计费</strong> —— 要省钱拿
                         2K,直接用带{' '}
                         <code className="font-mono text-xs bg-surface px-1.5 py-0.5 rounded border border-brand-border text-navy">
                             -2k
@@ -1576,11 +1576,11 @@ curl ${OPENAI_BASE}/images/edits \\
                                 <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
                                     gemini-3-pro-image-preview-2k
                                 </code>
-                                (¥0.30);要最高清(印刷)→{' '}
+                                ($0.30);要最高清(印刷)→{' '}
                                 <code className="font-mono text-xs bg-paper-muted px-1.5 py-0.5 rounded border border-brand-border text-navy">
                                     gemini-3-pro-image-preview
                                 </code>
-                                (¥0.50,生成慢一倍)。
+                                ($0.50,生成慢一倍)。
                             </p>
                         </div>
                         <div className="rounded-lg border border-brand-border bg-surface px-4 py-3 text-sm">
@@ -2455,7 +2455,7 @@ while True:
                         网页。鉴权用你的 API Key(<code className="font-mono text-xs">sk-…</code>),和调用模型同一个。
                     </div>
 
-                    <p className="m-0 mb-2 text-sm font-medium text-navy">① 查余额(推荐,直接返回人民币)</p>
+                    <p className="m-0 mb-2 text-sm font-medium text-navy">① 查余额(推荐,直接返回平台 $ 余额)</p>
                     <CodeBlock language="bash">
                         {`curl ${OPENAI_BASE}/balance \\
   -H "Authorization: Bearer sk-…"`}
@@ -2463,17 +2463,16 @@ while True:
                     <CodeBlock language="json">
                         {`{
   "object": "balance",
-  "currency": "CNY",
-  "balance_cny": 268.46,
-  "used_cny": 951.54,
-  "balance_usd": 38.35
+  "currency": "USD",
+  "balance_usd": 268.46,
+  "used_usd": 951.54
 }`}
                     </CodeBlock>
                     <p className="m-0 mt-3 mb-2 text-xs text-minor-ink leading-relaxed">
-                        <code className="font-mono text-xs">balance_cny</code> = 可用余额(¥)·{' '}
-                        <code className="font-mono text-xs">used_cny</code> =
-                        累计消费(¥,已扣视频等失败任务的退款,与控制台「概览」一致)·{' '}
-                        <code className="font-mono text-xs">balance_usd</code> = 余额折算美元。
+                        <code className="font-mono text-xs">balance_usd</code> = 可用余额($)·{' '}
+                        <code className="font-mono text-xs">used_usd</code> =
+                        累计消费($,已扣视频等失败任务的退款,与控制台「概览」一致)。USD 表示平台 $ 额度，充值 1:1
+                        到账。旧 *_cny 字段保留兼容，数值相同。
                     </p>
 
                     <p className="m-0 mt-4 mb-2 text-sm font-medium text-navy">Python</p>
@@ -2485,7 +2484,7 @@ r = requests.get(
     headers={"Authorization": "Bearer sk-…"},
 )
 data = r.json()
-print(f"余额 ¥{data['balance_cny']} · 已用 ¥{data['used_cny']}")`}
+print(f"余额 \${data['balance_usd']} · 已用 \${data['used_usd']}")`}
                     </CodeBlock>
 
                     <p className="m-0 mt-4 mb-2 text-sm font-medium text-navy">
@@ -2493,18 +2492,18 @@ print(f"余额 ¥{data['balance_cny']} · 已用 ¥{data['used_cny']}")`}
                     </p>
                     <p className="m-0 mb-2 text-xs text-minor-ink leading-relaxed">
                         很多客户端 / 余额监控工具按 OpenAI 老接口查额度,我们也兼容。余额 ={' '}
-                        <code className="font-mono text-xs">hard_limit_usd − total_usage / 100</code>(单位美元)。
+                        <code className="font-mono text-xs">hard_limit_usd − total_usage / 100</code>(单位平台 $)。
                     </p>
                     <CodeBlock language="bash">
-                        {`# 总额度(美元)
+                        {`# 总额度(平台 $)
 curl ${OPENAI_BASE}/dashboard/billing/subscription \\
   -H "Authorization: Bearer sk-…"
-# → {"hard_limit_usd": 174.29, ...}
+# → {"hard_limit_usd": 1220.00, ...}
 
-# 已用(美分)
+# 已用(平台 $ 的百分之一)
 curl ${OPENAI_BASE}/dashboard/billing/usage \\
   -H "Authorization: Bearer sk-…"
-# → {"total_usage": 13593}   # = $135.93`}
+# → {"total_usage": 95154}   # = $951.54`}
                     </CodeBlock>
                     <p className="m-0 mt-3 mb-4 text-xs text-minor-ink leading-relaxed">
                         Key 无效 / 停用返 <code className="font-mono text-xs">401</code>。余额实时(约 60 秒缓存)。⚠️
@@ -2568,16 +2567,16 @@ curl ${OPENAI_BASE}/dashboard/billing/usage \\
                                         seedance-2.0-720
                                     </td>
                                     <td className="px-4 py-3 text-ink align-top">720P</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.60 / 秒</td>
-                                    <td className="px-4 py-3 text-ink align-top">¥6.00 / ¥9.00</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.60 / 秒</td>
+                                    <td className="px-4 py-3 text-ink align-top">$6.00 / $9.00</td>
                                 </tr>
                                 <tr>
                                     <td className="px-4 py-3 font-mono text-xs text-navy align-top">
                                         seedance-2.0-1080
                                     </td>
                                     <td className="px-4 py-3 text-ink align-top">1080P</td>
-                                    <td className="px-4 py-3 text-navy align-top font-medium">¥0.72 / 秒</td>
-                                    <td className="px-4 py-3 text-ink align-top">¥7.20 / ¥10.80</td>
+                                    <td className="px-4 py-3 text-navy align-top font-medium">$0.72 / 秒</td>
+                                    <td className="px-4 py-3 text-ink align-top">$7.20 / $10.80</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -2899,10 +2898,10 @@ for _ in range(120):  # 最多约 16 分钟
                                         分辨率
                                     </th>
                                     <th className="text-left px-4 py-2.5 text-xs font-semibold border-b border-brand-border">
-                                        文生 ¥/秒
+                                        文生 $/秒
                                     </th>
                                     <th className="text-left px-4 py-2.5 text-xs font-semibold border-b border-brand-border">
-                                        带图(-ref)¥/秒
+                                        带图(-ref)$/秒
                                     </th>
                                 </tr>
                             </thead>
@@ -2912,48 +2911,48 @@ for _ in range(120):  # 最多约 16 分钟
                                         dreamina-seedance-2-0-480p[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">480P</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.43</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.27</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.43</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.27</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy">
                                         dreamina-seedance-2-0-720p[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">720P</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.93</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.57</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.93</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.57</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy">
                                         dreamina-seedance-2-0-1080p[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">1080P</td>
-                                    <td className="px-4 py-2.5 text-navy">¥2.31</td>
-                                    <td className="px-4 py-2.5 text-navy">¥1.41</td>
+                                    <td className="px-4 py-2.5 text-navy">$2.31</td>
+                                    <td className="px-4 py-2.5 text-navy">$1.41</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy">
                                         dreamina-seedance-2-0-4k[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">4K</td>
-                                    <td className="px-4 py-2.5 text-navy">¥4.45</td>
-                                    <td className="px-4 py-2.5 text-navy">¥2.67</td>
+                                    <td className="px-4 py-2.5 text-navy">$4.45</td>
+                                    <td className="px-4 py-2.5 text-navy">$2.67</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy">
                                         dreamina-seedance-2-0-fast-480p[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">480P 快</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.35</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.20</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.35</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.20</td>
                                 </tr>
                                 <tr>
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy">
                                         dreamina-seedance-2-0-fast-720p[-ref]
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">720P 快</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.75</td>
-                                    <td className="px-4 py-2.5 text-navy">¥0.44</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.75</td>
+                                    <td className="px-4 py-2.5 text-navy">$0.44</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -3237,28 +3236,28 @@ for _ in range(120):  # 最多约 10 分钟
                                         分辨率
                                     </th>
                                     <th className="text-left px-4 py-2.5 text-xs font-semibold border-b border-brand-border">
-                                        无视频输入(文生 / 图生 / 首尾帧 / 多图)· 元/1M token
+                                        无视频输入(文生 / 图生 / 首尾帧 / 多图)· $/1M token
                                     </th>
                                     <th className="text-left px-4 py-2.5 text-xs font-semibold border-b border-brand-border">
-                                        含视频输入(参考视频)· 元/1M token
+                                        含视频输入(参考视频)· $/1M token
                                     </th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-3 text-ink align-top">720P</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥39.1</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥23.8</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$39.1</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$23.8</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-3 text-ink align-top">1080P</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥43.35</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥26.35</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$43.35</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$26.35</td>
                                 </tr>
                                 <tr>
                                     <td className="px-4 py-3 text-ink align-top">4K</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥22.1</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥13.6</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$22.1</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$13.6</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -3267,7 +3266,7 @@ for _ in range(120):  # 最多约 10 分钟
                         <strong className="text-navy">按实际 token 计费</strong>(以响应{' '}
                         <code className="font-mono text-xs">usage.completion_tokens</code> 为准,仅对成功出片扣费)。视频
                         token ≈ 分辨率 × 时长 —— 分辨率越高 / 视频越长,token 越多。示例:720P 5 秒 ≈ 10.9 万 token ≈{' '}
-                        <strong className="text-navy">¥4.26</strong>。模型 6 档:{' '}
+                        <strong className="text-navy">$4.26</strong>。模型 6 档:{' '}
                         <code className="font-mono text-xs">
                             seedance2.0-pro-{'{'}720p|1080p|4k{'}'}
                         </code>
@@ -3453,7 +3452,7 @@ for _ in range(120):  # 最多约 10 分钟
                             silkroadai
                         </code>{' '}
                         字段:显示名、厂商、类型、上下文窗口、
-                        <strong className="text-navy">按你 key 档次解析的 ¥ 价格</strong>。 比价、选型、给 litellm /
+                        <strong className="text-navy">按你 key 档次解析的 $ 价格</strong>。 比价、选型、给 litellm /
                         网关生成配置,都不用再人肉翻网页。OpenAI 官方 SDK 对多出来的字段自动忽略 —— 存量代码零改动。
                     </p>
                     <p className="m-0 mb-4 rounded-md border border-status-info-border bg-status-info-bg px-3 py-2 text-xs leading-relaxed text-status-info-text">
@@ -3484,9 +3483,10 @@ for _ in range(120):  # 最多约 10 分钟
     "context_window": 200000,
     "tier": "official",
     "pricing": {
-      "input_cny_per_1m": 34,
-      "output_cny_per_1m": 170,
-      "per_image_cny": null
+      "currency": "USD",
+      "input_usd_per_1m": 34,
+      "output_usd_per_1m": 170,
+      "per_image_usd": null
     }
   }
 }`}
@@ -3542,7 +3542,8 @@ for _ in range(120):  # 最多约 10 分钟
                                 <tr>
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy align-top">pricing</td>
                                     <td className="px-4 py-2.5 text-ink">
-                                        ¥ / 100 万 token(对话类 input / output)或 ¥ / 张(生图类 per_image_cny)。
+                                        $ / 100 万 token(对话类 input / output)或 $ / 张(生图类 per_image_usd)。旧版 cny
+                                        字段仍可用，金额与对应的 usd 字段相同。
                                         <strong className="text-navy">该档未定价 = null</strong>
                                         (不会拿别档价格充数);实际扣费以账单为准。
                                     </td>
@@ -3554,7 +3555,7 @@ for _ in range(120):  # 最多约 10 分钟
                     <CodeBlock language="bash">
                         {`curl -s ${OPENAI_BASE}/models -H "Authorization: Bearer sk-…" \\
   | jq -r '.data[] | select(.silkroadai.vision == true)
-      | "\\(.id)\\t¥\\(.silkroadai.pricing.input_cny_per_1m // "未定价")/1M in\\t¥\\(.silkroadai.pricing.output_cny_per_1m // "-")/1M out"'`}
+      | "\\(.id)\\t$\\(.silkroadai.pricing.input_usd_per_1m // "未定价")/1M in\\t$\\(.silkroadai.pricing.output_usd_per_1m // "-")/1M out"'`}
                     </CodeBlock>
                     <p className="m-0 mt-4 mb-2 text-sm font-medium text-navy">Python:选出最便宜的可对话模型</p>
                     <CodeBlock language="python">
@@ -3570,9 +3571,9 @@ chatable = [
     if m.get("silkroadai", {}).get("type") in ("chat", "vision")
     and m["silkroadai"].get("pricing")           # 该档有定价的才参与比价
 ]
-cheapest = min(chatable, key=lambda m: m["silkroadai"]["pricing"]["input_cny_per_1m"])
+cheapest = min(chatable, key=lambda m: m["silkroadai"]["pricing"]["input_usd_per_1m"])
 p = cheapest["silkroadai"]["pricing"]
-print(f'最便宜可对话模型: {cheapest["id"]}  ¥{p["input_cny_per_1m"]}/1M in, ¥{p["output_cny_per_1m"]}/1M out')`}
+print(f'最便宜可对话模型: {cheapest["id"]}  \${p["input_usd_per_1m"]}/1M in, \${p["output_usd_per_1m"]}/1M out')`}
                     </CodeBlock>
                     <p className="m-0 mt-6 mb-2 text-sm font-medium text-navy">常见问题</p>
                     <div className="rounded-lg overflow-hidden border border-brand-border bg-surface">
@@ -3647,13 +3648,13 @@ print(f'最便宜可对话模型: {cheapest["id"]}  ¥{p["input_cny_per_1m"]}/1M
     "model_limits_enabled": false,
     "model_limits": [],
     "account_balance": {
-      "balance_cny": 123.45,
-      "spent_cny": 67.89,
-      "currency": "CNY",
+      "balance_usd": 123.45,
+      "spent_usd": 67.89,
+      "currency": "USD",
       "stale": false
     },
     "key_usage": {
-      "recent_used_cny": 12.34,
+      "recent_used_usd": 12.34,
       "last_used_at": "2026-07-01T12:00:00.000Z",
       "source": "live"
     }
@@ -3693,7 +3694,7 @@ print(f'最便宜可对话模型: {cheapest["id"]}  ¥{p["input_cny_per_1m"]}/1M
                                         account_balance
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">
-                                        <strong className="text-navy">账户级</strong>余额与累计消费(¥)—— 预算在账户不在
+                                        <strong className="text-navy">账户级</strong>余额与累计消费($)—— 预算在账户不在
                                         key,同账户所有 key 查到的数值相同。
                                         <code className="font-mono text-xs">stale: true</code>{' '}
                                         表示计费源短暂不可达、数值可能滞后(监控脚本此时不要当实时值触发动作)。
@@ -3703,7 +3704,7 @@ print(f'最便宜可对话模型: {cheapest["id"]}  ¥{p["input_cny_per_1m"]}/1M
                                     <td className="px-4 py-2.5 font-mono text-xs text-navy align-top">key_usage</td>
                                     <td className="px-4 py-2.5 text-ink">
                                         本 key 的近期消费概览(best-effort,暂不可得时为 null):
-                                        <code className="font-mono text-xs">recent_used_cny</code> 是近期消费记录(最多约
+                                        <code className="font-mono text-xs">recent_used_usd</code> 是近期消费记录(最多约
                                         1000 条)的合计,<strong className="text-navy">是概览不是对账口径</strong>
                                         (对账以 portal /usage 与账单为准);
                                         <code className="font-mono text-xs">last_used_at</code>{' '}
@@ -3721,7 +3722,7 @@ print(f'最便宜可对话模型: {cheapest["id"]}  ¥{p["input_cny_per_1m"]}/1M
                     <CodeBlock language="python">
                         {`import requests
 
-THRESHOLD_CNY = 50
+THRESHOLD_USD = 50
 
 resp = requests.get("${OPENAI_BASE}/key", headers={"Authorization": "Bearer sk-…"})
 if resp.status_code == 503:
@@ -3732,10 +3733,10 @@ resp.raise_for_status()
 bal = resp.json()["data"]["account_balance"]
 if bal["stale"]:
     print("余额为滞后快照(stale),跳过本轮判断")
-elif bal["balance_cny"] < THRESHOLD_CNY:
-    print(f'⚠️ 余额仅 ¥{bal["balance_cny"]},请及时充值!')  # 接你的告警渠道
+elif bal["balance_usd"] < THRESHOLD_USD:
+    print(f'⚠️ 余额仅 \${bal["balance_usd"]},请及时充值!')  # 接你的告警渠道
 else:
-    print(f'余额充足: ¥{bal["balance_cny"]}')`}
+    print(f'余额充足: \${bal["balance_usd"]}')`}
                     </CodeBlock>
                     <p className="m-0 mt-6 mb-2 text-sm font-medium text-navy">常见问题</p>
                     <div className="rounded-lg overflow-hidden border border-brand-border bg-surface">
@@ -3748,7 +3749,7 @@ else:
                                     </td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
-                                    <td className="px-4 py-2.5 text-navy align-top">recent_used_cny 和后台对不上?</td>
+                                    <td className="px-4 py-2.5 text-navy align-top">recent_used_usd 和后台对不上?</td>
                                     <td className="px-4 py-2.5 text-ink">
                                         它是近期消费概览(约 60 秒缓存 + 记录条数有上限),长期高频使用的 key
                                         只反映最近一段;完整对账请看 portal /usage。
@@ -3916,8 +3917,7 @@ curl -s "${OPENAI_BASE}/usage?request_id=20260729103000123456789" \\
       "duration_ms": 3000,
       "usage": { "prompt_tokens": 12, "completion_tokens": 340, "total_tokens": 352 },
       "billing": "per_token",
-      "cost_cny": 0.023800,
-      "cost_usd": 0.003400,
+      "cost_usd": 0.023800,
       "quota": 11900,
       "content": "模型倍率 0.36,分组倍率 1.20,补全倍率 5.00"
     }
@@ -3932,11 +3932,11 @@ curl -s "${OPENAI_BASE}/usage?request_id=20260729103000123456789" \\
                         <table className="w-full border-collapse text-sm">
                             <tbody>
                                 <tr className="border-b border-brand-border">
-                                    <td className="px-4 py-2.5 font-mono text-xs text-navy align-top">cost_cny</td>
+                                    <td className="px-4 py-2.5 font-mono text-xs text-navy align-top">cost_usd</td>
                                     <td className="px-4 py-2.5 text-ink">
-                                        <strong className="text-navy">这一单实际扣的人民币</strong>(权威值,来自计费系统;
-                                        <code className="font-mono text-xs">cost_usd</code>{' '}
-                                        为按真实汇率折算的美元参考值)。
+                                        <strong className="text-navy">这一单实际扣的金额 ($)</strong>
+                                        (权威值,来自计费系统;
+                                        <code className="font-mono text-xs">cost_cny</code> 为等额兼容字段)。
                                         <code className="font-mono text-xs">type=refund</code> 的行为负数 = 退回
                                     </td>
                                 </tr>
@@ -3954,7 +3954,7 @@ curl -s "${OPENAI_BASE}/usage?request_id=20260729103000123456789" \\
                                         gpt-image 系),usage 就是计费依据;
                                         <code className="font-mono text-xs">per_call</code> = 按次计费(Gemini
                                         生图等固定单价),此时 token 数是上游噪声、仅供参考,以{' '}
-                                        <code className="font-mono text-xs">cost_cny</code> 为准
+                                        <code className="font-mono text-xs">cost_usd</code> 为准
                                     </td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
@@ -3996,14 +3996,14 @@ while True:
 
 by_model = {}
 for row in rows:
-    m = by_model.setdefault(row["model"], {"calls": 0, "cny": 0.0, "tokens": 0})
+    m = by_model.setdefault(row["model"], {"calls": 0, "usd": 0.0, "tokens": 0})
     m["calls"] += 1
-    m["cny"] += row["cost_cny"]
+    m["usd"] += row["cost_usd"]
     m["tokens"] += row["usage"]["total_tokens"]
 
-for model, s in sorted(by_model.items(), key=lambda kv: -kv[1]["cny"]):
-    print(f'{model}: {s["calls"]} 次 · {s["tokens"]} tokens · ¥{s["cny"]:.4f}')
-print(f'合计 ¥{sum(s["cny"] for s in by_model.values()):.4f}')`}
+for model, s in sorted(by_model.items(), key=lambda kv: -kv[1]["usd"]):
+    print(f'{model}: {s["calls"]} 次 · {s["tokens"]} tokens · \${s["usd"]:.4f}')
+print(f'合计 \${sum(s["usd"] for s in by_model.values()):.4f}')`}
                     </CodeBlock>
 
                     <p className="m-0 mt-6 mb-2 text-sm font-medium text-navy">常见问题</p>
@@ -4029,13 +4029,13 @@ print(f'合计 ¥{sum(s["cny"] for s in by_model.values()):.4f}')`}
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-2.5 text-navy align-top">
-                                        cost_cny 加总和余额变化对得上吗?
+                                        cost_usd 加总和余额变化对得上吗?
                                     </td>
                                     <td className="px-4 py-2.5 text-ink">
                                         对得上:<code className="font-mono text-xs">consume</code> 行合计 −{' '}
                                         <code className="font-mono text-xs">refund</code> 行合计 =
                                         账户净消费,与控制台「概览」和 <code className="font-mono text-xs">/v1/key</code>{' '}
-                                        的 spent_cny 同口径。
+                                        的 spent_usd 同口径。
                                     </td>
                                 </tr>
                                 <tr>
@@ -4582,20 +4582,20 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
                             <tbody>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-3 text-ink align-top">普通生图(文生 / 图生),每张</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥0.1683</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥0.3366</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$0.1683</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$0.3366</td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
                                     <td className="px-4 py-3 text-ink align-top">
                                         图层拆分,每张输出(底图 + 每个图层各算 1 张)
                                     </td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥0.0842</td>
-                                    <td className="px-4 py-3 text-navy font-medium align-top">¥0.1683</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$0.0842</td>
+                                    <td className="px-4 py-3 text-navy font-medium align-top">$0.1683</td>
                                 </tr>
                                 <tr>
                                     <td className="px-4 py-3 text-ink align-top">输入参考图</td>
                                     <td className="px-4 py-3 text-navy font-medium align-top" colSpan={2}>
-                                        第 1 张免费,第 2 张起每张 ¥0.0112
+                                        第 1 张免费,第 2 张起每张 $0.0112
                                     </td>
                                 </tr>
                             </tbody>
@@ -4603,7 +4603,7 @@ curl "${OPENAI_BASE}/files/file-yyyy/content" \\
                     </div>
                     <p className="m-0 mb-4 text-xs text-muted-ink leading-relaxed">
                         <code className="font-mono">n</code> 张 = n 次扣费;生成失败不扣费。 响应{' '}
-                        <code className="font-mono">usage.total_tokens</code> 即本次扣费的计费单位(500,000 = ¥1),
+                        <code className="font-mono">usage.total_tokens</code> 即本次扣费的计费单位(500,000 = $1),
                         <code className="font-mono">input_tokens</code> 为参考图费用、
                         <code className="font-mono">output_tokens</code> 为出图费用,可逐请求对账。
                     </p>

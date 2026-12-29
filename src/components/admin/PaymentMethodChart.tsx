@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { getPaymentTypeLabel, getPaymentMeta } from '@/lib/pay-utils';
 import type { Locale } from '@/lib/locale';
 
@@ -19,7 +20,7 @@ interface PaymentMethodChartProps {
 export default function PaymentMethodChart({ data, dark, locale = 'zh' }: PaymentMethodChartProps) {
     const title = locale === 'en' ? 'Payment Method Distribution' : '支付方式分布';
     const emptyText = locale === 'en' ? 'No data' : '暂无数据';
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = PLATFORM_MONEY.symbol;
 
     if (data.length === 0) {
         return (

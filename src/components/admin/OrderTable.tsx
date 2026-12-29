@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { getPaymentDisplayInfo, formatStatus, formatCreatedAt, getStatusBadgeClass } from '@/lib/pay-utils';
 import type { Locale } from '@/lib/locale';
 import { isPartnerFundingOrder } from '@/lib/order/partner-types';
@@ -45,7 +46,7 @@ export default function OrderTable({
     dark,
     locale = 'zh',
 }: OrderTableProps) {
-    const currency = '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const text =
         locale === 'en'
             ? {

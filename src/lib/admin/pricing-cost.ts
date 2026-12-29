@@ -207,12 +207,12 @@ const configShape = z
 export const pricingCostConfigSchema = configShape.superRefine((config, ctx) => {
     const issue = (path: Array<string | number>, message: string) => ctx.addIssue({ code: 'custom', path, message });
     if (config.currency === 'cny' && config.credits_per_cny !== 1) {
-        issue(['credits_per_cny'], '人民币报价的兑换比例须为 1，避免重复折算。');
+        issue(['credits_per_cny'], '平台 $ 报价的兑换比例须为 1，避免重复折算。');
     }
     if (config.video_unit !== undefined && config.basis !== 'video')
         issue(['video_unit'], '只有视频成本可以选择计量单位。');
     if (config.video_unit === 'million_tokens') {
-        if (config.currency !== 'cny') issue(['currency'], '按 token 计价的视频报价须使用人民币官方价。');
+        if (config.currency !== 'cny') issue(['currency'], '按 token 计价的视频报价须使用平台 $ 官方价。');
         if (config.retail_multiplier === undefined)
             issue(['retail_multiplier'], '按 token 计价的视频报价须填写售卖折扣。');
         config.variants.forEach((variant, index) => {
@@ -307,7 +307,7 @@ export const pricingCostConfigSchema = configShape.superRefine((config, ctx) => 
         if (retail.n > ZERO && round(retail, precision) === 0)
             issue(path, `售价小于当前支持的 ${precision} 位小数精度，不能保存成免费价格。`);
         if (compare(retail, decimal(PRICING_COST_MAX_RETAIL)) > 0)
-            issue(path, '售价超过支持范围（最高 ¥99,999,999.9999）。');
+            issue(path, '售价超过支持范围（最高 $99,999,999.9999）。');
     }
 });
 

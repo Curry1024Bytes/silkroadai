@@ -81,9 +81,9 @@ describe('landing page — general rendering (post-permanent-pricing)', () => {
         // applied 2026-05-22 round-2 prices: ChatGPT ¥0.2 / Claude ¥1.3 /
         // Gemini ¥0.5 per $1 官方等价额度.
         expect(html).toContain('海外模型 · 号池低价');
-        expect(html).toContain('¥0.2'); // ChatGPT
-        expect(html).toContain('¥1.3'); // Claude
-        expect(html).toContain('¥0.5'); // Gemini
+        expect(html).toContain('$0.2'); // ChatGPT
+        expect(html).toContain('$1.3'); // Claude
+        expect(html).toContain('$0.5'); // Gemini
         // 企业 / 合规渠道 card — 折扣 trio + 云厂商 label
         expect(html).toContain('企业 / 合规渠道 · 官方授权');
         expect(html).toContain('3.8 折'); // Azure OpenAI
@@ -221,11 +221,10 @@ describe('landing page — permanent ¥ pricing (post W8 D1.5, 2026-05-21)', () 
         const Page = await loadPage();
         const tree = await Page({ searchParams: Promise.resolve({}) });
         const html = renderToString(tree);
-        // W8 PR #68 — per-$1 等价额度定价 + "官方仅 X%" badge:
-        // ChatGPT ¥0.2/$1 = 官方 2.9%,Claude ¥1.3/$1 = 19%,Gemini ¥0.5/$1 = 7.3%
-        expect(html).toContain('官方仅 2.9%');
-        expect(html).toContain('官方仅 19%');
-        expect(html).toContain('官方仅 7.3%');
+        // Compare each listed amount directly to $1, even if it is above list.
+        expect(html).toContain('官方价的 20%');
+        expect(html).toContain('官方价的 130%');
+        expect(html).toContain('官方价的 50%');
         // No line-through anywhere in pricing
         expect(html).not.toMatch(/text-decoration:\s*line-through/);
     });
@@ -261,11 +260,11 @@ describe('landing page — English locale (feat/i18n-zh-en)', () => {
         expect(html).toContain('Open console →');
         expect(html).toContain('Get started in three steps');
         expect(html).toContain('Overseas models · Low-cost pool (default)');
-        expect(html).toContain('Only 2.9% of list'); // ChatGPT badge
+        expect(html).toContain('20% of list'); // ChatGPT badge
         expect(html).toContain('38% of list'); // Azure OpenAI 3.8 折
         expect(html).toContain('Vertex AI / t3 pool');
         // Prices + the structural assertions from the zh suite still hold.
-        expect(html).toContain('¥0.2');
+        expect(html).toContain('$0.2');
         expect(html).toMatch(/href="\/portal\/register"/);
         expect(html).toContain('claude-sonnet-4-6');
         // Nothing Chinese remains once the 中文/EN switcher (whose zh button is

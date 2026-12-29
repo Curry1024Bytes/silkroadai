@@ -223,7 +223,7 @@ function PricingReferencePickerSession({
             <p className="text-xs leading-relaxed opacity-75">
                 {en
                     ? 'LiteLLM base reference prices in USD per million tokens. Confirm the supplier uses these base prices before filling them in.'
-                    : 'LiteLLM 基础参考价，单位为美元／百万 token。确认上游使用这组基础价格后即可填入。'}
+                    : 'LiteLLM 基础参考价，单位为 $／百万 token。确认上游使用这组基础价格后即可填入。'}
             </p>
             <div className="flex flex-wrap items-end gap-2">
                 <label className="block min-w-0 flex-1 space-y-1.5 text-sm">

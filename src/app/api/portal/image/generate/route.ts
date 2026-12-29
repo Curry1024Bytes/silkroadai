@@ -42,6 +42,7 @@ import { SUPPORT_WECHAT } from '@/lib/public-config';
 import { getOrCreateSystemToken, PortalSystemTokenError } from '@/lib/newapi/system-token';
 import { resolveModelGroup } from '@/lib/chat/model-groups';
 import {
+    estimateImageCost,
     findImageModel,
     IMAGE_COUNT_MAX,
     IMAGE_COUNT_MIN,
@@ -49,7 +50,7 @@ import {
     IMAGE_SIZES,
     sizeToAspectRatio,
 } from '@/lib/image-gen/models';
-import { cnyToQuota, REAL_USD_TO_CNY } from '@/lib/newapi/quota-units';
+import { cnyToQuota } from '@/lib/newapi/quota-units';
 import { extractB64Images } from '@/lib/image-gen/extract-b64';
 import { imageKey, uploadImage, getPublicUrl } from '@/lib/r2/client';
 import { record as recordAnalytics } from '@/lib/analytics/recorder';
@@ -208,7 +209,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // they're about to spend. Drift > 10% means the table needs a
     // refresh (PR-T1 Phase 3 brief).
     const modelInfo = findImageModel(model)!;
-    const costUsdPreview = modelInfo.pricePerImageUsd * count;
+    const costUsdPreview = estimateImageCost(modelInfo.pricePerImageUsd, count);
 
     // Resolve the live new-api group serving this model. The legacy registry
     // used to pin gpt-image-2 to image2/ch36 and send everything else through
@@ -412,11 +413,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             count,
             r2_keys: uploadResults.map((u) => u.key),
             cost_usd: costUsdPreview.toFixed(6),
-            // new-api charged this many raw quota units; we don't have
-            // the exact number from the response (it's logged in
-            // /api/log/), so we record the preview: 真$ → 真¥ → 当前
-            // 标尺的 quota(env 推导,计价单位迁移前后都对)。
-            quota_consumed: BigInt(cnyToQuota(costUsdPreview * REAL_USD_TO_CNY)),
+            // Preview only, in platform units. The actual charge is recorded by new-api.
+            quota_consumed: BigInt(cnyToQuota(costUsdPreview)),
             is_favorite: false,
             is_deleted: false,
             created_at: now,
@@ -446,7 +444,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         id: created.id,
         image_urls: uploadResults.map((u) => u.url),
         cost_usd: costUsdPreview,
-        quota_consumed: cnyToQuota(costUsdPreview * REAL_USD_TO_CNY),
+        quota_consumed: cnyToQuota(costUsdPreview),
         created_at: created.created_at.toISOString(),
         expires_at: created.expires_at?.toISOString() ?? null,
     });

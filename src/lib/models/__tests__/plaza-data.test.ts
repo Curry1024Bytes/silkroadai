@@ -292,7 +292,6 @@ describe('Portal plaza data boundary', () => {
     });
     it('projects only applicable published prices and fills absent metadata without overriding native fields', async () => {
         editions.mockResolvedValue({
-            usdCny: null,
             editions: new Map([
                 [
                     'gpt-5.5',
@@ -324,7 +323,6 @@ describe('Portal plaza data boundary', () => {
     });
     it('shares only matching public reference items and computes savings against each partner’s retail quote', async () => {
         editions.mockResolvedValue({
-            usdCny: 2,
             editions: new Map([
                 [
                     'gpt-5.5',
@@ -340,8 +338,8 @@ describe('Portal plaza data boundary', () => {
             ]),
         });
         for (const [tenantId, sale, saving] of [
-            ['partner-a', 2, 80],
-            ['partner-b', 5, 50],
+            ['partner-a', 2, 60],
+            ['partner-b', 5, 0],
         ] as const) {
             const quote = { input_cny_per_1m: sale, output_cny_per_1m: null, per_image_cny: null };
             loadCatalog.mockResolvedValueOnce({
@@ -358,7 +356,7 @@ describe('Portal plaza data boundary', () => {
             expect(portal.reference?.rates).toEqual({ 'token::input': 5 });
             expect(portal.reference?.sources).toEqual({ 'token::input': 'both' });
             expect(compareCell(saleCells(portal.pricesByTier.retail!, false)[0], portal.reference!)).toMatchObject({
-                cny: 10,
+                rate: 5,
                 saving,
             });
             expect(JSON.stringify(data)).not.toMatch(/internal-actor|77777|token::output|200,000/);

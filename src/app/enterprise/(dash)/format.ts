@@ -14,13 +14,13 @@ function toNum(v: NumLike): number {
 
 export function fmtCny(v: NumLike | null | undefined): string {
     if (v == null) return '—';
-    return `¥${toNum(v).toFixed(2)}`;
+    return `$${toNum(v).toFixed(2)}`;
 }
 
 /** 精确 ¥(计费明细用,留 4 位小数展示单笔小额)。 */
 export function fmtCnyPrecise(v: NumLike | null | undefined): string {
     if (v == null) return '—';
-    return `¥${toNum(v).toFixed(4)}`;
+    return `$${toNum(v).toFixed(4)}`;
 }
 
 export function fmtTokens(v: bigint | number | null | undefined): string {

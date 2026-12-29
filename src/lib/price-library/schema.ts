@@ -1,3 +1,4 @@
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { z } from 'zod';
 import type { Cell, Rates } from './specs';
 
@@ -61,7 +62,6 @@ export type Overview = {
     version: number;
     automatic: boolean;
     autoPublish: boolean;
-    usdCny: number | null;
     checkedAt: string | null;
     fetchedAt: string | null;
     error: string | null;
@@ -76,15 +76,18 @@ export const command = z.discriminatedUnion('action', [
             version,
             automatic: z.boolean(),
             autoPublish: z.boolean().optional(),
-            usdCny: z
-                .number()
-                .min(0.00000001)
-                .max(1000)
-                .refine((v) => Number(v.toFixed(8)) === v)
-                .nullable(),
         })
         .strict(),
-    z.object({ action: z.literal('publish'), version, slug, currency, rates, confirmed: z.literal(true) }).strict(),
+    z
+        .object({
+            action: z.literal('publish'),
+            version,
+            slug,
+            currency: z.literal(PLATFORM_MONEY.currency),
+            rates,
+            confirmed: z.literal(true),
+        })
+        .strict(),
     z
         .object({
             action: z.literal('batch'),

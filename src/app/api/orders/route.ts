@@ -87,8 +87,8 @@ export async function POST(request: NextRequest) {
                     {
                         error:
                             effectiveMax > 0
-                                ? `充值金额需在 ${effectiveMin} - ${effectiveMax} 之间`
-                                : `充值金额至少为 ${effectiveMin} 元`,
+                                ? `充值金额需在 $${effectiveMin} - $${effectiveMax} 之间`
+                                : `充值金额至少为 $${effectiveMin}`,
                     },
                     { status: 400 },
                 );

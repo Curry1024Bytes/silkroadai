@@ -116,7 +116,7 @@ describe('GET /api/admin/customers/[id]/logs-export', () => {
         // BOM(EF BB BF)让 Excel 双击打开识别 UTF-8;res.text() 会剥 BOM,须按字节断言
         expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
         const text = new TextDecoder().decode(bytes);
-        expect(text).toContain('时间(北京),模型,输入tokens,输出tokens,耗时(秒),消耗quota,消耗(¥)');
+        expect(text).toContain('时间(北京),模型,输入tokens,输出tokens,耗时(秒),消耗quota,消耗($)');
         expect(text).toContain('2026-07-01 12:00:00,gpt-image-2,10,20,3,500000,1.0000');
         expect(text).toContain('"a,b"');
         // 内部字段绝不能出现

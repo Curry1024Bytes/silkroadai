@@ -49,7 +49,6 @@ export type Reference = {
     rates: Rates;
     sources: Record<string, Source>;
     reviewedAt: string;
-    usdCny: number | null;
 };
 export function unitName(unit: Unit, en = false) {
     return units[unit][Number(en)];
@@ -140,10 +139,9 @@ export function saleCells(p: TierPricing, image: boolean, dynamicExpression = fa
 export function compareCell(cell: Cell, ref: Reference) {
     const rate = ref.rates[cell.key];
     if (rate == null) return null;
-    const fx = ref.currency === 'CNY' ? 1 : ref.usdCny;
-    const cny = fx == null ? null : rate * fx;
-    const saving = cell.dynamic || !cny ? null : (1 - cell.sale / cny) * 100;
-    return { rate, cny, saving, source: ref.sources[cell.key] };
+    // Older editions use legacy currency metadata; their stored numbers are already platform units.
+    const saving = cell.dynamic || !rate ? null : (1 - cell.sale / rate) * 100;
+    return { rate, saving, source: ref.sources[cell.key] };
 }
 export function savingsLabel(value: number, en = false) {
     const amount = Math.abs(value);

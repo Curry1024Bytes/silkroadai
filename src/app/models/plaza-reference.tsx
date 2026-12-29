@@ -37,7 +37,6 @@ export function PlazaReference({
         first != null &&
         items.length === cells.length &&
         items.every((i) => i.saving != null && Math.abs(i.saving - first) < 1e-7);
-    const usd = reference.currency === 'USD';
     const sources = [...new Set(items.map((i) => i.source))];
     const reviewed = new Date(reference.reviewedAt).toLocaleString(en ? 'en-US' : 'zh-CN', {
         timeZone: 'Asia/Shanghai',
@@ -76,7 +75,7 @@ export function PlazaReference({
             </summary>
             <div className="px-4 pb-3 sm:px-5">
                 <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
-                    {items.map(({ cell, rate, cny, saving, source }) => (
+                    {items.map(({ cell, rate, saving, source }) => (
                         <div
                             className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-blue-100/80 py-2"
                             key={cell.key}
@@ -85,11 +84,7 @@ export function PlazaReference({
                                 {cellName(cell, en)} <span className="text-slate-500">/ {unitName(cell.unit, en)}</span>
                             </span>
                             <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
-                                <b>
-                                    {usd ? '$' : '¥'}
-                                    {amount(rate)}
-                                </b>
-                                {usd && cny != null && <span>≈ ¥{amount(cny)}</span>}
+                                <b>${amount(rate)}</b>
                                 {!uniform && saving != null && (
                                     <strong className={saving < 0 ? 'text-amber-700' : 'text-emerald-700'}>
                                         {savingsLabel(saving, en)}
@@ -107,11 +102,6 @@ export function PlazaReference({
                     <span>
                         {en ? 'Checked' : '核对时间'} {reviewed} (UTC+8)
                     </span>
-                    {usd && reference.usdCny != null && (
-                        <span>
-                            {en ? 'Display rate' : '展示汇率'} $1 ≈ ¥{reference.usdCny}
-                        </span>
-                    )}
                 </div>
             </div>
         </details>

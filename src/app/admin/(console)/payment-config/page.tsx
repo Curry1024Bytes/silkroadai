@@ -775,7 +775,6 @@ function PaymentConfigContent() {
                             value={rcSuffix}
                             onChange={(e) => setRcSuffix(e.target.value)}
                             className={inputCls}
-                            placeholder="CNY"
                         />
                     </div>
                     <div>
@@ -783,7 +782,9 @@ function PaymentConfigContent() {
                         <div
                             className={`rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-slate-600 bg-slate-700 text-slate-300' : 'border-slate-300 bg-slate-50 text-slate-600'}`}
                         >
-                            {`${rcPrefix.trim() || 'LLmRoute'} 100 ${rcSuffix.trim() || 'CNY'}`.trim()}
+                            {rcPrefix.trim() || rcSuffix.trim()
+                                ? `${rcPrefix.trim()} 100 ${rcSuffix.trim()}`.trim()
+                                : 'LLmRoute 充值 100'}
                         </div>
                     </div>
                 </div>
@@ -1115,7 +1116,7 @@ function PaymentConfigContent() {
                                                                                     <span
                                                                                         className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
                                                                                     >
-                                                                                        {t.todayAmount}: ¥
+                                                                                        {t.todayAmount}: $
                                                                                         {inst.todayAmount}
                                                                                     </span>
                                                                                 )}

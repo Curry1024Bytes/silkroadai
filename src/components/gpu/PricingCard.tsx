@@ -28,7 +28,7 @@ function formatPriceRange(sku: GpuSku): React.ReactNode {
     if (from === null && to === null) {
         return <span className="text-2xl font-semibold text-navy">{sku.customLabel ?? '—'}</span>;
     }
-    const fmt = (n: number) => `¥${n.toLocaleString('zh-CN')}`;
+    const fmt = (n: number) => `$${n.toLocaleString('zh-CN')}`;
     return (
         <span>
             <span className="text-xs text-minor-ink mr-1">{t('pricing_card_monthly_unit')}</span>

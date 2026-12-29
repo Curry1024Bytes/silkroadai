@@ -219,11 +219,14 @@ describe('customer official-pricing API contract', () => {
             tier_key: 'sd',
             model_id: MODEL,
             currency: 'USD',
-            fx: 7.2,
+            fx: 1,
             source_note: '官方价目表 2026-11-19',
             expected_version: 'v1',
             cells: [{ key: 'input', price: 2 }],
         };
+        expect((await POST(req({ ...reference, fx: 7.2 }), params)).status).toBe(400);
+        expect((await POST(req({ ...reference, currency: 'CNY' }), params)).status).toBe(400);
+        expect(m.reference).not.toHaveBeenCalled();
         const response = await POST(req(reference), params);
         expect(response.status).toBe(200);
         expect(m.reference).toHaveBeenCalledWith(CUSTOMER, 'admin-a', reference);

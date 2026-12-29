@@ -106,8 +106,8 @@ function fixedPriceLabel(price: TierPricing, en: boolean): string {
     const amount = details?.mode === 'media' ? details.default_price : price.per_image_cny;
     if (amount == null) return '—';
     const [unit] = tariffUnits(price);
-    if (unit === 'second') return `¥${fmtCny(amount)} / ${en ? 'second' : '秒'}`;
-    if (unit === 'call') return `¥${fmtCny(amount)} / ${en ? 'request' : '次'}`;
+    if (unit === 'second') return `$${fmtCny(amount)} / ${en ? 'second' : '秒'}`;
+    if (unit === 'call') return `$${fmtCny(amount)} / ${en ? 'request' : '次'}`;
     return '—';
 }
 
@@ -435,12 +435,12 @@ function VendorPriceSection({ block, m, locale }: { block: VendorBlock; m: Prici
                                         </td>
                                         <td className="py-2.5 pr-4 text-right text-navy tabular-nums">
                                             {row.price.input_cny_per_1m != null
-                                                ? `¥${fmtCny(row.price.input_cny_per_1m)}`
+                                                ? `$${fmtCny(row.price.input_cny_per_1m)}`
                                                 : '—'}
                                         </td>
                                         <td className="py-2.5 pr-4 text-right text-navy tabular-nums">
                                             {row.price.output_cny_per_1m != null
-                                                ? `¥${fmtCny(row.price.output_cny_per_1m)}`
+                                                ? `$${fmtCny(row.price.output_cny_per_1m)}`
                                                 : '—'}
                                         </td>
                                         <td className="py-2.5 text-right text-navy tabular-nums">
@@ -525,16 +525,16 @@ function TieredPriceTable({
                     {details.tiers.map((tier) => (
                         <tr key={tier.name} className="border-t border-brand-border/60">
                             <td className="py-2 pr-3">{tieredPricingConditionLabel(tier, en)}</td>
-                            <td className="py-2 pr-3 text-right tabular-nums">¥{fmtCny(tier.rates.input)}</td>
-                            <td className="py-2 pr-3 text-right tabular-nums">¥{fmtCny(tier.rates.output)}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">${fmtCny(tier.rates.input)}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">${fmtCny(tier.rates.output)}</td>
                             <td className="py-2 text-right tabular-nums">
-                                {tier.rates.cache_read === null ? t.notListed : `¥${fmtCny(tier.rates.cache_read)}`}
+                                {tier.rates.cache_read === null ? t.notListed : `$${fmtCny(tier.rates.cache_read)}`}
                             </td>
                             {hasAudioInput && (
                                 <td className="py-2 pl-3 text-right tabular-nums">
                                     {tier.rates.audio_input == null
                                         ? t.notListed
-                                        : `¥${fmtCny(tier.rates.audio_input)}`}
+                                        : `$${fmtCny(tier.rates.audio_input)}`}
                                 </td>
                             )}
                             {hasWrite && (
@@ -542,17 +542,17 @@ function TieredPriceTable({
                                     <td className="py-2 pl-3 text-right tabular-nums">
                                         {tier.rates.cache_write === null
                                             ? t.notListed
-                                            : `¥${fmtCny(tier.rates.cache_write)}`}
+                                            : `$${fmtCny(tier.rates.cache_write)}`}
                                     </td>
                                     <td className="py-2 pl-3 text-right tabular-nums">
                                         {tier.rates.cache_write_1h === null
                                             ? t.notListed
-                                            : `¥${fmtCny(tier.rates.cache_write_1h)}`}
+                                            : `$${fmtCny(tier.rates.cache_write_1h)}`}
                                     </td>
                                     <td className="py-2 pl-3 text-right tabular-nums">
                                         {tier.rates.cache_write_12h == null
                                             ? t.notListed
-                                            : `¥${fmtCny(tier.rates.cache_write_12h)}`}
+                                            : `$${fmtCny(tier.rates.cache_write_12h)}`}
                                     </td>
                                 </>
                             )}

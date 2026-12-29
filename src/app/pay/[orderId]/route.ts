@@ -310,7 +310,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         if (prefix || suffix) {
             subject = `${prefix || ''} ${payAmount.toFixed(2)} ${suffix || ''}`.trim();
         } else {
-            subject = `Sub2API ${payAmount.toFixed(2)} CNY`;
+            subject = `LLmRoute 充值 ${payAmount.toFixed(2)}`;
         }
     }
 

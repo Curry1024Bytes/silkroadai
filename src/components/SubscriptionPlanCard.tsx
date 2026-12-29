@@ -84,10 +84,10 @@ export function PlanInfoDisplay({ plan, isDark, locale }: { plan: PlanInfo; isDa
                         <span
                             className={['text-sm line-through', isDark ? 'text-slate-500' : 'text-slate-400'].join(' ')}
                         >
-                            ¥{plan.originalPrice}
+                            ${plan.originalPrice}
                         </span>
                     )}
-                    <span className={['text-3xl font-bold', accentCls].join(' ')}>¥{plan.price}</span>
+                    <span className={['text-3xl font-bold', accentCls].join(' ')}>${plan.price}</span>
                     <span className={['text-sm', isDark ? 'text-slate-400' : 'text-slate-500'].join(' ')}>
                         {periodSuffix}
                     </span>

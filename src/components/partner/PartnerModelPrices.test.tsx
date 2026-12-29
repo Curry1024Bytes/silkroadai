@@ -228,13 +228,13 @@ describe('shared wholesale pricing editor', () => {
             const price = retail ? '零售价' : '批发价';
             change(expand(side), `Group ${retail ? '零售' : '采购'}加价 (%)`, '20');
             const tree = render(side);
-            expect(input(tree, `${price} A Group 整模型 (元/次)`).value).toBe('30');
+            expect(input(tree, `${price} A Group 整模型 ($/次)`).value).toBe('30');
             collectControls(tree, 'button')
                 .find((props) => props['aria-label'] === `恢复跟随分组 ${price} A Group 整模型`)
                 ?.onClick?.();
             const restored = render(side);
-            expect(input(restored, `${price} A Group 整模型 (元/次)`).placeholder).toBe('12');
-            expect(input(restored, `${price} B Group 整模型 (元/次)`).value).toBe('30');
+            expect(input(restored, `${price} A Group 整模型 ($/次)`).placeholder).toBe('12');
+            expect(input(restored, `${price} B Group 整模型 ($/次)`).value).toBe('30');
             expect((await save(restored)).prices).toEqual([
                 { group_key: 'group', model: 'A', condition: '', ratio: null },
             ]);
@@ -276,9 +276,9 @@ describe('shared wholesale pricing editor', () => {
             }),
         ]);
         const tree = expand();
-        const whole = '批发价 Video Group 整模型 (元/百万 token)';
-        const first = '批发价 Video Group 480p (元/百万 token)';
-        const second = '批发价 Video Group 720p (元/百万 token)';
+        const whole = '批发价 Video Group 整模型 ($/百万 token)';
+        const first = '批发价 Video Group 480p ($/百万 token)';
+        const second = '批发价 Video Group 720p ($/百万 token)';
         expect(input(tree, whole).value).toBe('30');
         expect(input(tree, first).value).toBe('20');
         expect(input(tree, second).placeholder).toBe('30');
@@ -307,11 +307,11 @@ describe('shared wholesale pricing editor', () => {
             model('Fixed picture', 'image', { base_prices: [{ key: 'call', label: '', amount: 2, unit: 'call' }] }),
         ]);
         const tree = expand();
-        change(tree, '批发价 Second Group 整模型 (元/秒)', '1.25');
-        change(tree, '批发价 Request Group 整模型 (元/次)', '0.5');
-        change(tree, '批发价 Picture Group 整模型 (元/次)', '0.3');
-        change(tree, '批发价 Picture Group 1K (元/次)', '0.2');
-        change(tree, '批发价 Fixed picture Group 整模型 (元/次)', '1');
+        change(tree, '批发价 Second Group 整模型 ($/秒)', '1.25');
+        change(tree, '批发价 Request Group 整模型 ($/次)', '0.5');
+        change(tree, '批发价 Picture Group 整模型 ($/次)', '0.3');
+        change(tree, '批发价 Picture Group 1K ($/次)', '0.2');
+        change(tree, '批发价 Fixed picture Group 整模型 ($/次)', '1');
         expect(await save(render())).toEqual({
             prices: [
                 { group_key: 'group', model: 'Second', condition: '', price_cny_per_second: 1.25 },
@@ -354,11 +354,11 @@ describe('shared wholesale pricing editor', () => {
         const tree = expand();
         change(tree, 'Group 采购加价 (%)', '10');
         const edited = render();
-        expect(input(edited, '批发价 Inherited Group 整模型 (元/次)').placeholder).toBe('1.1');
-        expect(input(edited, '批发价 Override Group 整模型 (元/次)').value).toBe('3');
-        change(edited, '批发价 Override Group 整模型 (元/次)', '');
+        expect(input(edited, '批发价 Inherited Group 整模型 ($/次)').placeholder).toBe('1.1');
+        expect(input(edited, '批发价 Override Group 整模型 ($/次)').value).toBe('3');
+        change(edited, '批发价 Override Group 整模型 ($/次)', '');
         const cleared = render();
-        expect(input(cleared, '批发价 Override Group 整模型 (元/次)').placeholder).toBe('1.1');
+        expect(input(cleared, '批发价 Override Group 整模型 ($/次)').placeholder).toBe('1.1');
         expect(await save(cleared)).toEqual({
             prices: [{ group_key: 'group', model: 'Override', condition: '', ratio: null }],
             group_purchase_markups: [{ group_key: 'group', markup_percent: 10 }],
@@ -373,7 +373,7 @@ describe('shared wholesale pricing editor', () => {
             model('Legacy', 'call', { cells: [cell('', null, { wholesale_ratio: 2 })] }),
         ]);
         const tree = expand();
-        const label = '批发价 Request Group 整模型 (元/次)';
+        const label = '批发价 Request Group 整模型 ($/次)';
         change(tree, label, '1.00');
         expect(saveButton(render()).disabled).toBe(true);
         change(tree, label, '201');
@@ -381,7 +381,7 @@ describe('shared wholesale pricing editor', () => {
         change(tree, label, '0.123456789');
         expect(saveButton(render()).disabled).toBe(true);
         change(tree, label, '1');
-        change(tree, '批发价 Legacy Group 整模型 (元/次)', '4.00');
+        change(tree, '批发价 Legacy Group 整模型 ($/次)', '4.00');
         expect(await save(render())).toEqual({
             prices: [{ group_key: 'group', model: 'Legacy', condition: '', price_cny_per_call: 4 }],
         });
@@ -416,9 +416,9 @@ describe('shared wholesale pricing editor', () => {
         ]);
         const tree = expand('retail');
         change(tree, 'Group 零售加价 (%)', '20');
-        expect(input(render('retail'), '零售价 Video Group 整模型 (元/秒)').placeholder).toBe('0.24');
-        expect(input(render('retail'), '零售价 Image Group 整模型 (元/次)').placeholder).toBe('0.96');
-        change(render('retail'), '零售价 Video Group 整模型 (元/秒)', '0.25');
+        expect(input(render('retail'), '零售价 Video Group 整模型 ($/秒)').placeholder).toBe('0.24');
+        expect(input(render('retail'), '零售价 Image Group 整模型 ($/次)').placeholder).toBe('0.96');
+        change(render('retail'), '零售价 Video Group 整模型 ($/秒)', '0.25');
         expect(await save(render('retail'))).toEqual({
             prices: [{ group_key: 'group', model: 'Video', condition: '', price_cny_per_second: 0.25 }],
             group_retail_markups: [{ group_key: 'group', markup_percent: 20 }],
@@ -510,7 +510,7 @@ describe('shared wholesale pricing editor', () => {
             }),
         ]);
         const tree = expand();
-        const conditionLabel = '批发价 Video Group 480p (元/百万 token)';
+        const conditionLabel = '批发价 Video Group 480p ($/百万 token)';
         expect(input(tree, conditionLabel).placeholder).toBe('—');
         const clear = collectControls(tree, 'button').find((props) => props.children === '清除旧计价单位单价');
         expect(clear).toBeDefined();
@@ -572,6 +572,6 @@ describe('shared wholesale pricing editor', () => {
         collectControls(render('wholesale', options), 'button')
             .find((props) => props['aria-label']?.startsWith('Group 单模型定价'))
             ?.onClick?.();
-        expect(input(render('wholesale', options), '自用价 Video Group 整模型 (元/秒)').placeholder).toBe('0.2');
+        expect(input(render('wholesale', options), '自用价 Video Group 整模型 ($/秒)').placeholder).toBe('0.2');
     });
 });

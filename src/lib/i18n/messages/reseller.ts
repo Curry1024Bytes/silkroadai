@@ -49,7 +49,7 @@ export const resellerMessages = defineMessages(
             bullets: [
                 '开放注册,任意已登录用户可一键加入,无审核',
                 '注册后自动生成默认邀请码,可创建最多 10 个自定义码',
-                '客户充值后 14 天确认,每月可申请结算,单次满 ¥100 起结',
+                '客户充值后 14 天确认,每月可申请结算,单次满 $100 起结',
             ],
         },
         join: {
@@ -71,7 +71,7 @@ export const resellerMessages = defineMessages(
                 },
                 {
                     title: '三档费率',
-                    body: 'Bronze 10%(累计 GMV ≤ ¥1 万)/ Silver 15%(¥1 万 - ¥10 万)/ Gold 20%(> ¥10 万);累计达标后逐档升级,已结算佣金不补差。',
+                    body: 'Bronze 10%(累计 GMV ≤ $1 万)/ Silver 15%($1 万 - $10 万)/ Gold 20%(> $10 万);累计达标后逐档升级,已结算佣金不补差。',
                 },
                 {
                     title: '归因期',
@@ -79,7 +79,7 @@ export const resellerMessages = defineMessages(
                 },
                 {
                     title: '结算周期',
-                    body: '客户充值满 14 天进入 confirmed 状态;每月可申请结算,单次满 ¥100 起结。',
+                    body: '客户充值满 14 天进入 confirmed 状态;每月可申请结算,单次满 $100 起结。',
                 },
                 {
                     title: '结算方式',
@@ -262,7 +262,7 @@ export const resellerMessages = defineMessages(
             bullets: [
                 'Open enrollment — any logged-in user can join in one click, no review',
                 'A default invite code is generated on join; create up to 10 custom codes',
-                'Commissions confirm 14 days after a customer tops up; request a payout monthly, ¥100 minimum per payout',
+                'Commissions confirm 14 days after a customer tops up; request a payout monthly, $100 minimum per payout',
             ],
         },
         join: {
@@ -284,7 +284,7 @@ export const resellerMessages = defineMessages(
                 },
                 {
                     title: 'Three tiers',
-                    body: 'Bronze 10% (total GMV ≤ ¥10k) / Silver 15% (¥10k – ¥100k) / Gold 20% (> ¥100k). You move up a tier once the threshold is reached; commissions already paid out are not topped up.',
+                    body: 'Bronze 10% (total GMV ≤ $10k) / Silver 15% ($10k – $100k) / Gold 20% (> $100k). You move up a tier once the threshold is reached; commissions already paid out are not topped up.',
                 },
                 {
                     title: 'Attribution window',
@@ -292,7 +292,7 @@ export const resellerMessages = defineMessages(
                 },
                 {
                     title: 'Settlement cycle',
-                    body: 'A commission becomes confirmed 14 days after the customer tops up. Payouts can be requested monthly, ¥100 minimum per payout.',
+                    body: 'A commission becomes confirmed 14 days after the customer tops up. Payouts can be requested monthly, $100 minimum per payout.',
                 },
                 {
                     title: 'Payout method',

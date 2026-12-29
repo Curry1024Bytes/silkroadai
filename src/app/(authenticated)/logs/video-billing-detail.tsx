@@ -185,7 +185,7 @@ function DetailList({ items }: { items: Array<[string, ReactNode]> }) {
 }
 
 const money = (value: number) => formatSignedCny(value, { perCall: true });
-const unitMoney = (value: number) => `¥${value.toLocaleString('en-US', { maximumFractionDigits: 6 })}`;
+const unitMoney = (value: number) => `$${value.toLocaleString('en-US', { maximumFractionDigits: 6 })}`;
 
 function VideoTaskPanel({ video }: { video: RowVideo }) {
     const copy = useMessages(logsMessages).video;

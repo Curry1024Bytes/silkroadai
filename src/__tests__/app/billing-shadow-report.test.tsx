@@ -145,9 +145,9 @@ describe('<ShadowReport /> SSR (P4b-v2)', () => {
         expect(html).toContain('零售总额');
         expect(html).toContain('成本总额');
         expect(html).toContain('成本覆盖率');
-        expect(html).toContain('¥190'); // retail
-        expect(html).toContain('¥120'); // cost
-        expect(html).toContain('¥70'); // margin
+        expect(html).toContain('$190'); // retail
+        expect(html).toContain('$120'); // cost
+        expect(html).toContain('$70'); // margin
         expect(html).toContain('85.0%'); // coverage 17/20
     });
 
@@ -164,7 +164,7 @@ describe('<ShadowReport /> SSR (P4b-v2)', () => {
         const html = render(TWO_TENANTS);
         expect(html).toContain('待补成本');
         expect(html).toContain('nocost');
-        expect(html).toContain('¥30');
+        expect(html).toContain('$30');
     });
 
     it('by-tenant table shows only with >1 tenant', () => {

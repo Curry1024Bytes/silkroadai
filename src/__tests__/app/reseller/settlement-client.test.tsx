@@ -61,10 +61,10 @@ describe('<SettlementClient />', () => {
 
     it('this month >= ¥100 → button enabled (no "不足" copy)', () => {
         const html = strip(renderToString(<SettlementClient {...baseProps} />));
-        expect(html).toContain('¥200.00');
+        expect(html).toContain('$200.00');
         expect(html).toContain('申请结算');
         // The 50-cny prev month should have "不足"
-        expect(html).toContain('不足 ¥100.00 起结线');
+        expect(html).toContain('不足 $100.00 起结线');
     });
 
     it('this month has pending commissions → button blocked with hint', () => {
@@ -124,8 +124,8 @@ describe('<SettlementClient />', () => {
         expect(html).toContain('已打款');
         expect(html).toContain('等待打款');
         expect(html).toContain('alipay-txn-001');
-        expect(html).toContain('¥250.00');
-        expect(html).toContain('¥180.00');
+        expect(html).toContain('$250.00');
+        expect(html).toContain('$180.00');
     });
 });
 
@@ -174,7 +174,7 @@ describe('<SettlementClient /> (en)', () => {
         expect(html).toContain('Request payout');
         expect(html).toContain('3 pending');
         expect(html).toContain('3 commissions for this month are still on hold');
-        expect(html).toContain('Below the ¥100.00 payout minimum');
+        expect(html).toContain('Below the $100.00 payout minimum');
         expect(html).toContain('(10 commissions)');
         expect(html).toContain('Paid on 4/3/2026 · ref alipay-txn-001');
         expect(html).toContain('Requested on 3/1/2026 · awaiting payment');

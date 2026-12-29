@@ -559,7 +559,15 @@ describe('enrichModelList(纯函数)', () => {
         expect(sr.vision).toBe(true); // opus 在 vision bucket
         expect(sr.context_window).toBe(200_000);
         expect(sr.tier).toBe('pool');
-        expect(sr.pricing).toEqual({ input_cny_per_1m: 22.5, output_cny_per_1m: 112.5, per_image_cny: null });
+        expect(sr.pricing).toEqual({
+            currency: 'USD',
+            input_usd_per_1m: 22.5,
+            output_usd_per_1m: 112.5,
+            per_image_usd: null,
+            input_cny_per_1m: 22.5,
+            output_cny_per_1m: 112.5,
+            per_image_cny: null,
+        });
     });
 
     it('目录未收录的模型:仍给分类(vendor/type),pricing=null', () => {

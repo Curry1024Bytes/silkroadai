@@ -162,7 +162,7 @@ describe('dynamic node model route', () => {
         expect(partnerDisplay).toHaveBeenCalledWith(account.tenant_id, { forOwner: false });
         const payload = await response.json();
         expect(payload.data[0]).toMatchObject({ group_name: 'image', selection_id: expect.any(String) });
-        expect(payload.data[0].price_label).toBe('¥1.25/张');
+        expect(payload.data[0].price_label).toBe('$1.25/张');
         expect(JSON.stringify(payload)).not.toContain('sk-test-customer');
         expect(endWorkspaceActivity).toHaveBeenCalledWith(row.id);
     });

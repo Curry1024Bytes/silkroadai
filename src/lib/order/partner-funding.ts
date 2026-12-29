@@ -42,7 +42,7 @@ async function creditPartnerFunding(
     let tenantId: string;
     if (order.orderType === 'partner_activation') {
         if (!order.amount.equals(PARTNER_ACTIVATION_AMOUNT)) {
-            throw new OrderError('INVALID_ACTIVATION_AMOUNT', '代理开通金额必须为 ¥2,000', 400);
+            throw new OrderError('INVALID_ACTIVATION_AMOUNT', '代理开通金额必须为 $2,000', 400);
         }
         if (!isPartnerApplicant(user)) {
             throw new OrderError('PARTNER_ALREADY_ACTIVATED', '申请人已开通代理或账号已变更，请核对已收款订单', 409);

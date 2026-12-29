@@ -54,7 +54,7 @@ describe('<BalanceAlertForm /> English locale', () => {
         );
         expect(html).toContain('Low-balance alert');
         expect(html).toContain('Enter 0 to turn alerts off');
-        expect(html).toContain('Threshold (CNY)');
+        expect(html).toContain('Threshold ($)');
         expect(html).toContain('aria-label="Low-balance alert threshold"');
         expect(html).toContain('>Save<');
         expect(html).toContain('Alerts off');

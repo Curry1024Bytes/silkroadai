@@ -24,7 +24,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
     if (details?.mode === 'video_token') {
         const cell = videoTokenSummaryCell(details);
         return {
-            unit: '元 / 百万 token',
+            unit: '$ / 百万 token',
             rates: [{ label: '价格', amount: cell.price }],
             condition: `${details.scheduled_discount ? '常规价 · ' : ''}${cell.resolution} · ${videoTokenInputLabel(cell.video_input)}`,
             note: details.scheduled_discount
@@ -44,7 +44,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
             const withVideo = details.reference_video_prices[resolution];
             const samePrice = without != null && without === withVideo;
             return {
-                unit: '元 / 秒',
+                unit: '$ / 秒',
                 rates: [
                     ...(without == null ? [] : [{ label: samePrice ? '价格' : '无参考视频', amount: without }]),
                     ...(withVideo == null || samePrice ? [] : [{ label: '有参考视频', amount: withVideo }]),
@@ -53,7 +53,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
                 note: '完整规格价格见详情',
             };
         }
-        const unit = { cny_per_image: '元 / 次', cny_per_request: '元 / 次', cny_per_second: '元 / 秒' }[details.unit];
+        const unit = { cny_per_image: '$ / 次', cny_per_request: '$ / 次', cny_per_second: '$ / 秒' }[details.unit];
         // Pick a named specification, not the cheapest amount. A default is not a price for every resolution.
         const specification = Object.keys(details.resolution_prices).sort((a, b) =>
             a.localeCompare(b, 'en', { numeric: true }),
@@ -74,7 +74,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
     }
     if (details?.mode === 'component_token') {
         return {
-            unit: '元 / 百万 token',
+            unit: '$ / 百万 token',
             rates: [
                 { label: '文本输入', amount: details.rates.input },
                 { label: '输出', amount: details.rates.output },
@@ -86,7 +86,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
     if (details?.mode === 'time_token') {
         const { rates, peak } = timeTokenSummaryTier(details);
         return {
-            unit: '元 / 百万 token',
+            unit: '$ / 百万 token',
             rates: [
                 { label: '输入', amount: rates.input },
                 { label: '输出', amount: rates.output },
@@ -99,7 +99,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
     if (details?.mode === 'tiered_token') {
         const first = details.tiers[0];
         return {
-            unit: '元 / 百万 token',
+            unit: '$ / 百万 token',
             rates: [
                 { label: '输入', amount: first.rates.input },
                 { label: '输出', amount: first.rates.output },
@@ -115,7 +115,7 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
     }
     if (price.per_image_cny !== null) {
         return {
-            unit: '元 / 次',
+            unit: '$ / 次',
             rates: [{ label: '价格', amount: price.per_image_cny }],
             condition: null,
             note:
@@ -128,5 +128,5 @@ export function catalogPriceSummary(price: TierPricing | null): CatalogPriceSumm
         { label: '输入', amount: price.input_cny_per_1m },
         { label: '输出', amount: price.output_cny_per_1m },
     ].filter((row): row is { label: string; amount: number } => row.amount !== null);
-    return rates.length ? { unit: '元 / 百万 token', rates, condition: null, note: null } : null;
+    return rates.length ? { unit: '$ / 百万 token', rates, condition: null, note: null } : null;
 }

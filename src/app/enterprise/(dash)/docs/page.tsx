@@ -157,8 +157,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 <Th>模型</Th>
                                 <Th>说明</Th>
                                 <Th>分辨率</Th>
-                                <Th>无视频输入(官方价 ¥/1M token)</Th>
-                                <Th>含视频输入(官方价 ¥/1M token)</Th>
+                                <Th>无视频输入(官方价 $/1M token)</Th>
+                                <Th>含视频输入(官方价 $/1M token)</Th>
                             </tr>
                         </thead>
                         <tbody>
@@ -208,9 +208,9 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                         1024,与分辨率、时长线性相关)。
                     </li>
                     <li>
-                        参考:720p 5 秒 ≈ 108,872 token → 按官方价 seedance-2-0 约 ¥5.01、fast 约 ¥4.03、mini 约
-                        ¥2.50、seedance-2-5 约 ¥7.62(折后按您的折扣率,如 8.5 折则分别约 ¥4.26 / ¥3.42 / ¥2.13 /
-                        ¥6.48);1080p ≈ 720p 的 2.25 倍 token,480p ≈ 720p 的一半。
+                        参考:720p 5 秒 ≈ 108,872 token → 按官方价 seedance-2-0 约 $5.01、fast 约 $4.03、mini 约
+                        $2.50、seedance-2-5 约 $7.62(折后按您的折扣率,如 8.5 折则分别约 $4.26 / $3.42 / $2.13 /
+                        $6.48);1080p ≈ 720p 的 2.25 倍 token,480p ≈ 720p 的一半。
                     </li>
                     <li>
                         <b>480p 与 720p 同费率</b>(单价一样,但 token 量 ∝ 像素,480p 整条约为 720p 的一半价)。
@@ -257,7 +257,7 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                         / <Code>seedance-2-0-promax-mini</Code> / <Code>seedance-2-5-promax</Code>(新代)
                         。调用方式同上(resolution 参数、参考输入自动识别),需<b>海外版proMax 专用密钥</b>;
                         promax(pro)支持 720p/1080p/4k,fast/mini 仅 720p,seedance-2-5-promax 支持 720p/1080p(均无
-                        480p)。费率(¥/1M token):
+                        480p)。费率($/1M token):
                     </p>
                     <div className="mt-2 overflow-x-auto">
                         <table className="w-full text-sm">
@@ -845,8 +845,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                     <div>
                         <p className="font-medium text-gray-900">Q:一条 5 秒 720p 视频多少钱?</p>
                         <p>
-                            720p 5s ≈ 108,872 token:seedance-2-0 约 ¥4.26,fast 约 ¥3.42,mini 约 ¥2.13,seedance-2-5 约
-                            ¥6.48(8.5 折示例,实际按您的折扣率)。10 秒约为 2 倍;1080p 约为 720p 的 2.25 倍 token,480p
+                            720p 5s ≈ 108,872 token:seedance-2-0 约 $4.26,fast 约 $3.42,mini 约 $2.13,seedance-2-5 约
+                            $6.48(8.5 折示例,实际按您的折扣率)。10 秒约为 2 倍;1080p 约为 720p 的 2.25 倍 token,480p
                             约为一半。精确金额以完成后的「调用日志」为准。
                         </p>
                     </div>

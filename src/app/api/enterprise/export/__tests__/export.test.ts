@@ -70,7 +70,7 @@ describe('GET /api/enterprise/export/logs', () => {
         const buf = Buffer.from(await res.arrayBuffer());
         expect([buf[0], buf[1], buf[2]]).toEqual([0xef, 0xbb, 0xbf]);
         const body = buf.toString('utf-8');
-        expect(body).toContain('官方价(¥)');
+        expect(body).toContain('官方价($)');
         expect(body).toContain('8.5折'); // 39.1 / (39.1/0.85) = 0.85
         expect(body).toContain('46.0000'); // 官方价 = 39.1/0.85
         expect(body).toContain('sensitive content'); // 失败原因

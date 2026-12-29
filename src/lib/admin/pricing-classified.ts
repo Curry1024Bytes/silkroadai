@@ -822,7 +822,7 @@ async function saveModelAmounts(
     }
     if (base?.mode === 'per_call') {
         if (Number(changed[0].target!.toFixed(4)) !== changed[0].target)
-            throw new PricingPublishError('pricing_sale_precision', '按次价格目前支持至人民币四位小数。', 400);
+            throw new PricingPublishError('pricing_sale_precision', '按次价格目前支持至四位小数。', 400);
         await saveModel(
             context,
             row.source.name,

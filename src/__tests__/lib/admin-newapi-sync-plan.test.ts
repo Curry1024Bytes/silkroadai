@@ -223,7 +223,7 @@ describe('buildNewApiSyncPlan prices', () => {
         const plan = buildNewApiSyncPlan(state(), upstream, NOW);
 
         expect(plan.prices).toHaveLength(1);
-        expect(plan.prices[0].item.after.join(' ')).toContain('音频输入 ¥');
+        expect(plan.prices[0].item.after.join(' ')).toContain('音频输入 $');
         expect(plan.prices[0].item.after.join(' ')).not.toContain('undefined');
     });
 

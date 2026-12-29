@@ -118,7 +118,7 @@ describe('retailFromRatios (P2.5 reverse derivation — inverse of computeRatios
         [22.5, 112.5],
         [1.5, 7.5],
         [0.5, 0.5],
-    ])('round-trips ¥%s in / ¥%s out through computeRatios → retailFromRatios', (cnyIn, cnyOut) => {
+    ])('round-trips $%s in / $%s out through computeRatios → retailFromRatios', (cnyIn, cnyOut) => {
         const r = computeRatios(cnyIn, cnyOut, 1);
         expect(retailFromRatios(r.model_ratio, r.completion_ratio, 1)).toEqual({
             input_cny_per_1m: cnyIn,

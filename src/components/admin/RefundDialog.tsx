@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { useState, useEffect } from 'react';
 import type { Locale } from '@/lib/locale';
 
@@ -42,7 +43,7 @@ export default function RefundDialog({
     const [deductBalance, setDeductBalance] = useState(defaultDeductBalance);
     const [loading, setLoading] = useState(false);
 
-    const currency = '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const isSub = orderType === 'subscription';
     const text =
         locale === 'en'

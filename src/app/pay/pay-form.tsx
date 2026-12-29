@@ -8,9 +8,9 @@ import { useMessages } from '@/lib/i18n/client';
 import { payMessages } from '@/lib/i18n/messages/pay';
 import type { PartnerOrderType } from '@/lib/order/partner-types';
 
-/** Default tiers (CNY). Approved values from W4-1 D2 brief — adjust by
+/** Default tiers (platform $). Approved values from W4-1 D2 brief — adjust by
  *  editing this constant; no DB-config knob exists yet. */
-const DEFAULT_TIERS_CNY = [10, 30, 100, 300, 1000];
+const DEFAULT_TIERS = [10, 30, 100, 300, 1000];
 
 interface OrderResponse {
     orderId: string;
@@ -36,7 +36,7 @@ export function PayForm({
     // Friendly labels for known payment-type codes ("alipay" / "wxpay" / …)
     // live in the messages module; unknown codes render verbatim.
     const { form: m } = useMessages(payMessages);
-    const [selectedTier, setSelectedTier] = useState<number | 'custom'>(DEFAULT_TIERS_CNY[2]);
+    const [selectedTier, setSelectedTier] = useState<number | 'custom'>(DEFAULT_TIERS[2]);
     const [customAmount, setCustomAmount] = useState<string>('');
     const [paymentType, setPaymentType] = useState<string>(enabledPaymentTypes[0] ?? '');
     const [submitting, setSubmitting] = useState(false);
@@ -109,8 +109,9 @@ export function PayForm({
             {fixedAmount === undefined && (
                 <fieldset className="border-0 p-0 m-0 mb-5">
                     <legend className="text-sm text-muted-ink p-0 mb-2">{m.amountLegend}</legend>
+                    <p className="mb-3 text-xs text-muted-ink">{m.creditNote}</p>
                     <div className="grid grid-cols-5 gap-1.5">
-                        {DEFAULT_TIERS_CNY.map((tier) => {
+                        {DEFAULT_TIERS.map((tier) => {
                             const active = selectedTier === tier;
                             return (
                                 <button
@@ -125,7 +126,7 @@ export function PayForm({
                                             : 'bg-paper-muted text-ink border-brand-border hover:border-navy',
                                     ].join(' ')}
                                 >
-                                    ¥{tier}
+                                    ${tier}
                                 </button>
                             );
                         })}
@@ -144,7 +145,7 @@ export function PayForm({
                             step="0.01"
                             min="1"
                             max="99999999.99"
-                            placeholder="¥"
+                            placeholder="$"
                             value={customAmount}
                             onFocus={() => setSelectedTier('custom')}
                             onChange={(e) => setCustomAmount(e.target.value)}

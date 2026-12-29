@@ -8,7 +8,6 @@ const reference: Reference = {
     currency: 'USD',
     rates: { 'token::input': 4 },
     sources: { 'token::input': 'both' },
-    usdCny: 2,
     reviewedAt: '2026-12-14T00:00:00.000Z',
 };
 function show(conditions: Partial<TieredPricingDetails>, ref = reference) {
@@ -40,12 +39,11 @@ describe('partial plaza references', () => {
         const html = show({});
         expect(html).toContain('部分规格 · 1/2');
         expect(html).toContain('逐项对比');
-        expect(html).toContain('省 75%');
+        expect(html).toContain('省 50%');
         expect(html).not.toContain('输出');
     });
-    it('keeps the USD reference without making claims for missing FX or conditional prices', () => {
+    it('keeps the USD reference without making claims for conditional prices', () => {
         for (const html of [
-            show({}, { ...reference, usdCny: null }),
             show({ request_multipliers: [{ source: 'param', path: 'mode', equals: 'fast', multiplier: 2 }] }),
             show({ scheduled_discount: { start: '01:00', end: '06:00', timezone: 'Asia/Shanghai', multiplier: 0.5 } }),
         ]) {

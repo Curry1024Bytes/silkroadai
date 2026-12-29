@@ -19,14 +19,14 @@
  * - 撤销/未知 key 一律 401;
  * - 默认只返回消费行(type=2);`type=error|refund|all` 可看失败/退款/全部;
  * - `key_only=true` 只看当前调用 key 自己的行(默认整个账户,便于对账);
- * - 扣费以 `cost_cny` 为准(= quota 换算 ¥);`cost_usd` 按真实汇率折算展示。
+ * - 扣费以 `cost_usd` 为准；旧字段 `cost_cny` 直接返回相同的平台额度。
  *   按次计费的生图行 `billing='per_call'`,其 token 数是上游噪声、仅供参考。
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { queryLogs, type NewApiUsageLog } from '@/lib/newapi/client';
-import { quotaToCny, quotaToRealUsd } from '@/lib/newapi/quota-units';
+import { quotaToCny } from '@/lib/newapi/quota-units';
 import { sanitizeLogContent, isModelPriceBilled } from '@/lib/newapi/log-display';
 import { isPartnerTenant } from '@/lib/partner/group';
 
@@ -102,8 +102,8 @@ function toUsageRow(log: NewApiUsageLog) {
         billing: perCall ? 'per_call' : 'per_token',
         /** 实际扣费(权威值,来自 new-api 记账;refund 行为负数含义=退回)。 */
         cost_cny: round6(quotaToCny(log.quota)),
-        cost_usd: round6(quotaToRealUsd(log.quota)),
-        /** 原始 quota(500k = ¥1),对账脚本想自己换算时用。 */
+        cost_usd: round6(quotaToCny(log.quota)),
+        /** 原始 quota(500k = $1),对账脚本想自己换算时用。 */
         quota: log.quota,
         /** 计费说明 / 失败原因(错误行已脱敏)。 */
         content: sanitizeLogContent(log.content),

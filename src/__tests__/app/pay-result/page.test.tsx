@@ -91,7 +91,7 @@ describe('<PayResultPage /> SSR smoke (W5 D2)', () => {
 
         const html = renderToString(await PayResultPage({ searchParams: Promise.resolve({ order_id: ORDER_ID }) }));
         expect(html).toContain('付款成功');
-        expect(html).toMatch(/¥(<!-- -->)?10\.00/);
+        expect(html).toMatch(/\$(<!-- -->)?10\.00/);
         expect(html).toContain('60 秒');
         expect(html).toMatch(/href="\/balance"/);
     });

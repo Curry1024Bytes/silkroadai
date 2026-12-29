@@ -14,7 +14,7 @@ import { overview, balanceHistory } from './report';
 const tabs = { dashboard: ChartSpline, customers: Users, earnings: ListOrdered, wallet: Wallet };
 const periods = ['today', 'yesterday', 'week', 'month', '30d', 'all'] as const;
 const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const money = (value: number) => (value < 0 ? '−¥' : '¥') + currency.format(Math.abs(value) / 100);
+const money = (value: number) => (value < 0 ? '−$' : '$') + currency.format(Math.abs(value) / 100);
 const gain = (value: number) => <span className={value < 0 ? 'partner-loss' : 'partner-gain'}>{money(value)}</span>;
 const size = 12;
 

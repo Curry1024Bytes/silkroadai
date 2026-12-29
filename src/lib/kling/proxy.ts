@@ -86,7 +86,7 @@ export async function handleKlingVideoSubmit(req: NextRequest, body: Record<stri
             return errJson(
                 402,
                 'insufficient_balance',
-                `余额不足(需 ¥${costCny.toFixed(2)},当前 ¥${bal.balanceCny.toFixed(2)})`,
+                `余额不足(需 $${costCny.toFixed(2)},当前 $${bal.balanceCny.toFixed(2)})`,
             );
     } catch (e) {
         console.warn('[kling-proxy] balance gate skipped (lookup failed)', e);

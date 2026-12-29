@@ -195,7 +195,7 @@ function GroupRatio({ value }: { value: number | null | undefined }) {
 function GroupSecondRange({ range: [min, max], unit }: { range: [number, number]; unit: string }) {
     return (
         <span className="whitespace-nowrap">
-            ¥{formatCny.format(min)}
+            ${formatCny.format(min)}
             {min !== max && `–${formatCny.format(max)}`} / {unit}
         </span>
     );
@@ -249,7 +249,7 @@ function ComparisonAmounts({ amounts = [], en }: { amounts?: PartnerAdminPriceAm
     if (amounts.length === 1)
         return (
             <span className="whitespace-nowrap">
-                ¥{formatCny.format(amounts[0].amount)} / {priceUnit(amounts[0].unit, en)}
+                ${formatCny.format(amounts[0].amount)} / {priceUnit(amounts[0].unit, en)}
             </span>
         );
     return (
@@ -257,7 +257,7 @@ function ComparisonAmounts({ amounts = [], en }: { amounts?: PartnerAdminPriceAm
             <summary className="cursor-pointer whitespace-nowrap">{en ? 'View rates' : '查看单价'}</summary>
             {amounts.map(({ key, label, amount, unit }) => (
                 <div key={key} className="mt-1 whitespace-nowrap">
-                    {label} ¥{formatCny.format(amount)} / {priceUnit(unit, en)}
+                    {label} ${formatCny.format(amount)} / {priceUnit(unit, en)}
                 </div>
             ))}
         </details>
@@ -280,7 +280,7 @@ function PriceAmounts({
     if (conditionBase !== null) {
         return (
             <div className="mt-1 text-xs opacity-80">
-                ¥{formatCny.format(conditionBase * ratio)} / {tokenUnit}
+                ${formatCny.format(conditionBase * ratio)} / {tokenUnit}
             </div>
         );
     }
@@ -290,7 +290,7 @@ function PriceAmounts({
             <summary className="cursor-pointer">{en ? 'Amounts' : '实际单价'}</summary>
             {row.base_prices.map((price) => (
                 <div key={price.key} className="mt-1">
-                    {price.label} ¥{formatCny.format(price.amount * ratio)} / {priceUnit(price.unit, en)}
+                    {price.label} ${formatCny.format(price.amount * ratio)} / {priceUnit(price.unit, en)}
                 </div>
             ))}
         </details>
@@ -798,13 +798,13 @@ export function PartnerModelPrices({
                                     const secondUnit =
                                         row.basis === 'image_resolution'
                                             ? en
-                                                ? 'CNY/request'
-                                                : '元/次'
+                                                ? '$/request'
+                                                : '$/次'
                                             : en
-                                              ? 'CNY/s'
-                                              : '元/秒';
+                                              ? '$/s'
+                                              : '$/秒';
                                     const inputUnit = amountUnit
-                                        ? `${en ? 'CNY' : '元'}/${priceUnit(amountUnit, en)}`
+                                        ? `$/${priceUnit(amountUnit, en)}`
                                         : secondBase !== null
                                           ? secondUnit
                                           : null;
@@ -927,7 +927,7 @@ export function PartnerModelPrices({
                                             </td>
                                             <td className="p-3 text-xs">
                                                 {cell.base_cny !== null ? (
-                                                    `${row.basis === 'image_resolution' ? (en ? 'Base' : '基础价') : en ? 'Official' : '官价'} ¥${cell.base_cny} / ${priceUnit(row.basis === 'image_resolution' ? 'image' : 'million_tokens', en)}`
+                                                    `${row.basis === 'image_resolution' ? (en ? 'Base' : '基础价') : en ? 'Official' : '官价'} $${cell.base_cny} / ${priceUnit(row.basis === 'image_resolution' ? 'image' : 'million_tokens', en)}`
                                                 ) : usesConditionPrices(row) ? (
                                                     en ? (
                                                         row.basis === 'image_resolution' ? (
@@ -941,7 +941,7 @@ export function PartnerModelPrices({
                                                         '各条件官价'
                                                     )
                                                 ) : secondBase !== null ? (
-                                                    `¥${formatCny.format(secondBase)} / ${priceUnit('second', en)}`
+                                                    `$${formatCny.format(secondBase)} / ${priceUnit('second', en)}`
                                                 ) : (
                                                     <details>
                                                         <summary className="cursor-pointer">
@@ -949,7 +949,7 @@ export function PartnerModelPrices({
                                                         </summary>
                                                         {row.base_prices.map((base) => (
                                                             <div key={base.key} className="mt-1">
-                                                                {base.label} ¥{base.amount} / {priceUnit(base.unit, en)}
+                                                                {base.label} ${base.amount} / {priceUnit(base.unit, en)}
                                                             </div>
                                                         ))}
                                                     </details>

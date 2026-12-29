@@ -31,7 +31,7 @@ function diffLabel(diff: CatalogDiff, en: boolean) {
     if (diff.field === 'billing_rule') return en ? 'Catalog and billing rules differ.' : '目录与计费规则有差异。';
     const value = (amount: number | null) => {
         if (amount === null) return diff.field === 'bound' ? (en ? 'open' : '不封顶') : '—';
-        return diff.field === 'tier_count' || diff.field === 'bound' ? amount.toLocaleString('en-US') : `¥${amount}`;
+        return diff.field === 'tier_count' || diff.field === 'bound' ? amount.toLocaleString('en-US') : `$${amount}`;
     };
     const tier = diff.tier === null ? '' : en ? `Tier ${diff.tier + 1} ` : `第${diff.tier + 1}档 `;
     return en
@@ -59,7 +59,7 @@ function statusText(cell: SimpleCell, en: boolean) {
 function priceRange(prices: number[]) {
     const low = Math.min(...prices);
     const high = Math.max(...prices);
-    return low === high ? `¥${formatTieredPrice(low)}` : `¥${formatTieredPrice(low)} – ${formatTieredPrice(high)}`;
+    return low === high ? `$${formatTieredPrice(low)}` : `$${formatTieredPrice(low)} – ${formatTieredPrice(high)}`;
 }
 
 function priceSummary(amounts: CatalogAmounts | null, en: boolean) {
@@ -90,8 +90,8 @@ function priceSummary(amounts: CatalogAmounts | null, en: boolean) {
     if (details?.mode === 'component_token')
         return { unit: tokenUnit, price: en ? 'By component' : '图文分项计费', expand: true };
     if (amounts.per_image_cny !== null)
-        return { unit: en ? 'Per call' : '按次', price: `¥${amounts.per_image_cny}`, expand: false };
-    const money = (value: number | null) => (value === null ? '—' : `¥${value}`);
+        return { unit: en ? 'Per call' : '按次', price: `$${amounts.per_image_cny}`, expand: false };
+    const money = (value: number | null) => (value === null ? '—' : `$${value}`);
     return {
         unit: `${tokenUnit} · ${en ? 'in / out' : '输入 / 输出'}`,
         price: `${money(amounts.input_cny_per_1m)} / ${money(amounts.output_cny_per_1m)}`,

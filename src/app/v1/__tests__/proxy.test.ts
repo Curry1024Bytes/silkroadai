@@ -134,7 +134,7 @@ vi.mock('@/lib/newapi/token-usage', () => ({
 
 import { GET, OPTIONS, POST } from '../[...path]/route';
 import * as streamPlaceholders from '@/lib/image/stream-placeholder';
-import { USD_TO_CNY_RATE, quotaToCny } from '@/lib/newapi/quota-units';
+import { quotaToCny } from '@/lib/newapi/quota-units';
 
 const NEWAPI_BASE = process.env.NEWAPI_BASE_URL || 'http://localhost:3000';
 
@@ -718,9 +718,17 @@ describe('/v1 proxy — GET /key 自查', () => {
                 created_at: '2026-05-04T00:00:00.000Z',
                 model_limits_enabled: false,
                 model_limits: [],
-                account_balance: { balance_cny: 123.45, spent_cny: 67.89, currency: 'CNY', stale: false },
+                account_balance: {
+                    balance_usd: 123.45,
+                    spent_usd: 67.89,
+                    balance_cny: 123.45,
+                    spent_cny: 67.89,
+                    currency: 'USD',
+                    stale: false,
+                },
                 key_usage: {
                     recent_used_cny: quotaToCny(720000),
+                    recent_used_usd: quotaToCny(720000),
                     last_used_at: '2026-07-01T12:00:00.000Z', // live 数据才给(见下一用例)
                     source: 'live',
                 },
@@ -791,7 +799,14 @@ describe('/v1 proxy — GET /key 自查', () => {
         const { data } = (await res.json()) as { data: Record<string, unknown> };
         expect(data.key_usage).toBeNull();
         expect(data.tier_display_name).toBeNull();
-        expect(data.account_balance).toEqual({ balance_cny: 1, spent_cny: 2, currency: 'CNY', stale: false });
+        expect(data.account_balance).toEqual({
+            balance_usd: 1,
+            spent_usd: 2,
+            balance_cny: 1,
+            spent_cny: 2,
+            currency: 'USD',
+            stale: false,
+        });
         warn.mockRestore();
     });
 
@@ -1087,6 +1102,10 @@ describe('/v1 proxy — passthrough', () => {
         expect(body.data[0].owned_by).toBe('anthropic'); // 上游字段保留
         expect(body.data[0].silkroadai.tier).toBe('official');
         expect(body.data[0].silkroadai.pricing).toEqual({
+            currency: 'USD',
+            input_usd_per_1m: 34,
+            output_usd_per_1m: 170,
+            per_image_usd: null,
             input_cny_per_1m: 34,
             output_cny_per_1m: 170,
             per_image_cny: null,
@@ -4864,7 +4883,7 @@ describe('/v1 proxy — gpt-image-2-{1,2,4}k fixed-price variants retain billing
 describe('/v1 proxy — 余额查询(billing 拦截 + /balance)', () => {
     const BAL = { balanceCny: 300, spentCny: 920, source: 'newapi' as const, stale: false, quota: null };
 
-    it('subscription: sk- 剥前缀反查 → OpenAI 形 hard_limit_usd=(余+耗)/FX,不透传上游', async () => {
+    it('subscription: sk- 剥前缀反查 → OpenAI 形 hard_limit_usd=余+耗,不透传上游', async () => {
         mockTokenFindUnique.mockResolvedValue({ user_id: 'u1', status: 'active' });
         mockGetCustomerBalance.mockResolvedValue(BAL);
         const res = await GET(
@@ -4877,7 +4896,7 @@ describe('/v1 proxy — 余额查询(billing 拦截 + /balance)', () => {
         expect(res.status).toBe(200);
         const j = await res.json();
         expect(j.object).toBe('billing_subscription');
-        expect(j.hard_limit_usd).toBeCloseTo(1220 / USD_TO_CNY_RATE, 4);
+        expect(j.hard_limit_usd).toBeCloseTo(1220, 4);
         expect(j.has_payment_method).toBe(true);
         // 反查剥掉 sk- 前缀(DB 存 48 字符无前缀)
         expect(mockTokenFindUnique).toHaveBeenCalledWith(
@@ -4895,7 +4914,7 @@ describe('/v1 proxy — 余额查询(billing 拦截 + /balance)', () => {
         );
         const j = await res.json();
         expect(j.object).toBe('list');
-        expect(j.total_usage).toBe(Math.round((920 / USD_TO_CNY_RATE) * 100));
+        expect(j.total_usage).toBe(92000);
     });
 
     it('/balance: portal 自有直观 ¥ 形', async () => {
@@ -4906,8 +4925,14 @@ describe('/v1 proxy — 余额查询(billing 拦截 + /balance)', () => {
             ctx('balance'),
         );
         const j = await res.json();
-        expect(j).toMatchObject({ object: 'balance', currency: 'CNY', balance_cny: 299.47, used_cny: 920.53 });
-        expect(j.balance_usd).toBeCloseTo(299.47 / USD_TO_CNY_RATE, 4);
+        expect(j).toMatchObject({
+            object: 'balance',
+            currency: 'USD',
+            balance_cny: 299.47,
+            used_cny: 920.53,
+            used_usd: 920.53,
+        });
+        expect(j.balance_usd).toBeCloseTo(299.47, 4);
     });
 
     it('无 Authorization → 401,不查库', async () => {

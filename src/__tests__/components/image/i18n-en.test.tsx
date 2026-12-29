@@ -71,7 +71,7 @@ describe('components/image — English locale', () => {
         const html = en(<ModelSelector value={DEFAULT_IMAGE_MODEL_ID} onChange={() => {}} />);
         expect(html).toContain('Nano Banana');
         expect(html).toContain('Google 2.5 Flash Image · best starter pick');
-        expect(html).toMatch(/¥(?:<!-- -->)?0\.02(?:<!-- -->)?\/image/);
+        expect(html).toMatch(/\$(?:<!-- -->)?0\.0429(?:<!-- -->)?\/image/);
         expect(html).not.toMatch(HAN);
     });
 

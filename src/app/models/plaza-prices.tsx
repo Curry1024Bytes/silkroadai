@@ -41,7 +41,7 @@ export function PlazaPriceSummary({
     const breakdown = quote?.tier ? model.portal?.breakdownByTier?.[quote.tier.key] : undefined;
     // `summary` labels come from catalog-price-summary.ts in Chinese; the unit check below
     // compares that source value, translation happens only at display time.
-    const perToken = summary?.unit === '元 / 百万 token';
+    const perToken = summary?.unit === '$ / 百万 token';
     const divisor = perToken && tokenUnit === 'K' ? 1000 : 1;
     const details = quote?.price?.billing_details;
     // Tiered token conditions come from tieredPricingConditionLabel, which has its own English form.
@@ -91,7 +91,7 @@ export function PlazaPriceSummary({
                                     {translateSummaryLabel(m, rate.label)}
                                 </dt>
                                 <dd className="m-0 min-w-0 font-mono text-base leading-6 font-semibold tabular-nums [overflow-wrap:anywhere]">
-                                    {`¥${perToken ? formatPlazaTokenAmount(rate.amount, tokenUnit) : formatTieredPrice(rate.amount)}`}
+                                    {`$${perToken ? formatPlazaTokenAmount(rate.amount, tokenUnit) : formatTieredPrice(rate.amount)}`}
                                 </dd>
                             </div>
                         ))}
@@ -279,7 +279,7 @@ function BaseTokenCards({ price, m }: { price: TierPricing; m: ModelsMessages })
                             <dt className="text-muted-foreground text-xs">{label}</dt>
                             <dd className="m-0 mt-1 flex flex-wrap items-baseline gap-x-1 [overflow-wrap:anywhere]">
                                 <strong className="font-mono text-base font-bold tabular-nums">
-                                    {`¥${formatTieredPrice(amount)}`}
+                                    {`$${formatTieredPrice(amount)}`}
                                 </strong>
                                 <span className="text-muted-foreground text-xs">/ 1M</span>
                             </dd>
@@ -293,7 +293,7 @@ function BaseTokenCards({ price, m }: { price: TierPricing; m: ModelsMessages })
                         <div key={key} className="flex justify-between gap-2">
                             <dt className="text-muted-foreground">{label}</dt>
                             <dd className="m-0 text-right font-mono tabular-nums [overflow-wrap:anywhere]">
-                                {`¥${formatTieredPrice(amount)}`}{' '}
+                                {`$${formatTieredPrice(amount)}`}{' '}
                                 <span className="text-muted-foreground text-xs">/ 1M</span>
                             </dd>
                         </div>
@@ -360,7 +360,7 @@ function TokenPriceTable({ details, m, en }: { details: TieredPricingDetails; m:
                                         >
                                             {label}
                                         </span>
-                                        {row.rates[key] == null ? '—' : `¥${formatTieredPrice(row.rates[key])}`}
+                                        {row.rates[key] == null ? '—' : `$${formatTieredPrice(row.rates[key])}`}
                                     </td>
                                 ))}
                             </tr>
@@ -512,7 +512,7 @@ export function PlazaPriceDetails({ model, selectedGroup }: { model: PricingMode
                         </div>
                     ) : base.per_image_cny != null ? (
                         <div className="rounded-xl border border-slate-200 bg-white p-3 font-mono font-bold">
-                            {`¥${formatTieredPrice(base.per_image_cny)}`}{' '}
+                            {`$${formatTieredPrice(base.per_image_cny)}`}{' '}
                             <span className="text-muted-foreground text-xs font-normal">
                                 / {tariff.type === 'image-gen' ? m.prices.perImage : m.prices.perRequest}
                             </span>
@@ -565,7 +565,7 @@ export function PlazaCachedPrice({
     if (rate == null) return <span className="text-muted-foreground text-xs">—</span>;
     return (
         <div className="space-y-1 text-xs">
-            <span className="font-mono tabular-nums">{`¥${formatPlazaTokenAmount(rate, tokenUnit)}`}</span>
+            <span className="font-mono tabular-nums">{`$${formatPlazaTokenAmount(rate, tokenUnit)}`}</span>
             <p className="text-muted-foreground m-0">{m.prices.perToken(tokenUnit === 'K' ? 'K' : 'M')}</p>
             {quote?.summary?.condition && (
                 <p className="text-muted-foreground m-0">

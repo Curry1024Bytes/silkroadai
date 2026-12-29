@@ -1,3 +1,4 @@
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import 'server-only';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
@@ -10,8 +11,8 @@ export const officialReferenceSchema = z.object({
     action: z.literal('reference'),
     tier_key: z.string().min(1).max(100),
     model_id: z.string().uuid(),
-    currency: z.enum(['CNY', 'USD']),
-    fx: z.number().finite().positive().max(1000),
+    currency: z.literal(PLATFORM_MONEY.currency),
+    fx: z.literal(PLATFORM_MONEY.rate),
     source_note: z.string().trim().min(2).max(1000),
     expected_version: z.string().min(1),
     cells: z
@@ -25,8 +26,8 @@ export async function saveOfficialReference(
     actorId: string | null,
     input: z.infer<typeof officialReferenceSchema>,
 ) {
-    if (input.currency === 'CNY' && input.fx !== 1)
-        throw new CustomerPricingError('reference_fx', '人民币官方价的换算比例应为 1。', 400);
+    if (input.currency !== PLATFORM_MONEY.currency || input.fx !== PLATFORM_MONEY.rate)
+        throw new CustomerPricingError('reference_fx', '官方单价仅支持 $，按 1:1 计入平台额度。', 400);
     await prisma.$transaction(
         async (tx) => {
             await assertPricingCatalogWritable(tx);
@@ -46,7 +47,7 @@ export async function saveOfficialReference(
                     'reference_in_use',
                     '该官方基准正在用于客户专属价，不能直接覆盖。请先核对并撤销受影响的专属规则。',
                 );
-            const amounts = new Map(input.cells.map((c) => [c.key, roundPrice(c.price * input.fx)]));
+            const amounts = new Map(input.cells.map((c) => [c.key, roundPrice(c.price)]));
             if (
                 amounts.size !== input.cells.length ||
                 amounts.size !== model.cells.length ||

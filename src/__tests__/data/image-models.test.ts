@@ -6,6 +6,7 @@
  * 400s on every dispatch. This test runs the cross-table check.
  */
 import { describe, expect, it } from 'vitest';
+import { findImageModel } from '@/lib/image-gen/models';
 import {
     DEFAULT_IMAGE_MODEL_ID,
     IMAGE_COUNT_OPTIONS,
@@ -38,10 +39,9 @@ describe('IMAGE_MODEL_OPTIONS', () => {
         expect(IMAGE_MODEL_OPTIONS.some((m) => m.id.startsWith('gpt-image-2'))).toBe(false);
     });
 
-    it('CNY prices are USD × 7 (within rounding)', () => {
-        for (const m of IMAGE_MODEL_OPTIONS) {
-            const expected = Math.round(m.pricePerImageUsd * 7 * 100) / 100;
-            expect(m.pricePerImageCny).toBeCloseTo(expected, 2);
+    it('uses the server preview price directly for each SKU', () => {
+        for (const model of IMAGE_MODEL_OPTIONS) {
+            expect(model.pricePerImageUsd).toBe(findImageModel(model.id)?.pricePerImageUsd);
         }
     });
 
@@ -50,7 +50,6 @@ describe('IMAGE_MODEL_OPTIONS', () => {
             expect(m.label).toBeTruthy();
             expect(m.blurb).toBeTruthy();
             expect(m.pricePerImageUsd).toBeGreaterThan(0);
-            expect(m.pricePerImageCny).toBeGreaterThan(0);
         }
     });
 

@@ -218,10 +218,10 @@ export default async function PartnerEarningsPage({
                                             </code>
                                         </td>
                                         <td className={moneyColumn} data-label={m.earnings.revenue}>
-                                            ¥{row.retail_cny.toString()}
+                                            ${row.retail_cny.toString()}
                                         </td>
                                         <td className={moneyColumn} data-label={m.earnings.cost}>
-                                            ¥{row.wholesale_cny.toString()}
+                                            ${row.wholesale_cny.toString()}
                                         </td>
                                         <td className={moneyColumn} data-label={t.profit}>
                                             <Amount value={row.profit_cny} profit />

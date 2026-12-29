@@ -350,7 +350,7 @@ describe('catalog synchronization of new-api billing rules', () => {
 
         const before = catalogDetailLines(details, false, Date.parse('2026-09-15T00:00:00Z'));
         expect(before[0]).toBe(
-            `高峰时段（北京时间 周一至周五 09:00–12:00、14:00–18:00）：输入 ¥${amount(3)}，缓存读取 ¥${amount(0.1)}，输出 ¥${amount(9)} / 百万 token`,
+            `高峰时段（北京时间 周一至周五 09:00–12:00、14:00–18:00）：输入 $${amount(3)}，缓存读取 $${amount(0.1)}，输出 $${amount(9)} / 百万 token`,
         );
         expect(before[1]).toContain('非高峰时段：');
         expect(before[2]).toBe('2026-10-01 至 2026-10-07：全天按非高峰时段计价');

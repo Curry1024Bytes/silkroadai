@@ -179,7 +179,7 @@ export async function hostedAudioPrice(modelId: string, fresh: boolean) {
   if (scopedCatalog().failure) return null;
   const totalAmount = scopedCatalog().items.find(item => item.id === modelId && item.modality === "audio")?.audio_rate;
   if (totalAmount == null) return null;
-  return { price: `预估 ¥${totalAmount}`, tips: `¥${totalAmount}/次`, totalAmount };
+  return { price: `预估 $${totalAmount}`, tips: `$${totalAmount}/次`, totalAmount };
 }
 
 // Keep provider code immutable. Only data from this workspace's catalog enters the picker.
@@ -217,8 +217,8 @@ export async function hostedVideoPrice(request: { modelId: string; resolution?: 
   const perToken = spec.unit === "cny_per_million_tokens";
   const amount = perToken ? Math.round(seconds * spec.tokens_per_second!) * spec.rate / 1e6 : seconds * spec.rate;
   const totalAmount = Number(amount.toFixed(6));
-  const tips = perToken ? `¥${spec.rate}/百万视频 token，按实际用量结算` : `¥${spec.rate}/秒 × ${seconds} 秒`;
-  return { price: `预估 ¥${totalAmount}`, tips, totalAmount };
+  const tips = perToken ? `$${spec.rate}/百万视频 token，按实际用量结算` : `$${spec.rate}/秒 × ${seconds} 秒`;
+  return { price: `预估 $${totalAmount}`, tips, totalAmount };
 }
 
 export { hostedMediaSource };

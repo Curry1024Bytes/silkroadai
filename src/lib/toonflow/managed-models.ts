@@ -194,7 +194,7 @@ function priceLabel(pricing: unknown): string | undefined {
     if (details.mode === 'media' && details.unit === 'cny_per_second' && !details.scheduled_discount) {
         const resolutions = record(details.resolution_prices);
         if (rate(resolutions['480p']) && rate(resolutions['720p'])) {
-            return '480p ¥' + resolutions['480p'] + '/秒 · 720p ¥' + resolutions['720p'] + '/秒';
+            return '480p $' + resolutions['480p'] + '/秒 · 720p $' + resolutions['720p'] + '/秒';
         }
     }
     if (details.mode) {
@@ -204,15 +204,15 @@ function priceLabel(pricing: unknown): string | undefined {
             return parsed.tiers
                 .map(
                     (tier) =>
-                        `${tieredPricingConditionLabel(tier)} 输入 ¥${tier.rates.input} · 输出 ¥${tier.rates.output} / 百万 token`,
+                        `${tieredPricingConditionLabel(tier)} 输入 $${tier.rates.input} · 输出 $${tier.rates.output} / 百万 token`,
                 )
                 .join(' · ');
         }
         return '按模型定价明细计费';
     }
-    if (rate(price.per_image_cny)) return '¥' + price.per_image_cny + '/张';
+    if (rate(price.per_image_cny)) return '$' + price.per_image_cny + '/张';
     if (rate(price.input_cny_per_1m) && rate(price.output_cny_per_1m)) {
-        return '¥' + price.input_cny_per_1m + '/百万输入 token · ¥' + price.output_cny_per_1m + '/百万输出 token';
+        return '$' + price.input_cny_per_1m + '/百万输入 token · $' + price.output_cny_per_1m + '/百万输出 token';
     }
 }
 
@@ -268,12 +268,12 @@ async function listModels(account: Account) {
         const options = video && pricedVideoOptions(id, video, record(meta.pricing).billing_details);
         if (video && !options?.length) return [];
         const label = audio
-            ? `¥${ratePerCall}/次`
+            ? `$${ratePerCall}/次`
             : options
               ? options
                     .map(
                         ({ resolution, rate, unit }) =>
-                            `${resolution} ¥${rate}/${unit === 'cny_per_second' ? '秒' : '百万 token'}`,
+                            `${resolution} $${rate}/${unit === 'cny_per_second' ? '秒' : '百万 token'}`,
                     )
                     .join(' · ')
               : image

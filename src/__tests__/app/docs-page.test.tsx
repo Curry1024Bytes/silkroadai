@@ -185,16 +185,19 @@ describe('/docs page — W10 API 契约三件套(流式契约 / 模型目录 / k
         expect(html).toContain('id="api-models-catalog"');
         expect(html).toContain('silkroadai');
         expect(html).toContain('X-Silkroadai-Enriched');
-        expect(html).toContain('input_cny_per_1m');
+        expect(html).toContain('input_usd_per_1m');
+        expect(html).toContain('output_usd_per_1m');
+        expect(html).toContain('per_image_usd');
+        expect(html).toContain('旧版 cny 字段仍可用');
         expect(html).toContain('context_window');
     });
 
-    it('第 19 章 Key 自查:anchor + 账户级余额语义 + stale + recent_used_cny', async () => {
+    it('第 19 章 Key 自查:anchor + 账户级余额语义 + stale + recent_used_usd', async () => {
         expect(html).toContain('id="api-key-inspect"');
         expect(html).toContain('GET /v1/key');
         expect(html).toContain('account_balance');
         expect(html).toContain('stale');
-        expect(html).toContain('recent_used_cny');
+        expect(html).toContain('recent_used_usd');
         expect(html).toContain('tier_display_name');
     });
 

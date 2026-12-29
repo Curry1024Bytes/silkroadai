@@ -75,7 +75,7 @@ describe('Seedance 2.5 1080p repricing at delayed settlement', () => {
         ['enterprise', 'seedance-2-5', true, 41.4],
         ['enterprise', 'doubao-seedance-2.5', false, 69.3],
         ['enterprise', 'doubao-seedance-2.5', true, 41.4],
-    ] as const)('%s %s hasVideo=%s settles once for ¥%s', async (kind, model, hasVideo, expected) => {
+    ] as const)('%s %s hasVideo=%s settles once for $%s', async (kind, model, hasVideo, expected) => {
         const charge = kind === 'retail' ? chargeSeedanceVideoTask : chargeEnterpriseVideoTask;
         const task = taskState(model, hasVideo);
         expect(await charge(task.id)).toEqual({ outcome: 'skipped' });

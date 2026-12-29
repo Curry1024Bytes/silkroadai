@@ -91,8 +91,8 @@ function buildText(locale: Locale) {
               fieldGroupPlaceholder: 'Select a group',
               fieldName: 'Plan Name',
               fieldDescription: 'Description',
-              fieldPrice: 'Price (CNY)',
-              fieldOriginalPrice: 'Original Price (CNY)',
+              fieldPrice: 'Price ($)',
+              fieldOriginalPrice: 'Original Price ($)',
               fieldValidDays: 'Validity',
               fieldValidUnit: 'Unit',
               unitDay: 'Day(s)',
@@ -169,8 +169,8 @@ function buildText(locale: Locale) {
               fieldGroupPlaceholder: '请选择分组',
               fieldName: '套餐名称',
               fieldDescription: '描述',
-              fieldPrice: '价格（元）',
-              fieldOriginalPrice: '原价（元）',
+              fieldPrice: '价格（$）',
+              fieldOriginalPrice: '原价（$）',
               fieldValidDays: '有效期',
               fieldValidUnit: '单位',
               unitDay: '天',
@@ -873,12 +873,12 @@ function SubscriptionsContent() {
                                                     {t.colPrice}
                                                 </span>
                                                 <div className={isDark ? 'text-slate-200' : 'text-slate-800'}>
-                                                    ¥{plan.price.toFixed(2)}
+                                                    ${plan.price.toFixed(2)}
                                                     {plan.originalPrice != null && (
                                                         <span
                                                             className={`ml-1 line-through text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
                                                         >
-                                                            ¥{plan.originalPrice.toFixed(2)}
+                                                            ${plan.originalPrice.toFixed(2)}
                                                         </span>
                                                     )}
                                                 </div>

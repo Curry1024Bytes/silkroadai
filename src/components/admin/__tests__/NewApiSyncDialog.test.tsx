@@ -25,8 +25,8 @@ const items = [
         kind: 'price',
         change: 'update',
         title: '价格变更',
-        before: ['¥ 10 / 1M'],
-        after: ['¥ 20 / 1M'],
+        before: ['$ 10 / 1M'],
+        after: ['$ 20 / 1M'],
     }),
 ];
 const summary: NewApiSyncSummary = {
@@ -76,8 +76,8 @@ describe('new-api sync change list', () => {
 
     it('shows before/after and the kind of each change, without any per-item controls', () => {
         const html = render();
-        expect(html).toContain('¥ 10 / 1M');
-        expect(html).toContain('¥ 20 / 1M');
+        expect(html).toContain('$ 10 / 1M');
+        expect(html).toContain('$ 20 / 1M');
         expect(html).toContain('档次 · 新增');
         expect(html).toContain('模型 · 上架');
         expect(html).toContain('模型 · 下架');

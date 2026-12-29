@@ -1,4 +1,5 @@
 import 'server-only';
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { loadProbeStats } from '@/lib/model-probes/public';
 import { publicEditions } from '@/lib/price-library/store';
 import { saleCells } from '@/lib/price-library/specs';
@@ -261,7 +262,7 @@ export async function loadPlazaData(
             const portal = model.portal;
             const content = library.editions.get(model.model_name);
             if (!content || !portal) continue;
-            const { metadata, currency, reviewedAt } = content;
+            const { metadata, reviewedAt } = content;
             if (!partner) {
                 model.context_length ??= metadata.context_length;
                 model.max_output_tokens ??= metadata.max_output_tokens;
@@ -280,9 +281,8 @@ export async function loadPlazaData(
             const rates = Object.fromEntries(Object.entries(content.rates).filter(([key]) => allowed.has(key)));
             if (Object.keys(rates).length)
                 portal.reference = {
-                    currency,
+                    currency: PLATFORM_MONEY.currency,
                     reviewedAt,
-                    usdCny: library.usdCny,
                     rates,
                     sources: Object.fromEntries(Object.keys(rates).map((key) => [key, content.sources[key]])),
                 };

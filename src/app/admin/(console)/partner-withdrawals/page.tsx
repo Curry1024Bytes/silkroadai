@@ -209,7 +209,7 @@ function WithdrawalsContent() {
                                         <span className={`ml-1 font-mono text-xs ${muted}`}>{row.tenant.slug}</span>
                                     </td>
                                     <td className={`px-3 py-2 text-right font-mono ${text}`}>
-                                        ¥{Number(row.amount_cny).toFixed(2)}
+                                        ${Number(row.amount_cny).toFixed(2)}
                                     </td>
                                     <td
                                         className={`max-w-[220px] truncate px-3 py-2 text-xs ${muted}`}

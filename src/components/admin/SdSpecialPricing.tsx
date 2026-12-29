@@ -137,7 +137,7 @@ export default function SdSpecialPricing({ isDark, en }: { isDark: boolean; en: 
             if (values[field].trim() === pricingNumberInput(row[field])) continue;
             const price = priceInput(values[field]);
             if (price === null) {
-                setError(en ? 'Enter a positive price in CNY per second.' : '请输入大于零的每秒价格。');
+                setError(en ? 'Enter a positive price in $ per second.' : '请输入大于零的每秒价格。');
                 return;
             }
             if (price !== row[field]) update[field] = price;
@@ -148,7 +148,7 @@ export default function SdSpecialPricing({ isDark, en }: { isDark: boolean; en: 
     const muted = isDark ? 'text-slate-400' : 'text-slate-600';
     const line = isDark ? 'border-slate-700' : 'border-slate-200';
     const control = `min-h-11 rounded-lg border px-3 text-sm focus-visible:outline-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 ${line} ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-900'}`;
-    const price = (value: number | null) => (value === null ? '—' : `¥${pricingNumberInput(value)}`);
+    const price = (value: number | null) => (value === null ? '—' : `$${pricingNumberInput(value)}`);
     const labels = en
         ? { purchase: 'Purchase price', retail: 'Retail price', gross: 'Gross margin' }
         : { purchase: '采购价', retail: '零售价', gross: '毛利率' };
@@ -158,8 +158,8 @@ export default function SdSpecialPricing({ isDark, en }: { isDark: boolean; en: 
         <section className="space-y-4" aria-busy={busy || (rows === null && !error)}>
             <p className={`m-0 text-sm ${muted}`}>
                 {en
-                    ? 'Edit purchase and retail prices separately in CNY per second. Manage partner wholesale prices under Admin → Tenants → Buy and sell prices.'
-                    : '采购价和零售价独立填写，单位为元/秒。代理批发价在「后台 → 租户 → 买卖价」维护。'}
+                    ? 'Edit purchase and retail prices separately in $ per second. Manage partner wholesale prices under Admin → Tenants → Buy and sell prices.'
+                    : '采购价和零售价独立填写，单位为$/秒。代理批发价在「后台 → 租户 → 买卖价」维护。'}
             </p>
             <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1 text-sm">

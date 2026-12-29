@@ -33,7 +33,7 @@ describe('<AgreementDisclosure />', () => {
         expect(joined).toContain('Gold 20%');
         expect(joined).toContain('24 个月');
         expect(joined).toContain('14 天');
-        expect(joined).toContain('¥100');
+        expect(joined).toContain('$100');
         expect(joined).toContain('7 个工作日');
     });
 });
@@ -64,7 +64,7 @@ describe('<AgreementDisclosure /> (en)', () => {
         expect(joined).toContain('Gold 20%');
         expect(joined).toContain('24 months');
         expect(joined).toContain('14 days');
-        expect(joined).toContain('¥100');
+        expect(joined).toContain('$100');
         expect(joined).toContain('7 business days');
     });
 });

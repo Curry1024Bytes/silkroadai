@@ -15,7 +15,7 @@ async function handle(req: NextRequest) {
             if (req.headers.get('content-type')?.split(';')[0] !== 'application/json')
                 return json({ error: '请求格式错误' }, 415);
             const parsed = command.safeParse(await req.json().catch(() => null));
-            if (!parsed.success) return json({ error: '请检查各项金额、汇率和确认状态。' }, 400);
+            if (!parsed.success) return json({ error: '请检查各项 $ 金额和确认状态。' }, 400);
             const result = await execute(parsed.data, admin.user?.id ?? 'break-glass');
             return json({ ok: true, ...result });
         }

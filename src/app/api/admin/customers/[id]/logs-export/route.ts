@@ -41,7 +41,7 @@ function beijingDayStartTs(date: string): number {
     return Math.floor(Date.parse(`${date}T00:00:00+08:00`) / 1_000);
 }
 
-const CSV_HEADER = '时间(北京),模型,输入tokens,输出tokens,耗时(秒),消耗quota,消耗(¥)\n';
+const CSV_HEADER = '时间(北京),模型,输入tokens,输出tokens,耗时(秒),消耗quota,消耗($)\n';
 
 /** RFC4180:含逗号/引号/换行的字段包双引号,内部双引号翻倍。 */
 function csvField(v: string): string {

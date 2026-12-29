@@ -213,7 +213,7 @@ export function ModelTierPrices({ price, type }: { price: TierPricing | null; ty
                 ))}
             {price.per_image_cny !== null && (
                 <p className="m-0 mb-2 text-base font-semibold">
-                    {`¥${formatTieredPrice(price.per_image_cny)}`}
+                    {`$${formatTieredPrice(price.per_image_cny)}`}
                     <span className="text-xs font-normal text-muted-ink">
                         {' '}
                         / {type === 'image-gen' ? prices.perImage : prices.perRequest}
@@ -264,7 +264,7 @@ function TokenPriceRows({
                           <div key={key} className="flex justify-between gap-3">
                               <dt className="text-muted-ink">{label}</dt>
                               <dd className="m-0 break-all font-medium tabular-nums text-navy">
-                                  {`¥${formatTieredPrice(value)}`}
+                                  {`$${formatTieredPrice(value)}`}
                               </dd>
                           </div>,
                       ];

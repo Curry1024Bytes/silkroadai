@@ -109,7 +109,7 @@ describe('partner demo screens', () => {
         );
         expect(html).toContain('所选时段暂无客户消费流水');
         expect(html).toContain('暂无消费流水');
-        expect(html).toContain('¥100.00');
+        expect(html).toContain('$100.00');
         expect(html).not.toContain('示例数据');
         expect(html).not.toContain('Sample data');
     });
@@ -119,6 +119,6 @@ describe('partner demo screens', () => {
         expect(html).toContain('暂无可用数据');
         expect(html).not.toContain('演示');
         expect(html).not.toContain('示例数据');
-        expect(html).not.toMatch(/<a\b|<form\b|<button\b|¥/);
+        expect(html).not.toMatch(/<a\b|<form\b|<button\b|\$/);
     });
 });

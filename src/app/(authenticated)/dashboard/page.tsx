@@ -275,7 +275,7 @@ export default async function DashboardPage({
                                             return (
                                                 <tr key={row.id} className="transition-colors hover:bg-portal-soft">
                                                     <td className={`${cell} font-semibold tabular-nums`}>
-                                                        ¥{Number(row.amount).toFixed(2)}
+                                                        ${Number(row.amount).toFixed(2)}
                                                     </td>
                                                     <td className={cell}>
                                                         {(m.rechargeSources as Record<string, string>)[row.source] ??

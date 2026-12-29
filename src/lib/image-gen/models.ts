@@ -31,7 +31,7 @@ export interface ImageModelInfo {
     id: string;
     /** Display name on UI. */
     label: string;
-    /** Human-readable per-image USD price. */
+    /** Estimated platform $ per image. */
     pricePerImageUsd: number;
     /** Short marketing blurb for cards. */
     blurb: string;
@@ -78,7 +78,7 @@ export const IMAGE_MODELS: ImageModelInfo[] = [
         // Legacy preview price only; live routing/group and authoritative charge
         // are resolved from new-api at request time.
         label: 'GPT Image 2',
-        pricePerImageUsd: 0.00714, // = ¥0.05 / 7, matches new-api ModelPrice
+        pricePerImageUsd: 0.00714,
         blurb: 'OpenAI · GPT-5 多模态图像生成',
         vendor: 'OpenAI',
         foreign: true,
@@ -137,6 +137,11 @@ export type ImageSize = (typeof IMAGE_SIZES)[number];
 
 export const IMAGE_COUNT_MIN = 1;
 export const IMAGE_COUNT_MAX = 4;
+
+export function estimateImageCost(pricePerImageUsd: number, count: number): number {
+    // Match the precision used for recorded previews, including balance comparisons.
+    return Number((pricePerImageUsd * count).toFixed(6));
+}
 
 /** Lookup helper. Returns undefined for unknown ids. */
 export function findImageModel(id: string): ImageModelInfo | undefined {

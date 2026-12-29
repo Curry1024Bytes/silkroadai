@@ -181,7 +181,7 @@ describe('auth server pages in English (getLocale → en)', () => {
 describe('pay flow in English', () => {
     it('<PayForm /> — provider labels, legends, submit', () => {
         const html = en(<PayForm enabledPaymentTypes={['alipay', 'wxpay', 'stripe']} />);
-        expect(html).toContain('Choose an amount (CNY)');
+        expect(html).toContain('Choose an amount ($)');
         expect(html).toContain('Custom amount:');
         expect(html).toContain('Payment method');
         expect(html).toContain('Alipay');
@@ -251,7 +251,7 @@ describe('pay flow in English', () => {
         mockOrderFindUnique.mockResolvedValue({ id: 'o1', status: 'COMPLETED', amount: new Prisma.Decimal('10.00') });
         const html = renderToString(await PayResultPage({ searchParams: Promise.resolve({ order_id: 'o1' }) }));
         expect(html).toContain('Payment successful');
-        expect(html).toContain('¥10.00 has been credited');
+        expect(html).toContain('$10.00 has been credited');
         expect(html).toContain('Back to /balance');
     });
 

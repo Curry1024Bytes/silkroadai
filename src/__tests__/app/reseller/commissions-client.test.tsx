@@ -82,7 +82,7 @@ describe('<CommissionsClient />', () => {
         );
         expect(html).toContain('abc***@gmail.com');
         expect(html).toContain('10%');
-        expect(html).toContain('¥10.00');
+        expect(html).toContain('$10.00');
         // emerald accent color class applied to the amount cell
         expect(html).toContain('text-emerald-700');
     });
@@ -143,7 +143,7 @@ describe('<CommissionsClient /> (en)', () => {
         expect(html).toContain('Payable');
         expect(html).toContain('Paid out');
         expect(html).toContain('Under review');
-        expect(html).toContain('Top-up ¥100.00 · 10%');
+        expect(html).toContain('Top-up $100.00 · 10%');
         expect(html).toContain('Hold until');
         expect(html).toContain('Page 2 · 120 records');
         expect(html).toContain('← Previous');

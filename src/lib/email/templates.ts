@@ -136,12 +136,12 @@ export function balanceAlertTemplate(opts: {
 }): EmailContent {
     const remainStr = opts.remainCny.toFixed(2);
     const thresholdStr = opts.thresholdCny.toFixed(2);
-    const subject = `[LLmRoute] 余额提醒:仅剩 ¥${remainStr}`;
+    const subject = `[LLmRoute] 余额提醒:仅剩 $${remainStr}`;
 
     const text = `
-您的 LLmRoute 余额已低于您设定的提醒阈值 ¥${thresholdStr}。
+您的 LLmRoute 余额已低于您设定的提醒阈值 $${thresholdStr}。
 
-当前余额约 ¥${remainStr}。为避免 API 调用中断,建议尽快充值。
+当前余额约 $${remainStr}。为避免 API 调用中断,建议尽快充值。
 
 立即充值:${opts.topupUrl}
 
@@ -153,8 +153,8 @@ https://llmroute.club
 `.trim();
 
     const bodyHtml = `
-      <p style="margin:0 0 12px;font-size:14.5px;color:#1d1d1f;">您的 LLmRoute 余额已低于您设定的提醒阈值 <strong style="color:#1d1d1f;">¥${thresholdStr}</strong>。</p>
-      <p style="margin:0 0 12px;font-size:14.5px;color:#1d1d1f;">当前余额约 <strong style="font-variant-numeric:tabular-nums;color:#1d1d1f;">¥${remainStr}</strong>。为避免 API 调用中断,建议尽快充值。</p>
+      <p style="margin:0 0 12px;font-size:14.5px;color:#1d1d1f;">您的 LLmRoute 余额已低于您设定的提醒阈值 <strong style="color:#1d1d1f;">$${thresholdStr}</strong>。</p>
+      <p style="margin:0 0 12px;font-size:14.5px;color:#1d1d1f;">当前余额约 <strong style="font-variant-numeric:tabular-nums;color:#1d1d1f;">$${remainStr}</strong>。为避免 API 调用中断,建议尽快充值。</p>
       ${ctaButton(opts.topupUrl, '立即充值')}
       <p style="margin:0;font-size:13px;color:#515154;">您可以在 portal 后台修改提醒阈值或关闭提醒。<a href="${opts.settingsUrl}" style="color:#0e1a2a;text-decoration:none;">前往设置 →</a></p>
     `;

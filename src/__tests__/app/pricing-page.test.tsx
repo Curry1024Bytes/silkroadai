@@ -137,13 +137,13 @@ describe('<PricingPage /> SSR', () => {
             expect(mockQuotes).toHaveBeenCalledWith('partner', { forOwner });
             expect(mockGetOption).not.toHaveBeenCalled();
             expect(mockMultipliers).not.toHaveBeenCalled();
-            expect(html).toContain(forOwner ? '¥3.8' : '¥4.14');
+            expect(html).toContain(forOwner ? '$3.8' : '$4.14');
             expect(html).toContain(forOwner ? '0.38x' : '0.414x');
             expect(html).toContain('>按 Token<');
-            expect(html).not.toContain(forOwner ? '¥4.14' : '¥3.8');
+            expect(html).not.toContain(forOwner ? '$4.14' : '$3.8');
             expect(html).toContain('按次');
-            expect(html).toContain('¥0.25 / 次');
-            expect(html).not.toMatch(/0\.9132|¥32|¥99|¥0\.25 \/ 张/);
+            expect(html).toContain('$0.25 / 次');
+            expect(html).not.toMatch(/0\.9132|\$32|\$99|\$0\.25 \/ 张/);
         },
     );
     it('keeps the neutral group multiplier visible alongside model-specific billing details', async () => {
@@ -169,8 +169,8 @@ describe('<PricingPage /> SSR', () => {
         expect(html.match(/>1x</g)).toHaveLength(4);
         for (const unit of ['按 Token', '按次', '按秒']) expect(html).toContain('>' + unit + '<');
         expect(html).not.toContain('>按张<');
-        for (const text of ['¥0.2 / 次', '¥0.1 / 次', '¥0.5 / 秒']) expect(html).toContain('>' + text + '<');
-        expect(html).not.toContain('生图 ¥/张');
+        for (const text of ['$0.2 / 次', '$0.1 / 次', '$0.5 / 秒']) expect(html).toContain('>' + text + '<');
+        expect(html).not.toContain('生图 $/张');
     });
     it('hides Seedance 2.5 4K while retaining Seedance 2.0 4K', async () => {
         mockFindManyCatalog.mockResolvedValue([
@@ -186,8 +186,8 @@ describe('<PricingPage /> SSR', () => {
 
         expect(html).toContain('Seedance 2.5');
         expect(html).toContain('Seedance 2.0');
-        expect(html).not.toContain('¥99');
-        expect(html).toContain('4k · 无参考视频 ¥88');
+        expect(html).not.toContain('$99');
+        expect(html).toContain('4k · 无参考视频 $88');
     });
 
     it('renders every resolution and the correct video unit and scheduled discount', async () => {
@@ -202,7 +202,7 @@ describe('<PricingPage /> SSR', () => {
         const row = { ...price('pool'), billing_details: details };
         mockFindManyCatalog.mockResolvedValue([model('video-test', 'Video Test', [row])]);
         const html = renderToString(await PricingPage());
-        for (const text of ['768p', '1080p', '¥1.5 / 秒', '22:00–08:00', '北京时间', '× 0.5'])
+        for (const text of ['768p', '1080p', '$1.5 / 秒', '22:00–08:00', '北京时间', '× 0.5'])
             expect(html).toContain(text);
         expect(html).not.toContain('价格暂时不可用');
     });
@@ -222,7 +222,7 @@ describe('<PricingPage /> SSR', () => {
         expect(html).not.toContain('阶梯');
         expect(html).not.toContain('272,000');
         for (const amount of ['0.9', '5.4', '0.09'])
-            expect(html).toMatch(new RegExp(`¥(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
+            expect(html).toMatch(new RegExp(`\\$(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
     });
     it('renders full tier/cache prices with the exact whole-request threshold, not a misleading single quote', async () => {
         mockFindManyGroups.mockResolvedValue([
@@ -236,7 +236,7 @@ describe('<PricingPage /> SSR', () => {
         expect(html).toContain('完整输入 token ≥ 272,000');
         expect(html).toContain('整次请求按该档计费；不是分段累进');
         for (const amount of ['0.8', '4.8', '0.08', '1.6', '7.2', '0.16'])
-            expect(html).toMatch(new RegExp(`¥(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
+            expect(html).toMatch(new RegExp(`\\$(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
     });
     it('replaces public ratios for a dedicated customer in both scalar and full tier/cache quotes', async () => {
         mockCurrentUser.mockResolvedValue({ id: 'dedicated-customer' });
@@ -251,8 +251,8 @@ describe('<PricingPage /> SSR', () => {
         ]);
         const html = renderToString(await PricingPage());
         for (const amount of ['0.9', '5.4', '0.09', '1.8', '8.1', '0.18', '0.45', '2.7'])
-            expect(html).toMatch(new RegExp(`¥(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
-        expect(html).not.toMatch(/¥(?:<!-- -->)?7\.2</);
+            expect(html).toMatch(new RegExp(`\\$(?:<!-- -->)?${amount.replace('.', '\\.')}<`));
+        expect(html).not.toMatch(/\$(?:<!-- -->)?7\.2</);
         expect(mockMultipliers).toHaveBeenCalledWith('dedicated-customer');
     });
     it('does not substitute public prices when dedicated lookup or required public ratio verification fails', async () => {
@@ -297,15 +297,15 @@ describe('<PricingPage /> SSR', () => {
         expect(html).toContain('Anthropic');
         expect(html).toContain('Google');
         // 现行价渲染 + 历史价不渲染
-        expect(html).toContain('¥6');
-        expect(html).toContain('¥30');
-        expect(html).toContain('¥17');
+        expect(html).toContain('$6');
+        expect(html).toContain('$30');
+        expect(html).toContain('$17');
         expect(html).not.toContain('13.3714');
         // 档次用 ChannelGroup.display_name
         expect(html).toContain('默认(号池为主)');
         expect(html).toContain('Claude官方稳定');
         // 生图按次:¥0.1
-        expect(html).toContain('¥0.1');
+        expect(html).toContain('$0.1');
         // 模型名用 CatalogModel.display_name;slug 不再渲染(2026-11-09:对客只显示展示名)
         expect(html).toContain('Gemini 3.1 Flash Image Preview');
         expect(html).not.toContain('gemini-3.1-flash-image-preview');
@@ -388,10 +388,10 @@ describe('/pricing — 登录客户按专属倍率显示(2026-10-23)', () => {
         expect(html).toContain('已按您的专属倍率显示价格');
         expect(html).toContain('Claude官方稳定');
         expect(html).toContain('专属价');
-        expect(html).toContain('¥8.5'); // 17 × 0.5
-        expect(html).toContain('¥42.5'); // 85 × 0.5
-        expect(html).toContain('¥6'); // pool 原价
-        expect(html).not.toContain('¥17');
+        expect(html).toContain('$8.5'); // 17 × 0.5
+        expect(html).toContain('$42.5'); // 85 × 0.5
+        expect(html).toContain('$6'); // pool 原价
+        expect(html).not.toContain('$17');
     });
 
     it('session lookup failure does not silently return public prices', async () => {
@@ -399,7 +399,7 @@ describe('/pricing — 登录客户按专属倍率显示(2026-10-23)', () => {
         mockCurrentUser.mockRejectedValue(new Error('session unavailable'));
         const html = renderToString(await PricingPage());
         expect(html).toContain('当前无法获取价格表');
-        expect(html).not.toContain('¥17');
+        expect(html).not.toContain('$17');
     });
 
     it('logged-in customer without overrides → identical to anonymous', async () => {
@@ -409,6 +409,6 @@ describe('/pricing — 登录客户按专属倍率显示(2026-10-23)', () => {
         mockMultipliers.mockResolvedValue([]);
         const html = renderToString(await PricingPage());
         expect(html).not.toContain('已按您的专属倍率');
-        expect(html).toContain('¥17');
+        expect(html).toContain('$17');
     });
 });

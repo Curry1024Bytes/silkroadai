@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import type { Locale } from '@/lib/locale';
 
@@ -21,9 +22,9 @@ function formatDate(dateStr: string) {
 }
 
 function formatAmount(value: number) {
-    if (value >= 10000) return `¥${(value / 10000).toFixed(1)}w`;
-    if (value >= 1000) return `¥${(value / 1000).toFixed(1)}k`;
-    return `¥${value}`;
+    if (value >= 10000) return `$${(value / 10000).toFixed(1)}w`;
+    if (value >= 1000) return `$${(value / 1000).toFixed(1)}k`;
+    return `$${value}`;
 }
 
 interface TooltipPayload {
@@ -68,7 +69,7 @@ function CustomTooltip({
 }
 
 export default function DailyChart({ data, dark, locale = 'zh' }: DailyChartProps) {
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const chartTitle = locale === 'en' ? 'Daily Recharge Trend' : '每日充值趋势';
     const emptyText = locale === 'en' ? 'No data' : '暂无数据';
     const amountLabel = locale === 'en' ? 'Amount' : '金额';

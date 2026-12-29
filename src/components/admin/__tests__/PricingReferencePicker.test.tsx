@@ -125,7 +125,7 @@ describe('reference price application requires explicit credit semantics', () =>
         );
         expect(html).toContain('value="test-model"');
         expect(html).toContain('LiteLLM 基础参考价');
-        expect(html).toContain('美元／百万 token');
+        expect(html).toContain('$／百万 token');
         expect(html).toContain('确认上游使用这组基础价格后即可填入');
         expect(onApply).not.toHaveBeenCalled();
     });

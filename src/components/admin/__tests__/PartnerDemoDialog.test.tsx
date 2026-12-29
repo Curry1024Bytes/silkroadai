@@ -192,9 +192,9 @@ describe('superadmin manual demo calls', () => {
         );
         const alias = simulateDemo(response.session!, response.now).customers[manual.customerId - 1].name;
         expect(render(response, 'zh', true)).toContain(
-            `${alias} · Seedance 2.0 · 客户扣款 ¥10.00，运营扣款 ¥6.00，利润 ¥4.00`,
+            `${alias} · Seedance 2.0 · 客户扣款 $10.00，运营扣款 $6.00，利润 $4.00`,
         );
-        expect(render(response, 'en', true)).toContain('Customer charge ¥10.00 · Operating cost ¥6.00 · Profit ¥4.00');
+        expect(render(response, 'en', true)).toContain('Customer charge $10.00 · Operating cost $6.00 · Profit $4.00');
     });
 
     it('reports insufficient virtual funds without a charge', () => {

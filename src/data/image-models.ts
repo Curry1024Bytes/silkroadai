@@ -11,12 +11,10 @@
  * `gemini-2.5-flash-image`); operator can rename labels here without
  * any backend / channel changes.
  *
- * Pricing in CNY = pricePerImageUsd × USD_TO_CNY_RATE (¥7). Numbers
- * mirror the server-side `pricePerImageUsd` so the cost preview the
- * customer sees matches the server's authoritative deduction within
- * the standard ¥7 / 1.5× markup math.
+ * Prices come from the server's shared preview table. Only new-api settles the actual charge.
  */
 
+import { findImageModel } from '@/lib/image-gen/models';
 import type { Locale } from '@/lib/i18n';
 
 /** Vendor 分类 — W8 D7(2026-05-26)替代旧的 endpoint 分类。国外厂商前排展示。 */
@@ -30,8 +28,6 @@ export interface ImageModelOption {
     label: string;
     /** Per-image USD price (post 1.5× markup, matches server). */
     pricePerImageUsd: number;
-    /** Per-image CNY price (preview only — billing is server-side). */
-    pricePerImageCny: number;
     /** One-line marketing tag (Chinese — site default). */
     blurb: string;
     /** English edition of `blurb` (i18n). Pick with `imageModelBlurb()`. */
@@ -47,30 +43,19 @@ export interface ImageModelOption {
     foreign: boolean;
 }
 
-const USD_TO_CNY_RATE = 7;
-
-function cny(usd: number): number {
-    return Math.round(usd * USD_TO_CNY_RATE * 100) / 100;
-}
-
 /** Order = display order in the dropdown. Default selection is the
  *  first entry (`Nano Banana`). Cheapest + most marketable name.
  *
  *  GPT image-2 已切到 API Key 专用的 1K/2K/4K 固定价 SKU;本 Studio 仍有可变
  *  size 控件,不能在这里暴露它们,否则会制造档位/尺寸冲突。等 Studio 改为档位绑定后再单独接入。
  *
- *  Wholesale USD 数字来自 _bootstrap/apply-pr-s-pricing.ts(PR-S, 2026-05-10)。
- *  对应后端 new-api global ModelRatio 通过 scripts/apply-new-pricing-global-2026-05-22.mjs
- *  同步更新(× 1.5/7 = × 0.2143 公式)。 */
+ */
 // W8 D7(2026-05-26)按厂商(vendor)分类,国外前排。
 // 当前 Studio 只展示可与其独立 size 控件兼容的 Google 系模型。
-export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = [
-    // ── Google(国外)── ¥0.5/$1
+const models: Omit<ImageModelOption, 'pricePerImageUsd'>[] = [
     {
         id: 'gemini-2.5-flash-image',
         label: 'Nano Banana',
-        pricePerImageUsd: 0.00279, // 0.039 × 0.5/7
-        pricePerImageCny: cny(0.00279), // ¥0.02
         blurb: 'Google 2.5 Flash Image · 入门首选',
         blurbEn: 'Google 2.5 Flash Image · best starter pick',
         vendor: 'Google',
@@ -79,8 +64,6 @@ export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = [
     {
         id: 'gemini-3.1-flash-image-preview',
         label: 'Gemini 3.1 Flash Image',
-        pricePerImageUsd: 0.00714, // 0.10 × 0.5/7
-        pricePerImageCny: cny(0.00714), // ¥0.05
         blurb: 'Google · 高速 · 中等成本',
         blurbEn: 'Google · fast · mid-range cost',
         vendor: 'Google',
@@ -89,8 +72,6 @@ export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = [
     {
         id: 'imagen-4.0-ultra-generate-001',
         label: 'Imagen 4 Ultra',
-        pricePerImageUsd: 0.00429, // 0.06 × 0.5/7
-        pricePerImageCny: cny(0.00429), // ¥0.03
         blurb: 'Google Imagen 4 · 高画质',
         blurbEn: 'Google Imagen 4 · high fidelity',
         vendor: 'Google',
@@ -99,8 +80,6 @@ export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = [
     {
         id: 'nano-banana-pro-preview',
         label: 'Nano Banana Pro',
-        pricePerImageUsd: 0.01336, // 0.187 × 0.5/7
-        pricePerImageCny: cny(0.01336), // ¥0.09
         blurb: 'Google 旗舰图像 · 最高画质',
         blurbEn: 'Google flagship image model · top quality',
         badge: '旗舰',
@@ -109,6 +88,11 @@ export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = [
         foreign: true,
     },
 ];
+
+export const IMAGE_MODEL_OPTIONS: ImageModelOption[] = models.map((model) => ({
+    ...model,
+    pricePerImageUsd: findImageModel(model.id)!.pricePerImageUsd,
+}));
 
 export const DEFAULT_IMAGE_MODEL_ID = IMAGE_MODEL_OPTIONS[0].id;
 

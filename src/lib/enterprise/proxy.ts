@@ -840,7 +840,7 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
             return errJson(
                 402,
                 'insufficient_balance',
-                `余额不足(需约 ¥${estimatedCostCny.toFixed(2)},当前 ¥${balance.toFixed(2)})`,
+                `余额不足(需约 $${estimatedCostCny.toFixed(2)},当前 $${balance.toFixed(2)})`,
             );
         }
     } catch (e) {

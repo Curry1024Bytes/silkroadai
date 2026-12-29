@@ -9,6 +9,7 @@
  * server-side fallback for races (balance dropped between preview +
  * submit) or upstream timing.
  */
+import { formatSignedCny } from '@/lib/format/number';
 import Link from 'next/link';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -55,11 +56,11 @@ export function BalanceShortfallModal({ open, onClose, requiredCny, remainCny }:
             <p className="m-0">{m.body}</p>
             <p className="m-0 mt-2 text-muted-ink">
                 {m.costPrefix}
-                <strong className="text-navy">¥{requiredCny.toFixed(2)}</strong>
+                <strong className="text-navy">{formatSignedCny(requiredCny, { perCall: true })}</strong>
                 {typeof remainCny === 'number' ? (
                     <>
                         {m.balanceMid}
-                        <strong className="text-navy">¥{remainCny.toFixed(2)}</strong>
+                        <strong className="text-navy">{formatSignedCny(remainCny, { perCall: true })}</strong>
                         {m.end}
                     </>
                 ) : (

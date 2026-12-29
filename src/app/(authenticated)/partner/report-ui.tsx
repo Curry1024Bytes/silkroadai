@@ -118,9 +118,9 @@ export function Amount({ value, profit = false }: { value: { toString(): string 
     return (
         <span
             className={`partner-number ${profit ? (numeric > 0 ? 'partner-gain' : numeric < 0 ? 'partner-loss' : '') : ''}`}
-            title={`¥${raw}`}
+            title={`$${raw}`}
         >
-            {numeric < 0 ? '−' : ''}¥
+            {numeric < 0 ? '−' : ''}$
             {Math.abs(numeric).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: digits })}
         </span>
     );

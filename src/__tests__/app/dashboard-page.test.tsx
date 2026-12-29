@@ -461,9 +461,9 @@ describe('<DashboardPage /> merged console — happy path', () => {
         expect(html).toContain('统计 Tokens');
         expect(html).toContain('本期消费');
         // numbers
-        expect(html).toMatch(/¥(<!-- -->)?7\.20/); // balance
-        expect(html).toMatch(/¥(<!-- -->)?1\.44/); // historical spend
-        expect(html).toMatch(/¥(<!-- -->)?8\.64/); // period spend (600k quota)
+        expect(html).toMatch(/\$(<!-- -->)?7\.20/); // balance
+        expect(html).toMatch(/\$(<!-- -->)?1\.44/); // historical spend
+        expect(html).toMatch(/\$(<!-- -->)?8\.64/); // period spend (600k quota)
         // total tokens 20,000 → compact "20.0K" headline + exact "20,000" in the subline
         expect(html).toContain('20.0');
         expect(html).toContain('20,000');
@@ -563,9 +563,10 @@ describe('<DashboardPage /> merged console — happy path', () => {
         );
         const html = await renderPage({});
         expect(html).toContain('结算退款');
-        expect(html).toContain('-¥0.072');
-        expect(html).not.toContain('¥-');
-        expect(html).toContain('预扣 ¥0.72');
+        expect(html).toContain('-$0.072');
+        // React Suspense emits <!--$--> boundaries; assert on visible amounts.
+        expect(html.replace(/<!--.*?-->/g, '')).not.toContain('$-');
+        expect(html).toContain('预扣 $0.72');
         expect(html).not.toContain('视频任务未生成成功');
     });
 
@@ -607,7 +608,7 @@ describe('<DashboardPage /> merged console — happy path', () => {
         expect(html).toContain('充值流水');
         expect(html).toContain('在线支付');
         expect(html).toContain('order-ab');
-        expect(html).toMatch(/¥(<!-- -->)?10\.00/);
+        expect(html).toMatch(/\$(<!-- -->)?10\.00/);
         // balance alert threshold form (data-testid set by the component)
         expect(html).toContain('余额提醒设置');
         expect(html).toContain('balance-alert-form');
@@ -629,8 +630,8 @@ describe('<DashboardPage /> P4c-3.5 balance fork', () => {
             quota: null,
         });
         const html = await renderPage({});
-        expect(html).toMatch(/¥(<!-- -->)?33\.50/);
-        expect(html).toMatch(/¥(<!-- -->)?6\.50/);
+        expect(html).toMatch(/\$(<!-- -->)?33\.50/);
+        expect(html).toMatch(/\$(<!-- -->)?6\.50/);
         // portal has no new-api quota → the "quota" sub-display is absent
         expect(html).not.toContain('quota');
     });
@@ -716,7 +717,7 @@ describe('<DashboardPage /> graceful degradation', () => {
         expect(html).toContain('当前无法获取余额');
         expect(html).toContain('暂无数据');
         // usage-derived cards still show numbers
-        expect(html).toMatch(/¥(<!-- -->)?8\.64/);
+        expect(html).toMatch(/\$(<!-- -->)?8\.64/);
         warn.mockRestore();
     });
 
@@ -725,7 +726,7 @@ describe('<DashboardPage /> graceful degradation', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const html = await renderPage({});
         expect(html).toContain('当前无法获取用量数据');
-        expect(html).toMatch(/¥(<!-- -->)?7\.20/); // balance intact
+        expect(html).toMatch(/\$(<!-- -->)?7\.20/); // balance intact
         warn.mockRestore();
     });
 
@@ -735,7 +736,7 @@ describe('<DashboardPage /> graceful degradation', () => {
         expect(html).toContain('账户尚未关联到上游');
         expect(mockQueryLogs).not.toHaveBeenCalled();
         // balance still renders
-        expect(html).toMatch(/¥(<!-- -->)?7\.20/);
+        expect(html).toMatch(/\$(<!-- -->)?7\.20/);
     });
 });
 
@@ -746,13 +747,13 @@ describe('<DashboardPage /> compact stat numbers (2026-10-22, 头部客户量级
         // 当前余额 ¥290,262.82 → headline "29.03" + "万", exact in subline; LLmRoute retains RMB-only balance display
         expect(html).toContain('29.03');
         expect(html).toContain('万');
-        expect(html).toContain('¥290,262.82');
+        expect(html).toContain('$290,262.82');
         expect(html).not.toContain('$40,314.28'); // LLmRoute: do not reintroduce USD balance display
         // 历史消费 ¥1,215,773.10 → "121.58 万"
         expect(html).toContain('121.58');
-        expect(html).toContain('¥1,215,773.10');
+        expect(html).toContain('$1,215,773.10');
         // the ten-digit raw strings must not appear as headline text
-        expect(html).not.toMatch(/¥(<!-- -->)?290262\.82/);
+        expect(html).not.toMatch(/\$(<!-- -->)?290262\.82/);
         expect(html).not.toContain('quota');
     });
 
@@ -773,8 +774,8 @@ describe('<DashboardPage /> compact stat numbers (2026-10-22, 头部客户量级
     it('leaves small-customer numbers uncompacted (threshold guard)', async () => {
         const html = await renderPage({});
         // defaults: ¥7.20 / ¥1.44 / 250 calls / 20,000 tokens → 20.0K
-        expect(html).toMatch(/¥(<!-- -->)?7\.20/);
-        expect(html).toMatch(/¥(<!-- -->)?1\.44/);
+        expect(html).toMatch(/\$(<!-- -->)?7\.20/);
+        expect(html).toMatch(/\$(<!-- -->)?1\.44/);
         expect(html).toContain('250');
         expect(html).not.toContain('万');
         expect(html).toContain('>K<');

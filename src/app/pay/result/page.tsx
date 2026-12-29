@@ -130,7 +130,7 @@ export default async function PayResultPage({
     if (ownActivation && (await getOwnedPartnerOperatingBalance(activationUser))?.active)
         redirect('/partner/onboarding');
 
-    const amount = `¥${Number(order.amount).toFixed(2)}`;
+    const amount = `$${Number(order.amount).toFixed(2)}`;
     let activationLabel = partner.backToFunding;
     if (!activationUser && (success || waitingForActivation)) activationLabel = partner.activateSignIn;
     else if (success && ownActivation) activationLabel = partner.activateNext;

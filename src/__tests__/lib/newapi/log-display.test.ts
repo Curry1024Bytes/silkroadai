@@ -133,8 +133,8 @@ describe('settlement refunds', () => {
     });
 
     it('结算说明:退款额 + 预扣 + 实际', () => {
-        expect(settlementRefundContent(SETTLEMENT, (q) => `¥${(q / 1e6).toFixed(4)}`)).toBe(
-            '按实际用量结算，退还多扣的 ¥0.0498（预扣 ¥0.9347，实际 ¥0.8849）',
+        expect(settlementRefundContent(SETTLEMENT, (q) => `$${(q / 1e6).toFixed(4)}`)).toBe(
+            '按实际用量结算，退还多扣的 $0.0498（预扣 $0.9347，实际 $0.8849）',
         );
     });
 
@@ -147,7 +147,7 @@ describe('settlement refunds', () => {
     });
 
     it('配不上预扣行的失败退款说明带退款额', () => {
-        expect(unmatchedFailureRefundContent('¥2.00')).toContain('已自动退还预扣的 ¥2.00');
+        expect(unmatchedFailureRefundContent('$2.00')).toContain('已自动退还预扣的 $2.00');
     });
 
     it('失败退款、坏 JSON、旧数据缺 other → 不误判', () => {

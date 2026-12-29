@@ -138,7 +138,7 @@ export async function handleSeedanceVideoSubmit(
             return errJson(
                 402,
                 'insufficient_balance',
-                `余额不足(需约 ¥${est.toFixed(2)},当前 ¥${bal.balanceCny.toFixed(2)})`,
+                `余额不足(需约 $${est.toFixed(2)},当前 $${bal.balanceCny.toFixed(2)})`,
             );
     } catch (e) {
         console.warn('[seedance-cn-proxy] balance gate skipped (lookup failed)', e);

@@ -274,9 +274,9 @@ describe('GET /api/portal/logs', () => {
         };
         expect(d.rows.map((r) => r.id)).toEqual([6, 4, 3, 1]); // id=5 并进了 id=3
         expect(d.rows[0]).toMatchObject({ costCny: -3, refundKind: 'failure' });
-        expect(d.rows[0].content).toContain('已自动退还预扣的 ¥3.00');
+        expect(d.rows[0].content).toContain('已自动退还预扣的 $3.00');
         expect(d.rows[1]).toMatchObject({ costCny: -0.05, refundKind: 'settlement' });
-        expect(d.rows[1].content).toContain('预扣 ¥1.00，实际 ¥0.95');
+        expect(d.rows[1].content).toContain('预扣 $1.00，实际 $0.95');
         expect(d.rows[2]).toMatchObject({ type: 6, costCny: 0, refundKind: null });
         expect(d.rows[2].content).toContain('视频任务未生成成功');
         expect(d.rows[3]).toMatchObject({ type: 2, costCny: 1, refundKind: null, content: '' });

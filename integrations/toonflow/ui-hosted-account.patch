@@ -543,7 +543,7 @@ index 0000000..74326ab
 +  balanceCny: number | null;
 +  spentCny: number | null;
 +  stale: boolean;
-+  currency: "CNY";
++  currency: "USD" | "CNY";
 +  links: { account: string; recharge: string; usage: string; studio: string };
 +};
 +
@@ -560,7 +560,7 @@ index 0000000..74326ab
 +export const hostedBrandName = computed(() => hostedAccount.value?.brandName?.trim() || "创作台");
 +export const hostedAccountName = computed(() => hostedAccount.value?.user.nickname || hostedAccount.value?.user.email || hostedBrandName.value);
 +const moneyFormat = computed(() => new Intl.NumberFormat(locale.value, {
-+  style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 4,
++  style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", minimumFractionDigits: 2, maximumFractionDigits: 4,
 +}));
 +
 +export function formatHostedMoney(value?: number | null) {
@@ -580,7 +580,7 @@ index 0000000..74326ab
 +    }
 +    if (!response.ok) throw new Error("Account request failed");
 +    const account = await response.json() as HostedAccount;
-+    if (!account.user?.email || account.currency !== "CNY" || !account.links) throw new Error("Invalid account response");
++    if (!account.user?.email || !["USD", "CNY"].includes(account.currency) || !account.links) throw new Error("Invalid account response");
 +    hostedAccount.value = account;
 +  } catch {
 +    if (hostedAccount.value) hostedAccount.value = { ...hostedAccount.value, stale: true };

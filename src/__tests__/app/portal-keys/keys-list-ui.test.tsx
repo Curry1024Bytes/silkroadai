@@ -205,7 +205,7 @@ describe('<KeysList /> W6 D4 — per-key usage subline', () => {
         expect(html).toContain('从未调用');
         // React 19 SSR inserts <!-- --> between adjacent text + dynamic
         // nodes (the literal "¥" plus the formatted CNY number).
-        expect(html).toMatch(/累计 (<!-- -->)?¥(<!-- -->)?0\.00/);
+        expect(html).toMatch(/累计 (<!-- -->)?\$(<!-- -->)?0\.00/);
     });
 
     it('renders ¥X.XX accumulated (server usedCny, not client-derived) + relative last-used time', () => {
@@ -229,7 +229,7 @@ describe('<KeysList /> W6 D4 — per-key usage subline', () => {
         ];
         const html = renderToString(<KeysList initialRows={rows} />);
         // React 19 inserts <!-- --> between literal ¥ and dynamic value.
-        expect(html).toMatch(/累计 (<!-- -->)?¥(<!-- -->)?4\.87/);
+        expect(html).toMatch(/累计 (<!-- -->)?\$(<!-- -->)?4\.87/);
         // client-side quotaToCny(695000) with stale defaults would render ¥10.01 — guard against regression
         expect(html).not.toContain('10.01');
         // 26h ago → "1 天前" (with optional comment)
@@ -409,7 +409,7 @@ describe('<KeysList /> 额度 / 到期列(2026-10-22)', () => {
                 ]}
             />,
         );
-        expect(html).toMatch(/剩余 (<!-- -->)?¥70\.00/);
+        expect(html).toMatch(/剩余 (<!-- -->)?\$70\.00/);
         // 2026-01-01T04:00Z = 北京 12:00(gotcha #20:显式 Asia/Shanghai)
         expect(html).toContain('2026/1/1 12:00:00');
         expect(html).toContain('已过期');
@@ -445,7 +445,7 @@ describe('<QuotaExpiryFields /> SSR', () => {
         expect(html).toContain('无限额度');
         for (const label of ['永不', '1 小时', '1 天', '1 个月', '自定义']) expect(html).toContain(label);
         expect(html).toContain('aria-checked="true"');
-        expect(html).not.toContain('aria-label="额度上限(元)"');
+        expect(html).not.toContain('aria-label="额度上限($)"');
         expect(html).not.toContain('type="datetime-local"');
     });
 
@@ -463,7 +463,7 @@ describe('<QuotaExpiryFields /> SSR', () => {
                 onChange={() => {}}
             />,
         );
-        expect(html).toContain('aria-label="额度上限(元)"');
+        expect(html).toContain('aria-label="额度上限($)"');
         expect(html).toContain('value="100"');
         expect(html).toContain('type="datetime-local"');
         expect(html).toContain('value="2030-01-01T12:00"');
@@ -562,12 +562,12 @@ describe('<KeysList /> English locale', () => {
         expect(html).toContain('aria-label="Reveal production"');
         expect(html).toContain('aria-label="Copy production"');
         expect(html).toContain('aria-label="Revoke production"');
-        expect(html).toMatch(/Total (<!-- -->)?¥(<!-- -->)?4\.87/);
+        expect(html).toMatch(/Total (<!-- -->)?\$(<!-- -->)?4\.87/);
         expect(html).toMatch(/Last used (<!-- -->)?1 d ago/);
         expect(html).toContain('Never used');
         expect(html).toContain('Unlimited');
         expect(html).toContain('Never expires');
-        expect(html).toMatch(/Remaining (<!-- -->)?¥0\.00/);
+        expect(html).toMatch(/Remaining (<!-- -->)?\$0\.00/);
         expect(html).toContain('Used up');
         expect(html).toContain('Expired');
         expect(html).toContain('1/1/2026, 12:00:00'); // en-US digits, still Beijing time
@@ -615,7 +615,7 @@ describe('<KeysList /> English locale', () => {
             />,
         );
         expect(html).toContain('Spending cap');
-        expect(html).toContain('aria-label="Spending cap (CNY)"');
+        expect(html).toContain('aria-label="Spending cap ($)"');
         for (const label of ['Never', '1 hour', '1 day', '1 month', 'Custom']) expect(html, label).toContain(label);
         expect(html).not.toContain('永不');
     });

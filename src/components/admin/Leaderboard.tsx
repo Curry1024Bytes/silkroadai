@@ -1,5 +1,6 @@
 'use client';
 
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import type { Locale } from '@/lib/locale';
 
 interface LeaderboardEntry {
@@ -28,7 +29,7 @@ export default function Leaderboard({ data, dark, locale = 'zh' }: LeaderboardPr
     const userLabel = locale === 'en' ? 'User' : '用户';
     const amountLabel = locale === 'en' ? 'Total Amount' : '累计金额';
     const orderCountLabel = locale === 'en' ? 'Orders' : '订单数';
-    const currency = locale === 'en' ? '$' : '¥';
+    const currency = PLATFORM_MONEY.symbol;
     const thCls = `px-4 py-3 text-left text-xs font-medium uppercase ${dark ? 'text-slate-400' : 'text-gray-500'}`;
     const tdCls = `whitespace-nowrap px-4 py-3 text-sm ${dark ? 'text-slate-300' : 'text-slate-700'}`;
     const tdMuted = `whitespace-nowrap px-4 py-3 text-sm ${dark ? 'text-slate-400' : 'text-gray-500'}`;

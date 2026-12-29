@@ -45,7 +45,7 @@ interface Props {
 }
 
 function fmtCny(v: number, locale: Locale): string {
-    return `¥${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return `$${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function fmtDate(iso: string, locale: Locale): string {

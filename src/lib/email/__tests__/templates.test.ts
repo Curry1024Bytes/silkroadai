@@ -24,7 +24,7 @@ describe('balanceAlertTemplate (W6 D2)', () => {
         });
         // 2-decimal CNY formatting in the subject (predictable for ops grep)
         expect(c.subject).toContain('LLmRoute');
-        expect(c.subject).toContain('¥4.50');
+        expect(c.subject).toContain('$4.50');
     });
 
     it('text body mentions threshold + remain + both URLs (so plain-text mail readers can act)', () => {
@@ -34,8 +34,8 @@ describe('balanceAlertTemplate (W6 D2)', () => {
             topupUrl: 'https://llmroute.club/pay',
             settingsUrl: 'https://llmroute.club/balance',
         });
-        expect(c.text).toContain('¥20.00');
-        expect(c.text).toContain('¥2.13');
+        expect(c.text).toContain('$20.00');
+        expect(c.text).toContain('$2.13');
         expect(c.text).toContain('https://llmroute.club/pay');
         expect(c.text).toContain('https://llmroute.club/balance');
     });
@@ -47,8 +47,8 @@ describe('balanceAlertTemplate (W6 D2)', () => {
             topupUrl: 'https://llmroute.club/pay',
             settingsUrl: 'https://llmroute.club/balance',
         });
-        expect(c.html).toContain('¥10.00');
-        expect(c.html).toContain('¥0.00');
+        expect(c.html).toContain('$10.00');
+        expect(c.html).toContain('$0.00');
         // CTA button text + href
         expect(c.html).toMatch(/立即充值/);
         expect(c.html).toContain('href="https://llmroute.club/pay"');

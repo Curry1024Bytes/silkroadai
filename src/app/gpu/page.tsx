@@ -33,7 +33,7 @@ import { tenantPageTitle } from '@/lib/tenant/metadata';
 const baseMetadata = {
     title: 'GPU 租赁 — H100 / H200 / B300 算力中心 | LLmRoute',
     description:
-        '专属 GPU 算力租赁:H100 80GB / H200 141GB / B300 288GB,月起 ¥80,000 起。' +
+        '专属 GPU 算力租赁:H100 80GB / H200 141GB / B300 288GB,月起 $80,000 起。' +
         `面向 AI 创业 / 模型训练 / 企业 R&D 团队,对接东数西算多区域算力中心。微信 ${SUPPORT_WECHAT} 询价。`,
     keywords: [
         'GPU 租赁',
@@ -57,7 +57,7 @@ const baseMetadata = {
     twitter: {
         card: 'summary',
         title: 'GPU 租赁 — LLmRoute',
-        description: `H100 / H200 / B300 算力租赁。月起 ¥80,000 起。微信 ${SUPPORT_WECHAT} 询价。`,
+        description: `H100 / H200 / B300 算力租赁。月起 $80,000 起。微信 ${SUPPORT_WECHAT} 询价。`,
     },
     alternates: {
         canonical: '/gpu',

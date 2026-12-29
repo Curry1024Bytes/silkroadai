@@ -157,7 +157,7 @@ export default function SubscriptionConfirm({
                 <span className={['text-sm font-medium', isDark ? 'text-slate-300' : 'text-slate-600'].join(' ')}>
                     {pickLocaleText(locale, '应付金额', 'Amount Due')}
                 </span>
-                <span className="text-xl font-bold text-emerald-500">¥{plan.price}</span>
+                <span className="text-xl font-bold text-emerald-500">${plan.price}</span>
             </div>
 
             {/* Submit button */}

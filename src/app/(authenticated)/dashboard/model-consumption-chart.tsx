@@ -50,9 +50,9 @@ function shortDate(date: string): string {
 
 /** Compact ¥ for the Y axis ticks (input is already ¥). */
 function formatCnyTick(cny: number): string {
-    if (cny >= 1000) return `¥${(cny / 1000).toFixed(1)}k`;
-    if (cny >= 1) return `¥${cny.toFixed(0)}`;
-    return `¥${cny.toFixed(2)}`;
+    if (cny >= 1000) return `$${(cny / 1000).toFixed(1)}k`;
+    if (cny >= 1) return `$${cny.toFixed(0)}`;
+    return `$${cny.toFixed(2)}`;
 }
 
 interface TooltipPayloadEntry {
@@ -86,12 +86,12 @@ function ChartTooltip({
                         <span className="inline-block h-2 w-2 rounded-sm" style={{ backgroundColor: p.color }} />
                         <span className="font-mono">{p.dataKey}</span>
                     </span>
-                    <span className="tabular-nums text-portal-ink">¥{(p.value * cnyPerQuota).toFixed(2)}</span>
+                    <span className="tabular-nums text-portal-ink">${(p.value * cnyPerQuota).toFixed(2)}</span>
                 </p>
             ))}
             <p className="m-0 mt-1.5 flex justify-between gap-3 border-t border-portal-line pt-1.5 font-medium text-portal-ink">
                 <span>{copy.chart.total}</span>
-                <span className="tabular-nums">¥{(total * cnyPerQuota).toFixed(2)}</span>
+                <span className="tabular-nums">${(total * cnyPerQuota).toFixed(2)}</span>
             </p>
         </div>
     );

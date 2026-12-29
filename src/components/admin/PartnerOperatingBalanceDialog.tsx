@@ -42,7 +42,7 @@ function getTexts(locale: Locale) {
               direction: 'Adjustment type',
               credit: 'Increase',
               debit: 'Decrease',
-              amount: 'Amount (CNY)',
+              amount: 'Amount ($)',
               reason: 'Reason',
               loading: 'Loading operating balance…',
               loadFailed: 'Unable to load the operating balance.',
@@ -72,7 +72,7 @@ function getTexts(locale: Locale) {
               direction: '调整方式',
               credit: '增加',
               debit: '扣减',
-              amount: '金额（元）',
+              amount: '金额（$）',
               reason: '调整原因',
               loading: '正在读取运营余额…',
               loadFailed: '运营余额加载失败。',
@@ -280,7 +280,7 @@ export function PartnerOperatingBalanceDialog({
                             ].map(([label, value]) => (
                                 <div key={label} className={`rounded-lg border p-3 ${panel}`}>
                                     <dt className={`text-xs ${muted}`}>{label}</dt>
-                                    <dd className="mt-1 break-all text-lg font-semibold tabular-nums">¥{value}</dd>
+                                    <dd className="mt-1 break-all text-lg font-semibold tabular-nums">${value}</dd>
                                 </div>
                             ))}
                         </dl>
@@ -343,7 +343,7 @@ export function PartnerOperatingBalanceDialog({
                                         <li key={entry.id} className={`rounded-lg border p-3 text-sm ${panel}`}>
                                             <div className="flex flex-wrap items-baseline justify-between gap-2">
                                                 <span className="font-semibold tabular-nums">
-                                                    {entry.direction === 'credit' ? `${t.credit} +` : `${t.debit} −`}¥
+                                                    {entry.direction === 'credit' ? `${t.credit} +` : `${t.debit} −`}$
                                                     {entry.amount_cny}
                                                 </span>
                                                 <time dateTime={entry.created_at} className={`text-xs ${muted}`}>
@@ -355,7 +355,7 @@ export function PartnerOperatingBalanceDialog({
                                                 <div className="flex flex-wrap gap-x-2">
                                                     <dt>{t.beforeAfter}</dt>
                                                     <dd className="tabular-nums">
-                                                        ¥{entry.before_cny} → ¥{entry.after_cny}
+                                                        ${entry.before_cny} → ${entry.after_cny}
                                                     </dd>
                                                 </div>
                                                 <div className="flex flex-wrap gap-x-2">

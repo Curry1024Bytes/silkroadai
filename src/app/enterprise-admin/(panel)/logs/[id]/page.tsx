@@ -151,7 +151,7 @@ export default async function EnterpriseAdminLogDetailPage({
                         <Field
                             label="实付"
                             value={
-                                task.billed && task.cost_cny != null ? `¥${Number(task.cost_cny).toFixed(4)}` : '未计费'
+                                task.billed && task.cost_cny != null ? `$${Number(task.cost_cny).toFixed(4)}` : '未计费'
                             }
                         />
                         <Field label="失败原因" value={task.fail_reason} />

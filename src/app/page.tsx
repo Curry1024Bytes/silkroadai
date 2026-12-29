@@ -778,26 +778,26 @@ const PRICING_ROWS: PricingRow[] = [
     {
         model: 'Claude Sonnet 4.6',
         type: '通用对话 · 高性价比',
-        cnyIn: '¥4.5/1M',
-        cnyOut: '¥22.5/1M',
+        cnyIn: '$4.5/1M',
+        cnyOut: '$22.5/1M',
     },
     {
         model: 'Claude Opus 4.7',
         type: '旗舰推理',
-        cnyIn: '¥22.5/1M',
-        cnyOut: '¥112.5/1M',
+        cnyIn: '$22.5/1M',
+        cnyOut: '$112.5/1M',
     },
     {
         model: 'GPT-5.4',
         type: 'OpenAI 通用',
-        cnyIn: '¥2.5/1M',
-        cnyOut: '¥10/1M',
+        cnyIn: '$2.5/1M',
+        cnyOut: '$10/1M',
     },
     {
         model: 'GPT-5.5',
         type: 'OpenAI 旗舰',
-        cnyIn: '¥2.5/1M',
-        cnyOut: '¥12.5/1M',
+        cnyIn: '$2.5/1M',
+        cnyOut: '$12.5/1M',
     },
     // PR-S — Google Gemini family (零 markup at launch:retail = official Google
     // AI Studio price). Operator decision: keep margin via post-launch upstream
@@ -823,20 +823,20 @@ const PRICING_ROWS: PricingRow[] = [
     {
         model: 'DeepSeek V4-Flash',
         type: '长上下文 1024K',
-        cnyIn: '¥1.20/1M',
-        cnyOut: '¥2.40/1M',
+        cnyIn: '$1.20/1M',
+        cnyOut: '$2.40/1M',
     },
     {
         model: 'GLM-5.1 (Pro)',
         type: '旗舰 / 编程 / 200K',
-        cnyIn: '¥9.60/1M',
-        cnyOut: '¥33.60/1M',
+        cnyIn: '$9.60/1M',
+        cnyOut: '$33.60/1M',
     },
     {
         model: 'Kimi K2.6 (Pro)',
         type: '视觉 / 256K',
-        cnyIn: '¥7.80/1M',
-        cnyOut: '¥32.40/1M',
+        cnyIn: '$7.80/1M',
+        cnyOut: '$32.40/1M',
     },
 ];
 
@@ -844,7 +844,7 @@ const PRICING_ROWS: PricingRow[] = [
  * W8 D2 (2026-05-26):价格预览板块重构 — 跟海报 v3 同步。
  *
  * 替换原"4 列 9 行 per-SKU 表格"为双卡片设计:
- *   1) 海外模型 · 号池低价(默认):¥X 抵 $1 官方,3 个 family 卡片
+ *   1) 海外模型 · 号池低价(默认):$X 对应 $1 官方,3 个 family 卡片
  *      (ChatGPT 0.2 / Claude 1.3 / Gemini 0.5),适合开发者
  *   2) 企业 / 合规渠道 · 官方授权:3 个 family 卡片
  *      (Azure / AWS Bedrock / Gemini t3),适合 B2B 合规场景
@@ -854,26 +854,24 @@ const PRICING_ROWS: PricingRow[] = [
 type FamilyTier = {
     name: 'ChatGPT' | 'Claude' | 'Gemini';
     family: 'chatgpt' | 'claude' | 'gemini';
-    /** Per-$1 price in CNY, e.g., '¥0.2' for the cheap pool. Enterprise rows use `zhe` instead. */
-    cnyPerDollar?: string;
+    /** Platform amount per $1 of list value, e.g., 0.2 for the cheap pool. Enterprise rows use `zhe` instead. */
+    pricePerDollar?: number;
     /** Enterprise discount in 折 ('3.8' = 38% of the official price); rendered via `m.pricing.discount`. */
     zhe?: string;
-    /** Percentage of the official price, e.g. '2.9%' — rendered via `m.pricing.officialOnly` / `.official`. */
-    officialPct: string;
 };
 
-const CHEAP_POOL: FamilyTier[] = [
-    { name: 'ChatGPT', family: 'chatgpt', cnyPerDollar: '¥0.2', officialPct: '2.9%' },
-    { name: 'Claude', family: 'claude', cnyPerDollar: '¥1.3', officialPct: '19%' },
-    { name: 'Gemini', family: 'gemini', cnyPerDollar: '¥0.5', officialPct: '7.3%' },
+const CHEAP_POOL: (FamilyTier & { pricePerDollar: number })[] = [
+    { name: 'ChatGPT', family: 'chatgpt', pricePerDollar: 0.2 },
+    { name: 'Claude', family: 'claude', pricePerDollar: 1.3 },
+    { name: 'Gemini', family: 'gemini', pricePerDollar: 0.5 },
 ];
 
 /** Provider sublabels are mostly brand names; the Vertex one carries a localized "t3 pool" suffix. */
 function enterpriseTiers(m: LandingMessages): Array<FamilyTier & { provider: string }> {
     return [
-        { name: 'ChatGPT', family: 'chatgpt', zhe: '3.8', officialPct: '38%', provider: 'Azure OpenAI' },
-        { name: 'Claude', family: 'claude', zhe: '5.0', officialPct: '50%', provider: 'AWS Bedrock' },
-        { name: 'Gemini', family: 'gemini', zhe: '2.3', officialPct: '23%', provider: m.pricing.providerVertex },
+        { name: 'ChatGPT', family: 'chatgpt', zhe: '3.8', provider: 'Azure OpenAI' },
+        { name: 'Claude', family: 'claude', zhe: '5.0', provider: 'AWS Bedrock' },
+        { name: 'Gemini', family: 'gemini', zhe: '2.3', provider: m.pricing.providerVertex },
     ];
 }
 
@@ -916,7 +914,7 @@ function PricingFamilyRow({
     rightSubLabel?: string;
     m: LandingMessages;
 }) {
-    const bigLabel = tier.cnyPerDollar ?? m.pricing.discount(tier.zhe ?? '');
+    const bigLabel = tier.pricePerDollar != null ? `$${tier.pricePerDollar}` : m.pricing.discount(tier.zhe ?? '');
     return (
         <div
             className="lp-fam-row"
@@ -961,7 +959,7 @@ function PricingFamilyRow({
                 >
                     {bigLabel}
                 </span>
-                {tier.cnyPerDollar ? (
+                {tier.pricePerDollar != null ? (
                     <span style={{ fontSize: 14, color: 'var(--color-muted-ink)' }}>{m.pricing.perDollar}</span>
                 ) : null}
             </div>
@@ -1076,7 +1074,7 @@ function PricingTeaser({ promoActive: _promoActive, m }: { promoActive: boolean;
                         <PricingFamilyRow
                             key={tier.name}
                             tier={tier}
-                            rightLabel={p.officialOnly(tier.officialPct)}
+                            rightLabel={p.relativePrice(`${+(tier.pricePerDollar * 100).toFixed(2)}%`)}
                             m={m}
                         />
                     ))}

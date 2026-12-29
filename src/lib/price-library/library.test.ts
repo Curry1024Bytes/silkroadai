@@ -162,11 +162,22 @@ describe('exact group comparisons', () => {
         ).toMatchObject({ batch: false, existing: true, status: 'local' });
     });
     it('never invents a conversion, dynamic discount, divide-by-zero or unmatched amount', () => {
-        const ref: Reference = { ...published.content, usdCny: null };
+        const ref: Reference = published.content;
         const [input, output] = saleCells(price, false);
-        expect(compareCell(input, ref)).toMatchObject({ cny: null, saving: null });
+        expect(compareCell(input, ref)).toMatchObject({ rate: 4, saving: 75 });
         expect(compareCell(output, ref)).toBeNull();
-        expect(compareCell(input, { ...ref, usdCny: 2 })?.saving).toBe(87.5);
+        expect(compareCell(input, { ...ref, currency: 'CNY' })?.saving).toBe(75);
+        expect(command.safeParse({ action: 'settings', version: 2, automatic: true, usdCny: 7 }).success).toBe(false);
+        expect(
+            command.safeParse({
+                action: 'publish',
+                slug,
+                version: 2,
+                currency: 'CNY',
+                rates: ref.rates,
+                confirmed: true,
+            }).success,
+        ).toBe(false);
         expect(compareCell({ ...input, dynamic: true }, { ...ref, currency: 'CNY' })?.saving).toBeNull();
         expect(compareCell(input, { ...ref, currency: 'CNY', rates: { [input.key]: 0 } })?.saving).toBeNull();
         expect(savingsLabel(-10)).toBe('高 10%');

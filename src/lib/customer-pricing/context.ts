@@ -328,7 +328,7 @@ export async function loadOfficialContext(
                 } else if (videoQuote && base?.mode === 'video_token') {
                     reference = new Map(videoQuote.official.map((c) => [`${c.resolution}·${c.video_input}`, c.price]));
                     row.reference_revision = `video:${costRow!.revision}:${fingerprint(videoQuote.official)}`;
-                    row.reference_source = '已保存的视频官方价格矩阵（人民币／百万 token）';
+                    row.reference_source = '已保存的视频官方价格矩阵（$／百万 token）';
                 }
                 if (
                     reference &&
@@ -377,7 +377,7 @@ export async function loadOfficialContext(
                 row.reference_available = reference !== null;
                 row.unavailable_reason = reference
                     ? null
-                    : '尚未确认官方基准。请录入官方单价、币种和来源后再设置官方价倍率。';
+                    : '尚未确认官方基准。请录入官方单价（$）和来源后再设置官方价倍率。';
                 row.public_official_multiplier = reference ? officialMultiplierOf(row.cells, publicRatio) : null;
                 const own = selectOfficialRule(rules, group.key, model.id);
                 if (own) row.current_rule_scope = own.model_id ? 'model' : 'tier';

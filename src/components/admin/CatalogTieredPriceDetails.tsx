@@ -30,11 +30,11 @@ export default function CatalogTieredPriceDetails({
             <p className="my-2">
                 {uniform
                     ? en
-                        ? 'Rates in CNY / million tokens, at any input length.'
-                        : '单位：元／百万 token。所有输入长度均使用同一组单价。'
+                        ? 'Rates in $ / million tokens, at any input length.'
+                        : '单位：$／百万 token。所有输入长度均使用同一组单价。'
                     : en
-                      ? 'Rates in CNY / million tokens. Full input length selects one tier for the whole request.'
-                      : '单位：元／百万 token。按完整输入长度选档，整次请求使用该档价格。'}
+                      ? 'Rates in $ / million tokens. Full input length selects one tier for the whole request.'
+                      : '单位：$／百万 token。按完整输入长度选档，整次请求使用该档价格。'}
             </p>
             {catalogRequestMultiplierLines(details, en).map((line) => (
                 <p key={line} className="my-2 text-amber-700">
@@ -61,7 +61,7 @@ export default function CatalogTieredPriceDetails({
                                 if (value == null) return [];
                                 return [
                                     <dt key={`${key}-label`}>{label}</dt>,
-                                    <dd key={key}>¥{formatTieredPrice(value)}</dd>,
+                                    <dd key={key}>${formatTieredPrice(value)}</dd>,
                                 ];
                             })}
                         </dl>

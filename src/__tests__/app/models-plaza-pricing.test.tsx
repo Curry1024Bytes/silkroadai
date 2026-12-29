@@ -90,9 +90,9 @@ describe('model plaza exact Portal tariffs', () => {
     it('uses the same exact quote in the adopted upstream card, table price cell and details', () => {
         const { card, cell, details } = renderModelViews(model(), 'deal');
         for (const html of [card, cell, details]) {
-            expect(html).toContain('¥0');
+            expect(html).toContain('$0');
             expect(html).toContain('优惠档');
-            expect(html).not.toContain('¥3');
+            expect(html).not.toContain('$3');
         }
     });
 
@@ -143,13 +143,13 @@ describe('model plaza exact Portal tariffs', () => {
         expect(html.match(/aria-current="true"/g)).toHaveLength(1);
         expect(html).toMatch(/aria-label="标准档价格"[^>]*aria-current="true"/);
         expect(html.match(/>当前分组</g)).toHaveLength(1);
-        expect(html).toContain('¥20');
+        expect(html).toContain('$20');
         expect(html.indexOf('>当前分组<')).toBeLessThan(html.indexOf('基础价格（官方价）'));
         expect(html).not.toContain('暂无已确认的官方价');
 
         const selected = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
         expect(selected).toMatch(/aria-label="优惠档价格"[^>]*aria-current="true"/);
-        expect(selected).not.toMatch(/>当前分组<|标准档|¥20/);
+        expect(selected).not.toMatch(/>当前分组<|标准档|\$20/);
         expect(selected).not.toMatch(/暂无已确认的官方价|基础价格（官方价）|厂商官方参考价/);
     });
 
@@ -160,19 +160,18 @@ describe('model plaza exact Portal tariffs', () => {
             reviewedAt: '2026-12-14T00:00:00.000Z',
             rates: { 'token::input': 3, 'token::output': 8 },
             sources: { 'token::input': 'both' as const, 'token::output': 'both' as const },
-            usdCny: 2,
         };
         value.portal!.reference = reference;
         const html = renderToString(<PlazaPriceDetails model={value} />);
         expect(html.match(/厂商官方参考价/g)).toHaveLength(2);
-        expect(html.match(/省 50%/g)).toHaveLength(2);
+        expect(html.match(/同价/g)).toHaveLength(2);
         expect(html.match(/逐项对比/g)).toHaveLength(1);
         expect(html).toContain('省 100%');
         expect(html).toContain('BaseLLM + models.dev');
-        value.portal!.reference = { ...reference, usdCny: null };
-        const withoutFx = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
-        expect(withoutFx).toContain('厂商官方参考价');
-        expect(withoutFx).not.toMatch(/展示汇率|省 |逐项对比|标准档/);
+        const deal = renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />);
+        expect(deal).toContain('厂商官方参考价');
+        expect(deal).toContain('逐项对比');
+        expect(deal).not.toMatch(/展示汇率|标准档/);
     });
     it('hides unavailable overview metrics and retains a measured zero success rate', () => {
         const value = model();
@@ -187,13 +186,13 @@ describe('model plaza exact Portal tariffs', () => {
         expect(plazaQuote(value)?.tier?.key).toBe('retail');
         const card = renderToString(<PlazaPriceSummary model={value} />);
         expect(card).toContain('标准档');
-        expect(card).toContain('¥3');
+        expect(card).toContain('$3');
         expect(card).not.toContain('优惠档');
         const selected = renderToString(<PlazaPriceSummary model={value} selectedGroup="deal" />);
         expect(selected).toContain('优惠档');
-        expect(selected).toContain('¥0');
-        expect(selected).not.toContain('¥3');
-        expect(renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />)).toContain('¥0');
+        expect(selected).toContain('$0');
+        expect(selected).not.toContain('$3');
+        expect(renderToString(<PlazaPriceDetails model={value} selectedGroup="deal" />)).toContain('$0');
     });
     it('only offers the selected vendor’s groups, with distinct multipliers in numeric order', () => {
         const catalogTiers = [
@@ -409,7 +408,7 @@ describe('model plaza exact Portal tariffs', () => {
     it('retains exact membership with missing prices and never falls back for an unknown group', () => {
         const value = model('gpt-5.5', { retail: null, deal: regular });
         expect(renderToString(<PlazaPriceSummary model={value} />)).toContain('未定价');
-        expect(renderToString(<PlazaPriceSummary model={value} selectedGroup="unknown" />)).not.toContain('¥');
+        expect(renderToString(<PlazaPriceSummary model={value} selectedGroup="unknown" />)).not.toContain('$');
         expect(filterAndSortModels([value], { ...filters, group: 'retail' })).toHaveLength(1);
         expect(filterAndSortModels([value], { ...filters, group: 'unknown' })).toEqual([]);
     });
@@ -464,14 +463,14 @@ describe('model plaza exact Portal tariffs', () => {
         };
         const value = model('gpt-5.5', { retail: price });
         const details = renderToString(<PlazaPriceDetails model={value} />);
-        for (const text of ['≤ 272,000', '&gt; 272,000', '¥0', '¥6', '¥2.4', '缓存读取', '5 分钟', '1 小时'])
+        for (const text of ['≤ 272,000', '&gt; 272,000', '$0', '$6', '$2.4', '缓存读取', '5 分钟', '1 小时'])
             expect(details).toContain(text);
         const cached = renderToString(<PlazaCachedPrice model={value} />);
-        expect(cached).toContain('¥0');
+        expect(cached).toContain('$0');
         expect(cached).toContain('≤ 272,000');
         const summary = renderToString(<PlazaPriceSummary model={value} tokenUnit="K" />);
-        expect(summary).toContain('元 / 千 token');
-        expect(summary).toContain('¥0.008');
+        expect(summary).toContain('$ / 千 token');
+        expect(summary).toContain('$0.008');
     });
     it.each([
         ['cny_per_image', '次'],
@@ -491,7 +490,7 @@ describe('model plaza exact Portal tariffs', () => {
         };
         const value = model('seedance-2.0', { retail: price });
         const html = renderToString(<PlazaPriceDetails model={value} />);
-        for (const text of ['720p', '1080p', '¥1.5', '22:00', '08:00', '北京时间', label]) expect(html).toContain(text);
+        for (const text of ['720p', '1080p', '$1.5', '22:00', '08:00', '北京时间', label]) expect(html).toContain(text);
         expect(renderToString(<PlazaPriceSummary model={value} />)).toContain('常规价 · 720p');
     });
     it('renders 4K seconds and collapses equal SD reference tariffs in summaries and details', () => {
@@ -509,8 +508,8 @@ describe('model plaza exact Portal tariffs', () => {
             },
         });
         const detail = renderToString(<PlazaPriceDetails model={video} />);
-        expect(detail).toContain('720p：¥0.6 / 秒');
-        expect(detail).toContain('4k · 无参考视频：¥1.2 / 秒');
+        expect(detail).toContain('720p：$0.6 / 秒');
+        expect(detail).toContain('4k · 无参考视频：$1.2 / 秒');
         expect(plazaQuote(video)?.summary?.rates).toEqual([{ label: '价格', amount: 0.6 }]);
     });
     it('shows an SD video request with a priced resolution and the customer model ID', () => {
@@ -543,7 +542,7 @@ describe('model plaza exact Portal tariffs', () => {
         };
         const value = model('gpt-image-2', { retail: price });
         const detail = renderToString(<PlazaPriceDetails model={value} />);
-        for (const text of ['文本输入', '图片输入', '图片缓存读取', '¥10', '百万 token'])
+        for (const text of ['文本输入', '图片输入', '图片缓存读取', '$10', '百万 token'])
             expect(detail).toContain(text);
     });
     it('hides a previously loaded quote after a background read error', async () => {

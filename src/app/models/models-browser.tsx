@@ -171,7 +171,7 @@ export function ModelsBrowser({ entries, tiers, pricing, embedded = false }: Pro
                         清除筛选
                     </button>
                 ) : (
-                    <span>人民币 · 使用价格所示分组的 API Key 调用</span>
+                    <span>平台 $ · 使用价格所示分组的 API Key 调用</span>
                 )}
             </div>
             {filtered.length === 0 ? (
@@ -292,7 +292,7 @@ function ModelCard({
                                 <div key={rate.label}>
                                     <dt className="text-xs text-muted-ink">{rate.label}</dt>
                                     <dd className="m-0 mt-1 break-words text-xl font-semibold tabular-nums tracking-tight text-navy [overflow-wrap:anywhere]">
-                                        {`¥${formatTieredPrice(rate.amount)}`}
+                                        {`$${formatTieredPrice(rate.amount)}`}
                                     </dd>
                                 </div>
                             ))}

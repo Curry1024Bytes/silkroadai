@@ -60,7 +60,7 @@ function currentMonthBounds(now: Date = new Date()): { start: Date; end: Date } 
 }
 
 function fmtCny(v: number, locale: Locale): string {
-    return `¥${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return `$${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export default async function ResellerDashboardPage() {

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { Locale } from '@/lib/locale';
+import { payMessages } from '@/lib/i18n/messages/pay';
 import { PAYMENT_TYPE_META, getPaymentIconType, getPaymentMeta, getPaymentDisplayInfo } from '@/lib/pay-utils';
 
 export interface MethodLimitInfo {
@@ -154,6 +155,7 @@ export default function PaymentForm({
 
     return (
         <form onSubmit={handleSubmit} className="space-y-6">
+            <p className="text-xs opacity-80">{payMessages[locale].form.creditNote}</p>
             <div
                 className={[
                     'rounded-xl border p-4',
@@ -173,7 +175,7 @@ export default function PaymentForm({
                 {userBalance !== undefined && (
                     <div className={['mt-1 text-sm', dark ? 'text-slate-400' : 'text-slate-500'].join(' ')}>
                         {locale === 'en' ? 'Current Balance:' : '当前余额:'}{' '}
-                        <span className="font-medium text-green-600">{userBalance.toFixed(2)}</span>
+                        <span className="font-medium text-green-600">${userBalance.toFixed(2)}</span>
                     </div>
                 )}
             </div>
@@ -197,7 +199,7 @@ export default function PaymentForm({
                             ' ',
                         )}
                     >
-                        ¥{fixedAmount.toFixed(2)}
+                        ${fixedAmount.toFixed(2)}
                     </div>
                 </div>
             ) : (
@@ -227,7 +229,7 @@ export default function PaymentForm({
                                               : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
                                     }`}
                                 >
-                                    ¥{val}
+                                    ${val}
                                 </button>
                             ))}
                         </div>
@@ -249,7 +251,7 @@ export default function PaymentForm({
                                     dark ? 'text-slate-500' : 'text-gray-400',
                                 ].join(' ')}
                             >
-                                ¥
+                                $
                             </span>
                             <input
                                 type="text"
@@ -285,13 +287,13 @@ export default function PaymentForm({
                         if (num < minAmount)
                             msg =
                                 locale === 'en'
-                                    ? `Minimum per transaction: ¥${minAmount}`
-                                    : `单笔最低充值 ¥${minAmount}`;
+                                    ? `Minimum per transaction: $${minAmount}`
+                                    : `单笔最低充值 $${minAmount}`;
                         else if (num > effectiveMax)
                             msg =
                                 locale === 'en'
-                                    ? `Maximum per transaction: ¥${effectiveMax}`
-                                    : `单笔最高充值 ¥${effectiveMax}`;
+                                    ? `Maximum per transaction: $${effectiveMax}`
+                                    : `单笔最高充值 $${effectiveMax}`;
                     }
                     return (
                         <div className={['text-xs', dark ? 'text-amber-300' : 'text-amber-700'].join(' ')}>{msg}</div>
@@ -390,11 +392,11 @@ export default function PaymentForm({
                 >
                     <div className="flex items-center justify-between">
                         <span>{locale === 'en' ? 'Recharge Amount' : '充值金额'}</span>
-                        <span>¥{selectedAmount.toFixed(2)}</span>
+                        <span>${selectedAmount.toFixed(2)}</span>
                     </div>
                     <div className="mt-1 flex items-center justify-between">
                         <span>{locale === 'en' ? `Fee (${feeRate}%)` : `手续费（${feeRate}%）`}</span>
-                        <span>¥{feeAmount.toFixed(2)}</span>
+                        <span>${feeAmount.toFixed(2)}</span>
                     </div>
                     <div
                         className={[
@@ -403,7 +405,7 @@ export default function PaymentForm({
                         ].join(' ')}
                     >
                         <span>{locale === 'en' ? 'Amount to Pay' : '实付金额'}</span>
-                        <span>¥{payAmount.toFixed(2)}</span>
+                        <span>${payAmount.toFixed(2)}</span>
                     </div>
                 </div>
             )}
@@ -443,8 +445,8 @@ export default function PaymentForm({
                           ? 'Too many pending orders'
                           : '待支付订单过多'
                       : locale === 'en'
-                        ? `Recharge Now ¥${(feeRate > 0 && selectedAmount > 0 ? payAmount : selectedAmount || 0).toFixed(2)}`
-                        : `立即充值 ¥${(feeRate > 0 && selectedAmount > 0 ? payAmount : selectedAmount || 0).toFixed(2)}`}
+                        ? `Recharge Now $${(feeRate > 0 && selectedAmount > 0 ? payAmount : selectedAmount || 0).toFixed(2)}`
+                        : `立即充值 $${(feeRate > 0 && selectedAmount > 0 ? payAmount : selectedAmount || 0).toFixed(2)}`}
             </button>
         </form>
     );

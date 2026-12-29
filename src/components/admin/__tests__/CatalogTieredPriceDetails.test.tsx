@@ -36,14 +36,14 @@ describe('catalog and history tiered price disclosure', () => {
             resolution_prices: { '1K': 0.5, '2K': 0.8, '4K': 1 },
         };
         const html = renderToStaticMarkup(<CatalogTieredPriceDetails raw={image} en={false} />);
-        for (const text of ['1K', '2K', '4K', '¥0.8 / 次']) expect(html).toContain(text);
+        for (const text of ['1K', '2K', '4K', '$0.8 / 次']) expect(html).toContain(text);
         const video = renderToStaticMarkup(
             <CatalogTieredPriceDetails
                 raw={{ ...image, unit: 'cny_per_request', resolution_prices: { '720p': 45 } }}
                 en={false}
             />,
         );
-        expect(video).toContain('¥45 / 次');
+        expect(video).toContain('$45 / 次');
         expect(video).not.toContain('/ 张');
     });
     it('shows the boundary, whole-request semantics and precise cache price in both tiers', () => {
@@ -53,9 +53,9 @@ describe('catalog and history tiered price disclosure', () => {
             '整次请求使用该档价格',
             '&lt; 272,000',
             '≥ 272,000',
-            '¥0.08125',
-            '¥0.1625',
-            '¥7.2',
+            '$0.08125',
+            '$0.1625',
+            '$7.2',
         ])
             expect(html).toContain(text);
         expect(html).not.toContain('缓存写入');
@@ -69,14 +69,14 @@ describe('catalog and history tiered price disclosure', () => {
             <CatalogTieredPriceDetails raw={{ ...details, tiers: [details.tiers[1]] }} en={false} />,
         );
         expect(html).toContain('价格待核对');
-        expect(html).not.toContain('¥');
+        expect(html).not.toContain('$');
     });
     it('shows a single unbounded tariff as uniform pricing in current and historical catalogs', () => {
         const uniform = { ...details, tiers: [{ ...details.tiers[0], name: 'uniform', max_input_tokens: null }] };
         const html = renderToStaticMarkup(<CatalogTieredPriceDetails raw={uniform} en={false} />);
         expect(html).toContain('统一单价 · 查看价格');
         expect(html).toContain('所有输入长度均使用同一组单价');
-        expect(html).toContain('¥0.08125');
+        expect(html).toContain('$0.08125');
         expect(html).not.toContain('阶梯');
         expect(html).not.toContain('272,000');
         expect(renderToStaticMarkup(<CatalogTieredPriceDetails raw={uniform} en />)).toContain('Uniform prices');

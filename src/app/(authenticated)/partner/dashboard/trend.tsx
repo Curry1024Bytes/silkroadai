@@ -35,7 +35,7 @@ export function PartnerTrend({
     const short = (label: string) =>
         unit === 'day' ? label.slice(5).replace('-', '/') : unit === 'hour' ? label.slice(-5) : label;
     const money = (n: number) =>
-        `¥${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
+        `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
     return (
         <>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-portal-muted">
@@ -72,7 +72,7 @@ export function PartnerTrend({
                         <YAxis
                             width={64}
                             tickFormatter={(v: number) =>
-                                `¥${v.toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 })}`
+                                `$${v.toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 })}`
                             }
                             tick={{ fontSize: 11, fill: '#64748b' }}
                             axisLine={false}

@@ -147,7 +147,7 @@ export const imageMessages = defineMessages(
             balanceOpen: '(当前余额 ',
             balanceClose: ')',
             end: '。',
-            explainer: '单次成本超过 ¥5 时弹窗确认,避免误点。其他模型 / 数量不弹。',
+            explainer: '单次成本超过 $5 时弹窗确认,避免误点。其他模型 / 数量不弹。',
         },
         rateLimit: {
             before: '您 1 分钟内生成次数已达上限(10 次),请稍候 ',
@@ -295,7 +295,7 @@ export const imageMessages = defineMessages(
             balanceClose: ')',
             end: '.',
             explainer:
-                'We ask for confirmation when a single generation exceeds ¥5, to prevent accidental clicks. Cheaper runs skip this step.',
+                'We ask for confirmation when a single generation exceeds $5, to prevent accidental clicks. Cheaper runs skip this step.',
         },
         rateLimit: {
             before: 'You have hit the limit of 10 generations per minute. Please wait ',

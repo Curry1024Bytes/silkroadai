@@ -84,10 +84,10 @@ describe('/gpu page — pricing cards', () => {
     it('renders monthly price ranges for SKUs with `from + to`', () => {
         const html = renderToString(<GpuPage />);
         // H100: ¥80,000 .. ¥120,000
-        expect(html).toMatch(/¥80,000/);
-        expect(html).toMatch(/¥120,000/);
+        expect(html).toMatch(/\$80,000/);
+        expect(html).toMatch(/\$120,000/);
         // H200: ¥120,000 .. ¥180,000
-        expect(html).toMatch(/¥180,000/);
+        expect(html).toMatch(/\$180,000/);
     });
 
     it('renders the "询价 / 预订" customLabel for B300 (no published price)', () => {

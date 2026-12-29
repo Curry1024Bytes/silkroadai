@@ -48,7 +48,7 @@ function landingUrl(code: string): string {
 }
 
 function fmtCny(v: number, locale: Locale): string {
-    return `¥${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return `$${v.toLocaleString(intlLocale(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function fireAnalytics(eventType: string, properties: Record<string, unknown>): void {

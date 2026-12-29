@@ -39,7 +39,7 @@ export function ProbeSettingsPanel({
     const [draft, setDraft] = useState<number>();
     const account = accounts[0];
     const budget = draft ?? data?.budget ?? 15;
-    const money = (value: number) => `¥${value.toFixed(4)}`;
+    const money = (value: number) => `$${value.toFixed(4)}`;
     const enabled = data?.enabled;
     async function save(start: boolean) {
         if (!data || busy) return;
@@ -47,8 +47,8 @@ export function ProbeSettingsPanel({
             start &&
             !window.confirm(
                 zh
-                    ? `启用后会使用 ${account.label} 的余额，按分组发起真实请求，每日预算 ¥${budget}。确认启用？`
-                    : `Charge ${account.label} for scheduled checks with a daily budget of ¥${budget}?`,
+                    ? `启用后会使用 ${account.label} 的余额，按分组发起真实请求，每日预算 $${budget}。确认启用？`
+                    : `Charge ${account.label} for scheduled checks with a daily budget of $${budget}?`,
             )
         )
             return;
@@ -111,7 +111,7 @@ export function ProbeSettingsPanel({
                         {[
                             [zh ? '每小时 / 每 6 小时' : 'Hourly / 6-hourly', `${data.hourly} / ${data.images}`],
                             [zh ? '今日调用' : 'Sent today', data.sent],
-                            [zh ? '已对账 / 日预算' : 'Settled / limit', `${money(data.charged)} / ¥${data.budget}`],
+                            [zh ? '已对账 / 日预算' : 'Settled / limit', `${money(data.charged)} / $${data.budget}`],
                             [zh ? '预留费用 · 待对账' : 'Reserved · pending', `${money(data.held)} · ${data.pending}`],
                         ].map(([label, value]) => (
                             <div key={label}>
@@ -123,7 +123,7 @@ export function ProbeSettingsPanel({
                     <div className="flex flex-wrap items-center gap-3 text-sm">
                         <span>{account?.label ?? (zh ? '专用检测账号未就绪' : 'Dedicated account unavailable')}</span>
                         <label className="flex items-center gap-2">
-                            {zh ? '每日预算（元）' : 'Daily limit (CNY)'}
+                            {zh ? '每日预算（$）' : 'Daily limit ($)'}
                             <input
                                 type="number"
                                 min="1"

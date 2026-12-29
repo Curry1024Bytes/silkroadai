@@ -219,7 +219,7 @@ export function QuotaExpiryFields(props: {
                     </label>
                     {!value.quotaUnlimited && (
                         <div className="mt-1.5 flex items-center gap-1.5">
-                            <span className="text-sm text-muted-ink">¥</span>
+                            <span className="text-sm text-muted-ink">$</span>
                             <Input
                                 type="text"
                                 inputMode="decimal"
@@ -1346,7 +1346,7 @@ export function KeysList({
                                                     t.usageUnavailable
                                                 ) : (
                                                     <>
-                                                        {t.cumulative}¥{(row.usedCny ?? 0).toFixed(2)}
+                                                        {t.cumulative}${(row.usedCny ?? 0).toFixed(2)}
                                                         <span className="mx-1.5">·</span>
                                                         {t.lastUsed}
                                                         {formatLastUsed(row.last_used_at, m.lastUsed)}
@@ -1448,7 +1448,7 @@ export function KeysList({
                                                             <span>{t.usageUnavailable}</span>
                                                         ) : (
                                                             <>
-                                                                {t.cumulative}¥{(row.usedCny ?? 0).toFixed(2)}
+                                                                {t.cumulative}${(row.usedCny ?? 0).toFixed(2)}
                                                                 <span className="mx-1.5">·</span>
                                                                 {t.lastUsed}
                                                                 {formatLastUsed(row.last_used_at, m.lastUsed)}

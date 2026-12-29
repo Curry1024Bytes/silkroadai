@@ -1,22 +1,23 @@
 /**
  * 客户后台大数字的紧凑显示(2026-10-22)。
  *
- * 背景:头部客户的汇总卡已经长到 `1,000,719,906` tokens / `¥290262.82` 余额,
+ * 背景:头部客户的汇总卡已经长到 `1,000,719,906` tokens / `$290262.82` 余额,
  * 5 列栅格里十位数把卡片撑爆,第一眼读不出量级。规则:**主数字只回答
  * "大概多少",精确值永远保留但退到副行 / title**。
  *
  * 三个 helper 都是纯函数、无 env 依赖,server component 和 client island 都能
- * 直接用(不违反「client island 不许算 ¥」的约束 —— 这里只做格式化,不做换算)。
+ * 直接用(不违反「client island 不许算 $」的约束 —— 这里只做格式化,不做换算)。
  *
  * 阈值以下不压缩,小客户看到的和以前几乎一样;阈值以上:
- *   - 金额 ¥:≥ 10 万 → `万`,2 位小数                `¥29.03 万`
+ *   - 金额 $:≥ 10 万 → `万`,2 位小数                `$29.03 万`
  *   - 次数:  ≥ 1 万  → `万`,1 位小数                `218.5 万`
  *   - Tokens:≥ 1 万  → K / M / B,3 位有效数字        `42.6M` / `1.00B`
  * Tokens 用 K/M/B 而不是万/亿:行业定价口径是 `$/M tokens`,与 /pricing 和模型清单一致。
  *
  * i18n(2026-10-27):`formatCny` / `formatCount` 接受可选 `locale`;英文界面没有「万」,
- * 压缩阈值不变,但单位改走 K / M / B(`¥290.26K` / `2.18M`)。省略 locale = 中文,与历史输出一致。
+ * 压缩阈值不变,但单位改走 K / M / B(`$290.26K` / `2.18M`)。省略 locale = 中文,与历史输出一致。
  */
+import { PLATFORM_MONEY } from './platform-money';
 import type { Locale } from '@/lib/i18n';
 
 export interface CompactNumber {
@@ -57,10 +58,10 @@ function compactEn(n: number, fractionDigits: number): { display: string; unit: 
     return { display: thousands(n / tier[0], fractionDigits), unit: tier[1] };
 }
 
-/** 金额(人民币)。`¥` 符号由调用方渲染(便于单独降级字号)。 */
+/** 平台金额。`$` 符号由调用方渲染(便于单独降级字号)。 */
 export function formatCny(value: number, locale: Locale = 'zh'): CompactNumber {
     const n = safe(value);
-    const exact = `¥${thousands(n, 2)}`;
+    const exact = `${PLATFORM_MONEY.symbol}${thousands(n, 2)}`;
     if (Math.abs(n) < CNY_COMPACT_THRESHOLD) {
         return { display: thousands(n, 2), unit: '', exact, compact: false };
     }
@@ -69,9 +70,9 @@ export function formatCny(value: number, locale: Locale = 'zh'): CompactNumber {
 }
 
 /**
- * 调用明细中的金额格式：常规金额保留两位，小额退款保留更多位，避免显示成 ±¥0.00。
- * `perCall`: a single request's charge. Quota settles at ¥0.000002, so six decimals show the
- * exact amount billed (e.g. 108900 tokens × ¥32.2/M = ¥3.50658) and customers can verify it.
+ * 调用明细中的金额格式：常规金额保留两位，小额退款保留更多位，避免显示成 ±$0.00。
+ * `perCall`: a single request's charge. Quota settles at $0.000002, so six decimals show the
+ * exact amount billed (e.g. 108900 tokens × $32.2/M = $3.50658) and customers can verify it.
  */
 export function formatCnyAmount(value: number, options: { preciseSmall?: boolean; perCall?: boolean } = {}): string {
     let n = safe(value);
@@ -85,15 +86,15 @@ export function formatCnyAmount(value: number, options: { preciseSmall?: boolean
     });
 }
 
-/** 带 ¥ 的明细金额,负数把负号放在 ¥ 前面(`-¥0.0498`,不是 `¥-0.0498`)。 */
+/** 带 $ 的明细金额,负数把负号放在 $ 前面(`-$0.0498`,不是 `$-0.0498`)。 */
 export function formatSignedCny(value: number, options: { preciseSmall?: boolean; perCall?: boolean } = {}): string {
     const text = formatCnyAmount(value, options);
-    return text.startsWith('-') ? `-¥${text.slice(1)}` : `¥${text}`;
+    return text.startsWith('-') ? `-${PLATFORM_MONEY.symbol}${text.slice(1)}` : `${PLATFORM_MONEY.symbol}${text}`;
 }
 
-/** 美元(余额卡副行的换算值)。只做千分位 + 2 位小数,不压缩。 */
+/** 平台 $ 金额。只做千分位 + 2 位小数,不压缩。 */
 export function formatUsd(value: number): string {
-    return `$${thousands(safe(value), 2)}`;
+    return `${PLATFORM_MONEY.symbol}${thousands(safe(value), 2)}`;
 }
 
 /** 计数(请求次数等整数)。 */

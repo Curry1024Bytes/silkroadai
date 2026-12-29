@@ -4,6 +4,7 @@
  * Mocks: prisma, getCurrentUser, system-token, R2 client, fetch (for
  * the upstream new-api call). Asserts on each branch the route owns.
  */
+import { cnyToQuota } from '@/lib/newapi/quota-units';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -251,6 +252,8 @@ describe('POST /api/portal/image/generate — happy path', () => {
         expect(mockImgGenCreate).toHaveBeenCalledTimes(1);
         const createArgs = mockImgGenCreate.mock.calls[0][0];
         expect(createArgs.data.user_id).toBe(USER.id);
+        expect(body.quota_consumed).toBe(cnyToQuota(body.cost_usd));
+        expect(createArgs.data.quota_consumed).toBe(BigInt(body.quota_consumed));
         expect(createArgs.data.is_favorite).toBe(false);
         expect(createArgs.data.is_deleted).toBe(false);
         // r2_keys field is the array of R2 keys (not URLs)

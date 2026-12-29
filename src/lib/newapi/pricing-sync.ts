@@ -343,7 +343,7 @@ export function resolveImageModelPrice(
     );
     const warn =
         divergent.length > 0
-            ? `全局 ModelPrice 按模型名共享:已按「${chosen.tier}」档价 ¥${chosen.per_image_cny}/张 ÷ 该档组倍率写入基准;档 ${divergent.join('、')} 的目录价与「基准 × 其组倍率」不符,实扣以同步基准为准,请核对目录价或组倍率。`
+            ? `全局 ModelPrice 按模型名共享:已按「${chosen.tier}」档价 $${chosen.per_image_cny}/张 ÷ 该档组倍率写入基准;档 ${divergent.join('、')} 的目录价与「基准 × 其组倍率」不符,实扣以同步基准为准,请核对目录价或组倍率。`
             : undefined;
     return { tier: chosen.tier, per_image_cny: chosen.per_image_cny, warn };
 }
@@ -406,7 +406,7 @@ export function resolveChatTierPrice(
     const divergent = [...offIn];
     const warn =
         divergent.length > 0
-            ? `全局 ModelRatio/CompletionRatio 按模型名共享:已按「${chosen.tier}」档价 ¥${chosenIn}/¥${chosenOut} ÷ 该档组倍率写入基准;档 ${divergent.join('、')} 的目录价与「基准 × 其组倍率」不符,实扣以同步基准为准,请核对目录价或组倍率。`
+            ? `全局 ModelRatio/CompletionRatio 按模型名共享:已按「${chosen.tier}」档价 $${chosenIn}/$${chosenOut} ÷ 该档组倍率写入基准;档 ${divergent.join('、')} 的目录价与「基准 × 其组倍率」不符,实扣以同步基准为准,请核对目录价或组倍率。`
             : undefined;
     return {
         tier: chosen.tier,

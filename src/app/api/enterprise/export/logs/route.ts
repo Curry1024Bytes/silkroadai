@@ -79,9 +79,9 @@ export async function GET(req: NextRequest) {
             '状态',
             '失败原因',
             'Tokens',
-            '官方价(¥)',
+            '官方价($)',
             '折扣',
-            '实付(¥)',
+            '实付($)',
         ],
         rows,
     );

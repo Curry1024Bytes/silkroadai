@@ -8,10 +8,12 @@
  * the same key so the preview reflects the new balance immediately.
  *
  * Surfaces:
- *   - "本次约 ¥X.XX (余额 ¥Y.YY)"               normal case
- *   - "本次约 ¥X.XX (余额 ¥Y.YY · 余额不足)"     cost > balance, gold link to /pay
- *   - "本次约 ¥X.XX (余额读取失败)"               quota endpoint 5xx
+ *   - "本次约 $X.XX (余额 $Y.YY)"               normal case
+ *   - "本次约 $X.XX (余额 $Y.YY · 余额不足)"     cost > balance, gold link to /pay
+ *   - "本次约 $X.XX (余额读取失败)"               quota endpoint 5xx
  */
+import { estimateImageCost } from '@/lib/image-gen/models';
+import { formatSignedCny } from '@/lib/format/number';
 import Link from 'next/link';
 import useSWR from 'swr';
 import type { QuotaSnapshotJson } from './types';
@@ -40,15 +42,14 @@ export function CostPreview({ pricePerImageUsd, count }: Props) {
         revalidateOnFocus: true,
     });
 
-    const costUsd = pricePerImageUsd * count;
-    const costCny = Math.round(costUsd * 7 * 100) / 100;
+    const costCny = estimateImageCost(pricePerImageUsd, count);
     const remainCny = data?.remain_cny;
     const insufficient = typeof remainCny === 'number' && remainCny < costCny;
 
     return (
         <p className="m-0 text-xs text-minor-ink tabular-nums leading-tight">
             <span>
-                {m.approx} <span className="text-navy font-medium">¥{costCny.toFixed(2)}</span>
+                {m.approx} <span className="text-navy font-medium">{formatSignedCny(costCny, { perCall: true })}</span>
             </span>
             {' · '}
             {error ? (
@@ -58,7 +59,7 @@ export function CostPreview({ pricePerImageUsd, count }: Props) {
             ) : (
                 <>
                     <span>
-                        {m.balance} ¥{remainCny.toFixed(2)}
+                        {m.balance} {formatSignedCny(remainCny, { perCall: true })}
                     </span>
                     {insufficient ? (
                         <>

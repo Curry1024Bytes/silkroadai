@@ -4,7 +4,7 @@
  * 客户今天从 `GET /v1/models` 只拿到裸 OpenAI 列表(id/object/created/owned_by),
  * 价格、模态、能力全要人肉翻网页。本模块给代理层的 /models 拦截提供增强数据:
  * 每个条目追加一个 `silkroadai` 命名空间字段(display_name / vendor / type /
- * vision / context_window / 按客户档次解析的 ¥ 价格)。OpenAI SDK 对未知字段
+ * vision / context_window / 按客户档次解析的 $ 价格)。OpenAI SDK 对未知字段
  * 自动忽略 → 存量客户端零影响;工具链(litellm、网关、比价脚本)可编程发现。
  *
  * 设计约束:
@@ -14,6 +14,7 @@
  *    CatalogPrice.tier 的 key 空间)没定价的模型 pricing=null,不回退别档 ——
  *    错价比没价危害大。
  */
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import {
     SD_SPECIAL_GROUP,
     getActiveSdSpecialModels,
@@ -49,11 +50,11 @@ import {
 } from './catalog-pricing-details';
 
 export interface TierPricing {
-    /** ¥ / 1M input tokens(chat 类);image 模型为 null */
+    /** $ / 1M input tokens(chat 类);image 模型为 null */
     input_cny_per_1m: number | null;
-    /** ¥ / 1M output tokens */
+    /** $ / 1M output tokens */
     output_cny_per_1m: number | null;
-    /** Fixed media price in CNY per request. */
+    /** Fixed media price in platform $ per request. */
     per_image_cny: number | null;
     /** Scalar token prices are the first tier when full conditional prices are present. */
     billing_details?: CatalogBillingDetails;
@@ -61,6 +62,19 @@ export interface TierPricing {
     price_provenance?: PriceProvenance;
     /** Customer-specific price explanation; contains no purchasing costs or internal groups. */
     customer_pricing?: CustomerPriceDisplay;
+}
+
+// Add aliases only after resolving the key's effective price. Keep legacy
+// names, nulls and billing_details intact for existing SDKs and cached data.
+function publicPricing(price: TierPricing | null) {
+    if (!price) return null;
+    return {
+        ...price,
+        currency: PLATFORM_MONEY.currency,
+        input_usd_per_1m: price.input_cny_per_1m,
+        output_usd_per_1m: price.output_cny_per_1m,
+        per_image_usd: price.per_image_cny,
+    };
 }
 
 export interface CatalogPricingContext {
@@ -101,7 +115,7 @@ export interface SilkroadaiModelExtra {
     /** 本响应价格对应的档次(= 请求 key 的档) */
     tier: string;
     /** 该档无定价 → null(不回退别档) */
-    pricing: TierPricing | null;
+    pricing: ReturnType<typeof publicPricing>;
 }
 
 const META_TTL_MS = 60_000;
@@ -540,7 +554,7 @@ export function enrichModelList(
             vision: type === 'vision',
             ...(cat?.context_window != null ? { context_window: cat.context_window } : {}),
             tier,
-            pricing,
+            pricing: publicPricing(pricing),
         };
         return { ...(entry as Record<string, unknown>), silkroadai: extra };
     });
@@ -582,7 +596,7 @@ export function enrichModelList(
                 type: 'video',
                 vision: false,
                 tier,
-                pricing,
+                pricing: publicPricing(pricing),
             };
             return [{ id, object: 'model', created: 0, owned_by: 'llmroute', silkroadai: extra }];
         });

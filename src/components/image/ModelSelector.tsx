@@ -11,6 +11,7 @@
  * 国外厂商前排展示(operator decision 2026-05-26)。每行:label + blurb
  * + ¥ 价格 + 可选 badge(推荐 / 旗舰)。
  */
+import { formatSignedCny } from '@/lib/format/number';
 import { useState, useRef, useEffect } from 'react';
 import {
     IMAGE_MODEL_OPTIONS,
@@ -141,7 +142,7 @@ function Row({
             <span className="flex items-baseline justify-between gap-3">
                 <span className="font-medium text-navy text-sm">{option.label}</span>
                 <span className="text-xs text-muted-ink tabular-nums whitespace-nowrap">
-                    ¥{option.pricePerImageCny.toFixed(2)}
+                    {formatSignedCny(option.pricePerImageUsd, { perCall: true })}
                     {m.perImage}
                 </span>
             </span>

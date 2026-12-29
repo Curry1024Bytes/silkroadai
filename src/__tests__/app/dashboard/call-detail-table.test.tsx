@@ -61,7 +61,7 @@ describe('<CallDetailTable /> SSR', () => {
         const html = renderToString(<CallDetailTable rows={[row({ type: 2, quota: 28_570, costCny: 0.2 })]} />);
         expect(html).toContain('成功');
         expect(html).not.toContain('失败');
-        expect(html).toMatch(/¥(<!-- -->)?0\.20/);
+        expect(html).toMatch(/\$(<!-- -->)?0\.20/);
         // client-side quotaToCny(28570) with stale defaults would render ¥0.41 — guard against regression
         expect(html).not.toContain('0.41');
         expect(html).toContain('1.2s');
@@ -100,13 +100,13 @@ describe('<CallDetailTable /> SSR', () => {
                 type: 6,
                 refundKind: 'settlement',
                 costCny: -0.0498,
-                content: '按实际用量结算，退还多扣的 ¥0.0498（预扣 ¥0.9347，实际 ¥0.8849）',
+                content: '按实际用量结算，退还多扣的 $0.0498（预扣 $0.9347，实际 $0.8849）',
             }),
         );
         expect(html).toContain('结算退款');
-        expect(html).toContain('-¥0.0498');
-        expect(html).not.toContain('¥-');
-        expect(html).toContain('预扣 ¥0.9347');
+        expect(html).toContain('-$0.0498');
+        expect(html).not.toContain('$-');
+        expect(html).toContain('预扣 $0.9347');
         expect(html).not.toContain('失败');
     });
 
@@ -116,11 +116,11 @@ describe('<CallDetailTable /> SSR', () => {
                 type: 6,
                 refundKind: 'failure',
                 costCny: -2,
-                content: '视频任务未生成成功，已自动退还预扣的 ¥2.00。',
+                content: '视频任务未生成成功，已自动退还预扣的 $2.00。',
             }),
         );
         expect(html).toContain('失败退款');
-        expect(html).toContain('-¥2.00');
+        expect(html).toContain('-$2.00');
         expect(html).toContain('bg-status-warning-bg'); // 退款 chip,不是成功/失败 chip
         expect(html).not.toContain('bg-status-success-bg');
         expect(html).not.toContain('bg-status-error-bg');
@@ -232,7 +232,7 @@ describe('<CallDetailTable /> video detail', () => {
             '请求画幅',
             '16:9',
             '任务耗时（含排队）',
-            '4 秒 × ¥0.125 = ¥0.50',
+            '4 秒 × $0.125 = $0.50',
         ]) {
             expect(html).toContain(value);
         }
@@ -269,7 +269,7 @@ describe('<CallDetailTable /> video detail', () => {
                 video: { ...video, phase: 'settle_refund', preConsumedCny: 0.75, actualCny: 0.5 },
             }),
         );
-        expect(html).toContain('-¥0.25');
+        expect(html).toContain('-$0.25');
         expect(html).toContain('<dialog');
         expect(html).toContain('实际消费');
         expect(html).toContain('退还金额');

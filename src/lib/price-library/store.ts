@@ -1,4 +1,5 @@
 import 'server-only';
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
 import { Prisma, type DisplayPriceEdition } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { PLATFORM_TENANT_ID as tenant_id } from '@/lib/admin/tenant-scope';
@@ -36,12 +37,8 @@ async function latest(slugs: string[]) {
     return new Map(rows.map((row) => [row.slug, edition(row)]));
 }
 export async function publicEditions(slugs: string[]) {
-    const [editions, settings] = await Promise.all([
-        latest(slugs),
-        prisma.displayPriceFeed.findUnique({ where: { tenant_id }, select: { usd_cny: true } }),
-    ]);
+    const editions = await latest(slugs);
     return {
-        usdCny: settings?.usd_cny?.toNumber() ?? null,
         editions: new Map([...editions].flatMap(([slug, v]) => (v.active ? [[slug, v.content] as const] : []))),
     };
 }
@@ -58,7 +55,6 @@ export async function overview(): Promise<Overview> {
         version: state.version,
         automatic: state.automatic,
         autoPublish: state.auto_publish,
-        usdCny: state.usd_cny?.toNumber() ?? null,
         checkedAt: state.checked_at?.toISOString() ?? null,
         fetchedAt: state.fetched_at?.toISOString() ?? null,
         error: state.error,
@@ -117,7 +113,7 @@ export async function refresh(version?: number, actor = 'system:display-prices')
                 actor,
                 action: row.batch ? 'auto' : 'auto-partial',
                 content: editionContent.parse({
-                    currency: 'USD',
+                    currency: PLATFORM_MONEY.currency,
                     rates: row.autoRates,
                     sources: Object.fromEntries(keys.map((key) => [key, 'both'])),
                     // Metadata comes from models.dev alone and is not part of the two-source agreement.
@@ -135,7 +131,6 @@ export async function execute(cmd: Command, actor: string) {
     if (cmd.action === 'refresh') return refresh(cmd.version, actor);
     if (cmd.action === 'settings')
         return write(cmd.version, {
-            usd_cny: cmd.usdCny,
             automatic: cmd.automatic,
             ...(cmd.autoPublish !== undefined && { auto_publish: cmd.autoPublish }),
         });
@@ -162,7 +157,7 @@ export async function execute(cmd: Command, actor: string) {
                 content = edition(target).content;
             } else {
                 check(cmd.action !== 'batch' || row.batch, '仅允许批量确认首次发布且两源完整一致的模型。');
-                const currency = cmd.action === 'batch' ? 'USD' : cmd.currency;
+                const currency = PLATFORM_MONEY.currency;
                 const rates = cmd.action === 'batch' ? candidate.base : cmd.rates;
                 check(Object.keys(rates).length, '请至少核对一个计费项。');
                 const sources = Object.fromEntries(

@@ -39,7 +39,7 @@ describe('catalog card price summary', () => {
                 resolution_prices: { '4K': 2 },
             }),
         );
-        expect(summary).toMatchObject({ unit: '元 / 次', rates: [{ amount: 0 }], condition: '默认规格' });
+        expect(summary).toMatchObject({ unit: '$ / 次', rates: [{ amount: 0 }], condition: '默认规格' });
     });
 
     it.each([false, true])('preserves the first input-length condition, including max_inclusive=%s', (inclusive) => {
@@ -73,7 +73,7 @@ describe('catalog card price summary', () => {
             { label: '输出', amount: 3.6 },
         ]);
         expect(summary?.condition).toBe(`完整输入 token ${inclusive ? '≤' : '<'} 272,000`);
-        expect(summary?.unit).toBe('元 / 百万 token');
+        expect(summary?.unit).toBe('$ / 百万 token');
     });
 
     it('includes a distinct audio rate in a tiered model summary', () => {
@@ -142,7 +142,7 @@ describe('catalog card price summary', () => {
         });
         if (!details || details.mode !== 'time_token') throw Error('wrong billing detail mode');
         expect(catalogPriceSummary(price(details))?.rates).toContainEqual({ label: '音频输入', amount: 4 });
-        expect(catalogDetailLines(details).join(' ')).toContain('音频输入 ¥4');
+        expect(catalogDetailLines(details).join(' ')).toContain('音频输入 $4');
 
         const mismatched = structuredClone(details);
         mismatched.otherwise.rates.audio_input = null;
@@ -150,9 +150,9 @@ describe('catalog card price summary', () => {
     });
 
     it.each([
-        ['cny_per_image', '元 / 次'],
-        ['cny_per_second', '元 / 秒'],
-        ['cny_per_request', '元 / 次'],
+        ['cny_per_image', '$ / 次'],
+        ['cny_per_second', '$ / 秒'],
+        ['cny_per_request', '$ / 次'],
     ] as const)(
         'preserves %s and labels the chosen specification instead of selecting the minimum price',
         (unit, label) => {
@@ -236,7 +236,7 @@ describe('catalog card price summary', () => {
             }),
         );
         expect(summary).toMatchObject({
-            unit: '元 / 百万 token',
+            unit: '$ / 百万 token',
             rates: [
                 { label: '文本输入', amount: 5 },
                 { label: '输出', amount: 30 },

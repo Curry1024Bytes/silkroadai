@@ -93,7 +93,7 @@ async function readSnapshot(group: string, models: readonly string[]): Promise<S
             continue;
         }
         if (ratio !== 1 || !Number.isFinite(USD_TO_CNY_RATE) || USD_TO_CNY_RATE <= 0) {
-            rows.set(sku, unready('必须先核实 SD特惠-按次分组倍率为 1 和人民币换算配置。'));
+            rows.set(sku, unready('必须先核实 SD特惠-按次分组倍率为 1 和额度换算配置。'));
             continue;
         }
         const variants = config.plugin_variants?.filter(

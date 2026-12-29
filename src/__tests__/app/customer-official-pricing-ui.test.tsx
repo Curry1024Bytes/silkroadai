@@ -123,8 +123,8 @@ describe('customer-facing official-price badges', () => {
         ]) {
             expect(html).toContain('专属倍率:0.2x');
             expect(html).not.toContain('您的专属价');
-            expect(html).toContain('¥20');
-            expect(html).not.toContain('¥6');
+            expect(html).toContain('$20');
+            expect(html).not.toContain('$6');
             expect(html).not.toContain('采购成本');
         }
     });
@@ -334,8 +334,8 @@ describe('official-price editor confirmation contract', () => {
         });
         const html = renderToString(<OfficialPricingPreviewTable preview={draft} isDark={false} locale="zh" />);
         expect(html).toContain('-12.85%');
-        expect(html).toContain('¥65');
-        expect(html).toContain('¥57.6');
+        expect(html).toContain('$65');
+        expect(html).toContain('$57.6');
         expect(html).toContain('未确认');
         expect(html).not.toContain('18.8%');
     });
@@ -469,26 +469,24 @@ describe('official reference confirmation', () => {
         );
         expect(html).toContain('公开售价不会自动当成官方价填入');
         expect(html).toContain('来源及核对日期');
+        expect(html).not.toMatch(/币种|汇率|人民币|CNY|¥/);
         expect(html).toContain('确认以上官方基准并保存');
         expect(html).not.toContain('value="30"');
         expect(html).not.toContain('value="60"');
         expect(html).not.toContain('value="0"');
     });
 
-    it('requires an explicit USD exchange rate and retains entered USD prices for the server conversion', () => {
+    it('submits the typed platform prices with no user-specified exchange rate', () => {
         const draft = {
-            currency: 'USD' as const,
-            fx: '',
             source: '官方价目表 2026-11-19',
             prices: { input: '2', output: '10' },
         };
-        expect(() => officialReferenceRequest(unconfirmedModel, 'snapshot', draft)).toThrow('每 1 美元');
-        expect(officialReferenceRequest(unconfirmedModel, 'snapshot', { ...draft, fx: '7.2' })).toEqual({
+        expect(officialReferenceRequest(unconfirmedModel, 'snapshot', draft)).toEqual({
             action: 'reference',
             tier_key: 'standard',
             model_id: 'model-a',
             currency: 'USD',
-            fx: 7.2,
+            fx: 1,
             source_note: '官方价目表 2026-11-19',
             cells: [
                 { key: 'input', price: 2 },
@@ -498,10 +496,8 @@ describe('official reference confirmation', () => {
         });
     });
 
-    it('fixes CNY conversion to one, requires all reference cells, and preserves a real zero', () => {
+    it('requires all reference cells, and preserves a real zero', () => {
         const draft = {
-            currency: 'CNY' as const,
-            fx: '7.2',
             source: '已核对官方价',
             prices: { input: '0', output: '10' },
         };

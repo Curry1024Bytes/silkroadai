@@ -92,11 +92,11 @@ export default async function BecomePartnerPage() {
             </ol>
             {canApply || applicantOrder ? (
                 <div className="space-y-5 rounded-xl border border-brand-border bg-surface p-5 sm:p-6">
-                    <p className="text-2xl font-medium tabular-nums">¥2,000.00</p>
+                    <p className="text-2xl font-medium tabular-nums">$2,000.00</p>
                     <p className="text-sm text-muted-ink">
                         {en
-                            ? 'Sell models under your own domain and brand. The full ¥2,000 becomes your operating balance once payment is confirmed.'
-                            : '用自己的域名和品牌销售模型。开通后，¥2,000 全额计入代理运营余额。'}
+                            ? 'Sell models under your own domain and brand. The full $2,000 becomes your operating balance once payment is confirmed.'
+                            : '用自己的域名和品牌销售模型。开通后，$2,000 全额计入代理运营余额。'}
                     </p>
                     {(!applicantOrder || offline) && (
                         <p className="text-sm text-muted-ink">

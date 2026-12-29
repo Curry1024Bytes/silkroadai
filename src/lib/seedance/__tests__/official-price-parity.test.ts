@@ -31,7 +31,7 @@ const OFFICIAL: Array<[SeedanceVariant, string, number, number]> = [
 ];
 
 describe('官方挂牌价 = 文档价目表口径', () => {
-    it.each(OFFICIAL)('%s %s → 官方价 无视频 ¥%s / 含视频 ¥%s', (variant, res, noVideo, withVideo) => {
+    it.each(OFFICIAL)('%s %s → 官方价 无视频 $%s / 含视频 $%s', (variant, res, noVideo, withVideo) => {
         expect(officialCostCny(1_000_000, res as never, false, variant)).toBeCloseTo(noVideo, 3);
         expect(officialCostCny(1_000_000, res as never, true, variant)).toBeCloseTo(withVideo, 3);
     });

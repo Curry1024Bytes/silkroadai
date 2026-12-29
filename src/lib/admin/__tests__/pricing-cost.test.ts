@@ -18,7 +18,7 @@ function token(overrides: Partial<PricingCostConfig> = {}): PricingCostConfig {
         credits_per_cny: 10,
         upstream_multiplier: 0.2,
         markup_percent: 50,
-        source_note: '¥1 buys 10 upstream credits; 0.2 upstream multiplier.',
+        source_note: '$1 buys 10 upstream credits; 0.2 upstream multiplier.',
         token_rates: { input: 10, output: 30, cache_read: 1, cache_write: 12.5 },
         variants: [],
         ...overrides,

@@ -73,7 +73,8 @@ import { PartnerPricingError } from '@/lib/partner/errors';
 import { rejectUnsupportedCustomerPricingRequest } from '@/lib/customer-pricing/request-guard';
 import { getCustomerBalance, type CustomerBalance } from '@/lib/billing/customer-balance';
 import { getOwnedPartnerOperatingBalance, getPartnerOperatingSpend } from '@/lib/partner/operating-activity';
-import { REAL_USD_TO_CNY, quotaToCny } from '@/lib/newapi/quota-units';
+import { PLATFORM_MONEY } from '@/lib/format/platform-money';
+import { quotaToCny } from '@/lib/newapi/quota-units';
 import { listEnabledChannelGroups } from '@/lib/channel-group';
 import { getTokenUsageWithCache } from '@/lib/newapi/token-usage';
 import { uploadImage } from '@/lib/r2/client';
@@ -3589,13 +3590,15 @@ async function handleKeySelfInspect(req: NextRequest): Promise<NextResponse> {
             model_limits_enabled: token.model_limits_enabled,
             model_limits: token.model_limits,
             account_balance: {
+                balance_usd: round4(bal.balanceCny),
+                spent_usd: round4(bal.spentCny),
                 balance_cny: round4(bal.balanceCny),
                 spent_cny: round4(bal.spentCny),
-                currency: 'CNY',
+                currency: PLATFORM_MONEY.currency,
                 // 监控脚本必须能分辨"新鲜余额"和"new-api 不可达时的陈旧兜底值"
                 stale: bal.stale,
             },
-            key_usage: keyUsage,
+            key_usage: keyUsage && { ...keyUsage, recent_used_usd: keyUsage.recent_used_cny },
         },
     });
 }
@@ -3611,10 +3614,10 @@ function billingError(message: string, status: number): NextResponse {
  * portal 给客户的 key 是 unlimited_quota(预算在账户级 user.quota,gotcha #12),new-api 的
  * 标准 /v1/dashboard/billing/* 只看 key 层 → 占位无限额度 + 0 用量,查不到真实余额。这里用
  * sk- 反查账户(NewApiToken.newapi_token_value 存 48 字符【无 sk- 前缀】,token-format.ts),
- * getCustomerBalance 拿真实 ¥(已扣视频失败退款),按端点形态返回:
+ * getCustomerBalance 拿平台 $ 额度(已扣视频失败退款),按端点形态返回:
  *   - /dashboard/billing/subscription → OpenAI 形,hard_limit_usd = 总额度(余+耗) USD
- *   - /dashboard/billing/usage        → OpenAI 形,total_usage = 已用美分(cents)
- *   - /balance                        → 直观 ¥ 形(portal 自有,脚本监控友好)
+ *   - /dashboard/billing/usage        → OpenAI 形,total_usage = 已用平台额度 × 100
+ *   - /balance                        → 平台 $ 余额(portal 自有,脚本监控友好)
  */
 async function handleBalanceQuery(req: NextRequest, path: string): Promise<NextResponse> {
     const auth = req.headers.get('authorization') || '';
@@ -3636,16 +3639,13 @@ async function handleBalanceQuery(req: NextRequest, path: string): Promise<NextR
         return billingError('balance temporarily unavailable', 503);
     }
 
-    // 真实汇率折 $(客户监控脚本看的是真美元)— 不能用 USD_TO_CNY_RATE(那是
-    // quota 换算因子,计价单位迁移后 =1,不是汇率)。
-    const toUsd = (cny: number) => cny / REAL_USD_TO_CNY;
-
+    // One ledger unit is $1. Only the OpenAI usage endpoint returns hundredths of a unit.
     if (path === '/dashboard/billing/usage') {
-        // OpenAI 兼容:total_usage 单位 = 美分(cents)。
-        return NextResponse.json({ object: 'list', total_usage: Math.round(toUsd(bal.spentCny) * 100) });
+        // OpenAI 兼容:total_usage 单位 = 0.01 平台额度。
+        return NextResponse.json({ object: 'list', total_usage: Math.round(bal.spentCny * 100) });
     }
     if (path === '/dashboard/billing/subscription') {
-        const limitUsd = toUsd(bal.balanceCny + bal.spentCny); // 总额度 = 余额 + 已用
+        const limitUsd = bal.balanceCny + bal.spentCny; // 总额度 = 余额 + 已用
         return NextResponse.json({
             object: 'billing_subscription',
             has_payment_method: true,
@@ -3655,13 +3655,14 @@ async function handleBalanceQuery(req: NextRequest, path: string): Promise<NextR
             access_until: 0,
         });
     }
-    // /balance — portal 自有直观形(¥ 余额直接给,脚本监控友好)
+    // /balance — 保留旧 *_cny 字段，已接入的监控脚本仍可直接读取。
     return NextResponse.json({
         object: 'balance',
-        currency: 'CNY',
+        currency: PLATFORM_MONEY.currency,
         balance_cny: Number(bal.balanceCny.toFixed(4)),
         used_cny: Number(bal.spentCny.toFixed(4)),
-        balance_usd: Number(toUsd(bal.balanceCny).toFixed(4)),
+        balance_usd: Number(bal.balanceCny.toFixed(4)),
+        used_usd: Number(bal.spentCny.toFixed(4)),
         stale: bal.stale,
     });
 }

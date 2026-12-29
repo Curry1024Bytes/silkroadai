@@ -71,7 +71,6 @@ export function reviewRows(
             [base, dev].every((r) => Object.keys(r).length === specs.length);
         const changed =
             !!content &&
-            content.currency === 'USD' &&
             specs.some(({ key }) => {
                 const old = content.rates[key];
                 if (old == null && current?.action === 'auto-partial')

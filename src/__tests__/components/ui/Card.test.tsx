@@ -57,7 +57,7 @@ describe('Card slots — composition', () => {
                 <CardHeader>
                     <CardTitle>余额</CardTitle>
                 </CardHeader>
-                <CardContent>¥10.00</CardContent>
+                <CardContent>$10.00</CardContent>
                 <CardFooter>
                     <span>更新于 1 分钟前</span>
                 </CardFooter>
@@ -65,11 +65,11 @@ describe('Card slots — composition', () => {
         );
         // Slots present
         expect(html).toContain('余额');
-        expect(html).toContain('¥10.00');
+        expect(html).toContain('$10.00');
         expect(html).toContain('更新于');
         // Order: Header < Content < Footer
         const idxHeader = html.indexOf('余额');
-        const idxBody = html.indexOf('¥10.00');
+        const idxBody = html.indexOf('$10.00');
         const idxFooter = html.indexOf('更新于');
         expect(idxHeader).toBeLessThan(idxBody);
         expect(idxBody).toBeLessThan(idxFooter);
