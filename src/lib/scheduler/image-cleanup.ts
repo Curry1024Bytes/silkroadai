@@ -21,6 +21,7 @@ import * as Sentry from '@sentry/nextjs';
 import { prisma } from '@/lib/db';
 import { deleteImages } from '@/lib/r2/client';
 import { sweepUnusedPartnerLogos } from '@/lib/partner/logo-storage';
+import { sweepExpiredSeedanceInputs } from '@/lib/seedance/temporary-inputs';
 
 const INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const SOFT_DELETE_GRACE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -94,6 +95,9 @@ export function startImageCleanupScheduler(): void {
     if (timer) return;
 
     function sweep() {
+        sweepExpiredSeedanceInputs().catch((err) => {
+            Sentry.captureException(err, { tags: { area: 'seedance-input-cleanup' } });
+        });
         // Share the timer only. Partner logos are retained for as long as they are referenced.
         sweepUnusedPartnerLogos().catch((err) => {
             console.error('[partner-logos] cleanup failed:', err);

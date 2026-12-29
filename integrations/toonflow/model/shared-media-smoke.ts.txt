@@ -13,6 +13,12 @@ const imagePath = "workspaces/story/" + name;
 const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const imageSha256 = createHash("sha256").update(imageBytes).digest("hex");
 const signedUrl = "https://objects.example.test/private/frame.png?signature=fixture";
+const audioName = "assets/generated/参考.wav";
+const audioPath = "workspaces/story/" + audioName;
+// 10 ms of silent mono PCM, only exercised against the local fake model bridge.
+const audioBytes = Buffer.concat([Buffer.from("52494646c400000057415645666d74201000000001000100401f0000803e00000200100064617461a0000000", "hex"), Buffer.alloc(160)]);
+const audioSha256 = createHash("sha256").update(audioBytes).digest("hex");
+const signedAudio = "https://objects.example.test/private/audio.wav?signature=fixture";
 let revision = 1;
 let readRequests = 0;
 let signRequests = 0;
@@ -30,10 +36,13 @@ const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(requ
     return Response.json({ revision, entries: [
       ...dirs.map(path => ({ path, kind: "directory" })),
       { path: imagePath, kind: "media", size: imageBytes.length, sha256: imageSha256, content: null, mtime_ms: Date.now() },
+      { path: audioPath, kind: "media", size: audioBytes.length, sha256: audioSha256, content: null, mtime_ms: Date.now() },
     ] });
   }
   if (action === "read") {
-    assert.deepEqual(await request.json(), { sha256: imageSha256 });
+    const body = await request.json() as { sha256: string };
+    if (body.sha256 === audioSha256) return new Response(audioBytes);
+    assert.deepEqual(body, { sha256: imageSha256 });
     readRequests++;
     return new Response(imageBytes);
   }
@@ -45,10 +54,14 @@ const storage = Bun.serve({ unix: "/run/toonflow/storage.sock", async fetch(requ
       const task = JSON.parse(Buffer.from(change.content, "base64").toString("utf8"));
       if (task.checkpoint?.providerData) checkpoint = task.checkpoint.providerData.submissionId;
     }
-    return Response.json({ revision: ++revision, media: [[imagePath, imageSha256]] });
+    return Response.json({ revision: ++revision, media: [[imagePath, imageSha256], [audioPath, audioSha256]] });
   }
   if (action === "sign") {
     const body = await request.json() as { path: string; sha256: string };
+    if (body.path === audioPath) {
+      assert.equal(body.sha256, audioSha256);
+      return Response.json({ url: signedAudio });
+    }
     assert.deepEqual(body, { path: imagePath, sha256: imageSha256 });
     signRequests++;
     if (signStatus !== 200) return new Response(null, { status: signStatus });
@@ -73,7 +86,7 @@ const model = Bun.serve({ unix: "/run/toonflow/model-api.sock", async fetch(requ
   assert.equal(url.pathname, `/${workspaceKey}/v1/models`);
   return Response.json({ data: [{
     id: "sd-2.5-flash", selection_id: selectionId, group_id: groupId, group_name: "SD特惠",
-    modality: "video", audio: true, supports_reference: true,
+    modality: "video", audio: true, supports_reference: true, supports_reference_audio: true,
     video_options: [{ resolution: "480p", min_seconds: 4, max_seconds: 15, ratios: ["16:9"], unit: "cny_per_second", rate: 0.5 }],
   }] });
 } });
@@ -91,9 +104,9 @@ async function exerciseCanvas() {
   await assert.rejects(signWorkspaceMedia(join(current().root + "0", "workspaces", "story"), name, imageSha256), { status: 403 });
   assert.equal(signRequests, 0);
 
-  async function run(expected: RegExp) {
+  async function run(expected: RegExp, input: Parameters<typeof mediaTasks.start>[3] = request) {
     const id = randomUUID();
-    await mediaTasks.start(cwd, id, "video", request);
+    await mediaTasks.start(cwd, id, "video", input);
     await assert.rejects(mediaTasks.wait(cwd, id), expected);
     const [state] = await mediaTasks.status(cwd, [id], true);
     assert.equal(state.state, "failed");
@@ -118,6 +131,34 @@ async function exerciseCanvas() {
     prompt: "让画面参考 @image1 的构图",
     references: [{ type: "image", role: "reference", url: signedUrl }],
   }]);
+  await run(/生成请求已被拒绝.*余额不足/, {
+    ...request, mode: ["imageReference:1", "audioReference:1"],
+    prompt: "根据 {{ref 1}} 的节奏展示 {{ref 2}}",
+    audios: [{ path: audioName, mimeType: "audio/wav" }],
+    referenceOrder: [{ type: "audio", index: 0 }, { type: "image", index: 0 }],
+    other: { referenceImageUrl: "", referenceAudioUrl: "" },
+  });
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(submissions[1], {
+    studio_submission_id: checkpoint, model: selectionId, duration: 4, resolution: "480p", aspect_ratio: "16:9",
+    prompt: "根据 @audio1 的节奏展示 @image1",
+    references: [{ type: "image", role: "reference", url: signedUrl }, { type: "audio", role: "reference", url: signedAudio }],
+  });
+  await run(/生成请求已被拒绝.*余额不足/, {
+    ...request, mode: ["audioReference:1"],
+    prompt: "按 @audio1 的节奏生成画面",
+    images: [], audios: [{ path: audioName, mimeType: "audio/wav" }],
+    referenceOrder: [{ type: "audio", index: 0 }],
+    other: { referenceImageUrl: "", referenceAudioUrl: "" },
+  });
+  assert.equal(submissions.length, 3);
+  assert.deepEqual(submissions[2], {
+    studio_submission_id: checkpoint, model: selectionId, duration: 4, resolution: "480p", aspect_ratio: "16:9",
+    prompt: "按 @audio1 的节奏生成画面",
+    references: [{ type: "audio", role: "reference", url: signedAudio }],
+  });
+  await run(/缺少对应素材/, { ...request, mode: "text", prompt: "参考 @image1", images: [], referenceOrder: [] });
+  assert.equal(submissions.length, 3);
 }
 
 const response = new EventEmitter() as EventEmitter & { destroyed: boolean };

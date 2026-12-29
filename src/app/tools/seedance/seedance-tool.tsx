@@ -498,6 +498,10 @@ export function SeedanceTool() {
                         value={key}
                         onChange={(e) => {
                             setKey(e.target.value);
+                            setImages([]);
+                            setAudio('');
+                            setManualEdit(false);
+                            setBodyJson('');
                             setModels([]);
                             setModel('');
                             setSpecialResolutions({});

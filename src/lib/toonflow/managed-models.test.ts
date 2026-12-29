@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getModelGroupMap } from '@/lib/chat/model-groups';
 import { getOrCreateSystemToken } from '@/lib/newapi/system-token';
+import { CUSTOMER_API_BASE_URL } from '@/lib/public-config';
 import { getActiveSdSpecialModels, sdSpecialSpecs } from '@/lib/sd-special-video';
 import { getToonflowConfig } from './access';
 import { resolveActiveStudioAccount } from './grants';
@@ -440,6 +441,8 @@ describe('managed Studio model relay', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
     it('distinguishes complete catalog failure from an account with no routes', async () => {
+        vi.mocked(getModelGroupMap).mockRejectedValueOnce(new Error('quotes unavailable'));
+        expect((await callWorkspace('models')).status).toBe(502);
         loadPrices.mockRejectedValueOnce(new Error('catalog unavailable'));
         expect((await call('models')).status).toBe(502);
         vi.mocked(getModelGroupMap).mockResolvedValue(new Map());
@@ -831,6 +834,28 @@ describe('managed Studio model relay', () => {
             expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
         },
     );
+    it.each(['direct', 'cached'])('serves a %s video preview using the original task group', async (source) => {
+        const id = 'task_' + 'a'.repeat(32);
+        const path = `videos/${id}/content`;
+        const cachePath = `video-cache/${id}.mp4`;
+        const bytes = new Uint8Array([0, 0, 0, 8, 102, 116, 121, 112]);
+        tasks.findUnique.mockResolvedValue({ group: 'original-group', workspace_id: 'workspace' });
+        if (source === 'cached') {
+            fetchMock.mockResolvedValueOnce(Response.redirect(`${CUSTOMER_API_BASE_URL}/v1/${cachePath}`, 302));
+        }
+        fetchMock.mockResolvedValueOnce(new Response(bytes, { headers: { 'Content-Type': 'video/mp4' } }));
+
+        const result = await callWorkspace(path);
+        expect(result.status).toBe(200);
+        expect(result.headers.get('content-type')).toBe('video/mp4');
+        expect(result.headers.get('cache-control')).toBe('no-store');
+        expect(new Uint8Array(await result.arrayBuffer())).toEqual(bytes);
+        expect(getOrCreateSystemToken).toHaveBeenCalledWith(account.id, 'original-group', account.tenant_id, true);
+        const paths = source === 'cached' ? [path, cachePath] : [path];
+        expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(
+            paths.map((item) => [`http://localhost:3002/v1/${item}`, 'GET']),
+        );
+    });
     it('refuses unapproved media redirects with zero secondary fetches', async () => {
         tasks.findUnique.mockResolvedValue({ group: 'original-group' });
         fetchMock.mockResolvedValue(

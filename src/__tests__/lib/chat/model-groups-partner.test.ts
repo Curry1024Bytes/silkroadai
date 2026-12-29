@@ -63,6 +63,27 @@ describe('chat model group map', () => {
         expect((await getModelGroupMap(null)).get('model-a')?.choices).toBeUndefined();
     });
 
+    it.each(['user', 'owner'])('distinguishes a Studio quote outage from no offers for a partner %s', async (user) => {
+        mockPartnerQuotes.mockRejectedValueOnce(new Error('quotes unavailable'));
+        await expect(getModelGroupMap(PARTNER, user, 'studio')).rejects.toThrow('quotes unavailable');
+        expect(await getModelGroupMap(PARTNER, user, 'studio')).toEqual(new Map());
+
+        mockPartnerQuotes.mockResolvedValue({
+            prices: new Map([['model-a\u0000sd-cheap', {}]]),
+            ratios: new Map(),
+        });
+        const recovered = await getModelGroupMap(PARTNER, user, 'studio');
+        expect(mockPartnerQuotes).toHaveBeenLastCalledWith(PARTNER, { forOwner: user === 'owner' });
+        expect([...recovered.keys()]).toEqual(['model-a']);
+        expect(recovered.get('model-a')?.choices?.map((choice) => choice.group)).toEqual(['SD特惠']);
+    });
+
+    it('returns an empty Studio catalog for an inactive partner without loading prices', async () => {
+        mockFindTenant.mockResolvedValueOnce({ status: 'disabled', partner_owner_id: 'owner' });
+        expect(await getModelGroupMap(PARTNER, 'user', 'studio')).toEqual(new Map());
+        expect(mockPartnerQuotes).not.toHaveBeenCalled();
+    });
+
     it('only routes models with a verified partner price at that tier', async () => {
         mockPartnerQuotes.mockResolvedValue({
             prices: new Map([

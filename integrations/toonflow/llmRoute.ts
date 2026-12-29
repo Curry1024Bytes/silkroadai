@@ -175,18 +175,32 @@ function videoContentUrl(raw: string): string {
     return url;
 }
 
-function singleImagePrompt(prompt: string, imageCount: number, referenceOrder?: VideoReferenceOrderItem[]): string {
-    return prompt.replace(/\{\{ref (\d+)\}\}/g, (marker, rawIndex: string) => {
+function videoPrompt(request: VideoRequest, hasImage: boolean, hasAudio: boolean): string {
+    const { prompt, referenceOrder } = request;
+    const resolved = prompt.replace(/\{\{ref (\d+)\}\}/g, (marker, rawIndex: string) => {
         const reference = referenceOrder?.[Number(rawIndex) - 1];
-        if (reference?.type === 'image') {
-            if (imageCount === 1 && reference.index === 0) return '@image1';
-            throw new Error(`提示词中的 ${marker} 没有对应的单张参考图。`);
-        }
+        if (reference?.type === 'image' && reference.index === 0 && request.images?.length) return '@image1';
+        if (reference?.type === 'audio' && reference.index === 0 && request.audios?.length) return '@audio1';
         if (reference?.type === 'text') return `参考${rawIndex}`;
-        // Keep compatibility with runtimes that have not applied the referenceOrder passthrough patch.
-        if (!referenceOrder && imageCount === 1 && Number(rawIndex) === 1) return '@image1';
+        // Older runtimes omitted the ordering. Only infer an unambiguous canvas reference.
+        if (
+            !referenceOrder &&
+            rawIndex === '1' &&
+            Boolean(request.images?.length) !== Boolean(request.audios?.length)
+        ) {
+            return request.images?.length ? '@image1' : '@audio1';
+        }
         throw new Error(`提示词中的 ${marker} 没有可用的参考素材。`);
     });
+    for (const [marker, kind, index] of resolved.matchAll(/@(image|audio)(\d+)(?![\w])/gi)) {
+        const image = kind.toLowerCase() === 'image';
+        if (index !== '1' || !(image ? hasImage : hasAudio)) {
+            throw new Error(
+                `提示词中的 ${marker} 缺少对应素材，请检查画布上的${image ? '参考图' : '参考音频'}连接和编号。`,
+            );
+        }
+    }
+    return resolved;
 }
 
 function keyFor(context: ProviderContext, kind: Task['kind']): string {
@@ -530,24 +544,26 @@ export default {
         if (request.firstFrame || request.lastFrame) throw new Error('当前视频节点暂不支持首帧或尾帧输入。');
         if (request.videos?.length) throw new Error('当前视频节点暂不支持参考视频输入。');
         if ((request.audios?.length ?? 0) > 1) throw new Error('当前视频节点只支持一条参考音频。');
-        const prompt = singleImagePrompt(request.prompt, request.images?.length ?? 0, request.referenceOrder);
         const input = request.other?.referenceImageUrl;
         if (input != null && typeof input !== 'string') throw new Error('参考图地址须为 HTTPS URL。');
         const manualReference = input?.trim() ? publicHttpsUrl(input.trim()) : undefined;
         if (request.images?.length && manualReference)
             throw new Error('请只选择一张画布参考图，或填写参考图 HTTPS 地址，不能同时使用两种方式。');
-        const reference = request.images?.[0] ? await workspaceImageUrl(this, request.images[0]) : manualReference;
         const audioInput = request.other?.referenceAudioUrl;
         if (audioInput != null && typeof audioInput !== 'string') throw new Error('参考音频地址须为 HTTPS URL。');
         if (request.audios?.length && audioInput?.trim())
             throw new Error('请只选择一条工作区参考音频，或填写参考音频 HTTPS 地址，不能同时使用两种方式。');
-        const workspaceAudio = request.audios?.[0] ? await workspaceAudioUrl(this, request.audios[0]) : undefined;
-        const referenceAudio = audioInput?.trim() ? publicHttpsUrl(audioInput.trim()) : undefined;
+        const manualAudio = audioInput?.trim() ? publicHttpsUrl(audioInput.trim()) : undefined;
+        const prompt = videoPrompt(
+            request,
+            !!(request.images?.length || manualReference),
+            !!(request.audios?.length || manualAudio),
+        );
+        const reference = request.images?.[0] ? await workspaceImageUrl(this, request.images[0]) : manualReference;
+        const referenceAudio = request.audios?.[0] ? await workspaceAudioUrl(this, request.audios[0]) : manualAudio;
         const references = [
             ...(reference ? [{ type: 'image' as const, role: 'reference' as const, url: reference }] : []),
-            ...(workspaceAudio || referenceAudio
-                ? [{ type: 'audio' as const, role: 'reference' as const, url: workspaceAudio ?? referenceAudio! }]
-                : []),
+            ...(referenceAudio ? [{ type: 'audio' as const, role: 'reference' as const, url: referenceAudio }] : []),
         ];
         const resolution = request.resolution ?? (reference ? '720p' : '480p');
         if (

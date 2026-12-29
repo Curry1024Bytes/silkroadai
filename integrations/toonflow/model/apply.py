@@ -307,6 +307,63 @@ def apply(root):
     return request.providerId === "llmRoute" ? hostedVideoPrice(request, fresh) : null;
   }"""),
     ])
+    # The agent reads node tools directly. Report the same references the node
+    # will submit, including connected media whose optional URL fields are empty.
+    changes[root / "packages/nodeShared/src/hostedReferences.ts"] = (HERE / "hosted-references.ts.txt").read_text()
+    edit("packages/nodeShared/package.json", [
+        ('    "./useNodeGeneration":', '    "./hostedReferences": "./src/hostedReferences.ts",\n    "./useNodeGeneration":'),
+    ])
+    edit("packages/nodeShared/src/useNodeGeneration.ts", [
+        ('生成或恢复失败即结束任务，可直接重新生成；仅画布关闭时中断的任务会在重新打开后自动复查',
+         '若有原任务或提交结果未知，先核对原任务状态和输出，避免重复提交和扣费'),
+    ])
+    for node in ("videoGenerationNode", "audioGenerationNode"):
+        edit(f"packages/nodes/{node}/src/index.vue", [
+            ('import { useNodeReferences }',
+             'import { checkHostedUpdates, hostedReferences } from "@toonflow/node-shared/hostedReferences";\nimport { useNodeReferences }'),
+            ('function getConfig() {\n  return {',
+             '''function getConfig() {
+  const referenceInputs = hostedReferences(selectedModel.value, refList.value, data.value.other);
+  return {
+    referenceInputs,'''),
+            ('models 中的 rules 声明自定义字段',
+             '先看 referenceInputs 核对画布素材和冲突，已连接且有输出的素材会自动签名，无需提供公网地址。models 中的 rules 声明自定义字段'),
+            ('other 按目标模型 rules 的 field 和值要求填写',
+             '画布已提供的素材须留空同类地址，外部地址才填入 other，参考 getConfig 的 referenceInputs 和目标模型 rules'),
+            ('    const other = getModelFormValues(choice,',
+             '    checkHostedUpdates(choice, refList.value, args.other);\n    const other = getModelFormValues(choice,'),
+            ('  if (refList.value.some(item => item.value === undefined))',
+             '''  const referenceIssue = hostedReferences(selectedModel.value, refList.value, data.value.other)?.issue;
+  if (referenceIssue) throw new Error(referenceIssue);
+  if (refList.value.some(item => item.value === undefined))'''),
+        ])
+    edit("packages/nodes/videoGenerationNode/src/index.vue", [
+        ('import { checkHostedUpdates, hostedReferences }',
+         'import { checkHostedUpdates, hostedReferences, hostedVideoModes }'),
+        ('function getMatchingModes(choice?: NodeMediaModel) {',
+         '''function getMatchingModes(choice?: NodeMediaModel, other = data.value.other) {
+  const hosted = hostedVideoModes(choice, hostedReferences(choice, refList.value, other));
+  if (hosted) return hosted;'''),
+        ('    if (args.mode !== undefined && !getMatchingModes(choice).some((item) => JSON.stringify(item) === JSON.stringify(args.mode))) throw new Error("所选模式不受当前模型支持或不适用于当前引用，请根据模型能力及已连接素材选择");\n', ''),
+        ('    data.value.model = getNodeModelKey(choice);',
+         '''    if (args.mode !== undefined && !getMatchingModes(choice, other).some((item) => JSON.stringify(item) === JSON.stringify(args.mode))) {
+      throw new Error("所选模式不匹配，请核对 getConfig 的 referenceInputs 和 matchingModes。");
+    }
+    data.value.model = getNodeModelKey(choice);'''),
+        ('支持 {{ref 1}} 等参考标记；时长', '按 referenceInputs 的 canvasRefs 编号使用 {{ref N}}，标记本身不能提供素材；时长'),
+        ('使用当前提示词、模型、模式、时长、分辨率、比例和参考素材',
+         '使用当前提示词、模型、模式、时长、分辨率、比例和参考素材。画布素材自动签名，无需填写同类地址。原任务结果未知时先查 getGenerationStatus，避免重复生成'),
+    ])
+    edit("packages/nodes/audioGenerationNode/src/index.vue", [
+        ('    inputLimits: { text: "unlimited", imageOrAudio: 1 },',
+         '''    inputLimits: referenceInputs
+      ? { text: "unlimited", image: 0, audio: Number(referenceInputs.audio.supported), imageOrAudio: Number(referenceInputs.audio.supported) }
+      : { text: "unlimited", imageOrAudio: 1 },'''),
+        ('文本不限，图片与音频互斥且合计最多一个，具体模型能力由供应商校验',
+         '文本不限，媒体限制以 inputLimits 为准'),
+        ('和可选参考图片或音频启动后台生成；图片与音频互斥且合计最多一个，文本不限',
+         '和 getConfig 允许的参考素材启动后台生成。画布参考音频自动签名，无需填同类地址。原任务结果未知时先查 getGenerationStatus'),
+    ])
     hosted_dir = root / "apps/server/src/utils/llmroute"
     changes[hosted_dir / "hosted.ts"] = (HERE / "hosted.ts.txt").read_text()
     changes[hosted_dir / "mediaSource.ts"] = (

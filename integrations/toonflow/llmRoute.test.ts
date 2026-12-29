@@ -443,6 +443,52 @@ describe('LLmRoute Toonflow provider', () => {
         expect(context.tool.fetch).not.toHaveBeenCalled();
     });
 
+    it.each(['@image1 转动', '参考@audio1', '参考 @image2', '@audio0'])(
+        'rejects a missing reference before submission: %s',
+        async (prompt) => {
+            const context = mockContext();
+            await expect(provider.generateVideo.call(context, { ...videoRequest, prompt })).rejects.toThrow(
+                '缺少对应素材',
+            );
+            expect(context.tool.fetch).not.toHaveBeenCalled();
+            expect(context.saveTaskData).not.toHaveBeenCalled();
+        },
+    );
+
+    it('maps audio and image markers by type before sending the selected Flash request', async () => {
+        const context = mockContext();
+        const image = 'https://objects.example.test/frame.png';
+        const audio = 'https://objects.example.test/voice.wav';
+        context.signWorkspaceMedia.mockResolvedValueOnce(image).mockResolvedValueOnce(audio);
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ id: videoTask.taskId, status: 'queued' }))
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(videoBytes());
+        await provider.generateVideo.call(context, {
+            ...videoRequest,
+            model: 'sd-2.5-flash',
+            prompt: '按 {{ref 1}} 的节奏展示 {{ref 2}}',
+            resolution: '480p',
+            images: [{ type: 'base64', mimeType: 'image/png', data: 'AQID', name: 'assets/frame.png' }],
+            audios: [{ type: 'base64', mimeType: 'audio/wav', data: 'BAUG', name: 'assets/voice.wav' }],
+            referenceOrder: [
+                { type: 'audio', index: 0 },
+                { type: 'image', index: 0 },
+            ],
+            other: { referenceImageUrl: '', referenceAudioUrl: ' ' },
+        });
+        expect(JSON.parse(String(context.tool.fetch.mock.calls[0][1]?.body))).toMatchObject({
+            model: 'sd-2.5-flash',
+            resolution: '480p',
+            aspect_ratio: '16:9',
+            prompt: '按 @audio1 的节奏展示 @image1',
+            references: [
+                { type: 'image', role: 'reference', url: image },
+                { type: 'audio', role: 'reference', url: audio },
+            ],
+        });
+    });
+
     it('rejects a reference marker with no matching image before generation', async () => {
         const context = mockContext();
         await expect(

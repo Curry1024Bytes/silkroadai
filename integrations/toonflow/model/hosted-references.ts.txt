@@ -1,0 +1,68 @@
+import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
+import type { NodeInputValue } from "@toonflow/nodes-scaffold/values";
+
+// Use the same ordered inputs as the generation request. An edge can exist
+// before its source has produced a file. Text inputs also consume ref numbers.
+export function hostedReferences(
+  model: NodeMediaModel | undefined,
+  inputs: readonly NodeInputValue[],
+  other: Record<string, unknown>,
+) {
+  if (model?.providerId !== "llmRoute") return;
+  const fields = new Set(model.rules?.map(rule => rule.field));
+  const missingOutputs = inputs.flatMap((item, index) => item.value === undefined ? [index + 1] : []);
+  const videoRefs = inputs.flatMap((item, index) => item.dataType === "VIDEO" && item.value ? [index + 1] : []);
+
+  function summarize(type: "IMAGE" | "AUDIO", field: string, label: string) {
+    const supported = fields.has(field);
+    const canvasRefs = inputs.flatMap((item, index) => item.dataType === type && item.value ? [index + 1] : []);
+    const raw = other[field];
+    const manual = typeof raw === "string" ? raw.trim() : raw;
+    const manualProvided = manual != null && manual !== "";
+    const source = canvasRefs.length ? "canvas" : manualProvided ? "manual" : "none";
+    let issue: string | undefined;
+    if (!supported && source !== "none") issue = `当前模型不支持${label}输入。`;
+    else if (canvasRefs.length > 1) issue = `当前模型最多接收一个${label}，请检查画布连线。`;
+    else if (canvasRefs.length && manualProvided) issue = `画布已连接${label}，请清空 other.${field}，提交时会自动签名。`;
+    else if (manualProvided && (typeof manual !== "string" || !/^https:\/\//i.test(manual) || !URL.canParse(manual))) {
+      issue = `外部${label}地址须为 HTTPS 网址，使用画布素材时请留空。`;
+    }
+    return { supported, source: issue ? "invalid" : source, canvasRefs, manualProvided, issue };
+  }
+
+  const image = summarize("IMAGE", "referenceImageUrl", "参考图");
+  const audio = summarize("AUDIO", "referenceAudioUrl", "参考音频");
+  let issue = image.issue ?? audio.issue;
+  if (videoRefs.length) issue = "当前模型不支持参考视频。";
+  if (missingOutputs.length) issue = `画布引用 ${missingOutputs.join("、")} 暂无输出，请先检查来源节点。`;
+  return {
+    image, audio, missingOutputs, videoRefs, issue,
+    guidance: "source=canvas 表示画布已有素材，提交时自动签名，同类 HTTPS 地址留空是正常的。canvasRefs 是画布引用编号。仅用外部素材时才填地址。提示词标记不能代替素材。",
+  };
+}
+
+// Hosted modes describe the actual combination, not just reference count limits.
+export function hostedVideoModes(model: NodeMediaModel | undefined, state: ReturnType<typeof hostedReferences>) {
+  if (!state || !model) return;
+  if (state.issue) return [];
+  const image = state.image.source !== "none";
+  const audio = state.audio.source !== "none";
+  return (model.mode ?? []).filter(mode => {
+    if (!audio) return mode === (image ? "singleImage" : "text");
+    return Array.isArray(mode) && mode.includes("audioReference:1")
+      && mode.includes("imageReference:1") === image;
+  });
+}
+
+// Reject newly introduced conflicts before setConfig mutates any node fields.
+// Existing invalid inputs must remain editable, including clearing a manual URL.
+export function checkHostedUpdates(
+  model: NodeMediaModel,
+  inputs: readonly NodeInputValue[],
+  updates?: Record<string, unknown>,
+) {
+  if (!updates) return;
+  const state = hostedReferences(model, inputs, updates);
+  if (state?.image.manualProvided && state.image.issue) throw new Error(state.image.issue);
+  if (state?.audio.manualProvided && state.audio.issue) throw new Error(state.audio.issue);
+}

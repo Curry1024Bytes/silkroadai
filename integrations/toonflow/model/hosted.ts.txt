@@ -29,14 +29,16 @@ const catalogSchema = z.object({ data: z.array(z.object({
   inputTokenLimit: z.number().int().positive().optional(), outputTokenLimit: z.number().int().positive().optional(),
 })).max(2000) });
 type CatalogItem = z.infer<typeof catalogSchema>["data"][number] & { originalId: string };
-type Catalog = { items: CatalogItem[]; expiresAt: number; pending?: Promise<void>; failure?: number };
+type Catalog = { items: CatalogItem[]; expiresAt: number; retainUntil: number; retryDelay: number; pending?: Promise<void>; failure?: number };
 const catalogs = new Map<string, Catalog>();
 function scopedCatalog() {
   const key = catalogKey();
   let entry = catalogs.get(key);
   if (!entry) {
-    for (const [id, value] of catalogs) if (!value.pending && value.expiresAt <= Date.now()) catalogs.delete(id);
-    entry = {items: [], expiresAt: 0};
+    for (const [id, value] of catalogs) {
+      if (!value.pending && Math.max(value.expiresAt, value.retainUntil) <= Date.now()) catalogs.delete(id);
+    }
+    entry = {items: [], expiresAt: 0, retainUntil: 0, retryDelay: 1000};
     catalogs.set(key, entry);
   }
   return entry;
@@ -49,7 +51,8 @@ export function hostedEnabled() {
 export async function refreshHostedCatalog(fresh = false) {
   if (!hostedEnabled()) return;
   const cache = scopedCatalog();
-  if (!fresh && Date.now() < cache.expiresAt) return;
+  // A manual price refresh can bypass a healthy cache, never an outage backoff.
+  if (!cache.pending && (!fresh || cache.failure) && Date.now() < cache.expiresAt) return;
   cache.pending ??= (async () => {
     cache.failure = undefined;
     try {
@@ -72,12 +75,19 @@ export async function refreshHostedCatalog(fresh = false) {
       const choices = available.map(item => ({ ...item, originalId: item.id, id: item.selection_id || item.id }));
       cache.items = [...new Map(choices.map(item => [item.id, item])).values()];
       cache.expiresAt = Date.now() + 60000;
+      cache.retainUntil = Date.now() + 5 * 60000;
+      cache.retryDelay = 1000;
     } catch {
-      // A transient refresh failure must not make an already loaded picker empty.
-      // Keep the last successful snapshot and expose the failure separately so the
-      // UI can retry without losing the user's current model selection.
       cache.failure ??= 503;
-      cache.expiresAt = Date.now() + 300;
+      const transient = cache.failure === 408 || cache.failure === 429 || cache.failure >= 500;
+      // Only a successful fetch extends the fallback window. Never use revoked permissions.
+      if (!transient || Date.now() >= cache.retainUntil) {
+        cache.items = [];
+        cache.retainUntil = 0;
+      }
+      cache.expiresAt = Date.now() + cache.retryDelay;
+      cache.retryDelay = Math.min(cache.retryDelay * 2, 30000);
+      if (cache.items.length) cache.expiresAt = Math.min(cache.expiresAt, cache.retainUntil);
     }
   })().finally(() => { cache.pending = undefined; });
   await cache.pending;
@@ -86,8 +96,9 @@ export async function refreshHostedCatalog(fresh = false) {
 // Only the picker reports a failed refresh. Settings can still open for editing.
 export function checkHostedCatalog() {
   if (!hostedEnabled()) return;
-  const status = scopedCatalog().failure;
-  if (!status) return;
+  const cache = scopedCatalog();
+  const status = cache.failure;
+  if (!status || (cache.items.length && Date.now() < cache.retainUntil)) return;
   let message = "模型列表暂时无法加载，请重新打开模型选择器";
   if (status === 401 || status === 403) message = "模型目录访问受限，请从账户门户重新进入";
   if (status === 429) message = "模型目录请求过于频繁，请稍后重试";
@@ -159,12 +170,13 @@ export function hostedImages() {
 export function hostedAudioModels() {
   return scopedCatalog().items.filter(item => item.modality === "audio").map(item => ({
     id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "audio", mode: ["text"],
-    rules: item.supports_reference ? [{ type: "input", field: "referenceAudioUrl", title: "参考音频 HTTPS 地址", value: "", required: false }] : [],
+    rules: item.supports_reference ? [{ type: "input", field: "referenceAudioUrl", title: "外部音频 HTTPS 地址（可选，已连接音频时留空）", value: "", required: false }] : [],
   }));
 }
 
 export async function hostedAudioPrice(modelId: string, fresh: boolean) {
   await refreshHostedCatalog(fresh);
+  if (scopedCatalog().failure) return null;
   const totalAmount = scopedCatalog().items.find(item => item.id === modelId && item.modality === "audio")?.audio_rate;
   if (totalAmount == null) return null;
   return { price: `预估 ¥${totalAmount}`, tips: `¥${totalAmount}/次`, totalAmount };
@@ -174,15 +186,21 @@ export async function hostedAudioPrice(modelId: string, fresh: boolean) {
 export function hostedVideoModels() {
   return scopedCatalog().items.filter(item => item.modality === "video").map(item => ({
     id: item.id, label: hostedMediaLabel(item.id)?.trim().slice(0, 200) || item.id, type: "video",
-    mode: item.supports_reference === false ? ["text"] : ["text", "singleImage"],
+    mode: [
+      "text",
+      ...(item.supports_reference === false ? [] : ["singleImage"]),
+      ...(item.supports_reference_audio
+        ? [["audioReference:1"], ...(item.supports_reference === false ? [] : [["imageReference:1", "audioReference:1"]])]
+        : []),
+    ],
     ...(item.audio !== undefined ? { audio: item.audio } : {}),
     durationResolutionMap: item.video_options!.map(spec => ({
       duration: Array.from({ length: spec.max_seconds - spec.min_seconds + 1 }, (_, i) => spec.min_seconds + i),
       resolution: [spec.resolution], ratio: spec.ratios,
     })),
     rules: [
-      ...(item.supports_reference === false ? [] : [{ type: "input", field: "referenceImageUrl", title: "参考图 HTTPS 地址", value: "", required: false }]),
-      ...(item.supports_reference_audio ? [{ type: "input", field: "referenceAudioUrl", title: "参考音频 HTTPS 地址", value: "", required: false }] : []),
+      ...(item.supports_reference === false ? [] : [{ type: "input", field: "referenceImageUrl", title: "外部图片 HTTPS 地址（可选，已连接图片时留空）", value: "", required: false }]),
+      ...(item.supports_reference_audio ? [{ type: "input", field: "referenceAudioUrl", title: "外部音频 HTTPS 地址（可选，已连接音频时留空）", value: "", required: false }] : []),
     ],
   }));
 }
@@ -190,6 +208,7 @@ export function hostedVideoModels() {
 // The upstream provider price cache is process-wide. Quotes must stay workspace-scoped.
 export async function hostedVideoPrice(request: { modelId: string; resolution?: string; duration?: number; ratio?: string }, fresh: boolean) {
   await refreshHostedCatalog(fresh);
+  if (scopedCatalog().failure) return null;
   const model = scopedCatalog().items.find(item => item.id === request.modelId && item.modality === "video");
   const spec = model?.video_options?.find(item => item.resolution === request.resolution);
   const seconds = request.duration;

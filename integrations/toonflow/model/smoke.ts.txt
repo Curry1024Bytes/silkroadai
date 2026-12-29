@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { getConfiguredModel, listAiModels } from "@/utils/ai";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, addMediaProvider } from "@/utils/media/provider";
-import { refreshHostedCatalog, hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
+import { checkHostedCatalog, refreshHostedCatalog, hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
 
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
+import { videoGenerationSchema } from "@/utils/media/schemas";
+import { checkHostedUpdates, hostedReferences, hostedVideoModes } from "../../../packages/nodeShared/src/hostedReferences";
 const spec = {resolution:"480p", min_seconds:4, max_seconds:15, ratios:["16:9","9:16"], unit:"cny_per_second", rate:0.5};
 const videoSubmissions: Record<string, unknown>[] = [];
 let tasks: string[] = [];
@@ -17,10 +19,12 @@ let lastSubmissionId: string | undefined;
 let checkpointSubmissionId: string | undefined;
 const submissions = new Map<string, {kind: string; task_id: string | null}>();
 let grouped = false;
+let catalogError = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(request) {
   const path = new URL(request.url).pathname;
   assert.equal(request.headers.get("authorization"), "Bearer llmroute-managed");
   requests.push(request.method + " " + path);
+  if (path === "/v1/models" && catalogError) return new Response(null, {status: catalogError});
   if (path === "/v1/models" && grouped) return Response.json({data: ["a", "b"].flatMap((group, index) => {
     const route = {group_id:group,group_name:"Group " + group};
     return [
@@ -41,7 +45,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 39101, async fetch(reque
     {id:"doubao-seedance-2-5-260628", modality:"video", video_options:[{...spec,resolution:"720p",unit:"cny_per_million_tokens",rate:50,tokens_per_second:21600}]},
     {id:"new-image",modality:"image",image_options:{sizes:{"1K":{"1:1":"1024x1024"}},qualities:["medium"],reference:false}},
     {id:"seed-audio-1.5",modality:"audio",audio_rate:0.15,supports_reference:true},
-    {id:"sd-2.5-flash", modality:"video", audio:true, video_options:[spec]},
+    {id:"sd-2.5-flash", modality:"video", audio:true, supports_reference_audio:true, video_options:[spec]},
     {id:"invalid", modality:"video", video_options:[{...spec,min_seconds:50}]},
     {id:"unexpected", modality:"image"},
   ] });
@@ -115,7 +119,34 @@ try {
   const picker = (await listMediaModels()).filter(item=>item.type === "video");
   assert.equal(picker.length,4);
   assert.equal(media[0].models.find(item => item.id === "sd-2.5-flash")?.audio, true);
-  assert.deepEqual(media[0].models.find(item => item.id === "sd-2.5-flash")?.mode, ["text", "singleImage"]);
+  const flash = media[0].models.find(item => item.id === "sd-2.5-flash")!;
+  assert.deepEqual(flash.mode, ["text", "singleImage", ["audioReference:1"], ["imageReference:1", "audioReference:1"]]);
+  assert.deepEqual(media[0].models.find(item => item.id === "sd-2-mini")?.mode, ["text", "singleImage"]);
+  assert.deepEqual(flash.rules?.map(rule => rule.field), ["referenceImageUrl", "referenceAudioUrl"]);
+  const choice = { ...flash, providerId: "llmRoute", modelId: flash.id };
+  const picture = { dataType: "IMAGE", value: { url: "ref.png", mimeType: "image/png" } };
+  const audio = { dataType: "AUDIO", value: { url: "ref.wav", mimeType: "audio/wav" } };
+  const textRef = { dataType: "TEXT", value: "description" };
+  const inputs = [textRef, audio, picture];
+  const state = hostedReferences(choice, inputs, { referenceImageUrl: "", referenceAudioUrl: "" })!;
+  assert.equal(state.image.source, "canvas");
+  assert.deepEqual(state.image.canvasRefs, [3]);
+  assert.deepEqual(state.audio.canvasRefs, [2]);
+  assert.deepEqual(hostedVideoModes(choice, state), [["imageReference:1", "audioReference:1"]]);
+  assert.deepEqual(hostedVideoModes(choice, hostedReferences(choice, [picture], {})), ["singleImage"]);
+  assert.deepEqual(hostedVideoModes(choice, hostedReferences(choice, [], {})), ["text"]);
+  const audioModes = hostedVideoModes(choice, hostedReferences(choice, [audio], {}))!;
+  assert.deepEqual(audioModes, [["audioReference:1"]]);
+  videoGenerationSchema.parse({
+    providerId: choice.providerId, modelId: choice.modelId, prompt: "{{ref 1}}", mode: audioModes[0],
+    resolution: "480p", ratio: "16:9", audios: [{ path: audio.value.url, mimeType: audio.value.mimeType }],
+    referenceOrder: [{ type: "audio", index: 0 }],
+  });
+  assert.deepEqual(hostedVideoModes(choice, hostedReferences(choice, [audio], { referenceImageUrl: "https://example.org/ref.png" })), [["imageReference:1", "audioReference:1"]]);
+  assert.deepEqual(hostedVideoModes(choice, hostedReferences(choice, [{ dataType: "IMAGE" }], {})), []);
+  assert.throws(() => checkHostedUpdates(choice, inputs, { referenceImageUrl: "https://example.org/ref.png" }), /画布已连接/);
+  assert.doesNotThrow(() => checkHostedUpdates(choice, inputs, { referenceImageUrl: "" }));
+  for (const rule of flash.rules ?? []) assert.match(rule.title, /可选.*留空/);
   assert.ok(picker.every(item=>item.supportsPrice));
   assert.deepEqual(picker[1].durationResolutionMap![0].resolution,["1080p"]);
   assert.equal(picker[1].durationResolutionMap![0].duration.at(-1),30);
@@ -216,5 +247,46 @@ try {
   }
   await provider.generateImage!({model:"b-image",prompt:"draft",size:"1K",ratio:"1:1"});
   assert.equal(imageSubmissions.at(-1)?.model,"b-image");
+  const catalogRequestCount = () => requests.filter(item => item === "GET /v1/models").length;
+  const quote = (fresh: boolean) => getMediaPrice(undefined, "video", {...wan,modelId:"b-video",resolution:"480p",duration:5}, undefined, fresh);
+  const audioQuote = (fresh: boolean) => getMediaPrice(undefined, "audio", {...sound,modelId:"a-audio"}, undefined, fresh);
+  const now = Date.now;
+  let clock = now();
+  try {
+    Date.now = () => clock;
+    catalogError = 503;
+    assert.equal(await quote(true), null);
+    assert.deepEqual(await listMediaModels(), groupedMedia);
+    checkHostedCatalog();
+    const count = catalogRequestCount();
+    clock += 999;
+    for (const fresh of [false, true]) {
+      assert.equal(await audioQuote(fresh), null);
+      assert.equal(await quote(fresh), null);
+    }
+    assert.equal(catalogRequestCount(), count, "quotes must respect outage backoff");
+    clock += 1;
+    await Promise.all([refreshHostedCatalog(), refreshHostedCatalog(true), quote(true)]);
+    assert.equal(catalogRequestCount(), count + 1, "concurrent retries must coalesce");
+    clock += 1999;
+    await refreshHostedCatalog(true);
+    assert.equal(catalogRequestCount(), count + 1, "second backoff must double");
+    clock += 300000;
+    await refreshHostedCatalog();
+    assert.throws(checkHostedCatalog, {status:503});
+    for (const status of [401, 403]) {
+      clock += 30000;
+      catalogError = 0;
+      assert.equal((await quote(false))?.totalAmount, 10);
+      assert.deepEqual(await listMediaModels(), groupedMedia);
+      catalogError = status;
+      await refreshHostedCatalog(true);
+      assert.throws(checkHostedCatalog, {status});
+      clock += 1000;
+      catalogError = 503;
+      await refreshHostedCatalog();
+      assert.throws(checkHostedCatalog, {status:503});
+    }
+  } finally { Date.now = now; }
   console.log("Managed model catalog, text config, media submission/checkpoint/recovery passed");
 } finally { server.stop(true); }

@@ -21,9 +21,9 @@
  * can route through a nonexistent or wrong-priced group.
  *
  * Built from `listChannels()` + the `GroupRatio` option, then intersected
- * with the tenant's enabled, validated Portal ChannelGroup topology. Cached
- * per tenant. Never throws — on any upstream/topology hiccup callers receive
- * the last good map for that same tenant (or an empty map).
+ * with the tenant's enabled, validated Portal ChannelGroup topology. Chat
+ * falls back to the last good platform map or an empty map. Studio propagates
+ * lookup errors so its workspace cache can distinguish outages from an empty catalog.
  *
  * Server-only.
  */
@@ -173,23 +173,23 @@ async function buildPartnerMap(
     return map;
 }
 
-/** Platform mappings use the last good channel topology. Partner mappings require live prices. */
+/** Studio and partner mappings require live routes for each submission. */
 export async function getModelGroupMap(
     tenantId: string | null = null,
     userId?: string,
     mode: 'auto' | 'studio' = 'auto',
 ): Promise<Map<string, ModelGroupInfo>> {
+    if (mode === 'studio') {
+        return isPartnerTenant(tenantId) ? buildPartnerMap(tenantId, userId, true) : build(tenantId, true);
+    }
     if (isPartnerTenant(tenantId)) {
         try {
-            return await buildPartnerMap(tenantId, userId, mode === 'studio');
+            return await buildPartnerMap(tenantId, userId);
         } catch (err) {
             console.warn('[model-groups] partner build failed:', err);
             return new Map();
         }
     }
-    // The hosted catalog already has a workspace cache. Never use a stale group's
-    // automatic fallback when validating an explicit choice for a new submission.
-    if (mode === 'studio') return build(tenantId, true);
     const cacheKey = tenantId ?? PLATFORM_TENANT_ID;
     const cache = cacheByTenant.get(cacheKey);
     const now = Date.now();
