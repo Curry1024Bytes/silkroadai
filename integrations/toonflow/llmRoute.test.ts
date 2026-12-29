@@ -158,7 +158,7 @@ describe('LLmRoute Toonflow provider', () => {
 
     it('follows a video content redirect without sending the customer key to storage', async () => {
         const context = mockContext();
-        const url = 'https://storage.example.com/video.mp4?signature=example';
+        const url = 'https://video.sdkkwsys1122.live/video.mp4?signature=example';
         context.tool.fetch
             .mockResolvedValueOnce(Response.json({ status: 'completed' }))
             .mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: url } }))
@@ -173,6 +173,21 @@ describe('LLmRoute Toonflow provider', () => {
         );
         expect(context.tool.fetch.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
         expect(context.saveTaskData).not.toHaveBeenCalled();
+    });
+
+    it('rejects video content redirects outside the production media origins', async () => {
+        const context = mockContext();
+        context.tool.fetch
+            .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+            .mockResolvedValueOnce(
+                new Response(null, {
+                    status: 302,
+                    headers: { Location: 'https://attacker.example/video.mp4?signature=example' },
+                }),
+            );
+
+        await expect(provider.resumeTask.call(context, videoTask)).rejects.toThrow('已接入的媒体服务');
+        expect(context.tool.fetch).toHaveBeenCalledTimes(2);
     });
 
     it('retries temporary query errors and resumes without a second POST', async () => {

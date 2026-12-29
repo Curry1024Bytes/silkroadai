@@ -35,6 +35,20 @@ type ProviderContext = {
 const apiUrl = 'https://api.llmroute.club/v1';
 const maxAssetBytes = 100 * 1024 * 1024;
 const redirectStatuses = [301, 302, 303, 307, 308];
+const videoContentOrigins = new Set([
+    'https://api.llmroute.club',
+    'https://images.llmroute.club',
+    'https://oss.aigasapi.com',
+    'https://v26-dreamina-de.jianying.com',
+    'https://v3-dreamina-de.jianying.com',
+    'https://video.sdkkwsys1122.live',
+    'https://v5-octo-download.jianying.com',
+    'https://v11-octo-download.jianying.com',
+    'https://v26-octo-download.jianying.com',
+    'https://ark-acg-cn-beijing.tos-cn-beijing.volces.com',
+    'https://2129163741-amk-2123777871-default-963137.vod.cn-north-1.volcvideo.com',
+    'https://2133400172-amk-2103989665-default-531064.vod.cn-north-1.volcvideo.com',
+]);
 
 function fields(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -148,6 +162,14 @@ function publicHttpsUrl(raw: string): string {
         throw new Error('素材地址须为可公开读取的 HTTPS URL。');
     }
     return url.href;
+}
+
+function videoContentUrl(raw: string): string {
+    const url = publicHttpsUrl(raw);
+    if (!videoContentOrigins.has(new URL(url).origin)) {
+        throw new Error('LLmRoute 视频下载地址不属于已接入的媒体服务。');
+    }
+    return url;
 }
 
 function singleImagePrompt(prompt: string, imageCount: number, referenceOrder?: VideoReferenceOrderItem[]): string {
@@ -372,7 +394,7 @@ async function downloadVideo(context: ProviderContext, path: string, key: string
         await response.body?.cancel().catch(() => undefined);
         if (!location) throw new Error('LLmRoute 视频下载重定向缺少目标地址。');
         // 存储地址通过自己的签名授权，下载请求始终省略客户 API Key。
-        const url = publicHttpsUrl(new URL(location, contentUrl).href);
+        const url = videoContentUrl(new URL(location, contentUrl).href);
         response = await get(context, url, { headers: { Accept: 'video/mp4' }, redirect: 'error', signal }, '下载视频');
     }
     if (!response.ok) throw await httpError(context, response, '下载视频');
