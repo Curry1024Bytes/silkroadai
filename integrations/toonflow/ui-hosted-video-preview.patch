@@ -1,0 +1,103 @@
+diff --git a/apps/web/src/components/markdownVideoLink.vue b/apps/web/src/components/markdownVideoLink.vue
+new file mode 100644
+index 0000000..7909c35
+--- /dev/null
++++ b/apps/web/src/components/markdownVideoLink.vue
+@@ -0,0 +1,50 @@
++<template>
++  <button class="messageLink videoLink" type="button" :title="title" aria-haspopup="dialog" @click="visible = true"><slot /></button>
++  <el-dialog v-if="visible" v-model="visible" title="视频预览" width="min(880px, 90vw)" alignCenter appendToBody>
++    <p v-if="failed" role="alert">无法读取项目视频，请确认文件仍在项目中。</p>
++    <videoPlayer v-else-if="src" class="videoPreview" :src="src" autoplay />
++    <p v-else role="status">正在读取视频…</p>
++  </el-dialog>
++</template>
++
++<script setup lang="ts">
++import { ref, watch } from "vue";
++import useWorkspaceFiles from "@/lib/workspaceFiles";
++import videoPlayer from "./videoPlayer.vue";
++
++const props = defineProps<{ directory: string; path: string; mimeType: string; title?: string }>();
++const visible = ref(false);
++const src = ref("");
++const failed = ref(false);
++
++watch([() => props.directory, () => props.path], () => { visible.value = false; });
++watch(visible, async (open, _previous, onCleanup) => {
++  src.value = "";
++  failed.value = false;
++  if (!open) return;
++  const preview = useWorkspaceFiles(props.directory).acquireUrl(props.path, props.mimeType);
++  let cancelled = false;
++  onCleanup(() => {
++    cancelled = true;
++    preview.release();
++  });
++  try {
++    const url = await preview.url;
++    if (!cancelled) src.value = url;
++  } catch {
++    if (!cancelled) failed.value = true;
++  }
++});
++</script>
++
++<style scoped lang="scss">
++.videoLink {
++  background: transparent;
++  border: 0;
++  padding: 0;
++  font: inherit;
++  text-align: inherit;
++  cursor: pointer;
++}
++.videoPreview { height: auto; max-height: 70vh; }
++</style>
+diff --git a/apps/web/src/components/messageMarkdown.vue b/apps/web/src/components/messageMarkdown.vue
+index f72ffbb..9581f9f 100644
+--- a/apps/web/src/components/messageMarkdown.vue
++++ b/apps/web/src/components/messageMarkdown.vue
+@@ -31,2 +31,4 @@ import markdownOverlays from "./markdownOverlays";
+ import markdownImage from "./markdownImage.vue";
++import markdownVideoLink from "./markdownVideoLink.vue";
++import { workspaceVideo } from "@/lib/workspaceVideo";
+ import { markdownLocale } from "@/lib/i18n";
+@@ -49,4 +51,9 @@ function renderLink(link: LinkNodeRendererProps) {
+   const href = link.node.url.replace(/^(https?:\/\/[^/?#（）]+:\d+)（[^（）]*）$/i, "$1");
+-  const allowed = transformHardenUrl(href) !== null;
+   const loading = streaming && link.markdownParser.hasLoadingNode([link.node]);
++  const label = () => h(NodeList, { ...link, parentNode: link.node, nodes: link.node.children, deep: link.deep + 1 });
++  const video = directory && !loading ? workspaceVideo(href) : undefined;
++  if (directory && video) {
++    return h(markdownVideoLink, { directory, ...video, title: link.node.title ?? undefined }, label);
++  }
++  const allowed = transformHardenUrl(href) !== null;
+   // ACT: 只复用协议过滤，保留相对链接地址；正常链接仍直接交给浏览器打开。
+@@ -55,3 +62,3 @@ function renderLink(link: LinkNodeRendererProps) {
+     target: "_blank", rel: "noreferrer", "data-stream-markdown": "link", "data-stream-markdown-loading": loading,
+-  }, h(NodeList, { ...link, parentNode: link.node, nodes: link.node.children, deep: link.deep + 1 }));
++  }, label());
+   if (!directory || !allowed) return renderedLink;
+diff --git a/apps/web/src/lib/workspaceVideo.ts b/apps/web/src/lib/workspaceVideo.ts
+new file mode 100644
+index 0000000..100f44d
+--- /dev/null
++++ b/apps/web/src/lib/workspaceVideo.ts
+@@ -0,0 +1,16 @@
++import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
++
++/** Markdown 项目视频只通过当前工作区的文件接口读取。 */
++export function workspaceVideo(href: string) {
++  if (!/^(?:\.\/)?assets\//.test(href)) return;
++  let path: string;
++  try {
++    path = decodeURIComponent(href.replace(/^\.\//, ""));
++  } catch {
++    return;
++  }
++  if (/[\\:?#\u0000-\u001f\u007f]|%[a-f\d]{2}/i.test(path)) return;
++  if (path.split("/").some(part => !part || part === "." || part === "..")) return;
++  const mimeType = getMediaMimeType({ name: path, type: "" });
++  if (typeof mimeType === "string" && mimeType.startsWith("video/")) return { path, mimeType };
++}

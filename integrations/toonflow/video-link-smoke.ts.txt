@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { MarkdownAstParser, postnormalize } from "@markmend/ast";
+import { workspaceVideo } from "./src/lib/workspaceVideo";
+
+const parser = new MarkdownAstParser({ mode: "static" });
+const message = "首段视频已生成成功，输出文件：[打开视频](<assets/abc/clip.mp4>)。";
+const paragraph = postnormalize(parser.markdownToAst(message)).children[0];
+assert.equal(paragraph.type, "paragraph");
+const link = paragraph.children.find(node => node.type === "link");
+assert.ok(link);
+assert.deepEqual(workspaceVideo(link.url), { path: "assets/abc/clip.mp4", mimeType: "video/mp4" });
+assert.deepEqual(workspaceVideo("./assets/中文/片%20(1).WEBM"), {
+  path: "assets/中文/片 (1).WEBM", mimeType: "video/webm",
+});
+
+for (const href of [
+  "https://example.org/assets/clip.mp4", "//example.org/clip.mp4", "javascript:clip.mp4",
+  "/assets/clip.mp4", "../assets/clip.mp4", "assets/../clip.mp4", "assets/%2e%2e%2fclip.mp4",
+  "assets/%252e%252e/clip.mp4", "assets/%5cclip.mp4", "assets/%00clip.mp4", "assets/%xx.mp4",
+  "assets//clip.mp4", "assets/image.png?name=clip.mp4", "assets/photo.png", "assets/file.constructor",
+]) assert.equal(workspaceVideo(href), undefined, href);
+console.log("Studio Markdown project video links verified");
