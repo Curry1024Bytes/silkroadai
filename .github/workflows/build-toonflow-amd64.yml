@@ -104,6 +104,9 @@ jobs:
                     --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/smoke.ts.txt,dst=/app/apps/server/src/managed-model-smoke.ts,readonly" \
                     --workdir /app/apps/server --entrypoint bun "$BUILD_IMAGE" run src/managed-model-smoke.ts
                   docker run --rm --platform linux/amd64 --network none --read-only --tmpfs /tmp \
+                    --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/node-recovery-smoke.ts.txt,dst=/app/packages/nodeShared/src/hosted-recovery-smoke.ts,readonly" \
+                    --entrypoint bun "$BUILD_IMAGE" /app/packages/nodeShared/src/hosted-recovery-smoke.ts
+                  docker run --rm --platform linux/amd64 --network none --read-only --tmpfs /tmp \
                     --env TOONFLOW_LLMROUTE_HOSTED=true \
                     --env TOONFLOW_SHARED_RUNTIME=false \
                     --env TOONFLOW_DATA_DIR=/tmp/toonflow-recovery \

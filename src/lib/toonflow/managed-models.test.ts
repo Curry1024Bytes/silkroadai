@@ -746,6 +746,7 @@ describe('managed Studio model relay', () => {
         fetchMock.mockResolvedValueOnce(imageCatalog()).mockRejectedValueOnce(new Error('connection closed'));
         const disconnected = await callWorkspace('images/generations?async=true', body);
         expect(disconnected.status).toBe(502);
+        expect((await disconnected.json()).error.message).toContain('设置 → 账号与余额 → 消费记录');
         expect(disconnected.headers.has(outcomeHeader)).toBe(false);
         submissions.findUnique.mockResolvedValue({
             workspace_id: 'workspace',

@@ -26,6 +26,7 @@ import { type VideoRoute, pricedVideoOptions, studioVideoRequest, studioVideoRou
 const TASK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const SUBMISSION_STATE_HEADER = 'X-LLmRoute-Submission-State';
+const CHECK_USAGE = '请核对原任务及“设置 → 账号与余额 → 消费记录”，避免重复提交。';
 const BODY_LIMIT = 16 * 1024 * 1024;
 const MEDIA_LIMIT = 100 * 1024 * 1024;
 type Kind = 'image' | 'video' | 'audio';
@@ -348,11 +349,11 @@ async function acceptTask(
         const bytes = await readBytes(upstream.body, BODY_LIMIT);
         payload = record(JSON.parse(bytes.toString('utf8')));
     } catch {
-        return error('任务可能已受理，无法读取响应。请检查调用日志，勿立即重新提交。', 502);
+        return error('任务可能已受理，无法读取响应。' + CHECK_USAGE, 502);
     }
     const id = kind === 'image' ? record(payload.data).task_id : payload.id;
     if (typeof id !== 'string' || !TASK_ID.test(id))
-        return error('任务可能已受理，返回的任务 ID 无效。请检查调用日志，勿立即重新提交。', 502);
+        return error('任务可能已受理，返回的任务 ID 无效。' + CHECK_USAGE, 502);
     const key = taskKey(account, kind, id);
     try {
         await prisma.$transaction(async (tx) => {
@@ -372,7 +373,7 @@ async function acceptTask(
             }
         });
     } catch {
-        return error('任务已受理，但任务记录保存失败，请保留任务 ID ' + id + ' 并检查调用日志。', 503);
+        return error(`任务已受理，但任务记录保存失败，请保留任务 ID ${id}。` + CHECK_USAGE, 503);
     }
     const headers = new Headers({ 'Cache-Control': 'no-store' });
     if (requestId) headers.set('X-Request-Id', requestId);
@@ -404,8 +405,7 @@ async function imageContent(upstream: Response, taskId: string) {
         }
         result.data = items;
         if (!items.some((item) => item.b64_json)) {
-            task.delivery_error =
-                '图片已生成，当前工作台无法读取图片内容。请保留任务 ID ' + taskId + ' 并检查调用日志。';
+            task.delivery_error = `图片已生成，当前工作台无法读取图片内容。请保留任务 ID ${taskId}。` + CHECK_USAGE;
         }
     }
     return NextResponse.json(payload, { status: upstream.status, headers: { 'Cache-Control': 'no-store' } });
@@ -419,7 +419,7 @@ async function videoContent(upstream: Response, taskId: string, key: string, sig
         // follow a model provider's arbitrary URL with the customer's credential.
         const expected = CUSTOMER_API_BASE_URL + '/v1/video-cache/' + taskId + '.mp4';
         if (location !== expected)
-            return error('视频已生成，但当前工作台尚无法读取该媒体地址。请在调用日志查看原任务。', 502);
+            return error(`视频已生成，当前工作台尚无法读取该媒体地址。请保留任务 ID ${taskId}。` + CHECK_USAGE, 502);
         upstream = await relay('video-cache/' + taskId + '.mp4', key, 'GET', undefined, signal);
     }
     if (!upstream.ok) return response(upstream);
@@ -623,9 +623,6 @@ export async function handleManagedModelsForUser(
         return error('该模型接口未开放。', 404);
     } catch (err) {
         if (err instanceof Error && err.message === 'body_too_large') return error('请求格式或大小无效。', 413);
-        return error(
-            req.method === 'POST' ? '模型请求结果未知，请先检查调用日志再决定是否重试。' : '模型服务暂时不可用。',
-            502,
-        );
+        return error(req.method === 'POST' ? '模型请求结果未知。' + CHECK_USAGE : '模型服务暂时不可用。', 502);
     }
 }

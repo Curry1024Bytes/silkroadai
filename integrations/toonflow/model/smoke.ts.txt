@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
+import { buildSystemPrompt, defaultSystemPrompt } from "@/agent/runtime/prompt";
 import { getConfiguredModel, listAiModels } from "@/utils/ai";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, addMediaProvider } from "@/utils/media/provider";
 import { checkHostedCatalog, refreshHostedCatalog, hostedSettings, preserveUnmanagedSettings } from "@/utils/llmroute/hosted";
 
 import { getMediaPrice, listMediaModels } from "@/utils/media/generation";
 import { videoGenerationSchema } from "@/utils/media/schemas";
-import { checkHostedUpdates, hostedReferences, hostedVideoModes } from "../../../packages/nodeShared/src/hostedReferences";
+import { checkHostedUpdates, checkReferenceMarkers, hostedReferences, hostedVideoModes } from "../../../packages/nodeShared/src/hostedReferences";
+
+for (const systemPrompt of [undefined, "项目约定 {{environment}}", defaultSystemPrompt]) {
+  const prompt = buildSystemPrompt({ systemPrompt, tools: [], platform: "linux" });
+  assert.match(prompt, /source=canvas.*自动签名/);
+  assert.match(prompt, /audio=optional/);
+  assert.match(prompt, /getNodeTools.*nodeTools.*node:getConfig.*referenceInputs/);
+  assert.match(prompt, /node:getGenerationStatus.*node:cancelGeneration/);
+  assert.match(prompt, /沿用用户已确认的分组、模型和规格/);
+  assert.equal(prompt.split("设置 → 账号与余额 → 消费记录").length, 2);
+  assert.doesNotMatch(prompt, /账号 → 任务记录|自动退还|默认使用 Toonflow/);
+  if (systemPrompt?.startsWith("项目约定")) assert.match(prompt, /项目约定 .*"platform":"linux"/);
+  else assert.match(prompt, /用可用的 askUser 取得明确同意/);
+}
 const spec = {resolution:"480p", min_seconds:4, max_seconds:15, ratios:["16:9","9:16"], unit:"cny_per_second", rate:0.5};
 const videoSubmissions: Record<string, unknown>[] = [];
 let tasks: string[] = [];
@@ -126,8 +140,14 @@ try {
   const choice = { ...flash, providerId: "llmRoute", modelId: flash.id };
   const picture = { dataType: "IMAGE", value: { url: "ref.png", mimeType: "image/png" } };
   const audio = { dataType: "AUDIO", value: { url: "ref.wav", mimeType: "audio/wav" } };
-  const textRef = { dataType: "TEXT", value: "description" };
+  const textRef = { dataType: "STRING", value: "description" };
   const inputs = [textRef, audio, picture];
+  assert.doesNotThrow(() => checkReferenceMarkers(choice, "{{ref 1}} {{ref 3}}", inputs));
+  assert.doesNotThrow(() => checkReferenceMarkers(choice, "{{ref 2}}", [textRef, audio]));
+  assert.throws(() => checkReferenceMarkers(choice, "{{ref 1}}", []), /参考素材/);
+  assert.throws(() => checkReferenceMarkers(choice, "{{ref 0}}", inputs), /参考素材/);
+  assert.throws(() => checkReferenceMarkers(choice, "{{ref 4}}", inputs), /参考素材/);
+  assert.throws(() => checkReferenceMarkers(choice, "{{ref 1}}", [{ dataType: "STRING", value: " " }]), /参考素材/);
   const state = hostedReferences(choice, inputs, { referenceImageUrl: "", referenceAudioUrl: "" })!;
   assert.equal(state.image.source, "canvas");
   assert.deepEqual(state.image.canvasRefs, [3]);

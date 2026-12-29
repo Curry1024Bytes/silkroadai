@@ -1,6 +1,22 @@
 import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import type { NodeInputValue } from "@toonflow/nodes-scaffold/values";
 
+// Image and speech prompts do not pass through the video's referenceOrder
+// validation. Check the editor text before appending any connected text.
+export function checkReferenceMarkers(
+  model: NodeMediaModel | undefined,
+  prompt: string,
+  inputs: readonly NodeInputValue[],
+) {
+  if (model?.providerId !== "llmRoute") return;
+  for (const [marker, index] of prompt.matchAll(/\{\{ref (\d+)\}\}/g)) {
+    const input = inputs[Number(index) - 1];
+    if (!input?.value || (input.dataType === "STRING" && !input.value.trim())) {
+      throw new Error(`提示词中的 ${marker} 没有可用的参考素材，请检查连线、编号和来源输出。`);
+    }
+  }
+}
+
 // Use the same ordered inputs as the generation request. An edge can exist
 // before its source has produced a file. Text inputs also consume ref numbers.
 export function hostedReferences(

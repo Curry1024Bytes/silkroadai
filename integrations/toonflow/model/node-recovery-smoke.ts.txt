@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { mock } from "bun:test";
+import * as vue from "vue";
+
+// Run the real canvas state machine. The bridge and document store are local
+// doubles so a second generation or an implicit cancellation is observable.
+const context = { directory: "demo", canvasPath: "scene.json", async save() {} };
+const id = "node-1";
+let node;
+let readStatus;
+let confirmAbandon;
+mock.module("element-plus", () => ({ ElMessageBox: { confirm: () => confirmAbandon() } }));
+const vueApi = { ...vue, inject: () => async () => true };
+mock.module("vue", () => vueApi);
+mock.module("@vue-flow/core", () => ({
+  useNode: () => ({ id, node }),
+  useVueFlow: () => ({ findNode: () => node }),
+}));
+mock.module("@toonflow/nodes-scaffold/nodeDocument", () => ({ useNodePersistence: () => () => context }));
+mock.module("@toonflow/nodes-scaffold/nodeTools", () => ({
+  z: { strictObject: () => ({}) },
+  nodeTools: { register(tool) { if (tool.name === "getGenerationStatus") readStatus = tool.execute; } },
+}));
+mock.module("@toonflow/nodes-scaffold/nodeAi", () => ({ findNodeModel: () => undefined }));
+mock.module("./showNodeError", () => ({ showNodeError: assert.fail }));
+mock.module("./useMediaPrice", () => ({ sumMediaPrices: () => null }));
+
+const { useNodeGeneration } = await import("./useNodeGeneration");
+const request = {
+  directory: context.directory, providerId: "llmRoute", modelId: "sd-2.5-flash",
+  resolution: "480p", ratio: "16:9", prompt: "example",
+};
+for (const scenario of ["lost-response", "lost-poll", "reopen", "interrupted", "not-resumable", "rejected", "failed", "cancel"]) {
+  node = vue.reactive({ data: {} });
+  const scope = vue.effectScope();
+  const outputs = vue.ref({});
+  const submitted = [];
+  const resumed = [];
+  const cancelled = [];
+  const ai = {
+    async generateVideo(input, signal, options) {
+      submitted.push(options.taskId);
+      if (scenario === "rejected") throw Object.assign(new Error(scenario), { mediaTaskRejected: true });
+      if (scenario === "lost-poll") await options.onStatus({ state: "running", resumable: false });
+      if (scenario === "failed") await options.onStatus({ state: "failed" });
+      if (scenario === "interrupted" || scenario === "not-resumable") {
+        await options.onStatus({ state: "interrupted", resumable: scenario === "interrupted" });
+      }
+      throw new Error(scenario);
+    },
+    async resumeMedia(directory, taskId, signal, options) {
+      resumed.push(taskId);
+      await options.onStatus({ state: "succeeded" });
+      return [{ mediaType: "video", path: "result.mp4", mimeType: "video/mp4" }];
+    },
+    async cancelMedia(directory, taskId) { cancelled.push(taskId); },
+  };
+  try {
+    const state = scope.run(() => useNodeGeneration(outputs, () => {}, { ai }));
+    const run = () => state.run(() => state.generate("video", request, new AbortController().signal));
+    await assert.rejects(run(), scenario === "not-resumable" ? /结果未知/ : new RegExp(scenario));
+    assert.equal(submitted.length, 1);
+    assert.equal(cancelled.length, 0);
+    if (scenario === "rejected" || scenario === "failed") {
+      assert.equal(readStatus().pendingRecovery, false);
+      assert.equal(readStatus().task.state, "failed");
+      continue;
+    }
+    assert.equal(readStatus().pendingRecovery, true);
+    assert.equal(readStatus().task.taskId, submitted[0]);
+    if (scenario === "reopen") {
+      scope.stop();
+      node = vue.reactive(JSON.parse(JSON.stringify(node)));
+      const reopened = vue.effectScope();
+      try {
+        const restored = reopened.run(() => useNodeGeneration(outputs, () => {}, { ai }));
+        await restored.resume();
+        assert.deepEqual(resumed, submitted);
+        assert.equal(submitted.length, 1);
+        assert.equal(outputs.value.video.value.url, "result.mp4");
+        assert.equal(readStatus().pendingRecovery, false);
+      } finally {
+        reopened.stop();
+      }
+      continue;
+    }
+    if (scenario === "cancel" || scenario === "not-resumable") {
+      if (scenario === "not-resumable") {
+        confirmAbandon = async () => { throw new Error("保留任务"); };
+        await state.abandonPending();
+        assert.equal(cancelled.length, 0);
+        assert.equal(readStatus().pendingRecovery, true);
+        confirmAbandon = async () => "confirm";
+        await state.abandonPending();
+      } else {
+        await state.cancel();
+      }
+      assert.deepEqual(cancelled, submitted);
+      assert.equal(submitted.length, 1);
+      assert.equal(readStatus().task.state, "cancelled");
+      assert.equal(readStatus().pendingRecovery, false);
+      continue;
+    }
+    await run();
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(resumed, submitted);
+    assert.equal(cancelled.length, 0);
+    assert.equal(readStatus().pendingRecovery, false);
+    assert.equal(readStatus().status, "succeeded");
+    assert.equal(outputs.value.video.value.url, "result.mp4");
+  } finally {
+    scope.stop();
+  }
+}
+console.log("Canvas recovery verified: reuse the original task after submission, polling or delivery interruptions");

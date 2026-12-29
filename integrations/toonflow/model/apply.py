@@ -116,7 +116,7 @@ def managed_media_source():
                     code: 'MEDIA_TASK_FAILED', status: submission.status_code,
                 });
             }
-            if (!id) throw new Error('LLmRoute 原提交暂未获得任务 ID，请检查调用日志后再决定是否重新生成。提交 ID ' + payload.submissionId);
+            if (!id) throw new Error('LLmRoute 原提交暂未获得任务 ID，请核对原节点输出及“设置 → 账号与余额 → 消费记录”，避免重复提交。提交 ID ' + payload.submissionId);
             await this.saveTaskData?.({ kind, taskId: id });
         }
         if (!id) throw new Error('LLmRoute 恢复任务缺少有效的任务 ID。');""")
@@ -162,6 +162,46 @@ def managed_media_source():
     return source
 
 
+MODEL_GUIDANCE = (
+    "按当前账号可用的分组和模型选择，使用工具返回的 providerId 和 modelId。"
+    "沿用用户已确认的分组、模型和规格，节点默认值不代表用户授权。"
+    "若配置不兼容，先核对输入并说明原因，换模型或规格前须经用户确认。"
+)
+SOUND_GUIDANCE = "输出声音以 node:getConfig 返回的模型能力为准，仅 audio=optional 时可设置 generateAudio。"
+MEDIA_GUIDANCE = f"""## 创作台模型、素材与费用
+- {MODEL_GUIDANCE}
+- 先用 getNodeTools 查询节点函数，再通过 nodeTools 调用。视频和音频节点先查 node:getConfig 的 referenceInputs。先处理 issue 和 missingOutputs。image 或 audio 的 source=canvas 且无冲突时，画布已提供素材，同类地址留空，提交时自动签名，无需索要公网链接。source=none 时先检查连线和来源输出，提示词标记不能代替素材。按 canvasRefs 编号引用，视频模式取 matchingModes。
+- 参考音频用于输入。{SOUND_GUIDANCE}旧项目或工作流中的声音偏好也受此限制。
+- 生成前说明具体方案、执行次数和费用，报价未知时说明未知，取得明确授权后再提交。结果未知时先查原节点 node:getGenerationStatus 和实际输出，禁止自动重试或新建节点重发。仅当用户明确要求放弃时才可调用 node:cancelGeneration。失败时如实说明工具返回的原因。
+- 核对费用请查看“设置 → 账号与余额 → 消费记录”。仅依据实际账单说明扣费或退款，不能由节点状态推断。"""
+
+
+def configure_agent_prompt(source):
+    # A saved custom prompt can contain a copy of the previous default. Only
+    # replace the two exact upstream fragments at read time, never user edits.
+    start = source.index("- 通过工具选择文本、图片、视频或音频模型时，")
+    selection = source[start:source.index("\n", start)]
+    start = source.index("## 视频预扣费与失败退还")
+    billing = source[start:source.index("\n\n## 项目与资料边界", start)]
+    source = replace_once(source, "export const defaultSystemPrompt =", "const originalSystemPrompt =")
+    marker = "export const maxSystemPromptLength"
+    source = replace_once(source, marker, f'''const hostedGuidance = {json.dumps(MEDIA_GUIDANCE, ensure_ascii=False)};
+
+function useAccountGuidance(template: string) {{
+  if (!hostedEnabled()) return template;
+  const prompt = template
+    .replace({json.dumps(selection, ensure_ascii=False)}, "")
+    .replace({json.dumps(billing, ensure_ascii=False)}, "");
+  return prompt.includes(hostedGuidance) ? prompt : prompt + "\\n\\n" + hostedGuidance;
+}}
+
+export const defaultSystemPrompt = useAccountGuidance(originalSystemPrompt);
+{marker}''')
+    source = replace_once(source, "systemPrompt?.trim() ? systemPrompt : defaultSystemPrompt",
+                          "systemPrompt?.trim() ? useAccountGuidance(systemPrompt) : defaultSystemPrompt")
+    return 'import { hostedEnabled } from "@/utils/llmroute/hosted";\n' + source
+
+
 def apply(root):
     if subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip() != PINNED_SHA:
         raise RuntimeError("Unexpected Toonflow revision")
@@ -174,6 +214,46 @@ def apply(root):
             text = replace_once(text, old, new)
         changes[path] = text
 
+    prompt = root / "apps/server/src/agent/runtime/prompt.ts"
+    changes[prompt] = configure_agent_prompt(prompt.read_text())
+    edit("packages/tools/canvas/src/runtime.ts", [
+        ("dataKeys 仅选择 data 的自身属性。",
+         "dataKeys 仅选择 data 的自身属性。视频和音频的实际输入请先用 getNodeTools 查询，再通过 nodeTools 调用 node:getConfig 查看 referenceInputs，外部地址为空时仍可能有画布素材。"),
+    ])
+    edit("packages/skills/canvas/SKILL.md", [
+        ("未指定供应商时默认按工具返回顺序选择实际可用且满足需求的 Toonflow 模型，用户明确指定或已确认的选择优先，不能把节点自动默认值当成用户选择；没有适用的 Toonflow 模型时先说明并确认替代供应商或模型。", MODEL_GUIDANCE),
+    ])
+    edit("packages/skills/canvas/references/videoProduction.md", [
+        ("未指定供应商时默认按工具返回顺序选择实际可用且支持所需输入、型号与规格的 Toonflow 模型，节点自动填入的默认模型不算用户指定；没有适用的 Toonflow 模型则说明并确认替代供应商或模型。", MODEL_GUIDANCE),
+        ("声音默认开启并服从模型音频能力。", SOUND_GUIDANCE + "参考音频按 referenceInputs 判断，画布提供的素材无需补填地址。"),
+    ])
+    workflow = "packages/skills/workflow/references"
+    edit(f"{workflow}/preferences.md", [
+        ("生成音频默认打开（模型支持时同遍生成）", "待确认。" + SOUND_GUIDANCE),
+        ("ToonFlow 供应商最新「全能图片」，分辨率取最低档", "按账号可用分组选择支持当前素材的图片模型，沿用已确认规格"),
+        ("ToonFlow 供应商最新 Seedance，分辨率取最低档", "按账号可用分组选择支持当前素材的视频模型，沿用已确认规格"),
+        ("生成前先试 1 条。", "试样也要先说明费用并取得用户明确授权。"),
+        ("**视频生成音频：默认打开**（模型支持时同遍生成声音）。", SOUND_GUIDANCE),
+        ("不要因为默认打开就省略声音块。只有唱歌镜临时关掉", "保留声音块。仅在支持切换时可按需关闭唱歌镜的声音"),
+        ("ToonFlow 最新全能图片，最低分辨率", "待确认分组、图片模型与分辨率"),
+        ("ToonFlow 最新 Seedance，最低分辨率", "待确认分组、视频模型与分辨率"),
+        ("视频生成音频：默认打开（2026-11-26 确认）", "视频生成音频：待确认。" + SOUND_GUIDANCE),
+    ])
+    edit(f"{workflow}/methods/sound.md", [
+        ("## 一、生成音频默认打开", "## 一、先核实生成音频能力"),
+        ("，不因为默认打开就省掉声音块", ""),
+        ("项目 `AGENTS.md` 的生产偏好默认打开视频的同遍音频。打开不等于不用写：", SOUND_GUIDANCE),
+        ("只有唱歌镜临时关掉", "仅在支持切换时可临时关闭唱歌镜的声音"),
+        ("这一镜关掉生成音频", "支持时关闭生成音频，否则后期静音"),
+        ("先录轨、关生成音频、锁嘴型", "先录轨、支持时关生成音频、锁嘴型"),
+    ])
+    edit(f"{workflow}/methods/generationAndRevision.md", [
+        ("唱歌镜临时关生成音频", "模型支持切换时可临时关闭唱歌镜的生成音频"),
+        ("先录轨、关生成音频、锁嘴型", "先录轨、支持时关生成音频、锁嘴型"),
+    ])
+    edit(f"{workflow}/sop/musicAndMotion/musicVideo.md", [
+        ("口型镜关掉生成音频", "口型镜支持切换时关掉生成音频，否则后期静音"),
+    ])
     edit("apps/server/src/utils/ai/provider.ts", [
         ('import { z } from "zod";', 'import { z } from "zod";\nimport { hostedEnabled, hostedProviders } from "@/utils/llmroute/hosted";'),
         ('export function getAccountToken() {', 'export function getAccountToken() {\n  if (hostedEnabled()) return "";'),
@@ -314,8 +394,59 @@ def apply(root):
         ('    "./useNodeGeneration":', '    "./hostedReferences": "./src/hostedReferences.ts",\n    "./useNodeGeneration":'),
     ])
     edit("packages/nodeShared/src/useNodeGeneration.ts", [
+        ('import { useNode, useVueFlow }', 'import { ElMessageBox } from "element-plus";\nimport { useNode, useVueFlow }'),
+        ('  async function cancelGeneration(persist = true) {',
+         '''  async function abandonPending() {
+    if (!pendingRecovery.value || cancelling.value) return;
+    const original = savedTasks()[0];
+    const confirmed = await ElMessageBox.confirm(
+      "请先核对节点输出和消费记录。放弃后将停止复查，已受理的任务仍可能扣费。再次生成会另行计费。",
+      "放弃原任务？",
+      { confirmButtonText: "放弃原任务", cancelButtonText: "保留任务", type: "warning", closeOnClickModal: false },
+    ).then(() => true, () => false);
+    if (!confirmed || lifetime.signal.aborted || !pendingRecovery.value || cancelling.value) return;
+    if (findNode(id) !== node || savedTasks()[0] !== original) return;
+    await cancelGeneration();
+  }
+
+  async function cancelGeneration(persist = true) {'''),
+        ('generateBatch, resume, cancel: cancelGeneration', 'generateBatch, resume, abandonPending, cancel: cancelGeneration'),
+        ('return { status: generating.value ? "running" : status.value, outputs: outputs.value,',
+         'return { status: generating.value ? "running" : status.value, pendingRecovery: pendingRecovery.value, outputs: outputs.value,'),
+        ('// ACT: 失败即终态，节点回到可发送状态；卸载或画布已关闭时保留任务，重新打开后按 ID 复查。批量中其余未完成任务一并结束。',
+         '// The hosted bridge can recover a pending submission by ID even after a lost response.'),
+        ('    for (const task of tasks) {\n      task.state = "failed";',
+         '''    const pending = tasks[0]!;
+    if (savedTasks().length === 1 && pending.providerId === "llmRoute" && ownsTask(pending, context)) return;
+    for (const task of tasks) {
+      task.state = "failed";'''),
+        ('当前节点仍有未确认的生成任务，已结束该任务，请重新生成', '当前节点有未确认的生成任务，请先复查原任务'),
+        ('保存的生成任务归属无效，无法恢复，请重新生成', '保存的生成任务归属无效，请核对原画布和节点'),
         ('生成或恢复失败即结束任务，可直接重新生成；仅画布关闭时中断的任务会在重新打开后自动复查',
-         '若有原任务或提交结果未知，先核对原任务状态和输出，避免重复提交和扣费'),
+         'pendingRecovery 为 true 时须复查原任务，即使等待失败也不能推断生成失败。先核对原任务状态和输出，避免重复提交和扣费'),
+        ('结果未知时须先核对供应商任务', '结果未知时须先查 node:getGenerationStatus 和实际输出，用户明确要求放弃后才可调用'),
+        ('上次生成结果未知，可能已接单或扣费；重新生成前请先核对供应商任务。',
+         '上次生成结果未知，请先核对原节点输出及“设置 → 账号与余额 → 消费记录”。确认放弃原任务后才能重新生成。'),
+    ])
+    edit("packages/nodeScaffold/src/nodeAi.ts", [
+        ('生成任务响应无效，无法确认任务状态，请确认 Toonflow 服务端已更新后重试。',
+         '生成任务响应无效，请先在原节点复查任务状态，避免重复提交。'),
+    ])
+    for node, quote in (("imageGenerationNode", "priceInput"), ("videoGenerationNode", "priceInput"), ("audioGenerationNode", "generationInput")):
+        edit(f"packages/nodes/{node}/src/index.vue", [
+            ('IconArrowUp,', 'IconArrowUp, IconRefresh,'),
+            ('running ? IconPlayerStop : IconArrowUp', 'running ? IconPlayerStop : pendingRecovery ? IconRefresh : IconArrowUp'),
+            (f'<mediaPrice v-if="{quote}" :quote="mediaQuote" />',
+             '''<el-button v-if="pendingRecovery" text size="small" :disabled="cancelling || deleting || uploading"
+              @click.stop="generationState.abandonPending().catch(error => showNodeError(error, '放弃原任务失败'))">放弃原任务</el-button>
+            ''' + f'<mediaPrice v-else-if="{quote}" :quote="mediaQuote" />'),
+        ])
+    edit("packages/nodes/imageGenerationNode/src/index.vue", [
+        ('import { useNodeReferences }',
+         'import { checkReferenceMarkers } from "@toonflow/node-shared/hostedReferences";\nimport { useNodeReferences }'),
+        ('  if (references.some(item => item.value === undefined))',
+         '''  if (!data.value.inpaint) checkReferenceMarkers(selectedModel.value, data.value.prompt, refList.value);
+  if (references.some(item => item.value === undefined))'''),
     ])
     for node in ("videoGenerationNode", "audioGenerationNode"):
         edit(f"packages/nodes/{node}/src/index.vue", [
@@ -351,10 +482,15 @@ def apply(root):
     }
     data.value.model = getNodeModelKey(choice);'''),
         ('支持 {{ref 1}} 等参考标记；时长', '按 referenceInputs 的 canvasRefs 编号使用 {{ref N}}，标记本身不能提供素材；时长'),
+        ('当前模型没有适合这些参考素材的生成模式，请更换模型或调整引用',
+         '当前模型与参考素材不匹配，请先检查连线、来源输出和参考素材类型'),
         ('使用当前提示词、模型、模式、时长、分辨率、比例和参考素材',
-         '使用当前提示词、模型、模式、时长、分辨率、比例和参考素材。画布素材自动签名，无需填写同类地址。原任务结果未知时先查 getGenerationStatus，避免重复生成'),
+         '使用当前提示词、模型、模式、时长、分辨率、比例和参考素材。画布素材自动签名，无需填写同类地址。原任务结果未知时先查 node:getGenerationStatus，避免重复生成'),
     ])
     edit("packages/nodes/audioGenerationNode/src/index.vue", [
+        ('import { checkHostedUpdates, hostedReferences }', 'import { checkHostedUpdates, checkReferenceMarkers, hostedReferences }'),
+        ('  if (!referencesAllowed(refList.value)) throw',
+         '  checkReferenceMarkers(selectedModel.value, data.value.prompt, refList.value);\n  if (!referencesAllowed(refList.value)) throw'),
         ('    inputLimits: { text: "unlimited", imageOrAudio: 1 },',
          '''    inputLimits: referenceInputs
       ? { text: "unlimited", image: 0, audio: Number(referenceInputs.audio.supported), imageOrAudio: Number(referenceInputs.audio.supported) }
@@ -406,6 +542,8 @@ if (shared) {
       for (const [oldest, search] of owned.slice(0, -4)) await closeAssetSearch(oldest, search);'''),
     ])
     edit('apps/server/src/utils/media/tasks.ts', [
+        ('上次生成已中断，缺少可恢复的任务凭据，请先确认供应商任务状态',
+         '上次生成已中断，缺少可恢复的任务凭据，请先核对原任务输出和消费记录'),
         ('const result = errorFromCause(cause);',
          '''const result = errorFromCause(cause);
         if (notSubmitted && !record.modelRouteCipher) result.message = "未提交到模型。" + result.message;'''),
