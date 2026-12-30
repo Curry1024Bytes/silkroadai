@@ -6,16 +6,16 @@ import { ArrowRight, Check, History, RefreshCw, Settings2, ShieldCheck } from 'l
 import type { Command, Edition, Overview, ReviewRow } from '@/lib/price-library/schema';
 import { cellName, compareCell, savingsLabel, sourceName, unitName, type Rates } from '@/lib/price-library/specs';
 import { origin, suggested } from '@/lib/price-library/review';
+import { endpoint, publishReference, type PublishResult } from './publication';
 import styles from './library.module.css';
 
-const endpoint = '/api/admin/price-library';
 const swr = { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false };
 async function request<T>(url: string, cmd?: Command): Promise<T> {
     const res = await fetch(
         url,
         cmd
             ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) }
-            : { cache: 'no-store' },
+            : { cache: 'no-store', signal: AbortSignal.timeout(30000) },
     );
     const body = await res.json();
     if (!res.ok) throw Error(body.error || 'Request failed');
@@ -56,13 +56,16 @@ const filters = {
 };
 type Filter = keyof typeof filters;
 const matches = (r: ReviewRow, k: Filter) => k === 'all' || (k === 'changed' ? r.changed : r.status === k);
-type Save = (cmd: Command) => void;
+type Save = (cmd: Exclude<Command, { action: 'publish' }>) => void;
+type PublishDraft = { row: ReviewRow; rates: Rates; version: number };
 export function PriceLibrary({ locale }: { locale: string }) {
     const en = locale === 'en',
         t = (zh: string, us: string) => (en ? us : zh);
     const { data, error, mutate } = useSWR<Overview, Error>(endpoint, (url: string) => request<Overview>(url), swr);
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(false);
+    // Keep the reviewed snapshot and its receipt outside the version-keyed editor.
+    const [draft, setDraft] = useState<PublishDraft | null>(null);
     const [failure, setFailure] = useState('');
     const [filter, setFilter] = useState<Filter>('all');
     const [slug, setSlug] = useState('');
@@ -81,7 +84,7 @@ export function PriceLibrary({ locale }: { locale: string }) {
     const pool = rows.filter((r) => matches(r, filter));
     const row = pool.find((r) => r.slug === slug) ?? pool[0];
     const batch = rows.filter((r) => r.batch);
-    const save = async (cmd: Command) => {
+    const save: Save = async (cmd) => {
         if (busy) return;
         setBusy(true);
         setFailure('');
@@ -211,7 +214,18 @@ export function PriceLibrary({ locale }: { locale: string }) {
                                         </select>
                                     </label>
                                 </div>
-                                <Editor key={row.slug} row={row} data={data} save={save} en={en} />
+                                <Editor
+                                    key={row.slug}
+                                    row={row}
+                                    data={data}
+                                    save={save}
+                                    en={en}
+                                    onReview={(rates) => {
+                                        setNotice('');
+                                        setFailure('');
+                                        setDraft({ row, rates, version });
+                                    }}
+                                />
                             </>
                         ) : (
                             <section>{t('当前筛选下没有在售模型。', 'No matching models.')}</section>
@@ -219,6 +233,9 @@ export function PriceLibrary({ locale }: { locale: string }) {
                     </>
                 )}
             </fieldset>
+            {draft && (
+                <PublishConfirmation {...draft} en={en} onCancel={() => setDraft(null)} refresh={() => mutate()} />
+            )}
         </div>
     );
 }
@@ -388,21 +405,21 @@ function Batch({
 function PublishConfirmation({
     row,
     rates,
-    currency,
+    version,
     en,
     onCancel,
-    onConfirm,
-}: {
-    row: ReviewRow;
-    rates: Rates;
-    currency: 'USD' | 'CNY';
+    refresh,
+}: PublishDraft & {
     en: boolean;
     onCancel: () => void;
-    onConfirm: () => void;
+    refresh: () => Promise<Overview | undefined>;
 }) {
     const t = (zh: string, us: string) => (en ? us : zh);
     const dialog = useRef<HTMLDialogElement>(null);
     const [acknowledged, setAcknowledged] = useState(false);
+    const [result, setResult] = useState<PublishResult | 'submitting' | 'refreshing' | null>(null);
+    const submitting = result === 'submitting';
+    const currency = PLATFORM_MONEY.currency;
     const current = row.current?.active ? row.current.content : null;
     const entries = row.specs.flatMap((spec) => {
         const value = rates[spec.key];
@@ -425,6 +442,63 @@ function PublishConfirmation({
         };
     }, []);
 
+    const submit = async () => {
+        if (result !== null || (manualReviewRequired && !acknowledged)) return;
+        setResult('submitting');
+        const outcome = await publishReference(
+            { action: 'publish', version, slug: row.slug, rates, currency, confirmed: true },
+            refresh,
+            () => setResult('refreshing'),
+        );
+        setResult(outcome);
+    };
+
+    if (result === 'refreshing' || (!submitting && result?.status === 'published')) {
+        const refreshing = result === 'refreshing';
+        const needsReload = !refreshing && !result.refreshed;
+        return (
+            <dialog
+                ref={dialog}
+                className={`${styles.publishDialog} ${styles.publishReceipt}`}
+                aria-labelledby="price-result-title"
+                aria-describedby="price-result-description"
+                onCancel={(event) => {
+                    event.preventDefault();
+                    if (!refreshing) onCancel();
+                }}
+            >
+                <div role="status">
+                    <h2 id="price-result-title">
+                        <Check size={24} aria-hidden />
+                        {t('参考价发布成功', 'Reference prices published')}
+                    </h2>
+                    <p id="price-result-description">
+                        {t(
+                            `「${row.slug}」已发布 ${entries.length} 项参考价。分组倍率和实际扣费未变。`,
+                            `Published ${entries.length} reference prices for “${row.slug}”. Multipliers and billing are unchanged.`,
+                        )}
+                    </p>
+                    {refreshing && <p>{t('正在刷新价格库…', 'Refreshing the price library…')}</p>}
+                </div>
+                {needsReload && (
+                    <p role="alert" className={styles.warn}>
+                        {t('列表未刷新，请重新加载，不要重复发布。', 'Reload the list. Do not publish again.')}
+                    </p>
+                )}
+                <div className={styles.publishActions}>
+                    <button
+                        type="button"
+                        className={styles.primary}
+                        disabled={refreshing}
+                        onClick={needsReload ? () => location.reload() : onCancel}
+                    >
+                        {needsReload ? t('重新加载价格库', 'Reload library') : t('完成', 'Done')}
+                    </button>
+                </div>
+            </dialog>
+        );
+    }
+
     return (
         <dialog
             ref={dialog}
@@ -433,7 +507,7 @@ function PublishConfirmation({
             aria-describedby="price-publish-description"
             onCancel={(event) => {
                 event.preventDefault();
-                onCancel();
+                if (!submitting) onCancel();
             }}
         >
             <h2 id="price-publish-title">
@@ -511,6 +585,7 @@ function PublishConfirmation({
                     <label>
                         <input
                             type="checkbox"
+                            disabled={!!result}
                             checked={acknowledged}
                             onChange={(event) => setAcknowledged(event.target.checked)}
                         />
@@ -521,23 +596,54 @@ function PublishConfirmation({
                     </label>
                 </div>
             )}
+            {result && !submitting && (
+                <p className={styles.publishError} role="alert">
+                    {result.status === 'rejected'
+                        ? t(`发布失败：${result.error}`, `Publication failed: ${result.error}`)
+                        : t(
+                              '未能确认发布结果。请重新加载并查看版本历史，不要重复发布。',
+                              'Publication status unknown. Reload and check version history before publishing again.',
+                          )}
+                </p>
+            )}
             <div className={styles.publishActions}>
-                <button type="button" onClick={onCancel}>
+                <button type="button" disabled={submitting} onClick={onCancel}>
                     {t('返回检查', 'Go back and review')}
                 </button>
-                <button
-                    type="button"
-                    className={styles.primary}
-                    disabled={manualReviewRequired && !acknowledged}
-                    onClick={onConfirm}
-                >
-                    {t('确认发布参考价', 'Publish reference prices')}
-                </button>
+                {result && !submitting ? (
+                    <button type="button" className={styles.primary} onClick={() => location.reload()}>
+                        {t('重新加载价格库', 'Reload library')}
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        className={styles.primary}
+                        disabled={submitting || (manualReviewRequired && !acknowledged)}
+                        onClick={() => void submit()}
+                    >
+                        {submitting && <RefreshCw size={16} className="motion-safe:animate-spin" aria-hidden />}
+                        <span role="status">
+                            {submitting ? t('发布中…', 'Publishing…') : t('确认发布参考价', 'Publish reference prices')}
+                        </span>
+                    </button>
+                )}
             </div>
         </dialog>
     );
 }
-function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save: Save; en: boolean }) {
+function Editor({
+    row,
+    data,
+    save,
+    en,
+    onReview,
+}: {
+    row: ReviewRow;
+    data: Overview;
+    save: Save;
+    en: boolean;
+    onReview: (rates: Rates) => void;
+}) {
     const t = (zh: string, us: string) => (en ? us : zh);
     const { slug, candidate, current, specs, groups, existing } = row;
     const old = current?.active ? current.content : null;
@@ -545,7 +651,6 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
     const [view, setView] = useState<'review' | 'preview' | 'history'>('review');
     const [index, setIndex] = useState(0);
     const currency = PLATFORM_MONEY.currency;
-    const [confirmingPublish, setConfirmingPublish] = useState(false);
     const [values, setValues] = useState<Rates>(() => old?.rates ?? suggested(row));
     const group = groups[index];
     const rates = Object.fromEntries(specs.flatMap(({ key }) => (values[key] != null ? [[key, values[key]]] : [])));
@@ -553,7 +658,6 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
     const changed = old
         ? Object.keys({ ...rates, ...old.rates }).filter((k) => old.rates[k] !== rates[k]).length
         : null;
-    const publish = () => setConfirmingPublish(true);
     return (
         <section>
             <div className={styles.bar}>
@@ -772,7 +876,7 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                                     Object.values(rates).some((v) => !Number.isFinite(v) || v < 0 || v > 1e9)
                                 }
                                 className={styles.primary}
-                                onClick={publish}
+                                onClick={() => onReview(rates)}
                             >
                                 <Check size={16} />
                                 {t('核对并发布', 'Review & publish')}
@@ -780,19 +884,6 @@ function Editor({ row, data, save, en }: { row: ReviewRow; data: Overview; save:
                         </div>
                     )}
                 </>
-            )}
-            {confirmingPublish && (
-                <PublishConfirmation
-                    row={row}
-                    rates={rates}
-                    currency={currency}
-                    en={en}
-                    onCancel={() => setConfirmingPublish(false)}
-                    onConfirm={() => {
-                        setConfirmingPublish(false);
-                        save({ action: 'publish', version, slug, rates, currency, confirmed: true });
-                    }}
-                />
             )}
         </section>
     );

@@ -301,6 +301,12 @@
     color: var(--ink);
     box-shadow: 0 24px 90px #07152b40;
 }
+.publishDialog[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    gap: 12px;
+}
 .publishDialog::backdrop {
     background: #101b2bcc;
     backdrop-filter: blur(2px);
@@ -377,6 +383,29 @@
 .publishWarning input {
     flex: 0 0 auto;
     margin-top: 4px;
+}
+.publishReceipt {
+    width: min(460px, calc(100vw - 28px));
+}
+.publishReceipt h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    color: #127453;
+}
+.publishDialog .publishError {
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, #b42318 38%, var(--line));
+    border-radius: 9px;
+    background: var(--wash);
+    color: #b42318;
+}
+:global([data-theme='dark']) .publishReceipt h2 {
+    color: #70dfb3;
+}
+:global([data-theme='dark']) .publishError {
+    color: #fda29b;
 }
 .publishActions {
     display: flex;
