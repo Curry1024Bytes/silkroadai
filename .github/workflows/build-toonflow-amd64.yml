@@ -39,6 +39,7 @@ jobs:
                   sparse-checkout-cone-mode: false
                   sparse-checkout: |
                       /integrations/toonflow/
+                      /public/favicon.ico
 
             - name: Verify native Linux amd64 runner and clone official source
               run: |
@@ -57,11 +58,13 @@ jobs:
             - name: Apply hosted provider and account integration to the pinned source
               run: |
                   set -euo pipefail
+                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
                   python3 integrations/toonflow/model/apply.py "$RUNNER_TEMP/toonflow-source"
                   grep -Fq '["toonflow", "apiMart", "metaso", "compshare", "llmRoute"].includes(request.providerId)' \
                     "$RUNNER_TEMP/toonflow-source/apps/server/src/utils/media/generation.ts"
-                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
-                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-account.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-workspace.patch"
+                  git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-workspace.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply "$GITHUB_WORKSPACE/integrations/toonflow/ui-hosted-saving.patch"
                   git -C "$RUNNER_TEMP/toonflow-source" apply --check "$GITHUB_WORKSPACE/integrations/toonflow/studio-performance.patch"
@@ -137,6 +140,43 @@ jobs:
                     --env TOONFLOW_SHARED_RUNTIME=false \
                     --mount "type=bind,src=$GITHUB_WORKSPACE/integrations/toonflow/model/shared-error-smoke.ts.txt,dst=/app/apps/server/src/shared-error-smoke.ts,readonly" \
                     --entrypoint bun "$BUILD_IMAGE" /app/apps/server/src/shared-error-smoke.ts
+
+            - name: Install Chromium for the hosted workspace browser smoke
+              run: |
+                  set -euo pipefail
+                  browser_dir="$RUNNER_TEMP/toonflow-browser-smoke"
+                  mkdir -p "$browser_dir"
+                  npm install --prefix "$browser_dir" --no-save --no-audit --no-fund playwright@1.58.2
+                  "$browser_dir/node_modules/.bin/playwright" install --with-deps chromium
+
+            - name: Verify new-browser recovery and opening an existing canvas
+              run: |
+                  set -euo pipefail
+                  container="toonflow-browser-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+                  cleanup() {
+                    docker rm --force "$container" >/dev/null 2>&1 || true
+                  }
+                  trap cleanup EXIT
+                  docker run --detach --name "$container" \
+                    --publish 127.0.0.1:3000:3000 --read-only \
+                    --tmpfs /tmp:rw,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700 \
+                    --env TOONFLOW_LLMROUTE_HOSTED=true \
+                    --env TOONFLOW_SHARED_RUNTIME=false \
+                    --env TOONFLOW_SERVER_PORT=3000 \
+                    --env TOONFLOW_DATA_DIR=/tmp/toonflow-browser-smoke \
+                    "$BUILD_IMAGE"
+                  ready=false
+                  for attempt in $(seq 1 60); do
+                    if curl --fail --silent --show-error http://127.0.0.1:3000/ --output /dev/null; then
+                      ready=true
+                      break
+                    fi
+                    sleep 2
+                  done
+                  [[ "$ready" == true ]]
+                  PLAYWRIGHT_MODULE="$RUNNER_TEMP/toonflow-browser-smoke/node_modules/playwright" \
+                    TOONFLOW_TEST_ORIGIN=http://127.0.0.1:3000 \
+                    node integrations/toonflow/ui-hosted-account.smoke.cjs
 
             - name: Export the verified image and checksums
               run: |

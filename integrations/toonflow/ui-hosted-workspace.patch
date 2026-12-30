@@ -1,0 +1,317 @@
+diff --git a/apps/web/src/pages/home/index.vue b/apps/web/src/pages/home/index.vue
+index 8afbed8..a73cf9b 100644
+--- a/apps/web/src/pages/home/index.vue
++++ b/apps/web/src/pages/home/index.vue
+@@ -74,6 +74,7 @@ import logoUrl from "@toonflow/assets/logo.svg";
+ import { useWorkspaceStore, type Project } from "@/stores/workspace";
+ import { currentUser, publicWeb } from "@/stores/multiTenant";
+ import { hostedBrandName, llmrouteHosted } from "@/lib/llmrouteAccount";
++import { isCanvasFile } from "@/pages/workspace/canvasFile";
+ import hostedMark from "@/components/hostedMark.vue";
+ import useWorkspaceFiles from "@/lib/workspaceFiles";
+ import http from "@/lib/http";
+@@ -284,7 +285,9 @@ async function createProject(request?: NonNullable<typeof workspaceStore.pending
+   creating.value = true;
+   try {
+     const { directory, empty } = await useWorkspaceFiles(path).list();
+-    if (request && !empty) return ElMessage.warning("该文件夹不为空，请重新选择空文件夹；已有项目请使用“新建项目”入口或点击项目列表打开。");
++    if (request && !empty && !(llmrouteHosted.value && await hasHostedCanvas(directory))) {
++      return ElMessage.warning("该文件夹不为空，请重新选择空文件夹；已有项目请使用“新建项目”入口或点击项目列表打开。");
++    }
+     if (empty) await useWorkspaceFiles(directory).writeJson("画布1.json", { toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, true);
+     await workspaceStore.openProject(directory);
+     if (request && (request.prompt.trim() || request.attachments?.length)) {
+@@ -299,6 +302,23 @@ async function createProject(request?: NonNullable<typeof workspaceStore.pending
+     creating.value = false;
+   }
+ }
++
++async function hasHostedCanvas(directory: string, recursive = true) {
++  const files = useWorkspaceFiles(directory);
++  const folders = [""];
++  for (let index = 0; index < folders.length; index++) {
++    const { entries } = await files.list(folders[index]!, pageLifetime.signal);
++    for (const entry of entries) {
++      pageLifetime.signal.throwIfAborted();
++      if (entry.type === "directory") {
++        if (recursive && !["assets", ".agent"].includes(entry.name.toLowerCase())) folders.push(entry.path);
++      } else if (/\.json$/i.test(entry.name) && await isCanvasFile(files, entry.path, pageLifetime.signal)) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
+ </script>
+
+ <style lang="scss" scoped>
+diff --git a/apps/web/src/pages/home/pages/home/index.vue b/apps/web/src/pages/home/pages/home/index.vue
+index 9247fb2..d2753a5 100644
+--- a/apps/web/src/pages/home/pages/home/index.vue
++++ b/apps/web/src/pages/home/pages/home/index.vue
+@@ -1,6 +1,10 @@
+ <template>
+   <div class="homePanel">
+-    <section class="creationPanel" aria-label="创建项目">
++    <div v-if="llmrouteHosted && !workspaceRecoveryReady" class="workspaceRecovery workspaceRecoveryPending" role="status" aria-live="polite">
++      <span>{{ workspaceRecoveryMessage || "正在核对当前账号的项目…" }}</span>
++      <el-button v-if="workspaceRecoveryMessage" text :loading="workspaceRecoveryLoading" :disabled="workspaceRecoveryLoading" @click="restoreHostedWorkspace">重试</el-button>
++    </div>
++    <section v-if="workspaceRecoveryReady" class="creationPanel" aria-label="创建项目">
+       <div class="brand">
+         <hostedMark v-if="llmrouteHosted" class="brandLogo" />
+         <el-image v-else class="brandLogo" :src="logoUrl" fit="contain" alt="Toonflow" />
+@@ -31,10 +35,14 @@
+             </div>
+           </template>
+         </el-card>
+-        <p v-if="!workspaceDirectory" class="workspaceHint" role="status">请先选择一个空文件夹作为工作目录，画布和素材会保存在这里。</p>
++        <p v-if="!workspaceDirectory && !workspaceRecoveryMessage" class="workspaceHint" role="status">请先选择一个空文件夹作为工作目录，画布和素材会保存在这里。</p>
++        <div v-if="workspaceRecoveryMessage" class="workspaceRecovery" role="alert">
++          <span>{{ workspaceRecoveryMessage }}</span>
++          <el-button text :loading="workspaceRecoveryLoading" :disabled="workspaceRecoveryLoading" @click="restoreHostedWorkspace">重试</el-button>
++        </div>
+       </div>
+     </section>
+-    <section class="previewSection" aria-labelledby="homeProjectsTitle">
++    <section v-if="workspaceRecoveryReady" class="previewSection" aria-labelledby="homeProjectsTitle">
+       <div class="sectionHeader">
+         <h2 id="homeProjectsTitle">项目</h2>
+         <button class="moreButton" type="button" @click="emit('showSection', 'projects')">更多<icon-chevron-right :size="16" aria-hidden="true" /></button>
+@@ -65,6 +73,7 @@ import { getReadableFileMimeType, readableFileAccept } from "@toonflow/server/do
+ import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
+ import type { ExplorePage, ExploreProject } from "@toonflow/server/channel";
+ import { IconArrowUp, IconFolder, IconPaperclip } from "@tabler/icons-vue";
++import { isCanvasFile } from "@/pages/workspace/canvasFile";
+ import modelPopover from "@/components/modelPopover.vue";
+ import attachmentList from "@/components/agent/attachmentList.vue";
+ import { createPastedTextFile, readTextAttachment } from "@/components/agent/textAttachments";
+@@ -75,6 +84,7 @@ import { llmrouteHosted } from "@/lib/llmrouteAccount";
+ import { useWorkspaceStore, type Project } from "@/stores/workspace";
+ import { getClipboardFiles } from "@/lib/clipboard";
+ import http from "@/lib/http";
++import useWorkspaceFiles from "@/lib/workspaceFiles";
+ import workspacePicker from "@/pages/home/workspacePicker.vue";
+ import projectCard from "../projects/projectCard.vue";
+ import projectLaunchCard from "../projects/projectLaunchCard.vue";
+@@ -95,6 +105,9 @@ const exploreProjects = shallowRef<ExploreProject[]>([]);
+ const selectedProjectId = ref("");
+ const promptWorkspacePicker = ref<InstanceType<typeof workspacePicker>>();
+ const workspaceDirectory = ref(workspaceStore.project?.directory ?? "");
++const workspaceRecoveryReady = ref(!llmrouteHosted.value);
++const workspaceRecoveryMessage = ref("");
++const workspaceRecoveryLoading = ref(false);
+ const selectedModel = ref("");
+ const reasoningEffort = ref("");
+ const prompt = ref("");
+@@ -160,6 +173,189 @@ onMounted(() => {
+   }, { immediate: true });
+ });
+
++watch(llmrouteHosted, hosted => {
++  workspaceRecoveryReady.value = !hosted;
++  if (hosted) void restoreHostedWorkspace();
++}, { immediate: true, flush: "sync" });
++
++async function hasHostedCanvas(directory: string, recursive = true) {
++  const files = useWorkspaceFiles(directory);
++  const folders = [""];
++  for (let index = 0; index < folders.length; index++) {
++    const { entries } = await files.list(folders[index]!, pageLifetime.signal);
++    for (const entry of entries) {
++      pageLifetime.signal.throwIfAborted();
++      if (entry.type === "directory") {
++        if (recursive && !["assets", ".agent"].includes(entry.name.toLowerCase())) folders.push(entry.path);
++      } else if (/\.json$/i.test(entry.name) && await isCanvasFile(files, entry.path, pageLifetime.signal)) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++async function restoreHostedWorkspace() {
++  if (!llmrouteHosted.value || workspaceRecoveryLoading.value) return;
++  const initialDirectory = workspaceDirectory.value;
++  const savedCurrentDirectory = workspaceStore.project?.directory;
++  workspaceRecoveryLoading.value = true;
++  workspaceRecoveryMessage.value = "";
++  try {
++    const listing = await http<{ path: string; absolutePath: string; parent: string | null }>({
++      method: "GET",
++      url: "/api/workspaces/list",
++      params: { path: "" },
++      headers: { "x-toonflow-workspace": "1" },
++      signal: pageLifetime.signal,
++    });
++    const root = listing.absolutePath;
++    if (workspaceDirectory.value !== initialDirectory) return;
++
++    const savedProjects = [workspaceStore.project, ...workspaceStore.projectList]
++      .filter((project): project is Project => !!project)
++      .filter((project, index, projects) => projects.findIndex(item => item.directory === project.directory) === index);
++    const validProjects: Project[] = [];
++    let validationFailed = false;
++    const normalizedRoot = root.replaceAll("\\", "/").replace(/\/$/, "");
++    for (const savedProject of savedProjects) {
++      const normalizedDirectory = savedProject.directory.replaceAll("\\", "/").replace(/\/$/, "");
++      if (normalizedDirectory !== normalizedRoot && !normalizedDirectory.startsWith(`${normalizedRoot}/`)) {
++        workspaceStore.removeProject(savedProject.directory);
++        continue;
++      }
++      try {
++        const checkedProject = await workspaceStore.addProject(savedProject.directory, savedProject.name, pageLifetime.signal);
++        validProjects.push(checkedProject);
++      } catch (error) {
++        if (pageLifetime.signal.aborted) return;
++        const status = (error as { response?: { status?: number } })?.response?.status;
++        if ([400, 403, 404].includes(status ?? 0)) workspaceStore.removeProject(savedProject.directory);
++        else validationFailed = true;
++      }
++    }
++    if (workspaceDirectory.value !== initialDirectory) return;
++    const savedCurrent = validProjects.find(project => project.directory === savedCurrentDirectory);
++    const selectedSavedProject = savedCurrent ?? validProjects[0];
++    if (selectedSavedProject) {
++      workspaceStore.project = selectedSavedProject;
++      workspaceDirectory.value = selectedSavedProject.directory;
++      if (validationFailed) {
++        workspaceRecoveryMessage.value = "部分项目暂时无法校验，请检查网络后重试。";
++        return;
++      }
++    } else if (validationFailed) {
++      workspaceRecoveryMessage.value = "部分项目暂时无法校验，请检查网络后重试。";
++      return;
++    } else {
++      workspaceStore.project = null;
++      workspaceDirectory.value = "";
++    }
++
++    const rootFiles = useWorkspaceFiles(root);
++    const restoredDirectories: string[] = [];
++    let scanFailures = 0;
++    try {
++      if (await hasHostedCanvas(root, false)) restoredDirectories.push(root);
++    } catch {
++      if (pageLifetime.signal.aborted) return;
++      scanFailures++;
++    }
++
++    const { entries } = await rootFiles.list("", pageLifetime.signal);
++    const indexedDirectories = new Set(validProjects.map(project => project.directory.replaceAll("\\", "/").replace(/\/$/, "")));
++    const projectDirectories = entries.filter(entry =>
++      entry.type === "directory" && !["assets", ".agent"].includes(entry.name.toLowerCase())
++      && !indexedDirectories.has((root.replaceAll("\\", "/").replace(/\/$/, "") + "/" + entry.path).replace(/\/$/, ""))
++    );
++    for (let index = 0; index < projectDirectories.length; index += 4) {
++      const batch = projectDirectories.slice(index, index + 4);
++      const results = await Promise.allSettled(batch.map(entry => {
++        const directory = root.replace(/[\\/]$/, "") + "/" + entry.path;
++        return hasHostedCanvas(directory);
++      }));
++      pageLifetime.signal.throwIfAborted();
++      results.forEach((result, offset) => {
++        const entry = batch[offset]!;
++        if (result.status === "fulfilled" && result.value) {
++          restoredDirectories.push(root.replace(/[\\/]$/, "") + "/" + entry.path);
++        } else if (result.status === "rejected") {
++          scanFailures++;
++        }
++      });
++    }
++    let restoredCount = 0;
++    for (const directory of restoredDirectories) {
++      try {
++        const project = await workspaceStore.addProject(directory, undefined, pageLifetime.signal);
++        if (!workspaceStore.project) workspaceStore.project = project;
++        if (!workspaceDirectory.value) workspaceDirectory.value = project.directory;
++        restoredCount++;
++      } catch {
++        if (pageLifetime.signal.aborted) return;
++        scanFailures++;
++      }
++    }
++    if (restoredCount) {
++      if (scanFailures || validationFailed) workspaceRecoveryMessage.value = "已恢复部分项目，部分目录暂时无法读取。你可以重试扫描。";
++      workspaceRecoveryReady.value = true;
++      return;
++    }
++    if (scanFailures || validationFailed) {
++      workspaceRecoveryMessage.value = "项目恢复暂时失败，请检查网络后重试。";
++      workspaceRecoveryReady.value = true;
++      return;
++    }
++    if (selectedSavedProject) {
++      workspaceRecoveryReady.value = true;
++      return;
++    }
++
++    const defaultFolder = projectDirectories.find(entry => entry.name === "我的项目");
++    if (defaultFolder) {
++      const defaultPath = root.replace(/[\\/]$/, "") + "/" + defaultFolder.path;
++      try {
++        const defaultListing = await useWorkspaceFiles(defaultPath).list("", pageLifetime.signal);
++        if (!defaultListing.empty && !await hasHostedCanvas(defaultPath)) {
++          workspaceRecoveryMessage.value = "当前账号目录里没有找到可打开的画布项目，请重试或选择项目文件夹。";
++          workspaceRecoveryReady.value = true;
++          return;
++        }
++        if (workspaceDirectory.value) return;
++        const project = await workspaceStore.addProject(defaultPath, undefined, pageLifetime.signal);
++        workspaceStore.project = project;
++        workspaceDirectory.value = project.directory;
++        workspaceRecoveryReady.value = true;
++      } catch {
++        if (!pageLifetime.signal.aborted) {
++          workspaceRecoveryMessage.value = "工作目录暂时无法访问，请重试。";
++          workspaceRecoveryReady.value = true;
++        }
++      }
++      return;
++    }
++    if (projectDirectories.length) {
++      workspaceRecoveryMessage.value = "当前账号目录里没有找到可打开的画布项目，请重试或选择项目文件夹。";
++      workspaceRecoveryReady.value = true;
++      return;
++    }
++
++    if (workspaceDirectory.value) return;
++    await rootFiles.mkdir("我的项目");
++    const project = await workspaceStore.addProject(root.replace(/[\\/]$/, "") + "/我的项目", undefined, pageLifetime.signal);
++    workspaceStore.project = project;
++    workspaceDirectory.value = project.directory;
++    workspaceRecoveryReady.value = true;
++  } catch (error) {
++    if (!pageLifetime.signal.aborted) {
++      console.warn("恢复托管工作目录失败", error);
++      workspaceRecoveryMessage.value = "项目恢复暂时失败，请检查网络后重试。";
++    }
++  } finally {
++    workspaceRecoveryLoading.value = false;
++  }
++}
++
+ onUnmounted(() => {
+   pageLifetime.abort();
+   window.removeEventListener("dragend", clearAttachmentDrag, true);
+@@ -476,6 +673,21 @@ async function restoreAttachment(index: number) {
+         font-size: 12px;
+         line-height: 1.7;
+       }
++
++      .workspaceRecovery {
++        display: flex;
++        align-items: center;
++        justify-content: space-between;
++        gap: 12px;
++        margin: 12px 16px 0;
++        padding: 10px 12px;
++        border: 1px solid var(--el-color-danger-light-7);
++        border-radius: var(--el-border-radius-base);
++        background: var(--el-color-danger-light-9);
++        color: var(--el-color-danger);
++        font-size: 12px;
++        line-height: 1.6;
++      }
+     }
+   }

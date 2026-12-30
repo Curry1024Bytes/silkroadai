@@ -6,7 +6,7 @@ Portal 的 /studio 仅向已分配工作台且拥有服务权限的账号开放�
 
 ## 固定镜像
 
-生产托管模式基于官方 Toonflow v2.0.12（提交 `2112d7cd65374d11ce67f64790705618c261f597`），应用本仓库的模型托管集成及 `ui-hosted-account.patch`、`ui-hosted-saving.patch`、`studio-performance.patch` 和 `ui-hosted-clipboard.patch`。使用 `build-toonflow-amd64.yml` 在独立原生 Linux/amd64 环境构建，部署前验证归档校验和、镜像架构、上游及集成 revision 标签。镜像以 bun 用户运行，包含 Bun 及 FFmpeg。保留上游 MIT 许可与版权声明，第三方依赖及素材按各自许可处理。
+生产托管模式基于官方 Toonflow v2.0.12（提交 `2112d7cd65374d11ce67f64790705618c261f597`），应用本仓库的模型托管集成及 `ui-hosted-account.patch`、`ui-hosted-workspace.patch`、`ui-hosted-saving.patch`、`studio-performance.patch`、`ui-hosted-clipboard.patch` 和 `ui-hosted-video-preview.patch`。使用 `build-toonflow-amd64.yml` 在独立原生 Linux/amd64 环境构建，部署前验证归档校验和、镜像架构、上游及集成 revision 标签。镜像以 bun 用户运行，包含 Bun 及 FFmpeg。保留上游 MIT 许可与版权声明，第三方依赖及素材按各自许可处理。
 
 原始 `llmroute/toonflow:v2.0.12-2112d7c` 镜像和本目录的 `compose.yaml` 用于先期试点或独立自管场景。生产托管使用已校验的 `llmroute/toonflow:v2.0.12-hosted-<integration-sha>` 镜像与 `compose.pilot.yaml`。
 
