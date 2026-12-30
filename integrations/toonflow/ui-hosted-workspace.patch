@@ -43,10 +43,10 @@ index 8afbed8..a73cf9b 100644
 +  return false;
 +}
  </script>
-
+ 
  <style lang="scss" scoped>
 diff --git a/apps/web/src/pages/home/pages/home/index.vue b/apps/web/src/pages/home/pages/home/index.vue
-index 9247fb2..d2753a5 100644
+index 9247fb2..8885a08 100644
 --- a/apps/web/src/pages/home/pages/home/index.vue
 +++ b/apps/web/src/pages/home/pages/home/index.vue
 @@ -1,6 +1,10 @@
@@ -107,7 +107,7 @@ index 9247fb2..d2753a5 100644
 @@ -160,6 +173,189 @@ onMounted(() => {
    }, { immediate: true });
  });
-
+ 
 +watch(llmrouteHosted, hosted => {
 +  workspaceRecoveryReady.value = !hosted;
 +  if (hosted) void restoreHostedWorkspace();
@@ -294,7 +294,7 @@ index 9247fb2..d2753a5 100644
  onUnmounted(() => {
    pageLifetime.abort();
    window.removeEventListener("dragend", clearAttachmentDrag, true);
-@@ -476,6 +673,21 @@ async function restoreAttachment(index: number) {
+@@ -476,6 +672,21 @@ async function restoreAttachment(index: number) {
          font-size: 12px;
          line-height: 1.7;
        }
@@ -315,3 +315,4 @@ index 9247fb2..d2753a5 100644
 +      }
      }
    }
+ 
