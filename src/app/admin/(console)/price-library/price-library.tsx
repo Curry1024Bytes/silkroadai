@@ -6,7 +6,14 @@ import { ArrowRight, Check, History, RefreshCw, Settings2, ShieldCheck } from 'l
 import type { Command, Edition, Overview, ReviewRow } from '@/lib/price-library/schema';
 import { cellName, compareCell, savingsLabel, sourceName, unitName, type Rates } from '@/lib/price-library/specs';
 import { origin, suggested } from '@/lib/price-library/review';
-import { endpoint, publishReference, type PublishResult } from './publication';
+import {
+    checkPublication,
+    endpoint,
+    historyUrl,
+    publishReference,
+    type Publication,
+    type PublishResult,
+} from './publication';
 import styles from './library.module.css';
 
 const swr = { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false };
@@ -402,6 +409,57 @@ function Batch({
         </section>
     );
 }
+type PublicationState = PublishResult | 'submitting' | 'checking' | 'refreshing' | null;
+function publicationFeedback(
+    state: Exclude<PublicationState, { status: 'published' } | 'refreshing'>,
+    t: (zh: string, en: string) => string,
+) {
+    if (!state) return { label: t('确认发布参考价', 'Publish reference prices') };
+    if (state === 'submitting') return { label: t('发布中…', 'Publishing…') };
+    if (state === 'checking') return { label: t('正在核对版本历史…', 'Checking history…') };
+    if (state.status === 'rejected' || state.status === 'changed') {
+        return {
+            label: t('重新加载价格库', 'Reload library'),
+            reload: true,
+            message:
+                state.status === 'rejected'
+                    ? t(`发布失败：${state.error}`, `Publication failed: ${state.error}`)
+                    : t(
+                          '价格库已有其他变更，请重新加载后核对。',
+                          'The library changed. Reload and review the latest prices.',
+                      ),
+        };
+    }
+    const reason =
+        typeof state.problem === 'number'
+            ? `HTTP ${state.problem}`
+            : {
+                  network: t('网络请求失败', 'Network request failed'),
+                  timeout: t('请求超时', 'Request timed out'),
+                  response: t('发布回执异常', 'Invalid response'),
+              }[state.problem];
+    if (state.status === 'notFound')
+        return {
+            label: t('重试发布', 'Retry publication'),
+            message: t(
+                `${reason}。版本历史中暂未查到新版本。草稿已保留，可重试发布。`,
+                `${reason}. No new revision found yet. Your draft is here; you can retry.`,
+            ),
+        };
+    return {
+        label: t('重新核对结果', 'Check again'),
+        message:
+            state.problem === 401
+                ? t(
+                      '登录已失效。请在新标签页登录，再回来核对结果。',
+                      'Sign in again in another tab, then return to check the result.',
+                  )
+                : t(
+                      `${reason}。暂时无法核对版本历史。重新核对不会重复提交。`,
+                      `${reason}. History unavailable. Check again without resubmitting.`,
+                  ),
+    };
+}
 function PublishConfirmation({
     row,
     rates,
@@ -417,8 +475,8 @@ function PublishConfirmation({
     const t = (zh: string, us: string) => (en ? us : zh);
     const dialog = useRef<HTMLDialogElement>(null);
     const [acknowledged, setAcknowledged] = useState(false);
-    const [result, setResult] = useState<PublishResult | 'submitting' | 'refreshing' | null>(null);
-    const submitting = result === 'submitting';
+    const [result, setResult] = useState<PublicationState>(null);
+    const submitting = result === 'submitting' || result === 'checking';
     const currency = PLATFORM_MONEY.currency;
     const current = row.current?.active ? row.current.content : null;
     const entries = row.specs.flatMap((spec) => {
@@ -443,14 +501,20 @@ function PublishConfirmation({
     }, []);
 
     const submit = async () => {
-        if (result !== null || (manualReviewRequired && !acknowledged)) return;
-        setResult('submitting');
-        const outcome = await publishReference(
-            { action: 'publish', version, slug: row.slug, rates, currency, confirmed: true },
+        if (typeof result === 'string' || (manualReviewRequired && !acknowledged)) return;
+        const draft: Publication = {
+            command: { action: 'publish', version, slug: row.slug, rates, currency, confirmed: true },
+            previousRevision: row.current?.revision ?? 0,
             refresh,
-            () => setResult('refreshing'),
-        );
-        setResult(outcome);
+            onPublished: () => setResult('refreshing'),
+        };
+        if (result?.status === 'unknown') {
+            setResult('checking');
+            setResult(await checkPublication(draft, result.problem));
+        } else if (!result || result.status === 'notFound') {
+            setResult('submitting');
+            setResult(await publishReference(draft, () => setResult('checking'), !!result));
+        }
     };
 
     if (result === 'refreshing' || (!submitting && result?.status === 'published')) {
@@ -472,6 +536,14 @@ function PublishConfirmation({
                         <Check size={24} aria-hidden />
                         {t('参考价发布成功', 'Reference prices published')}
                     </h2>
+                    {!refreshing && result.verifiedRevision && (
+                        <p>
+                            {t(
+                                `已核对版本历史：v${result.verifiedRevision} 与本次价格一致。`,
+                                `Verified matching prices in revision v${result.verifiedRevision}.`,
+                            )}
+                        </p>
+                    )}
                     <p id="price-result-description">
                         {t(
                             `「${row.slug}」已发布 ${entries.length} 项参考价。分组倍率和实际扣费未变。`,
@@ -499,6 +571,7 @@ function PublishConfirmation({
         );
     }
 
+    const feedback = publicationFeedback(result, t);
     return (
         <dialog
             ref={dialog}
@@ -596,37 +669,24 @@ function PublishConfirmation({
                     </label>
                 </div>
             )}
-            {result && !submitting && (
+            {feedback.message && (
                 <p className={styles.publishError} role="alert">
-                    {result.status === 'rejected'
-                        ? t(`发布失败：${result.error}`, `Publication failed: ${result.error}`)
-                        : t(
-                              '未能确认发布结果。请重新加载并查看版本历史，不要重复发布。',
-                              'Publication status unknown. Reload and check version history before publishing again.',
-                          )}
+                    {feedback.message}
                 </p>
             )}
             <div className={styles.publishActions}>
                 <button type="button" disabled={submitting} onClick={onCancel}>
                     {t('返回检查', 'Go back and review')}
                 </button>
-                {result && !submitting ? (
-                    <button type="button" className={styles.primary} onClick={() => location.reload()}>
-                        {t('重新加载价格库', 'Reload library')}
-                    </button>
-                ) : (
-                    <button
-                        type="button"
-                        className={styles.primary}
-                        disabled={submitting || (manualReviewRequired && !acknowledged)}
-                        onClick={() => void submit()}
-                    >
-                        {submitting && <RefreshCw size={16} className="motion-safe:animate-spin" aria-hidden />}
-                        <span role="status">
-                            {submitting ? t('发布中…', 'Publishing…') : t('确认发布参考价', 'Publish reference prices')}
-                        </span>
-                    </button>
-                )}
+                <button
+                    type="button"
+                    className={styles.primary}
+                    disabled={submitting || (manualReviewRequired && !acknowledged)}
+                    onClick={feedback.reload ? () => location.reload() : () => void submit()}
+                >
+                    {submitting && <RefreshCw size={16} className="motion-safe:animate-spin" aria-hidden />}
+                    <span role="status">{feedback.label}</span>
+                </button>
             </div>
         </dialog>
     );
@@ -892,7 +952,7 @@ function Revisions({ row, version, save, en }: { row: ReviewRow; version: number
     const { slug, current } = row;
     const { data, error } = useSWR<Edition[]>(
         [endpoint, slug, version],
-        () => request<Edition[]>(`${endpoint}?history=${encodeURIComponent(slug)}`),
+        () => request<Edition[]>(historyUrl(slug)),
         swr,
     );
     if (!data) return <p>{error ? (en ? 'History unavailable' : '历史加载失败') : '…'}</p>;

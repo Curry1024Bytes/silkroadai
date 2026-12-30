@@ -132,6 +132,21 @@ describe('initial reference price eligibility', () => {
     });
 });
 
+it('commits at most one manual edition if a retry and the original both read the same version', async () => {
+    const cmd = { action: 'publish', slug, version: 7, confirmed: true, currency: 'USD', rates } as const;
+    db.update.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    const attempts = await Promise.allSettled([execute(cmd, 'operator'), execute(cmd, 'operator')]);
+    expect(attempts.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ReviewError);
+    expect(db.update).toHaveBeenCalledTimes(2);
+    for (const [args] of db.update.mock.calls)
+        expect(args).toMatchObject({ where: { version: 7 }, data: { version: { increment: 1 } } });
+    expect(db.insert).toHaveBeenCalledOnce();
+    expect(db.insert.mock.calls[0][0].data).toMatchObject([
+        { slug, revision: 1, action: 'publish', content: { rates } },
+    ]);
+});
+
 describe('automatic publication transaction', () => {
     it('saves the opt-in without publishing, and checks only when the switch is disabled', async () => {
         await execute({ action: 'settings', version: 7, automatic: true, autoPublish: true }, 'operator');
