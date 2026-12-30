@@ -66,13 +66,13 @@ const assert = require('node:assert/strict');
         const workspaceFileListRequests = [];
         const workspaceCheckFailures = new Set();
         let workspaceIndex = {
-                project: { directory: deletedProjectDirectory, name: '已删除项目', lastOpenedAt: 2 },
-                projectList: [
-                    { directory: deletedProjectDirectory, name: '已删除项目', lastOpenedAt: 2 },
-                    { directory: previousAccountDirectory, name: '旧账号私人项目', lastOpenedAt: 1 },
-                ],
-                sceneList: [],
-            };
+            project: { directory: deletedProjectDirectory, name: '已删除项目', lastOpenedAt: 2 },
+            projectList: [
+                { directory: deletedProjectDirectory, name: '已删除项目', lastOpenedAt: 2 },
+                { directory: previousAccountDirectory, name: '旧账号私人项目', lastOpenedAt: 1 },
+            ],
+            sceneList: [],
+        };
         let saveWorkspaceIndex = true;
         const platformLogo =
             'data:image/x-icon;base64,' +
@@ -101,7 +101,7 @@ const assert = require('node:assert/strict');
             if (url.pathname.startsWith('/api/workspaces/')) workspaceRequests.push(`${url.pathname}${url.search}`);
             const headers = { ...route.request().headers(), 'x-toonflow-local-client': '0' };
             if (url.pathname === '/api/workspaces/list') {
-                if (workspaceRootDelayMs) await new Promise(resolve => setTimeout(resolve, workspaceRootDelayMs));
+                if (workspaceRootDelayMs) await new Promise((resolve) => setTimeout(resolve, workspaceRootDelayMs));
                 return route.fulfill({
                     json: {
                         code: 200,
@@ -110,7 +110,9 @@ const assert = require('node:assert/strict');
                 });
             }
             if (url.pathname === '/api/workspaces/files/list') {
-                workspaceFileListRequests.push(`${url.searchParams.get('directory')}|${url.searchParams.get('path') || ''}`);
+                workspaceFileListRequests.push(
+                    `${url.searchParams.get('directory')}|${url.searchParams.get('path') || ''}`,
+                );
                 if (workspaceFilesFailure) {
                     return route.fulfill({ status: 503, json: { code: 503, message: 'fixture temporary failure' } });
                 }
@@ -195,7 +197,8 @@ const assert = require('node:assert/strict');
             }
             if (url.pathname === '/api/settings/save' && route.request().method() === 'PUT') {
                 const savedStores = route.request().postDataJSON()?.settings?.stores;
-                if (saveWorkspaceIndex && savedStores?.['toonflow.projectList']) workspaceIndex = savedStores['toonflow.projectList'];
+                if (saveWorkspaceIndex && savedStores?.['toonflow.projectList'])
+                    workspaceIndex = savedStores['toonflow.projectList'];
                 return route.continue({ headers });
             }
             if (url.pathname === '/_llmroute/account') {
@@ -228,7 +231,10 @@ const assert = require('node:assert/strict');
         assert.equal(pendingBody.includes('旧账号私人项目'), false);
         assert.equal(pendingBody.includes('已删除项目'), false);
         assert.equal(await page.locator('.creationPanel .workspaceButton').count(), 0);
-        assert.equal(await page.locator('.homePanel > .previewSection[aria-labelledby="homeProjectsTitle"]').count(), 0);
+        assert.equal(
+            await page.locator('.homePanel > .previewSection[aria-labelledby="homeProjectsTitle"]').count(),
+            0,
+        );
         await page.getByText('试点客户', { exact: true }).waitFor();
         const workspaceButton = page.locator('.creationPanel .workspaceButton');
         try {
@@ -261,30 +267,37 @@ const assert = require('node:assert/strict');
             [restoredProjectDirectory, secondProjectDirectory].includes(await workspaceButton.getAttribute('title')),
             'a server-side project should be selected after stale browser entries are checked',
         );
-        assert.ok(workspaceCheckRequests.includes(deletedProjectDirectory), 'a saved project should be checked against the current account');
+        assert.ok(
+            workspaceCheckRequests.includes(deletedProjectDirectory),
+            'a saved project should be checked against the current account',
+        );
         assert.equal(await page.getByRole('button', { name: '打开项目 已删除项目', exact: true }).count(), 0);
         assert.equal(await page.getByRole('button', { name: '打开项目 旧账号私人项目', exact: true }).count(), 0);
         for (let attempt = 0; attempt < 40; attempt++) {
-            if (workspaceIndex.projectList.some(project => project.directory === restoredProjectDirectory)) break;
-            await new Promise(resolve => setTimeout(resolve, 50));
+            if (workspaceIndex.projectList.some((project) => project.directory === restoredProjectDirectory)) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
         }
         const customProjectName = '代理自定义项目名';
         workspaceIndex = {
             ...workspaceIndex,
-            projectList: workspaceIndex.projectList.map(project => project.directory === restoredProjectDirectory
-                ? { ...project, name: customProjectName }
-                : project),
-            project: workspaceIndex.project?.directory === restoredProjectDirectory
-                ? { ...workspaceIndex.project, name: customProjectName }
-                : workspaceIndex.project,
+            projectList: workspaceIndex.projectList.map((project) =>
+                project.directory === restoredProjectDirectory ? { ...project, name: customProjectName } : project,
+            ),
+            project:
+                workspaceIndex.project?.directory === restoredProjectDirectory
+                    ? { ...workspaceIndex.project, name: customProjectName }
+                    : workspaceIndex.project,
         };
-        const workspaceScanCountBeforeReload = workspaceFileListRequests.filter(request => !request.endsWith('|assets')).length;
+        const workspaceScanCountBeforeReload = workspaceFileListRequests.filter(
+            (request) => !request.endsWith('|assets'),
+        ).length;
         workspaceRootDelayMs = 0;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForURL(/#\/home/);
         await page.getByText('试点客户', { exact: true }).waitFor();
         await page.waitForFunction(
-            (directory) => document.querySelector('.creationPanel .workspaceButton')?.getAttribute('title') === directory,
+            (directory) =>
+                document.querySelector('.creationPanel .workspaceButton')?.getAttribute('title') === directory,
             restoredProjectDirectory,
         );
         assert.equal(
@@ -304,7 +317,8 @@ const assert = require('node:assert/strict');
             throw error;
         }
         assert.ok(
-            workspaceFileListRequests.filter(request => !request.endsWith('|assets')).length > workspaceScanCountBeforeReload,
+            workspaceFileListRequests.filter((request) => !request.endsWith('|assets')).length >
+                workspaceScanCountBeforeReload,
             'the server workspace should be rescanned to discover projects missing from browser storage',
         );
         const restoredProject = page.getByRole('button', {
@@ -322,7 +336,8 @@ const assert = require('node:assert/strict');
         await page.getByText('原有分镜节点', { exact: true }).waitFor();
         assert.ok(
             restoredCanvasReads.some(
-                (item) => item.directory === restoredProjectDirectory && item.path === '剧本/第一幕.json' && !item.ranged,
+                (item) =>
+                    item.directory === restoredProjectDirectory && item.path === '剧本/第一幕.json' && !item.ranged,
             ),
             'opening the restored project should read the full existing canvas file',
         );
@@ -341,7 +356,10 @@ const assert = require('node:assert/strict');
         workspaceFilesFailure = true;
         await page.reload({ waitUntil: 'domcontentloaded' });
         try {
-            await page.locator('.workspaceRecoveryPending').getByText('项目恢复暂时失败，请检查网络后重试。', { exact: true }).waitFor();
+            await page
+                .locator('.workspaceRecoveryPending')
+                .getByText('项目恢复暂时失败，请检查网络后重试。', { exact: true })
+                .waitFor();
         } catch (error) {
             console.error('Retry-state diagnostics:', {
                 body: await page.locator('body').innerText(),
@@ -372,7 +390,9 @@ const assert = require('node:assert/strict');
             'scanning for an unindexed project should preserve the valid cached selection',
         );
         assert.ok(
-            workspaceFileListRequests.slice(fileScansBeforeMixedCache).some(request => request.startsWith(`${secondProjectDirectory}|`)),
+            workspaceFileListRequests
+                .slice(fileScansBeforeMixedCache)
+                .some((request) => request.startsWith(`${secondProjectDirectory}|`)),
             'an unindexed server project should be scanned even when another cached project is valid',
         );
         workspaceIndex = {
@@ -386,7 +406,10 @@ const assert = require('node:assert/strict');
         workspaceCheckFailures.add(secondProjectDirectory);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForURL(/#\/home/);
-        await page.locator('.workspaceRecoveryPending').getByText('部分项目暂时无法校验，请检查网络后重试。', { exact: true }).waitFor();
+        await page
+            .locator('.workspaceRecoveryPending')
+            .getByText('部分项目暂时无法校验，请检查网络后重试。', { exact: true })
+            .waitFor();
         assert.equal(await page.getByRole('button', { name: `打开项目 ${customProjectName}`, exact: true }).count(), 0);
         assert.equal(await page.getByRole('button', { name: '打开项目 客户自定义项目名', exact: true }).count(), 0);
         workspaceCheckFailures.clear();
